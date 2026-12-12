@@ -356,10 +356,11 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 		pending := "test"
 		pendingPointer := &pending
 		protocol := core.RelayLiveSyncProtocol
-		scheduleLiveSync(liveSyncWorker{target: &target, protocol: &protocol}, slot, &task, &pendingPointer, lastError,
+		scheduleLiveSync(liveSyncWorker{target: &target, protocol: &protocol}, slot, &task, &pendingPointer,
 			func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error {
 				defer guard.Release()
 				_, err := RunLiveSync(ctx, &target, guard, trigger, SyncInputs{Repositories: repositories})
+				lastError.report(target.SessionID, err)
 				return err
 			})
 		// Aborting the actor drops its cancellation guard.
@@ -375,7 +376,7 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 		setPublishHook(nil)
 		lastError.mu.Lock()
 		defer lastError.mu.Unlock()
-		t.Fatalf("live sync ended before publication; sync error: %v", lastError.value)
+		t.Fatalf("live sync ended before publication; sync errors: %v", lastError.seen)
 	case <-started:
 	}
 	abortActor()

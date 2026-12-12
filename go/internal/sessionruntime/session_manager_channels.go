@@ -472,6 +472,7 @@ func (s *SessionManagerShutdown) Close() {
 // mailbox, keeping at most one pending update per session. Copy it by value:
 // the shared state is behind its pointers.
 type CoalescedUpdateSender struct {
+	liveSyncErrors   *lastSyncError
 	SessionGate      *core.RecoveryGate
 	CredentialWakes  *CredentialWakes
 	HarnessFailure   *async.OnceLock[HarnessFailureHandler]
@@ -788,6 +789,7 @@ func CoalescedUpdateChannel() (CoalescedUpdateSender, *SessionManagerUpdates) {
 	modelPolicies, _ := async.NewWatch(map[string]SessionModelPolicy{})
 	cpu, _ := async.NewWatch(SessionCpuTable{})
 	return CoalescedUpdateSender{
+		liveSyncErrors:      &lastSyncError{},
 		SessionGate:         core.NewRecoveryGate(),
 		CredentialWakes:     NewCredentialWakes(),
 		HarnessFailure:      &async.OnceLock[HarnessFailureHandler]{},

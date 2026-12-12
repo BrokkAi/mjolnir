@@ -266,7 +266,9 @@ func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sess
 
 func (c *RelayClient) Call(ctx context.Context, request core.RelayRequest) (core.RelayResponsePayload, error) {
 	// Memory RPCs include filesystem work and worker-side queueing. Neither
-	// has a measured deadline. An in-place reload is answered only after the
+	// has a measured deadline. Live sync preparation and release also perform
+	// filesystem work; the caller's cancellation ends their wait.
+	// An in-place reload is answered only after the
 	// replacement harness opens its session, which first launches take
 	// minutes on a remote target (a 15 s deadline abandoned a reload the
 	// worker then committed). The worker owns that expiry
@@ -276,6 +278,8 @@ func (c *RelayClient) Call(ctx context.Context, request core.RelayRequest) (core
 	var timeout *time.Duration
 	switch request.(type) {
 	case core.RelayRequestRestartHarnessInPlace,
+		core.RelayRequestPrepareSync,
+		core.RelayRequestReleaseSync,
 		core.RelayRequestRequestQuiesce,
 		core.RelayRequestProjectMemoryTransfer,
 		core.RelayRequestProjectMemorySnapshot,

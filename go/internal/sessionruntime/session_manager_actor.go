@@ -27,6 +27,7 @@ const deferredSubmitCapacity = 32
 
 // pendingFinalSync is a final live sync the actor accepted and has not run.
 type pendingFinalSync struct {
+	ctx          context.Context
 	trigger      string
 	repositories *[]core.SyncRepository
 	historyOnly  bool
@@ -41,11 +42,50 @@ type syncTask struct {
 	cancel context.CancelFunc
 }
 
-// lastSyncError is Rust's `Arc<Mutex<Option<String>>>`: the last live sync
-// failure, written by the sync task and read by the actor.
+// lastSyncError tracks reported failure kinds until the session syncs again.
+// The manager shares it across replacement actors.
 type lastSyncError struct {
-	mu    sync.Mutex
-	value *string
+	mu   sync.Mutex
+	seen map[string]map[liveSyncErrorKind]struct{}
+}
+
+type liveSyncErrorKind struct {
+	typ  reflect.Type
+	code core.RelayErrorCode
+}
+
+func (s *lastSyncError) report(sessionID string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		delete(s.seen, sessionID)
+		return
+	}
+	if isSyncCancelled(err) {
+		slog.Debug("live sync preempted", "session_id", sessionID)
+		return
+	}
+	original := err
+	var rejected *RelayRejected
+	var kind liveSyncErrorKind
+	if errors.As(err, &rejected) {
+		kind = liveSyncErrorKind{typ: reflect.TypeOf(rejected), code: rejected.Err.Code}
+	} else {
+		for errors.Unwrap(err) != nil {
+			err = errors.Unwrap(err)
+		}
+		kind.typ = reflect.TypeOf(err)
+	}
+	if s.seen == nil {
+		s.seen = make(map[string]map[liveSyncErrorKind]struct{})
+	}
+	if s.seen[sessionID] == nil {
+		s.seen[sessionID] = make(map[liveSyncErrorKind]struct{})
+	}
+	if _, ok := s.seen[sessionID][kind]; !ok {
+		slog.Warn("live sync failed", "session_id", sessionID, "error", original)
+		s.seen[sessionID][kind] = struct{}{}
+	}
 }
 
 func scheduleMemorySync(target *sessiontypes.RelaySessionTarget, connection *StandaloneSession, slot *core.ProjectMemorySyncSlot, task *syncTask, pending *bool) {
@@ -126,13 +166,14 @@ func scheduleMemorySync(target *sessiontypes.RelaySessionTarget, connection *Sta
 type liveSyncWorker struct {
 	target   *sessiontypes.RelaySessionTarget
 	protocol *uint32
+	caller   context.Context
 }
 
 // liveSyncRun is the work scheduleLiveSync starts once it holds the sync
 // exclusion. It owns guard: it releases it unless it hands it on.
 type liveSyncRun func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error
 
-func scheduleLiveSync(worker liveSyncWorker, slot *core.ProjectMemorySyncSlot, task *syncTask, pending **string, lastError *lastSyncError, run liveSyncRun) {
+func scheduleLiveSync(worker liveSyncWorker, slot *core.ProjectMemorySyncSlot, task *syncTask, pending **string, run liveSyncRun) {
 	if *pending == nil || task.task != nil {
 		return
 	}
@@ -150,28 +191,17 @@ func scheduleLiveSync(worker liveSyncWorker, slot *core.ProjectMemorySyncSlot, t
 	trigger := **pending
 	*pending = nil
 	ctx, cancel := context.WithCancel(turn)
+	stopCaller := func() bool { return false }
+	if worker.caller != nil {
+		stopCaller = context.AfterFunc(worker.caller, cancel)
+	}
 	task.cancel = cancel
 	target := *worker.target
 	task.task = core.Spawn(func() struct{} {
 		sessionID := target.SessionID
 		work := core.Spawn(func() struct{} {
-			err := run(ctx, target, guard, trigger)
-			lastError.mu.Lock()
-			defer lastError.mu.Unlock()
-			switch {
-			case err == nil:
-				lastError.value = nil
-			// Preemption is expected; only a typed cancellation is quiet,
-			// so a real failure that races with it still reports.
-			case isSyncCancelled(err):
-				slog.Debug("live sync preempted", "session_id", target.SessionID)
-			default:
-				detail := err.Error()
-				if lastError.value == nil || *lastError.value != detail {
-					slog.Warn("live sync failed", "session_id", target.SessionID, "error", detail)
-					lastError.value = &detail
-				}
-			}
+			defer stopCaller()
+			_ = run(ctx, target, guard, trigger)
 			return struct{}{}
 		})
 		if _, err := work.Join(context.Background()); err != nil {
@@ -523,7 +553,7 @@ func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget
 		repairOwnerChanges:  updates.SessionGate.Subscribe(),
 		memorySlot:          updates.SessionGate.ProjectMemorySyncSlot(target.SessionID),
 		projection:          async.NewUnbounded[ProjectionRequest](),
-		liveLastError:       &lastSyncError{},
+		liveLastError:       updates.liveSyncErrors,
 	}
 }
 
@@ -544,8 +574,6 @@ func (a *sessionActor) run() {
 // dropped, and with it its relay proxy and observers.
 func (a *sessionActor) dropConnection() {
 	dropStandalone(&a.connection)
-	a.liveFailures = 0
-	a.liveRetryAt = time.Time{}
 }
 
 // dropStandalone drops a connection a caller holds by reference.
@@ -641,6 +669,11 @@ func (a *sessionActor) liveSyncReady(now time.Time) bool {
 // events of the last pass changed. It reports whether the actor must stop.
 func (a *sessionActor) beginPass() bool {
 	a.applyRecoveryUpdate()
+	for len(a.finalPending) > 0 && a.finalPending[0].ctx != nil && a.finalPending[0].ctx.Err() != nil {
+		pending := a.finalPending[0]
+		a.finalPending = a.finalPending[1:]
+		pending.reply.Send(async.Result[FinalSyncReceipt]{Err: pending.ctx.Err()})
+	}
 	if a.connection != nil {
 		if a.connection.memorySyncTrigger {
 			a.memoryPending = true
@@ -678,14 +711,16 @@ func (a *sessionActor) beginPass() bool {
 	var selectedRepositories *[]core.SyncRepository
 	historyOnly := false
 	finalCoversLive := false
+	var caller context.Context
 	if len(a.finalPending) > 0 {
+		caller = a.finalPending[0].ctx
 		projection = a.projection
 		selectedRepositories = a.finalPending[0].repositories
 		historyOnly = a.finalPending[0].historyOnly
 		finalCoversLive = !historyOnly && selectedRepositories == nil
 	}
 	if a.liveSyncReady(time.Now()) {
-		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol}, a.memorySlot, &a.memory, pendingTrigger, a.liveLastError,
+		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol, caller: caller}, a.memorySlot, &a.memory, pendingTrigger,
 			func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error {
 				receipt, err := func() (*FinalSyncReceipt, error) {
 					if !hasProvider {
@@ -720,19 +755,13 @@ func (a *sessionActor) beginPass() bool {
 				}()
 				// The receipt carries the exclusion on; every other end releases
 				// it here, as dropping the guard does.
+				// Record the outcome while this sync still owns the exclusion.
+				a.liveLastError.report(target.SessionID, err)
 				sent := resultTx.Send(async.Result[*FinalSyncReceipt]{Value: receipt, Err: err})
 				if receipt == nil || !sent {
 					guard.Release()
 				}
-				// The reply keeps the error; the logger gets a copy that keeps
-				// only whether it was the typed cancellation.
-				if isSyncCancelled(err) {
-					return errSyncCancelled
-				}
-				if err != nil {
-					return errors.New(err.Error())
-				}
-				return nil
+				return err
 			})
 	}
 	if wasIdle && a.memory.task != nil {
@@ -1729,6 +1758,7 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 	switch command := command.(type) {
 	case ActorCommandFinalLiveSync:
 		a.finalPending = append(a.finalPending, pendingFinalSync{
+			ctx:          command.Context,
 			trigger:      command.Trigger,
 			repositories: command.Repositories,
 			historyOnly:  command.HistoryOnly,
