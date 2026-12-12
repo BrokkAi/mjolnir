@@ -82,6 +82,7 @@ func CrashCategory(sample []byte) (string, bool) {
 	if len(bytes.TrimSpace(sample)) == 0 {
 		return "unknown", false
 	}
+	sample = bytes.TrimLeft(sample, " \t\r\n")
 	i := bytes.IndexByte(sample, '\n')
 	if i < 0 {
 		return "unknown", true
