@@ -55,10 +55,29 @@ starting with the first release after 3.1.0:
 On Windows the app installs the [native Windows preview](/install/#native-windows-preview)
 of Mjolnir; you can also connect to a daemon on another machine.
 
-On Windows and with the Linux AppImage, the app downloads new versions in the
-background and installs them when you quit. The `.deb` package and macOS builds
-that are not signed do not update themselves: install the newer file over the
-old one.
+### Updates
+
+The app looks for a new release when it starts, and then every hour while it
+stays open. On Windows and with the Linux AppImage it downloads the new
+version in the background and installs it when you quit, or at once when you
+choose **Restart to update** in the title bar. Sessions keep running across
+the restart. The `.deb` package and macOS builds that are not signed do not
+update themselves: install the newer file over the old one.
+
+On the same schedule the app keeps the `mj` on this computer current, by
+running [`mj update`](/install/#keeping-mjolnir-current): `mj` installs the
+latest release the way it was installed, and the app then connects again,
+which replaces the running daemon with the new build. Sessions keep running,
+as after any other update. The window says when `mj` was updated, and says
+why when it could not be.
+
+An `mj` from a release before `mj update` existed cannot do this. If the
+release installer put it there, the app runs the installer again to replace
+it; otherwise it asks you to open `mj` in a terminal once and accept the
+update it offers.
+
+Set `MJOLNIR_NO_UPDATE_CHECK` in the app's environment to turn off both
+checks.
 
 ## Connect
 
@@ -269,7 +288,8 @@ you. Sessions set to **Ignore notifications** are left out of both.
 ## Privacy and security
 
 The app talks only to the daemon you connect it to, and to GitHub to check for
-its own updates. It uses the microphone only while you dictate, and sends the
+its own updates; `mj update`, which it runs, asks the channel `mj` was
+installed from. It uses the microphone only while you dictate, and sends the
 recording only to that daemon. It holds its viewer session in the app's main process; the
 page that renders the interface never sees a daemon address or credential. A
 remote daemon's session is stored encrypted with the operating system's key

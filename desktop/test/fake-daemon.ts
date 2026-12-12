@@ -131,21 +131,25 @@ export async function startFakeDaemon(code: string): Promise<FakeDaemon> {
  * counts its runs, so a test can tell how many discoveries happened. With
  * `notices` in the state it first reports them on standard error, a line at a
  * time, and waits for the test to remove them before it answers, as `mj` does
- * while a daemon is slow to start.
+ * while a daemon is slow to start. It answers `update --json` with the line
+ * the test gave `answerUpdate`; until then it does not know the command and
+ * exits with status 2, as an `mj` from before `mj update` does.
  */
 export async function fakeMj(): Promise<{
   command: MjCommand;
   point: (daemon: Pick<FakeDaemon, 'origin' | 'code'>, notices?: string[]) => Promise<void>;
   runs: () => Promise<number>;
+  answerUpdate: (line: string | null) => Promise<void>;
 }> {
   const directory = await mkdtemp(join(tmpdir(), 'mj-desktop-test-'));
   const state = join(directory, 'state.json');
   const counter = join(directory, 'runs');
   const script = join(directory, 'mj.mjs');
+  const update = join(directory, 'update');
   await writeFile(counter, '');
   await writeFile(
     script,
-    `import { appendFileSync, readFileSync } from 'node:fs';
+    `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 const read = () => JSON.parse(readFileSync(${JSON.stringify(state)}, 'utf8'));
 const args = process.argv.slice(2).join(' ');
 if (args === 'daemon endpoint --json') {
@@ -154,16 +158,19 @@ if (args === 'daemon endpoint --json') {
   while (read().notices) await new Promise(resolve => setTimeout(resolve, 20));
   const state = read();
   console.log(JSON.stringify({ protocol_version: 1, build_version: '3.0.0', control_address: '127.0.0.1:1', token: 'control', instance_id: 'i', api_address: state.origin.replace('http://', ''), api_token: state.code }));
+} else if (args === 'update --json' && existsSync(${JSON.stringify(update)})) {
+  console.log(readFileSync(${JSON.stringify(update)}, 'utf8'));
 } else {
   console.error('unexpected arguments: ' + args);
   process.exit(2);
 }
 `,
   );
-  const { readFile } = await import('node:fs/promises');
+  const { readFile, rm } = await import('node:fs/promises');
   return {
     command: { path: process.execPath, prefix: [script] },
     point: (daemon, notices) => writeFile(state, JSON.stringify({ origin: daemon.origin, code: daemon.code, notices })),
     runs: async () => (await readFile(counter, 'utf8')).length,
+    answerUpdate: line => (line === null ? rm(update, { force: true }) : writeFile(update, line)),
   };
 }

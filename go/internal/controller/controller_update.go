@@ -752,7 +752,12 @@ func CheckPromptAndApply(ctx context.Context) StartupUpdateOutcome {
 		}
 		// The success path restarts and never returns; reaching the end
 		// means the upgrade failed and the current process lives on.
-		if err := downloadApplyAndRestart(ctx, &update.value); err != nil {
+		replacement, err := downloadAndApply(ctx, &update.value, os.Stdout)
+		if err == nil {
+			fmt.Printf("mj: upgraded to %s; restarting\n", update.value.tag)
+			err = restartCurrentProcess(restartTargetSameExe{value: replacement})
+		}
+		if err != nil {
 			return startupUpdateOutcomeFailed("Upgrade", err)
 		}
 		return StartupUpdateOutcomeSkipped{}
@@ -766,8 +771,9 @@ func CheckPromptAndApply(ctx context.Context) StartupUpdateOutcome {
 			if !accepted {
 				return StartupUpdateOutcomeDeclined{}
 			}
-			target, err := runManagedUpgrade(update.version, update.method)
+			target, err := runManagedUpgrade(update.method, os.Stdout)
 			if err == nil {
+				fmt.Printf("mj: upgraded to %s; restarting\n", update.version)
 				err = restartCurrentProcess(target)
 			}
 			if err != nil {
@@ -864,9 +870,10 @@ func brewUpgradeCommand() *exec.Cmd {
 }
 
 // Runs the channel's own upgrade command in the foreground with its live
-// output on the terminal. `run_inherited` keeps stdin closed so neither
-// package manager can stop to ask a question nobody is there to answer.
-func runManagedUpgrade(version semverVersion, method InstallMethod) (restartTarget, error) {
+// output on output: the terminal, or standard error when standard output is
+// kept for a report. Stdin stays closed so neither package manager can stop
+// to ask a question nobody is there to answer.
+func runManagedUpgrade(method InstallMethod, output *os.File) (restartTarget, error) {
 	// npm moves and unlinks the old package. Resolve this before the upgrade,
 	// while current_exe still identifies the installation's stable path.
 	currentExe, err := os.Executable()
@@ -879,8 +886,8 @@ func runManagedUpgrade(version semverVersion, method InstallMethod) (restartTarg
 	}
 	switch method.(type) {
 	case InstallMethodNpm:
-		fmt.Println("mj: running npm install -g @brokkai/mjolnir@latest")
-		status, err := core.RunInherited(npmUpgradeCommand())
+		_, _ = fmt.Fprintln(output, "mj: running npm install -g @brokkai/mjolnir@latest")
+		status, err := core.RunToFile(npmUpgradeCommand(), output)
 		if err != nil {
 			return nil, fmt.Errorf("run npm install -g @brokkai/mjolnir@latest: %w", err)
 		}
@@ -892,16 +899,16 @@ func runManagedUpgrade(version semverVersion, method InstallMethod) (restartTarg
 		// local brew only knows about it after its index refreshes;
 		// without `brew update` the upgrade would report "already
 		// up-to-date" on a fresh release.
-		fmt.Println("mj: running brew update")
-		status, err := core.RunInherited(brewUpdateCommand())
+		_, _ = fmt.Fprintln(output, "mj: running brew update")
+		status, err := core.RunToFile(brewUpdateCommand(), output)
 		if err != nil {
 			return nil, fmt.Errorf("run brew update: %w", err)
 		}
 		if !status.Success() {
 			return nil, fmt.Errorf("brew update exited with %s", client.ExitStatusDisplay(status))
 		}
-		fmt.Println("mj: running brew upgrade --formula brokkai/tap/mjolnir")
-		status, err = core.RunInherited(brewUpgradeCommand())
+		_, _ = fmt.Fprintln(output, "mj: running brew upgrade --formula brokkai/tap/mjolnir")
+		status, err = core.RunToFile(brewUpgradeCommand(), output)
 		if err != nil {
 			return nil, fmt.Errorf("run brew upgrade --formula brokkai/tap/mjolnir: %w", err)
 		}
@@ -911,7 +918,6 @@ func runManagedUpgrade(version semverVersion, method InstallMethod) (restartTarg
 	default:
 		return nil, fmt.Errorf("%s installs do not support delegated upgrades", installMethodDebug(method))
 	}
-	fmt.Printf("mj: upgraded to %s; restarting\n", version)
 	return restart, nil
 }
 
@@ -978,26 +984,114 @@ func restartCurrentProcess(target restartTarget) error {
 	return nil
 }
 
-func downloadApplyAndRestart(ctx context.Context, update *updateInfo) error {
-	fmt.Printf("mj: downloading %s (%s)\n", update.tag, update.asset.Name)
-	archive, err := downloadBytes(ctx, update.asset.BrowserDownloadURL)
-	if err != nil {
-		return fmt.Errorf("download %s: %w", update.asset.Name, err)
-	}
-	if err := verifyChecksum(ctx, update, archive); err != nil {
-		return err
-	}
+// downloadAndApply installs the release archive over this install, saying
+// what it downloads on output. It returns the path of the replaced `mj`.
+func downloadAndApply(ctx context.Context, update *updateInfo, output *os.File) (string, error) {
 	currentExe, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("resolve current executable: %w", err)
+		return "", fmt.Errorf("resolve current executable: %w", err)
+	}
+	return downloadAndApplyTo(ctx, update, currentExe, output)
+}
+
+func downloadAndApplyTo(ctx context.Context, update *updateInfo, currentExe string, output *os.File) (string, error) {
+	_, _ = fmt.Fprintf(output, "mj: downloading %s (%s)\n", update.tag, update.asset.Name)
+	archive, err := downloadBytes(ctx, update.asset.BrowserDownloadURL)
+	if err != nil {
+		return "", fmt.Errorf("download %s: %w", update.asset.Name, err)
+	}
+	if err := verifyChecksum(ctx, update, archive); err != nil {
+		return "", err
 	}
 	replacement, err := installReleaseArchive(currentExe, update.asset.Name, archive)
 	if err != nil {
-		return fmt.Errorf("install release bundle: %w", err)
+		return "", fmt.Errorf("install release bundle: %w", err)
 	}
-	fmt.Printf("mj: upgraded to %s; restarting\n", update.tag)
-	return restartCurrentProcess(restartTargetSameExe{value: replacement})
+	return replacement, nil
 }
+
+// UpdateOutcome is what `mj update` did: the same update the startup check
+// offers, applied without asking and without restarting anything. The
+// desktop app runs it, so a person who never opens a terminal still gets a
+// new `mj`.
+//
+//sumtype:decl
+type UpdateOutcome interface{ isUpdateOutcome() }
+
+// UpdateOutcomeUpToDate says the install's channel offers nothing newer.
+type UpdateOutcomeUpToDate struct{}
+
+// UpdateOutcomeUpdated says the files of Latest are installed. The daemon
+// that is running is still the build it was started from; the next `mj`
+// command that connects replaces it.
+type UpdateOutcomeUpdated struct{ Latest string }
+
+// UpdateOutcomeManual says Latest exists and only the person can move to it,
+// by running Command: an npx run has no installation to replace.
+type UpdateOutcomeManual struct{ Latest, Command string }
+
+// UpdateOutcomeDevelopmentBuild says this is a development build, which its
+// developer updates by building it again.
+type UpdateOutcomeDevelopmentBuild struct{}
+
+func (UpdateOutcomeUpToDate) isUpdateOutcome()         {}
+func (UpdateOutcomeUpdated) isUpdateOutcome()          {}
+func (UpdateOutcomeManual) isUpdateOutcome()           {}
+func (UpdateOutcomeDevelopmentBuild) isUpdateOutcome() {}
+
+// UpdateNow brings this install to the latest release of the channel it came
+// from. What the download or the package manager prints goes to output, so
+// standard output stays free for the caller's report.
+func UpdateNow(ctx context.Context, output *os.File) (UpdateOutcome, error) {
+	if core.IsDevelopmentBuild() {
+		return UpdateOutcomeDevelopmentBuild{}, nil
+	}
+	currentExe, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("resolve current executable: %w", err)
+	}
+	sources := defaultUpdateSources()
+	return updateNow(ctx, &sources, installMethodCurrent(), currentExe, output)
+}
+
+func updateNow(ctx context.Context, sources *updateSources, method InstallMethod, currentExe string, output *os.File) (UpdateOutcome, error) {
+	update, err := latestUpdate(ctx, sources, method)
+	if err != nil {
+		return nil, fmt.Errorf("check for an update: %w", err)
+	}
+	if update == nil {
+		return UpdateOutcomeUpToDate{}, nil
+	}
+	switch update := update.(type) {
+	case availableUpdateDirect:
+		if _, err := downloadAndApplyTo(ctx, &update.value, currentExe, output); err != nil {
+			return nil, err
+		}
+		return UpdateOutcomeUpdated{Latest: update.value.version.String()}, nil
+	case availableUpdateManaged:
+		switch update.method.(type) {
+		case InstallMethodNpm, InstallMethodHomebrew:
+			if _, err := runManagedUpgrade(update.method, output); err != nil {
+				return nil, err
+			}
+			return UpdateOutcomeUpdated{Latest: update.version.String()}, nil
+		case InstallMethodNpx:
+			command, ok := installMethodUpdateCommand(update.method)
+			if !ok {
+				panic("notice-only channels have an update command")
+			}
+			return UpdateOutcomeManual{Latest: update.version.String(), Command: command}, nil
+		case InstallMethodDirect:
+			panic("direct installs never report managed updates")
+		}
+		panic(fmt.Sprintf("unknown install method %T", update.method))
+	}
+	panic(fmt.Sprintf("unknown update %T", update))
+}
+
+// SSHDaemonHost is the host the configured daemon runs on over SSH, when it
+// does: that host's `mj` has to be updated as well before this one connects.
+func SSHDaemonHost() (string, bool) { return configuredSSHDaemonHost() }
 
 func downloadBytes(ctx context.Context, urlArg string) ([]byte, error) {
 	clientArg, err := httpClient(120 * time.Second)

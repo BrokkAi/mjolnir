@@ -55,6 +55,10 @@ type commandSimple struct{ args simpleArgs }
 // installer first when it is not installed.
 type commandApp struct{ args appArgs }
 
+// commandUpdate is `mj update`: install the latest release of this
+// install's channel without asking.
+type commandUpdate struct{ args updateArgs }
+
 // commandWorkspaces is `mj workspaces`.
 type commandWorkspaces struct{ args workspacesArgs }
 
@@ -247,6 +251,7 @@ func (commandImage) isCommand()            {}
 func (commandGo) isCommand()               {}
 func (commandSimple) isCommand()           {}
 func (commandApp) isCommand()              {}
+func (commandUpdate) isCommand()           {}
 func (commandWorkspaces) isCommand()       {}
 func (commandDaemon) isCommand()           {}
 func (commandDaemonRun) isCommand()        {}
@@ -369,6 +374,11 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	appCmd := subcommand("app", "Open the Mjolnir Desktop app, downloading its installer first when it is not installed")
 	add(appCmd)
 	app.bind(appCmd, func() error { return done(commandApp{app})() })
+
+	var update updateArgs
+	updateCmd := subcommand("update", "Install the latest Mjolnir release without asking, the way this mj was installed")
+	add(updateCmd)
+	update.bind(updateCmd, func() error { return done(commandUpdate{update})() })
 
 	var workspaces workspacesArgs
 	workspacesCmd := subcommand("workspaces", "Open the workspace selector even when Mjolnir could auto-attach, or list and create workspaces without a terminal")
