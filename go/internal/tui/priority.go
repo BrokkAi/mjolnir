@@ -122,6 +122,8 @@ type priorityPreviewClick struct {
 	key          priorityPreviewKey
 	completed    time.Time
 	transitioned bool
+	// option is the burst's latest picked preview option, if any.
+	option *chat.ElicitationPreviewOption
 }
 
 // prioritySnapshot is one frame's shared Priority work: the candidates,

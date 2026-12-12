@@ -101,16 +101,25 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, chats map[st
 		}
 		d.notifications.priority.current().reveal = true
 		d.focus = FocusNotifications
-		if gesture.ready && gesture.option != nil {
+		// One record per click burst on a card: its window runs from the
+		// burst's first click and is never renewed, and a repeat click on the
+		// same option within it counts as one pick, as in the live form.
+		now := time.Now()
+		last := state.previewClick
+		burst := last != nil && last.key == gesture.key && now.Sub(last.completed) <= chat.DoubleClickInterval
+		repeat := burst && gesture.option != nil && last.option != nil && *last.option == *gesture.option
+		if gesture.ready && gesture.option != nil && !repeat {
 			if active := chats[gesture.key.sessionID]; active != nil && active.HasLiveComposer() && d.ChatInputAvailable(gesture.key.sessionID) {
 				active.PickElicitationPreviewOption(gesture.key.requestID, gesture.request, *gesture.option)
 			}
 		}
-		now := time.Now()
-		if last := state.previewClick; last != nil && last.key == gesture.key && now.Sub(last.completed) <= chat.DoubleClickInterval {
+		if burst {
 			last.transitioned = last.transitioned || gesture.transitioned
+			if gesture.option != nil {
+				last.option = gesture.option
+			}
 		} else {
-			state.previewClick = &priorityPreviewClick{key: gesture.key, completed: now, transitioned: gesture.transitioned}
+			state.previewClick = &priorityPreviewClick{key: gesture.key, completed: now, transitioned: gesture.transitioned, option: gesture.option}
 		}
 		return true, nil
 	}

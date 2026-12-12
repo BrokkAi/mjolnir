@@ -4018,7 +4018,8 @@ func TestShortDecisionPreviewOptionClick(t *testing.T) {
 	}
 	at := point(lines, "Beta")
 	selection := chat.NewSelectionState()
-	for _, event := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+	// A double-click on the option is one pick, not a pick and its undo.
+	for _, event := range []tea.MouseMsg{leftButtonDown, leftButtonUp, leftButtonDown, leftButtonUp} {
 		if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(event, at), chats, &selection); !handled {
 			t.Fatal("preview click escaped")
 		}
