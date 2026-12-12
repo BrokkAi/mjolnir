@@ -9,9 +9,11 @@
 #   mj-worker                             this machine's worker, for local sessions
 #   mj-worker-x86_64-unknown-linux-musl   static Linux workers, which `mj` uploads
 #   mj-worker-aarch64-unknown-linux-musl  to container and remote (SSH) targets
+#   mj-worker-x86_64-pc-windows-msvc.exe  the worker `mj` uploads to a Windows
+#                                         SSH machine
 #   mj-voice-worker                       the dictation helper
-# The main Go module is pure Go, so both Linux workers cross-compile on any
-# host. The dictation helper is the one part that needs cgo and a C compiler
+# The main Go module is pure Go, so the Linux and Windows workers
+# cross-compile on any host. The dictation helper is the one part that needs cgo and a C compiler
 # (gcc, or clang on macOS). No worker for a remote Mac is built: that needs a
 # release install, which bundles them.
 #
@@ -156,6 +158,11 @@ mj_build_all() {
     fi
     built_names+=("mj-worker-$triple")
   done
+  # The Windows worker. Go names a Windows executable with `.exe`, and so
+  # does `mj` when it looks for this worker beside itself.
+  mj_go_build "$cross" ./cmd/mj-worker windows amd64
+  mv -f "$cross/mj-worker.exe" "$output/mj-worker-x86_64-pc-windows-msvc.exe"
+  built_names+=(mj-worker-x86_64-pc-windows-msvc.exe)
   rm -rf "$cross"
   built_names+=(mj-voice-worker mj)
 }

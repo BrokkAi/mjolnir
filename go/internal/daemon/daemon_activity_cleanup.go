@@ -54,7 +54,7 @@ func activityCleanupRun(ctx context.Context, cancellation context.Context) error
 		afterSeq = pruned.through
 		removed += pruned.deleted
 		if time.Since(reported) >= 5*time.Second {
-			slog.Info("historical API activity cleanup in progress", "removed", removed, "through", pruned.through)
+			slog.Debug("historical API activity cleanup in progress", "removed", removed, "through", pruned.through)
 			reported = time.Now()
 		}
 		select {

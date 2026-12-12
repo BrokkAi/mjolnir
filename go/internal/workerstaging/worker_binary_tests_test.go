@@ -220,7 +220,7 @@ func TestSkipsStaleAndUnstampedCandidatesAndReportsThemWhenNoneMatch(t *testing.
 		"2.0.0+",
 		core.WorkerBuildID(),
 		"missing worker build stamp",
-		"cargo build --target x86_64-unknown-linux-musl",
+		"scripts/install.sh",
 	)
 }
 

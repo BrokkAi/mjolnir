@@ -4,15 +4,15 @@
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮││ ! Important update · hel · a 1 of 1 │
 │ Create   Open   Filter: _____________│││ Important update                    │
-│› ? Priority                 1 session│││ Quick reply:                  Send  │
-│  <age>       Newest question  1 open │││  Go to Session                      │
+│› ? Priority                 1 session││                                      │
+│  <age>       Newest question  1 open ││┃ ? Newest que 2 of 2 Previous  Next  │
+│                                      ││┃ Loading form…                       │
+│hel ──────────────────────────────────││┃ Which approach should we take?      │
+│  ! Important update                ⋯ ││┃ The question stays here until you   │
+│  Idle  podman [1]  codex-1           ││┃ answer or clear it.                 │
+│  │ No messages yet                   ││┃  Go to Session                      │
+│  │                                   ││                                      │
 │                                      ││                                      │
-│hel ──────────────────────────────────││┃ ? Newest que 2 of 2 Previous  Next  │
-│  ! Important update                ⋯ ││┃ Loading form…                       │
-│  Idle  podman [1]  codex-1           ││┃ Which approach should we take?      │
-│  │ No messages yet                   ││┃ The question stays here until you   │
-│  │                                   ││┃ answer or clear it.                 │
-│                                      ││┃  Go to Session                      │
 │  ? Newest question                 ⋯ ││                                      │
 │  Question  podman [2]  codex-1       ││                                      │
 │  │ No messages yet                   ││                                      │
@@ -49,14 +49,14 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                               1 of 1 │
 │ Create   Open   Filter: _____________│││ Important update                                                            │
-│› ? Priority                 1 session│││ Quick reply:                                                          Send  │
-│  <age>       Newest question  1 open │││  Go to Session                                                              │
-│                                      ││                                                                              │
-│hel ──────────────────────────────────││┃ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
-│  ! Important update                ⋯ ││┃ Loading form…                                                               │
-│  Idle  podman [1]  codex-1           ││┃ Which approach should we take?                                              │
-│  │ No messages yet                   ││┃ The question stays here until you answer or clear it.                       │
-│  │                                   ││┃  Go to Session                                                              │
+│› ? Priority                 1 session││                                                                              │
+│  <age>       Newest question  1 open ││┃ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
+│                                      ││┃ Loading form…                                                               │
+│hel ──────────────────────────────────││┃ Which approach should we take?                                              │
+│  ! Important update                ⋯ ││┃ The question stays here until you answer or clear it.                       │
+│  Idle  podman [1]  codex-1           ││┃  Go to Session                                                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │  ? Newest question                 ⋯ ││                                                                              │
 │  Question  podman [2]  codex-1       ││                                                                              │

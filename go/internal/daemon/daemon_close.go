@@ -796,13 +796,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			// not at all, so a person's cancel must not cut it
 			// short (shutdown-only view); shutdown still does,
 			// and the next daemon recovers a leftover record.
-			if err := executor.BeginResumableWork(); err != nil {
-				return nil, err
-			}
-			origins, preflightErr := loaded.PreflightOriginDeltaSuspension(sessionID, &consent, &executor)
-			if err := executor.EndResumableWork("accept managed clone suspend"); err != nil {
-				return nil, err
-			}
+			origins, preflightErr := loaded.PreflightOriginDeltaSuspension(ctx, sessionAdmission, sessionID, &consent, &executor)
 			if preflightErr != nil {
 				return nil, preflightErr
 			}

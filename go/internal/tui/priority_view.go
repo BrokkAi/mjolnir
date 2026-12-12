@@ -11,7 +11,6 @@ package tui
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -69,8 +68,11 @@ type streamRow struct {
 	// can be selected and copied. A line that wraps takes several rows: the
 	// first carries the text and the rest are continuation rows, so a copy
 	// joins what wrapping split.
-	text         string
-	continuation bool
+	text           string
+	continuation   bool
+	selectable     *chat.SelectableText
+	selectionWidth int
+	textHash       uint64
 	// paint draws the row into the one-row rectangle of the stream's text
 	// column. It runs only for a row in view, so the controls it registers are
 	// the controls on screen.
@@ -110,6 +112,16 @@ type priorityStream struct {
 	signature uint64
 }
 
+// priorityTextHash lets cached layouts contribute long text to a signature once.
+func priorityTextHash(text string) uint64 {
+	hash := uint64(14695981039346656037)
+	for i := range len(text) {
+		hash ^= uint64(text[i])
+		hash *= 1099511628211
+	}
+	return hash
+}
+
 // appendRow adds a row and folds it into the stream signature.
 func (s *priorityStream) appendRow(row streamRow) {
 	hash := s.signature
@@ -129,9 +141,14 @@ func (s *priorityStream) appendRow(row streamRow) {
 	} else {
 		mixByte(0)
 	}
+	mixUint(uint64(row.selectionWidth))
 	mixUint(uint64(len(row.text)))
-	for index := range len(row.text) {
-		mixByte(row.text[index])
+	if row.textHash != 0 {
+		mixUint(row.textHash)
+	} else {
+		for index := range len(row.text) {
+			mixByte(row.text[index])
+		}
 	}
 	s.signature = hash
 	s.rows = append(s.rows, row)
@@ -289,6 +306,9 @@ func (d *DashboardState) settlePriorityView(
 	focused bool,
 ) (int, *streamContext, *priorityStream, int, int) {
 	state := d.notifications.priority.current()
+	if state.reveal {
+		state.collapsed = false
+	}
 	// Whether the person is still on the card they chose, and whether they
 	// asked the window to move, decide below what a window that has left
 	// the active card does.
@@ -297,6 +317,8 @@ func (d *DashboardState) settlePriorityView(
 	// A resolved active card leaves the last card standing in for it. That
 	// stand-in is the card the keyboard is on now: a newer card arriving
 	// below must not take its place.
+	// After a deselect the remembered card is only a position: when it goes,
+	// its stand-in takes the position and nothing becomes selected.
 	if key := deck[active].key(); state.active != nil && *state.active != key {
 		state.active = &key
 	}
@@ -313,14 +335,18 @@ func (d *DashboardState) settlePriorityView(
 		if session, ok := d.NotificationFormSession(); ok {
 			context.activeChat = chats[session]
 		}
-		return context, layoutPriorityStream(context, deck, active)
+		selected := active
+		if state.collapsed {
+			selected = -1
+		}
+		return context, layoutPriorityStream(context, deck, selected)
 	}
 	context, stream := layout(active)
 
 	// The active card's live form replaced its preview (unless the person
 	// scrolled in this same frame): below, the window moves once, as little
 	// as the form itself needs to be wholly in view.
-	handoff := state.previewed != nil && *state.previewed == deck[active].key() && stream.block != nil && !scrolled
+	handoff := !state.collapsed && state.previewed != nil && *state.previewed == deck[active].key() && stream.block != nil && !scrolled
 	// A tab opens on its newest card, the last.
 	opening := !state.opened
 	if opening {
@@ -385,14 +411,14 @@ func (d *DashboardState) settlePriorityView(
 	// the window follows it back into view: a keystroke never lands on a card
 	// they did not choose. When they scrolled away, or the card resolved, the
 	// topmost card in view takes over.
-	if span := stream.spans[active]; !revealed && live && !scrolled && (span.end <= state.scroll || span.start >= state.scroll+height) {
+	if span := stream.spans[active]; !state.collapsed && !revealed && live && !scrolled && (span.end <= state.scroll || span.start >= state.scroll+height) {
 		if span.end-span.reveal <= height {
 			state.scroll = min(max(state.scroll, span.end-height), span.reveal)
 		} else {
 			state.scroll = span.reveal
 		}
 		state.scroll = min(max(state.scroll, 0), maxScroll)
-	} else if span := stream.spans[active]; !revealed && (span.end <= state.scroll || span.start >= state.scroll+height) {
+	} else if span := stream.spans[active]; !state.collapsed && !revealed && (span.end <= state.scroll || span.start >= state.scroll+height) {
 		next := slices.IndexFunc(stream.spans, func(span streamSpan) bool { return span.end > state.scroll })
 		if next < 0 {
 			next = len(deck) - 1
@@ -463,7 +489,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if last := pane.priority.previewClick; last != nil && (len(deck) == 0 || deck[active].key() != last.card) {
 		pane.priority.previewClick = nil
 	}
-	if len(deck) > 0 {
+	if len(deck) > 0 && !pane.priority.current().collapsed {
 		dashboard.syncNotificationSelection(&deck[active])
 	} else {
 		dashboard.syncNotificationSelection(nil)
@@ -485,7 +511,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		context.chainTitled = make([]bool, len(deck))
 	}
 	presentation := notificationPresentation{selectionRevision: pane.selectionRevision, shown: true}
-	if len(deck) > 0 {
+	if len(deck) > 0 && !pane.priority.current().collapsed {
 		presentation.sessionID, presentation.decisionID = deck[active].sessionID, deck[active].decisionID()
 	}
 	pane.renderedPresentation = &presentation
@@ -609,7 +635,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		row := &stream.rows[top+offset]
 		if row.card >= 0 {
 			rail, style := "│ ", chat.Muted()
-			if row.card == active {
+			if row.card == active && !pane.priority.current().collapsed {
 				rail, style = "┃ ", chat.Style{}.Foreground(chat.ThemePalette().Secondary)
 				if focused {
 					style = chat.Style{}.Foreground(chat.ThemePalette().Accent).Add(chat.ModifierBold)
@@ -646,17 +672,19 @@ func registerPriorityText(frame *chat.Frame, dashboard *DashboardState, stream *
 	pane := &dashboard.notifications
 	if pane.textRows == nil || !pane.textSignatureValid ||
 		pane.textSignature != stream.signature || pane.textSignatureWidth != area.Dx() {
-		var source strings.Builder
+		var parts []chat.SelectableText
 		selectable := false
 		for index := range stream.rows {
-			if stream.rows[index].continuation {
+			row := &stream.rows[index]
+			if row.continuation {
 				continue
 			}
-			if index > 0 {
-				source.WriteByte('\n')
+			if row.selectable != nil {
+				parts = append(parts, *row.selectable)
+			} else {
+				parts = append(parts, chat.NewSelectableText(row.text, area.Dx()))
 			}
-			source.WriteString(stream.rows[index].text)
-			selectable = selectable || stream.rows[index].text != ""
+			selectable = selectable || row.text != ""
 		}
 		if !selectable {
 			pane.textRows = nil
@@ -664,7 +692,7 @@ func registerPriorityText(frame *chat.Frame, dashboard *DashboardState, stream *
 			return
 		}
 		pane.textGeneration++
-		rows := chat.NewSelectableText(source.String(), area.Dx())
+		rows := chat.JoinSelectableTexts(area.Dx(), parts...)
 		pane.textRows = &rows
 		pane.textSignature = stream.signature
 		pane.textSignatureWidth = area.Dx()

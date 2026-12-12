@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
 # Rebuild `mj`, its workers and the dictation helper into go/bin, then run
-# `mj` from there. Local sessions use this machine's worker and container and
-# remote (SSH) sessions the static Linux workers, so all of them are rebuilt:
-# a fresh controller beside an old worker would run old code.
+# `mj` from there. Local sessions use this machine's worker, container and
+# remote (SSH) sessions the static Linux workers, and Windows SSH machines the
+# Windows worker, so all of them are rebuilt: a fresh controller beside an old
+# worker would run old code.
 #
 # Application arguments follow `--`, e.g.
 #   scripts/run.sh -- login

@@ -10,9 +10,9 @@ import test from 'node:test';
 import { fixture, until } from './lib/source-build-fixture.mjs';
 
 const NAMES = ['mj-worker', 'mj-worker-x86_64-unknown-linux-musl', 'mj-worker-aarch64-unknown-linux-musl',
-  'mj-voice-worker', 'mj'];
+  'mj-worker-x86_64-pc-windows-msvc.exe', 'mj-voice-worker', 'mj'];
 
-for (const failure of ['voice', 'host/host', 'linux/arm64']) {
+for (const failure of ['voice', 'host/host', 'linux/arm64', 'windows/amd64']) {
   test(`a failed ${failure} build preserves an existing installation`, () => {
     const f = fixture();
     try {
@@ -54,6 +54,7 @@ for (const [os, arch, x86_64, aarch64] of [
       assert.equal(readFileSync(f.installed('mj-worker'), 'utf8'), 'worker host/host\n');
       assert.equal(readFileSync(f.installed('mj-worker-x86_64-unknown-linux-musl'), 'utf8'), `${x86_64}\n`);
       assert.equal(readFileSync(f.installed('mj-worker-aarch64-unknown-linux-musl'), 'utf8'), `${aarch64}\n`);
+      assert.equal(readFileSync(f.installed('mj-worker-x86_64-pc-windows-msvc.exe'), 'utf8'), 'worker windows/amd64\n');
       assert.equal(readFileSync(f.installed('mj-voice-worker'), 'utf8'), 'voice helper\n');
 
       // go/scripts/build.sh marked the directory it built in. The mark makes
@@ -139,10 +140,10 @@ test('a second install waits for the one that is building and then installs', as
     rmSync(gate);
     assert.equal((await first.finished).status, 0, first.stderr);
     assert.equal((await second.finished).status, 0, second.stderr);
-    // Each install ran its three builds and its helper build, one install
+    // Each install ran its helper build and its three builds, one install
     // after the other.
     const tools = f.builds().map(build => build.tool);
-    assert.deepEqual(tools, [...Array(2)].flatMap(() => ['go', 'build.sh', 'build.sh']));
+    assert.deepEqual(tools, [...Array(2)].flatMap(() => ['go', 'build.sh', 'build.sh', 'build.sh']));
     assert.deepEqual(readdirSync(path.dirname(f.installed('mj'))).sort(), [...NAMES].sort());
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

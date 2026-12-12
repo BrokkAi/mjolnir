@@ -925,7 +925,7 @@ func commandTable() []CommandSpec {
 				if dashboard.NotificationFormOwnsKeyboard() {
 					return AvailabilityHidden{}
 				}
-				return notificationAvailable(dashboard)
+				return priorityStreamAvailable(dashboard)
 			},
 		},
 		{
@@ -941,7 +941,7 @@ func commandTable() []CommandSpec {
 				if dashboard.NotificationFormOwnsKeyboard() {
 					return AvailabilityHidden{}
 				}
-				return notificationAvailable(dashboard)
+				return priorityStreamAvailable(dashboard)
 			},
 		},
 		{
@@ -1996,6 +1996,15 @@ func spec(id CommandId) *CommandSpec {
 		}
 	}
 	panic("every CommandId has one entry in COMMANDS")
+}
+
+// priorityStreamAvailable is for commands that move the whole stream, which
+// need cards but not a selected one.
+func priorityStreamAvailable(dashboard *DashboardState) Availability {
+	if len(dashboard.priorityDeck()) == 0 {
+		return AvailabilityHidden{}
+	}
+	return AvailabilityReady{}
 }
 
 func notificationAvailable(dashboard *DashboardState) Availability {
