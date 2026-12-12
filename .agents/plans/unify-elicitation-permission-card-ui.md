@@ -100,6 +100,9 @@ Concretely, a user sees:
 - Decision: Decisions previews are pictures only. An inactive card's question is drawn by the live form's code, inert, with no option targets; a click anywhere on it opens that card's live form, the only place to answer. A click on the active card's preview (pane too short, or conversation loading) does nothing. Click ownership from press to release, the same-card follow-up window and pointer cancellation stay. This supersedes the one-click preview picks kept on 2026-12-12 (`fix_in_place`).
   Rationale: The preview had become a second implementation of the live form (option picks through a press-time request copy, repeat-click records, short-pane picks, scroll keeping), and review rounds 13 to 18 found bugs in that copy. The user's note: the preview/live distinction means implementing live twice. Cost: answering an inactive card takes a second click. Rejected for now: every question live with no previews, which needs several live forms and per-card keyboard focus in the dashboard.
   Date/Author: 2026-12-12 / User decision (`dec_742b7c766c9200b07ad40cd608b0dcae`, `picture_previews`).
+- Decision: When the active Decisions card's live form replaces its preview (its conversation attached, or the pane grew enough), the view reveals that card once with the least scrolling, unless the person scrolled in the same frame. The handoff is detected once per frame from the final layout.
+  Rationale: Review round 21 found that a person who scrolled into a tall loading preview could be left with only the card's footer in view once the shorter live form arrived, and the form draws only when wholly in view. Rejected: the active card showing only "Loading form…" while it loads, which shrinks and regrows every card opened and leaves the pane-resize case open.
+  Date/Author: 2026-12-12 / User decision (`dec_5a8062949d50b9f95bda68afc997fbcf`, `reveal_on_handoff`).
 
 ## Outcomes & Retrospective
 

@@ -70,6 +70,11 @@ type priorityTabState struct {
 	// revealInput asks the same frame to keep the card's Quick Reply row in
 	// view when the card is taller than the viewport.
 	revealInput bool
+	// previewed is the active card when the last frame drew it as a preview.
+	// When that card's live form replaces the preview (its conversation
+	// attached, or the pane grew), the frame reveals it once, so the form
+	// is not left half out of view where it cannot be answered.
+	previewed *priorityCardKey
 	// anchor is the card at the top of the viewport and how far into it the
 	// viewport starts, so that a card above that grows, shrinks or resolves
 	// moves the window with it instead of leaving it over other content. Nil

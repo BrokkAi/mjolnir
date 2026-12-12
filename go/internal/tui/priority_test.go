@@ -4223,6 +4223,32 @@ func activeLoadingPreviewClickGuardsTheLiveForm(t *testing.T, replaced bool) {
 	noAnswer(t, answers)
 }
 
+func TestScrolledLoadingPreviewRevealsItsLiveForm(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	req := mutableSessionDetail(d, "q2").pendingElicitations[0]
+	req.Message = strings.Repeat("A long question body that makes the loading preview tall. ", 100)
+	mutableSessionDetail(d, "q2").pendingElicitations = []core.ElicitationRequest{req}
+	delete(chats, "q2")
+	terminal := newRatatuiTestTerminal(120, 24)
+	terminal.drawPriority(d, chats)
+	// The loading card has another card after it.
+	d.movePriorityCard(-1)
+	lines := terminal.drawPriority(d, chats)
+	if !anyLineContains(lines, "Loading form…") {
+		t.Fatalf("q2 is not the active loading card:\n%s", strings.Join(lines, "\n"))
+	}
+	// Read down into the tall preview, then the conversation attaches.
+	d.scrollNotification(45)
+	terminal.drawPriority(d, chats)
+	var answers *async.Unbounded[historyAnswer]
+	chats["q2"], answers = formChat("q2", req)
+	lines = terminal.drawPriority(d, chats)
+	if d.notifications.formArea == nil {
+		t.Fatalf("the first live frame left the form out of view:\n%s", strings.Join(lines, "\n"))
+	}
+	noAnswer(t, answers)
+}
+
 func TestOpeningLiveDecisionWithoutPreviewRespondsImmediately(t *testing.T) {
 	d, chats := expandedDecisionFixture()
 	terminal := newRatatuiTestTerminal(120, 44)

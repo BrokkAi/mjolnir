@@ -317,6 +317,11 @@ func (d *DashboardState) settlePriorityView(
 	}
 	context, stream := layout(active)
 
+	// The active card's live form replaced its preview: reveal it once,
+	// unless the person scrolled in this same frame.
+	if state.previewed != nil && *state.previewed == deck[active].key() && stream.block != nil && !scrolled {
+		state.reveal = true
+	}
 	// A tab opens on its newest card, the last.
 	opening := !state.opened
 	if opening {
@@ -408,6 +413,12 @@ func (d *DashboardState) settlePriorityView(
 		}
 	}
 
+	// Remember from the final layout whether the active card is a preview.
+	state.previewed = nil
+	if _, ok := stream.previews[active]; ok {
+		key := deck[active].key()
+		state.previewed = &key
+	}
 	// Remember the card at the top of the window, so the view keeps its place
 	// as cards above it grow or resolve and new ones arrive below.
 	state.anchor = nil
