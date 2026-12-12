@@ -1000,6 +1000,10 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 	clickAt := uv.Pos(openArea.Min.X+1, form.Min.Y+label.Y)
 	route := func(kind tea.MouseMsg, at uv.Position) {
 		event := mouseAt(kind, at)
+		if dashboard.AbsorbsPriorityHandoffClick(chats, event) {
+			dashboard.CancelComponentPointer()
+			return
+		}
 		if _, routed := dashboard.HandleNotificationFormEvent(chats, event); !routed {
 			if _, skipped := dashboard.HandleMouse(event).(DashboardActionNotificationSkip); skipped {
 				t.Fatal("nearby click skipped the unanswered request")
@@ -1080,8 +1084,8 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 	if target != clickAt {
 		t.Fatalf("newer button did not move beside click %v -> %v:\n%s", clickAt, target, strings.Join(lines, "\n"))
 	}
-	if owns, ok := dashboard.NotificationFormMouseOwnership(chats, mouseAt(leftButtonDown, target)); !ok || !owns {
-		t.Fatal("the form did not claim the reflowed target before selection routing")
+	if !dashboard.AbsorbsPriorityHandoffClick(chats, mouseAt(leftButtonDown, target)) {
+		t.Fatal("the handoff guard did not claim the reflowed target")
 	}
 	route(leftButtonDown, target)
 	route(leftButtonUp, target)
@@ -3704,6 +3708,10 @@ func TestDecisionsPreviewBecomesLiveOnClick(t *testing.T) {
 	at := point(lines, "2  Second")
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
 		event := mouseAt(kind, at)
+		if d.AbsorbsPriorityHandoffClick(chats, event) {
+			d.CancelComponentPointer()
+			continue
+		}
 		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
 			d.HandleMouse(event)
 		}
@@ -3720,6 +3728,10 @@ func TestDecisionsPreviewBecomesLiveOnClick(t *testing.T) {
 	// Repeated clicks at the original option position remain in the pick burst.
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
 		event := mouseAt(kind, at)
+		if d.AbsorbsPriorityHandoffClick(chats, event) {
+			d.CancelComponentPointer()
+			continue
+		}
 		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
 			d.HandleMouse(event)
 		}
@@ -3756,6 +3768,10 @@ func TestDecisionsPreviewBecomesLiveOnClick(t *testing.T) {
 	at = point(lines, "3  Other")
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
 		event := mouseAt(kind, at)
+		if d.AbsorbsPriorityHandoffClick(chats, event) {
+			d.CancelComponentPointer()
+			continue
+		}
 		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
 			d.HandleMouse(event)
 		}
@@ -3767,6 +3783,10 @@ func TestDecisionsPreviewBecomesLiveOnClick(t *testing.T) {
 	noAnswer(t, answers)
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
 		event := mouseAt(kind, at)
+		if d.AbsorbsPriorityHandoffClick(chats, event) {
+			d.CancelComponentPointer()
+			continue
+		}
 		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
 			d.HandleMouse(event)
 		}
@@ -3942,6 +3962,10 @@ func TestPreviewActionDoubleClickCannotAnswerLiveForm(t *testing.T) {
 			click := func(at uv.Position) {
 				for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
 					event := mouseAt(kind, at)
+					if d.AbsorbsPriorityHandoffClick(chats, event) {
+						d.CancelComponentPointer()
+						continue
+					}
 					if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
 						d.HandleMouse(event)
 					}
@@ -4072,6 +4096,10 @@ func TestPreviewTextAndHeaderClicksGuardHandoff(t *testing.T) {
 			d.notifications.formArea = &shifted
 			route := func(kind tea.MouseMsg) {
 				event := mouseAt(kind, target)
+				if d.AbsorbsPriorityHandoffClick(chats, event) {
+					d.CancelComponentPointer()
+					return
+				}
 				if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
 					d.HandleMouse(event)
 				}
@@ -4132,7 +4160,7 @@ func TestSelectedLoadingPreviewClickKeepsOriginalHandoffTime(t *testing.T) {
 	}
 	chats["q1"], _ = formChat("q1", req)
 	terminal.drawPriority(d, chats)
-	if d.notifications.formArea == nil || !chats["q1"].AbsorbsElicitationCardClick(at.X, at.Y, time.Now()) {
+	if d.notifications.formArea == nil || !chats["q1"].AbsorbsPriorityHandoffClick(at.X, at.Y, time.Now()) {
 		t.Fatal("loading handoff did not arm the live guard")
 	}
 }
@@ -4166,6 +4194,10 @@ func TestPreviewHintClickGuardsNaturallyReflowedButton(t *testing.T) {
 	}
 	route := func(kind tea.MouseMsg) {
 		event := mouseAt(kind, at)
+		if d.AbsorbsPriorityHandoffClick(chats, event) {
+			d.CancelComponentPointer()
+			return
+		}
 		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
 			d.HandleMouse(event)
 		}
@@ -4181,5 +4213,156 @@ func TestPreviewHintClickGuardsNaturallyReflowedButton(t *testing.T) {
 	route(leftButtonUp)
 	if answer := recvAnswer(t, answers); answer.id != req.ID {
 		t.Fatalf("answered %q", answer.id)
+	}
+}
+
+func TestPreviewLongMessageKeepsTextOutOfCellGrid(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	req := mutableSessionDetail(d, "q2").pendingElicitations[0]
+	req.Message = strings.Repeat("x\n", 20000)
+	mutableSessionDetail(d, "q2").pendingElicitations = []core.ElicitationRequest{req}
+	chats["q2"], _ = formChat("q2", req)
+	draft := chat.ElicitationPreviewDraft(req, chats["q2"], req.ID)
+	rendered := chat.ElicitationPreview(req, draft, 100)
+	if len(rendered.Message) < 20000 {
+		t.Fatalf("only %d message rows", len(rendered.Message))
+	}
+	if height := rendered.Buffer.Bounds().Dy(); height > 100 {
+		t.Fatalf("preview grid has %d rows for a long message", height)
+	}
+	deck := d.priorityDeck()
+	var entry *NotificationEntry
+	for i := range deck {
+		if deck[i].sessionID == "q2" {
+			entry = &deck[i]
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatal("missing q2")
+	}
+	context := &streamContext{dashboard: d, chats: chats, width: 100}
+	rows := context.cachedElicitationPreview(entry, "q2", req.ID, req)
+	messageRows := 0
+	for _, row := range rows {
+		if row.previewMessage {
+			messageRows++
+			if row.paint != nil {
+				t.Fatal("message row retains a grid painter")
+			}
+		}
+	}
+	if messageRows < 20000 {
+		t.Fatalf("only %d cached message rows", messageRows)
+	}
+}
+
+func TestPreviewHandoffGuardsReflowedDashboardButtons(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		command CommandId
+	}{
+		{name: "go to session", command: CommandIdNotificationOpen}, {name: "skip", command: CommandIdNotificationSkip},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, chats := expandedDecisionFixture()
+			req := mutableSessionDetail(d, "q2").pendingElicitations[0]
+			req.Message = "prompt line\n"
+			mutableSessionDetail(d, "q2").pendingElicitations = []core.ElicitationRequest{req}
+			chats["q2"], _ = formChat("q2", req)
+			var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+			for _, id := range []string{"q1", "q2"} {
+				r := mutableSessionDetail(d, id).pendingElicitations[0]
+				since := int64(100)
+				if id == "q2" {
+					since = 200
+				}
+				form := wiretypes.CardFormElicitation(&r, since)
+				cards.Insert(id, wiretypes.NotificationCard{SinceMs: since, Badge: core.NotificationKindNeedsInput, Form: &form})
+			}
+			d.SetNotificationCards(&cards)
+			d.focusPriorityCard(priorityCardKey{sessionID: "q1"})
+			terminal := newRatatuiTestTerminal(120, 21)
+			lines := terminal.drawPriority(d, chats)
+			if !strings.Contains(lines[19], "prompt line") {
+				t.Fatalf("preview message not in reflow row: %s", strings.Join(lines, "\n"))
+			}
+			x := 4
+			if test.command == CommandIdNotificationSkip {
+				x = 20
+			}
+			at := uv.Pos(x, 19)
+			// Selection replays a stationary preview-text click as a press.
+			d.HandleMouse(mouseAt(leftButtonDown, at))
+			terminal.drawPriority(d, chats)
+			area, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: test.command, SessionID: "q2"})
+			if !ok || !at.In(area) {
+				t.Fatalf("button did not reflow under pointer: %v vs %v", at, area)
+			}
+			click := func() DashboardAction {
+				var action DashboardAction
+				for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+					event := mouseAt(kind, at)
+					if d.AbsorbsPriorityHandoffClick(chats, event) {
+						d.CancelComponentPointer()
+						continue
+					}
+					if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
+						action = d.HandleMouse(event)
+					}
+				}
+				return action
+			}
+			action := click()
+			if _, skipped := action.(DashboardActionNotificationSkip); skipped || !d.ViewingPriority() {
+				t.Fatal("quick click activated the reflowed dashboard button")
+			}
+			time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+			action = click()
+			if test.command == CommandIdNotificationOpen && d.ViewingPriority() {
+				t.Fatal("later Go to Session did not act")
+			}
+			if test.command == CommandIdNotificationSkip {
+				if _, ok := action.(DashboardActionNotificationSkip); !ok {
+					t.Fatalf("later Skip returned %T", action)
+				}
+			}
+		})
+	}
+}
+
+func TestPriorityHandoffGuardLeavesNearbyOptionPicksActionable(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawPriority(d, chats)
+	first := point(lines, "1  First")
+	second := point(lines, "2  Second")
+	// The active q1 form is the lower card; find its rows after its prompt.
+	prompt := point(lines, "Choose an option for q1")
+	for y := prompt.Y + 1; y < len(lines); y++ {
+		if strings.Contains(lines[y], "1  First") {
+			first = uv.Pos(cellColumn(lines[y], "1  First"), y)
+		}
+		if strings.Contains(lines[y], "2  Second") {
+			second = uv.Pos(cellColumn(lines[y], "2  Second"), y)
+			break
+		}
+	}
+	req := mutableSessionDetail(d, "q1").pendingElicitations[0]
+	if !chats["q1"].GuardElicitationPreviewClick(req.ID, req, first.X, first.Y, time.Now()) {
+		t.Fatal("could not arm guard")
+	}
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		event := mouseAt(kind, second)
+		if d.AbsorbsPriorityHandoffClick(chats, event) {
+			t.Fatal("guard swallowed a real option pick")
+		}
+		if _, routed := d.HandleNotificationFormEvent(chats, event); !routed {
+			t.Fatal("option did not reach live form")
+		}
+	}
+	lines = terminal.drawPriority(d, chats)
+	if !anyLineContains(lines, "Confirm option 2") {
+		t.Fatalf("nearby option was not picked: %s", strings.Join(lines, "\n"))
 	}
 }

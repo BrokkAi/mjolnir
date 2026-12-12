@@ -69,6 +69,17 @@ func (c *streamContext) cachedElicitationPreview(entry *NotificationEntry, sessi
 		lines[y] = strings.TrimRight(text.String(), " ")
 	}
 	cached = &priorityPreview{request: request, draft: draft, width: c.width, theme: chat.Current(), ascii: chat.ASCII(), language: l10n.Current(), active: active}
+	for _, line := range rendered.Message {
+		cached.rows = append(cached.rows, streamRow{text: line, previewMessage: true})
+	}
+	for i := range rendered.Focus {
+		line := &rendered.Focus[i]
+		row := streamRow{text: strings.TrimRight(line.String(), " "), previewFocus: line}
+		if option, ok := rendered.Options[i]; ok {
+			row.previewOption = &SurfaceControlPriority{Kind: priorityControlPreviewOption, SessionID: entry.sessionID, DecisionID: entry.decisionID(), RequestID: requestID, Field: option.Field, Index: option.Option}
+		}
+		cached.rows = append(cached.rows, row)
+	}
 	for y, line := range lines {
 		row := streamRow{text: line, paint: func(frame *chat.Frame, area uv.Rectangle) {
 			for x := range area.Dx() {
@@ -79,9 +90,7 @@ func (c *streamContext) cachedElicitationPreview(entry *NotificationEntry, sessi
 				}
 			}
 		}}
-		if option, ok := rendered.Options[y]; ok {
-			row.previewOption = &SurfaceControlPriority{Kind: priorityControlPreviewOption, SessionID: entry.sessionID, DecisionID: entry.decisionID(), RequestID: requestID, Field: option.Field, Index: option.Option}
-		} else if rendered.Actions[y] {
+		if rendered.Actions[y] {
 			control := c.cardControl(entry)
 			control.Index = priorityCardPreviewActions
 			control.RequestID = requestID

@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -212,5 +213,61 @@ func TestPromptPressFocusesBeforeReleaseAndPreservesDragSelection(t *testing.T) 
 	released := routePromptSelection(&selection, dashboard, leftMouseUp(prompt.Min.X+5, prompt.Min.Y))
 	if copied, ok := released.(selectionRoutingCopy); !ok || copied.surface != (chat.SurfaceIdPromptInput{}) {
 		t.Fatalf("release routed %#v, want a copy of the prompt input", released)
+	}
+}
+
+func TestPriorityHandoffGuardRunsBeforeSelectionRouting(t *testing.T) {
+	dashboard := populatedDashboard()
+	sessionID := "session-1"
+	request := core.ElicitationRequest{ID: "guard-request", Message: "Choose", Fields: []core.ElicitationField{{ID: "choice", Title: "Choice", Kind: core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "a", Title: "Alpha"}}}}}}
+	materialized := core.MaterializedSessionEmpty(sessionID)
+	materialized.PendingElicitations = []core.ElicitationRequest{request}
+	dashboard.ApplyMaterializedSession(&materialized)
+	form := wiretypes.CardFormElicitation(&request, 1)
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	cards.Insert(sessionID, wiretypes.NotificationCard{SinceMs: 1, Badge: core.NotificationKindNeedsInput, Form: &form})
+	dashboard.SetNotificationCards(&cards)
+	fixture := client.NewReplacementSessionTestFixture(sessionID, 1)
+	relay := core.NewRelaySnapshot(sessionID)
+	fixture.ReplacementView.SendReplace(client.ManagedSessionView{Connected: true, ConnectionGeneration: 1, Snapshot: &core.ManagedSessionSnapshot{Materialized: materialized, Operational: core.NewSharedSnapshot(relay.OperationalState())}})
+	handle, err := fixture.Control.Session(context.Background(), sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := chat.ActiveChatOpen(handle, "bundle-1", nil, fixture.Control, chat.SessionHeaderIdentity{}, "", chat.NewNotices())
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
+	chats := map[string]*chat.ActiveChat{sessionID: active}
+	terminal := newDashboardTerminal(120, 40)
+	terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, dashboard, chats, map[tui.PaneId]string{}, false) })
+	if !active.GuardElicitationPreviewClick(request.ID, request, 1, 1, time.Now()) {
+		t.Fatal("could not arm handoff guard")
+	}
+	context := &dashboardContext{dashboard: dashboard, chats: chats, selection: chat.NewSelectionState()}
+	requireRouting(t, context.routeSelection(leftMouseDown(1, 1)), selectionRoutingConsumed{})
+	requireRouting(t, context.routeSelection(leftMouseUp(1, 1)), selectionRoutingConsumed{})
+	// A selection that already owns the pointer keeps its release even if
+	// it ends within the guarded cell's neighborhood.
+	var x, y int
+	found := false
+	for yy := 0; yy < 40 && !found; yy++ {
+		for xx := 0; xx < 118; xx++ {
+			surface := dashboard.FrameSurfaces().SurfaceAt(xx, yy)
+			if surface != nil && xx+1 < surface.Rect.Max.X {
+				x, y, found = xx, yy, true
+				break
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing selection surface")
+	}
+	context.selection.OnMouseDown(x, y, dashboard.FrameSurfaces())
+	context.selection.OnMouseDrag(x+1, y, dashboard.FrameSurfaces())
+	if !active.GuardElicitationPreviewClick(request.ID, request, x+1, y, time.Now()) {
+		t.Fatal("could not rearm guard")
+	}
+	if _, ok := context.routeSelection(leftMouseUp(x+1, y)).(selectionRoutingCopy); !ok {
+		t.Fatal("guard stole an active selection release")
 	}
 }

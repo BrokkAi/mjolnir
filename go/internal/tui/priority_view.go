@@ -69,8 +69,10 @@ type streamRow struct {
 	// paint draws the row into the one-row rectangle of the stream's text
 	// column. It runs only for a row in view, so the controls it registers are
 	// the controls on screen.
-	paint         func(frame *chat.Frame, row uv.Rectangle)
-	previewOption *SurfaceControlPriority
+	paint          func(frame *chat.Frame, row uv.Rectangle)
+	previewOption  *SurfaceControlPriority
+	previewMessage bool
+	previewFocus   *chat.Line
 }
 
 // streamSpan is where one card sits in the stream.
@@ -598,8 +600,12 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			}
 			continue
 		}
-		if row.paint != nil {
-			area := uv.Rect(textX, y, context.width, 1)
+		area := uv.Rect(textX, y, context.width, 1)
+		if row.previewMessage {
+			frame.RenderWidget(chat.NewParagraph(chat.RawText(row.text)), area)
+		} else if row.previewFocus != nil {
+			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(*row.previewFocus)), area)
+		} else if row.paint != nil {
 			row.paint(frame, area)
 		}
 	}

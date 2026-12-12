@@ -4635,15 +4635,22 @@ func TestElicitationPreviewFindsDeferredDraft(t *testing.T) {
 		t.Fatal("deferred draft was not found")
 	}
 	preview := ElicitationPreview(first, draft, 80)
-	if !strings.Contains(strings.Join(BufferLines(preview.Buffer), "\n"), "saved details") {
+	focusText := func(preview *ElicitationPreviewRender) string {
+		var lines []string
+		for _, line := range preview.Focus {
+			lines = append(lines, line.String())
+		}
+		return strings.Join(lines, "\n")
+	}
+	if !strings.Contains(focusText(preview), "saved details") {
 		t.Fatal("preview lost deferred text")
 	}
 	choice := 0
 	draft.currentQuestion = &choice
 	draft.focus = 0
 	preview = ElicitationPreview(first, draft, 80)
-	if !strings.Contains(strings.Join(BufferLines(preview.Buffer), "\n"), "›  2  Two") {
-		t.Fatalf("preview lost deferred option: %s", strings.Join(BufferLines(preview.Buffer), "\n"))
+	if !strings.Contains(focusText(preview), "›  2  Two") {
+		t.Fatalf("preview lost deferred option: %s", focusText(preview))
 	}
 	if active.elicitation.request().ID != second.ID {
 		t.Fatal("preview changed the open dialog")

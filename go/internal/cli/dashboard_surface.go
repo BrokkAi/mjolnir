@@ -325,6 +325,11 @@ func (c *dashboardContext) notificationFormChat() *chat.ActiveChat {
 // hit-testing against the surfaces the view on screen registered.
 func (c *dashboardContext) routeSelection(event tea.Msg) selectionRouting {
 	mouse, isMouse := event.(tea.MouseMsg)
+	if isMouse && !c.selection.OwnsPointer() && c.dashboard.AbsorbsPriorityHandoffClick(c.chats, mouse) {
+		c.selection.Clear()
+		c.dashboard.CancelComponentPointer()
+		return selectionRoutingConsumed{}
+	}
 	chatOwnsPointer := false
 	if isMouse && !c.dashboard.ModalOpen() {
 		if owns, ok := c.dashboard.NotificationFormMouseOwnership(c.chats, mouse); ok {

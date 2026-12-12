@@ -13,6 +13,7 @@
 package chat
 
 import (
+	"strings"
 	"unicode"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -553,6 +554,78 @@ func (p Paragraph) LineCount(width int) int {
 		}
 	}
 	return count + top + bottom
+}
+
+// WrappedTextRows returns the same unstyled rows the wrapped paragraph paints.
+func (p Paragraph) WrappedTextRows(width int) []string {
+	if width < 1 {
+		return nil
+	}
+	wrapper := newWordWrapper(p.styledLines(p.Text.Style), width, p.Wrap != nil && p.Wrap.Trim)
+	var rows []string
+	for {
+		graphemes, _, _, ok := wrapper.nextLine()
+		if !ok {
+			break
+		}
+		var line strings.Builder
+		for _, grapheme := range graphemes {
+			if displayWidth(grapheme.symbol) > 0 {
+				line.WriteString(grapheme.symbol)
+			}
+		}
+		rows = append(rows, strings.TrimRight(line.String(), " "))
+	}
+	return rows
+}
+
+// WrappedStyledRows retains the styles of the rows a wrapped paragraph paints.
+func (p Paragraph) WrappedStyledRows(width int) []Line {
+	if width < 1 {
+		return nil
+	}
+	wrapper := newWordWrapper(p.styledLines(p.Text.Style), width, p.Wrap != nil && p.Wrap.Trim)
+	var rows []Line
+	for {
+		graphemes, _, alignment, ok := wrapper.nextLine()
+		if !ok {
+			break
+		}
+		rows = append(rows, styledParagraphRow(graphemes, alignment))
+	}
+	return rows
+}
+
+// clippedStyledRow uses the paragraph's normal clipping without an ellipsis.
+func (p Paragraph) clippedStyledRow(width int) Line {
+	truncator := lineTruncator{lines: p.styledLines(p.Text.Style), maxWidth: width}
+	graphemes, _, alignment, ok := truncator.nextLine()
+	if !ok {
+		return Line{}
+	}
+	return styledParagraphRow(graphemes, alignment)
+}
+
+func styledParagraphRow(graphemes []styledGrapheme, alignment Alignment) Line {
+	var spans []Span
+	var content strings.Builder
+	var style Style
+	haveStyle := false
+	for _, grapheme := range graphemes {
+		if displayWidth(grapheme.symbol) == 0 {
+			continue
+		}
+		if haveStyle && style != grapheme.style {
+			spans = append(spans, StyledSpan(content.String(), style))
+			content.Reset()
+		}
+		style, haveStyle = grapheme.style, true
+		content.WriteString(grapheme.symbol)
+	}
+	if haveStyle {
+		spans = append(spans, StyledSpan(content.String(), style))
+	}
+	return Line{Spans: spans, Alignment: alignment}
 }
 
 // Render draws the paragraph.

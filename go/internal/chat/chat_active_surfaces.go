@@ -73,13 +73,10 @@ func (c *ActiveChat) ElicitationComponentHandlesMouseIn(surface ElicitationSurfa
 	return c.elicitation != nil && c.elicitation.componentHandlesMouseIn(surface, mouse.X, mouse.Y)
 }
 
-// AbsorbsElicitationCardClick keeps a nearby click burst with the
-// notification form that owned the original option click.
-func (c *ActiveChat) AbsorbsElicitationCardClick(x, y int, now time.Time) bool {
-	if c.elicitation == nil {
-		return false
-	}
-	return c.elicitation.viewFor(ElicitationSurfaceNotification).absorbsNearbyAction(x, y, now)
+// AbsorbsPriorityHandoffClick preserves nearby non-option clicks for the
+// existing dialog burst guard. Form options and editors remain actionable.
+func (c *ActiveChat) AbsorbsPriorityHandoffClick(x, y int, now time.Time) bool {
+	return c.elicitation != nil && c.elicitation.burstClick(ElicitationSurfaceNotification, x, y, now) == burstClickAbsorb
 }
 
 // CancelElicitationPointerIn releases a presentation that navigation stopped
@@ -302,6 +299,8 @@ type ElicitationPreviewOption struct{ Field, Option int }
 // ElicitationPreviewRender holds the private rendering and its option rows.
 type ElicitationPreviewRender struct {
 	Buffer  *uv.Buffer
+	Message []string
+	Focus   []Line
 	Options map[int]ElicitationPreviewOption
 	Actions map[int]bool
 }
@@ -342,13 +341,13 @@ func ElicitationPreview(request core.ElicitationRequest, draft *ElicitationDraft
 			d = restored
 		}
 	}
-	focusHeight := elicitationFocusContent(d).wrappedHeight(width)
-	if d.confirmingUnanswered || len(d.displayFields) == 0 {
-		focusHeight = 0
+
+	message := NewParagraph(RawText(d.promptText())).WithWrap(Wrap{Trim: true}).WrappedTextRows(width)
+	if len(message) == 0 {
+		message = []string{""}
 	}
-	messageHeight := max(NewParagraph(RawText(d.promptText())).WithWrap(Wrap{Trim: true}).LineCount(width), 1)
-	height := messageHeight + focusHeight + len(d.actionRows(width)) + 1
-	result := &ElicitationPreviewRender{Buffer: uv.NewBuffer(width, height), Options: make(map[int]ElicitationPreviewOption), Actions: make(map[int]bool)}
+	height := len(d.actionRows(width)) + 1
+	result := &ElicitationPreviewRender{Buffer: uv.NewBuffer(width, height), Message: message, Options: make(map[int]ElicitationPreviewOption), Actions: make(map[int]bool)}
 	surfaces := NewFrameSurfaces()
 	renderElicitationBody(NewFrame(result.Buffer), d, &surfaces, uv.Rect(0, 0, width, height), false, elicitationFocusContent(d), d.currentQuestion, result)
 	return result

@@ -1922,3 +1922,101 @@ func TestPreviewOnlyTreatsSeparateAlternativeAsOption(t *testing.T) {
 		})
 	}
 }
+
+func TestPreviewKeepsLargeOptionsAndPreviewOutOfCellGrid(t *testing.T) {
+	options := make([]core.ElicitationOption, 5000)
+	for i := range options {
+		options[i] = core.ElicitationOption{Value: fmt.Sprintf("v%d", i), Title: fmt.Sprintf("Option %d", i)}
+	}
+	long := strings.Repeat("x\n", 20000)
+	options[0].Preview = &long
+	request := elRequest(core.ElicitationFieldKindSingleSelect{Options: options}, false)
+	preview := ElicitationPreview(request, nil, 100)
+	if h := preview.Buffer.Bounds().Dy(); h > 10 {
+		t.Fatalf("cell grid has %d rows for request-derived options", h)
+	}
+	if len(preview.Focus) < len(options) {
+		t.Fatalf("only %d focus rows for %d options", len(preview.Focus), len(options))
+	}
+	if len(preview.Options) != len(options) {
+		t.Fatalf("only %d option hit rows for %d options", len(preview.Options), len(options))
+	}
+	var text strings.Builder
+	for _, line := range preview.Focus {
+		text.WriteString(line.String())
+	}
+	if got := strings.Count(text.String(), "x"); got != 20000 {
+		t.Fatalf("option Preview retained %d of 20000 characters", got)
+	}
+	if !strings.Contains(text.String(), "Option 4999") {
+		t.Fatal("last option is missing")
+	}
+}
+
+func TestBurstGuardAllowsNearbyCompanionEditor(t *testing.T) {
+	request := elPairedRequest(1, false)
+	request.Fields[1].Description = nil
+	kind := request.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
+	for i := range kind.Options {
+		kind.Options[i].Description = nil
+	}
+	request.Fields[0].Kind = kind
+	state := activeTestSnapshotChat()
+	state.syncElicitation([]core.ElicitationRequest{request})
+	active := &ActiveChat{ChatState: state}
+	if !active.SelectElicitationRequest(request.ID) {
+		t.Fatal("request did not open")
+	}
+	dialog := active.elicitation
+	buffer := elRenderedInPane(dialog, 110, 22)
+	otherRow := -1
+	for y := range buffer.Height() {
+		if strings.Contains(elBufferRow(buffer, y, 0, buffer.Width()), "Other") {
+			otherRow = y
+			break
+		}
+	}
+	if otherRow < 0 {
+		t.Fatal("Other row not drawn")
+	}
+	control := dialog.view.form.core.control(elicitationControlField(0))
+	if control == nil {
+		t.Fatal("choice list not registered")
+	}
+	column := control.area.Min.X + 2
+	now := time.Now()
+	if !active.PickElicitationPreviewOption(request.ID, request, ElicitationPreviewOption{Field: 0, Option: len(kind.Options)}, column, otherRow, now) {
+		t.Fatal("preview Other did not pick")
+	}
+	if dialog.view.lastOptionClick == nil {
+		t.Fatal("preview pick did not arm the guard")
+	}
+	custom := *dialog.displayFields[0].custom
+	if !dialog.activeCustomFields.contains(custom) {
+		t.Fatal("Other was not picked")
+	}
+	input := dialog.values[custom].(*fieldValueText)
+	input.Input.SetValue("abcd")
+	input.Input.SetCursor(4)
+	elRenderedInPane(dialog, 110, 22)
+	control = dialog.view.form.core.control(elicitationControlField(0))
+	if control == nil || control.editorArea.Empty() {
+		t.Fatal("companion editor not registered")
+	}
+	at := control.editorArea.Min
+	if at.X != column || at.Y != otherRow+1 {
+		t.Fatalf("editor must be within one cell: Other=(%d,%d), editor=%v", column, otherRow, at)
+	}
+	if active.AbsorbsPriorityHandoffClick(at.X, at.Y, now.Add(DoubleClickInterval/2)) {
+		t.Fatal("early guard swallowed the companion editor")
+	}
+	press := tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft}
+	if !active.ComponentHandlesMouse(press) {
+		t.Fatal("companion editor did not own its click")
+	}
+	dialog.handleMouseAt(press, now.Add(DoubleClickInterval/2))
+	dialog.handleMouseAt(tea.MouseReleaseMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft}, now.Add(DoubleClickInterval/2))
+	if input.Input.Cursor() != 0 {
+		t.Fatalf("companion click left cursor at %d", input.Input.Cursor())
+	}
+}
