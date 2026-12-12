@@ -367,16 +367,44 @@ func TestIdleParkedUntrackedNoticeSurvivesSweeperRestart(t *testing.T) {
 	if saved.State != core.SessionStateParked {
 		t.Fatalf("state = %v", saved.State)
 	}
-	if err := os.Rename(clone, clone+"-offline"); err != nil {
+	retryKey := idleParkedKey{childID, child.UpdatedAt}
+	if got := s.retries[retryKey].next; !got.Equal(now.Add(idleParkedBlockedRecheckInterval)) {
+		t.Fatalf("recheck next = %v, want %v", got, now.Add(idleParkedBlockedRecheckInterval))
+	}
+	// A fresh sweeper after restart rechecks even if the blocker text changes,
+	// deduplicating the parent notice without error and rescheduling recheck.
+	if err := os.WriteFile(filepath.Join(clone, "untracked2"), []byte("keep2"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	s = idleParkedSuspender{state: state, cfg: cfg}
 	if err := s.runOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.retries) != 0 {
-		t.Fatalf("restart retried: %+v", s.retries)
+	if got := s.retries[retryKey].next; !got.Equal(now.Add(idleParkedBlockedRecheckInterval)) {
+		t.Fatalf("post-restart recheck next = %v, want %v", got, now.Add(idleParkedBlockedRecheckInterval))
 	}
+	// Resolving the blocker in place allows a later sweep to proceed past preflight.
+	for _, name := range []string{"untracked", "untracked2"} {
+		if err := os.Remove(filepath.Join(clone, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reached, resumeBefore, remove := hookPair(&suspendBeforeEnqueueTestHook)
+	defer remove()
+	now = now.Add(idleParkedBlockedRecheckInterval)
+	if err := s.launchSweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitHook(t, reached, "resolved blocker passed preflight")
+	flag := withOwner(state, func(owner *runtimeStateOwner) *atomic.Bool { return owner.lifecycle[childID].control.Cancelled })
+	cancelled := make(chan struct{})
+	go func() { state.CancelOrWaitIdleAutoSuspend(t.Context(), childID); close(cancelled) }()
+	if err := core.WaitUntilCancelled(t.Context(), flag); err != nil {
+		t.Fatal(err)
+	}
+	resumeBefore <- struct{}{}
+	<-cancelled
+	s.wg.Wait()
 }
 
 func TestIdleParkedClosePromotesStoppedChild(t *testing.T) {
@@ -886,4 +914,131 @@ func TestAutoSuspendListAgentsTransparency(t *testing.T) {
 		}
 	}
 	t.Fatal("pending auto-suspended child missing")
+}
+
+func TestIdleParkedHungCandidateDoesNotBlockOthers(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("Idle independent sweeps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		parentID = "10000000000000000000000000000000"
+		childA   = "11111111111111111111111111111111"
+		childB   = "22222222222222222222222222222222"
+		childC   = "33333333333333333333333333333333"
+	)
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(core.CurrentDataLayout().Root(), "profile"))
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	root := core.ShortTempDir(t)
+	origin := filepath.Join(root, "origin.git")
+	seed := filepath.Join(root, "seed")
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
+		out, e := core.Capture(t.Context(), cmd)
+		if e != nil || !out.Status.Success() {
+			t.Fatalf("git %v: %v %s", args, e, out.Stderr)
+		}
+	}
+	git("init", "--bare", "--initial-branch=main", origin)
+	git("init", "--initial-branch=main", seed)
+	if err := os.WriteFile(filepath.Join(seed, "tracked"), []byte("tracked"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("-C", seed, "add", "tracked")
+	git("-C", seed, "commit", "-m", "initial")
+	git("-C", seed, "remote", "add", "origin", origin)
+	git("-C", seed, "push", "origin", "main")
+	parkedAt := core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
+	addChild := func(id string, untracked bool) {
+		t.Helper()
+		clone := filepath.Join(origin, ".mj", "clones", id)
+		if err := os.MkdirAll(filepath.Dir(clone), 0700); err != nil {
+			t.Fatal(err)
+		}
+		git("clone", origin, clone)
+		if untracked {
+			if err := os.WriteFile(filepath.Join(clone, "untracked"), []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		workerRoot := filepath.Join(root, id)
+		if err := os.Mkdir(workerRoot, 0700); err != nil {
+			t.Fatal(err)
+		}
+		child := runtimeTestSession(id, workspace.ID, core.SessionStateParked)
+		child.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+		child.ProjectDirectory = &clone
+		child.UpdatedAt = parkedAt
+		base := "0123456789abcdef0123456789abcdef01234567"
+		child.ManagedWorktree = &core.ManagedWorktree{Kind: core.ManagedCheckoutKindClone, SourceProjectDirectory: origin, SourceRepository: origin, WorktreeRoot: clone, Branch: "main", Target: core.ManagedWorktreeTargetLocal{}, BaseCommit: &base}
+		relation := runtimeTestSubagent(id, parentID)
+		relation.Orchestrator = true
+		resumeRegisterSubagent(t, &child, relation, true)
+		if err := store.SaveParkedSubagentSession(&child, parkedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addChild(childA, false)
+	addChild(childB, true)
+	state := testRuntimeStateLoadingTheStore(t)
+	reached, resume, remove := hookPair(&suspendBeforeEnqueueTestHook)
+	defer remove()
+	sweepCtx, cancelSweep := context.WithCancel(t.Context())
+	defer cancelSweep()
+	s := &idleParkedSuspender{state: state, cfg: idleParkedSuspendConfig{now: time.Now, threshold: 24 * time.Hour}}
+	if err := s.launchSweep(sweepCtx); err != nil {
+		t.Fatal(err)
+	}
+	waitHook(t, reached, "childA blocked before suspend intent")
+	waitNotice := func(childID string) {
+		t.Helper()
+		key := core.SubagentAutoSuspendBlockedKey(parentID, childID, parkedAt)
+		deadline := time.Now().Add(atomicSuspendWait)
+		for time.Now().Before(deadline) {
+			exists, err := store.MailboxEventExists(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if exists {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("notice for %s did not arrive while %s was hung", childID, childA)
+	}
+	waitNotice(childB)
+	addChild(childC, true)
+	if err := state.ReloadController(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.launchSweep(sweepCtx); err != nil {
+		t.Fatal(err)
+	}
+	waitNotice(childC)
+	doneCancel := make(chan struct{})
+	flag := withOwner(state, func(owner *runtimeStateOwner) *atomic.Bool { return owner.lifecycle[childA].control.Cancelled })
+	go func() {
+		state.CancelOrWaitIdleAutoSuspend(t.Context(), childA)
+		close(doneCancel)
+	}()
+	if err := core.WaitUntilCancelled(t.Context(), flag); err != nil {
+		t.Fatal(err)
+	}
+	resume <- struct{}{}
+	<-doneCancel
+	cancelSweep()
+	s.wg.Wait()
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -19,6 +20,7 @@ const (
 	idleParkedInitialBackoff           = 15 * time.Minute
 	idleParkedMaxBackoff               = 24 * time.Hour
 	idleParkedSuspendedParentBackoff   = time.Hour
+	idleParkedBlockedRecheckInterval   = 24 * time.Hour
 )
 
 type idleParkedSuspendConfig struct {
@@ -31,24 +33,33 @@ type idleParkedCandidate struct {
 }
 type idleParkedKey struct{ id, episode string }
 type idleParkedRetry struct {
-	next       time.Time
-	delay      time.Duration
-	suppressed bool
+	next  time.Time
+	delay time.Duration
 }
 type idleParkedSuspender struct {
-	state   *RuntimeState
-	cfg     idleParkedSuspendConfig
-	retries map[idleParkedKey]idleParkedRetry
-	windows map[idleParkedKey]bool
+	state    *RuntimeState
+	cfg      idleParkedSuspendConfig
+	mu       sync.Mutex
+	retries  map[idleParkedKey]idleParkedRetry
+	windows  map[idleParkedKey]bool
+	inFlight map[string]struct{}
+	wg       sync.WaitGroup
 }
 
 func spawnIdleParkedOrchestratorSuspender(state *RuntimeState, cancellation context.Context) *core.JoinHandle[struct{}] {
-	s := &idleParkedSuspender{state: state, cfg: idleParkedSuspendConfig{now: time.Now, threshold: idleParkedOrchestratorSuspendAfter, interval: idleParkedSweepInterval}, retries: make(map[idleParkedKey]idleParkedRetry), windows: make(map[idleParkedKey]bool)}
+	s := &idleParkedSuspender{
+		state:    state,
+		cfg:      idleParkedSuspendConfig{now: time.Now, threshold: idleParkedOrchestratorSuspendAfter, interval: idleParkedSweepInterval},
+		retries:  make(map[idleParkedKey]idleParkedRetry),
+		windows:  make(map[idleParkedKey]bool),
+		inFlight: make(map[string]struct{}),
+	}
 	return core.Spawn(func() struct{} {
 		timer := time.NewTicker(s.cfg.interval)
 		defer timer.Stop()
+		defer s.wg.Wait()
 		for {
-			if err := s.runOnce(cancellation); err != nil && cancellation.Err() == nil {
+			if err := s.launchSweep(cancellation); err != nil && cancellation.Err() == nil {
 				slog.Warn("idle parked orchestrator sweep failed; will retry", "error", err)
 			}
 			select {
@@ -61,6 +72,12 @@ func spawnIdleParkedOrchestratorSuspender(state *RuntimeState, cancellation cont
 }
 
 func (s *idleParkedSuspender) runOnce(ctx context.Context) error {
+	err := s.launchSweep(ctx)
+	s.wg.Wait()
+	return err
+}
+
+func (s *idleParkedSuspender) launchSweep(ctx context.Context) error {
 	if core.UpgradeIsDraining() {
 		return nil
 	}
@@ -95,30 +112,32 @@ func (s *idleParkedSuspender) runOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var toLaunch []idleParkedCandidate
+	s.mu.Lock()
 	if s.retries == nil {
 		s.retries = make(map[idleParkedKey]idleParkedRetry)
 	}
 	if s.windows == nil {
 		s.windows = make(map[idleParkedKey]bool)
 	}
+	if s.inFlight == nil {
+		s.inFlight = make(map[string]struct{})
+	}
 	present := make(map[idleParkedKey]bool, len(candidates))
 	for _, c := range candidates {
 		present[idleParkedKey{c.id, c.episode}] = true
 	}
 	for key := range s.retries {
-		if !present[key] {
+		if _, active := s.inFlight[key.id]; !active && !present[key] {
 			delete(s.retries, key)
 		}
 	}
 	for key := range s.windows {
-		if !present[key] {
+		if _, active := s.inFlight[key.id]; !active && !present[key] {
 			delete(s.windows, key)
 		}
 	}
 	for _, c := range candidates {
-		if ctx.Err() != nil || core.UpgradeIsDraining() {
-			return ctx.Err()
-		}
 		key := idleParkedKey{c.id, c.episode}
 		if c.windows {
 			if !s.windows[key] {
@@ -127,66 +146,117 @@ func (s *idleParkedSuspender) runOnce(ctx context.Context) error {
 			}
 			continue
 		}
-		blockedKey := core.SubagentAutoSuspendBlockedKey(c.parentID, c.id, c.episode)
-		exists, err := blocking(ctx, func() (bool, error) { return store.MailboxEventExists(blockedKey) })
-		if err != nil {
-			s.backoff(key, now, err)
+		if _, active := s.inFlight[c.id]; active {
 			continue
 		}
-		if exists {
-			delete(s.retries, key)
+		if retry := s.retries[key]; now.Before(retry.next) {
 			continue
 		}
-		retry := s.retries[key]
-		if retry.suppressed || now.Before(retry.next) {
-			continue
-		}
-		startedAt := time.Now()
-		started, err := s.state.startIdleParkedSuspend(ctx, c.id, c.episode)
-		if err == nil {
-			var result daemonLifecycleResult
-			result, err = waitStartedLifecycle(ctx, started)
-			if done, ok := result.(daemonLifecycleResultDone); ok && done.idleSkipped {
-				continue
+		s.inFlight[c.id] = struct{}{}
+		toLaunch = append(toLaunch, c)
+	}
+	s.mu.Unlock()
+	for index, c := range toLaunch {
+		if ctx.Err() != nil || core.UpgradeIsDraining() {
+			s.mu.Lock()
+			for _, skipped := range toLaunch[index:] {
+				delete(s.inFlight, skipped.id)
 			}
-			if _, deferred := result.(daemonLifecycleResultDeferredCleanup); deferred && err == nil {
-				continue
-			}
+			s.mu.Unlock()
+			return ctx.Err()
 		}
-		if err == nil {
-			delete(s.retries, key)
-			slog.Info("auto-suspended idle parked orchestrator", "session_id", c.id, "parent_session_id", c.parentID, "episode", c.episode, "elapsed", time.Since(startedAt))
-			continue
-		}
-		var deferred *idleAutoSuspendDeferred
-		if errors.As(err, &deferred) || errors.Is(err, store.ErrIdleParkedNotEligible) || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || isUpgradeHandoffRefusal(err) {
-			slog.Debug("idle parked auto-suspend deferred", "session_id", c.id, "error", err)
-			continue
-		}
-		if isIdleSuspendRefusal(err) {
-			disposition, notifyErr := s.notifyParent(ctx, c, blockedKey, errorChainText(err), now)
-			if notifyErr != nil {
-				s.backoff(key, now, notifyErr)
-				continue
-			}
-			switch disposition {
-			case core.RecipientDispositionLive:
-				delete(s.retries, key)
-			case core.RecipientDispositionResumable:
-				s.retries[key] = idleParkedRetry{next: now.Add(idleParkedSuspendedParentBackoff)}
-				slog.Debug("idle parked suspend notice deferred until parent resumes", "session_id", c.id, "parent_session_id", c.parentID)
-			case core.RecipientDispositionClosedForGood:
-				s.retries[key] = idleParkedRetry{suppressed: true}
-				slog.Debug("idle parked suspend notice suppressed for closed parent", "session_id", c.id, "parent_session_id", c.parentID)
-			}
-			continue
-		}
-		s.backoff(key, now, err)
+		s.wg.Add(1)
+		go func(candidate idleParkedCandidate) {
+			defer s.wg.Done()
+			defer s.finishInFlight(candidate.id)
+			s.processCandidate(ctx, candidate, now)
+		}(c)
 	}
 	return nil
 }
 
+func (s *idleParkedSuspender) finishInFlight(id string) {
+	s.mu.Lock()
+	delete(s.inFlight, id)
+	s.mu.Unlock()
+}
+
+func (s *idleParkedSuspender) processCandidate(ctx context.Context, c idleParkedCandidate, now time.Time) {
+	key := idleParkedKey{c.id, c.episode}
+	blockedKey := core.SubagentAutoSuspendBlockedKey(c.parentID, c.id, c.episode)
+	startedAt := time.Now()
+	started, err := s.state.startIdleParkedSuspend(ctx, c.id, c.episode)
+	if err == nil {
+		var result daemonLifecycleResult
+		result, err = waitStartedLifecycle(ctx, started)
+		if done, ok := result.(daemonLifecycleResultDone); ok && done.idleSkipped {
+			return
+		}
+		if _, deferred := result.(daemonLifecycleResultDeferredCleanup); deferred && err == nil {
+			return
+		}
+	}
+	if err == nil {
+		s.clearRetry(key)
+		slog.Info("auto-suspended idle parked orchestrator", "session_id", c.id, "parent_session_id", c.parentID, "episode", c.episode, "elapsed", time.Since(startedAt))
+		return
+	}
+	var deferred *idleAutoSuspendDeferred
+	if errors.As(err, &deferred) || errors.Is(err, store.ErrIdleParkedNotEligible) || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || isUpgradeHandoffRefusal(err) {
+		slog.Debug("idle parked auto-suspend deferred", "session_id", c.id, "error", err)
+		return
+	}
+	if isIdleSuspendRefusal(err) {
+		exists, checkErr := blocking(ctx, func() (bool, error) { return store.MailboxEventExists(blockedKey) })
+		if checkErr != nil {
+			s.backoff(key, now, checkErr)
+			return
+		}
+		if exists {
+			s.setRetry(key, idleParkedRetry{next: now.Add(idleParkedBlockedRecheckInterval)})
+			slog.Debug("idle parked orchestrator still refused auto-suspend; parent already notified", "session_id", c.id, "parent_session_id", c.parentID)
+			return
+		}
+		disposition, notifyErr := s.notifyParent(ctx, c, blockedKey, errorChainText(err), now)
+		if notifyErr != nil {
+			s.backoff(key, now, notifyErr)
+			return
+		}
+		switch disposition {
+		case core.RecipientDispositionLive:
+			s.setRetry(key, idleParkedRetry{next: now.Add(idleParkedBlockedRecheckInterval)})
+		case core.RecipientDispositionResumable:
+			s.setRetry(key, idleParkedRetry{next: now.Add(idleParkedSuspendedParentBackoff)})
+			slog.Debug("idle parked suspend notice deferred until parent resumes", "session_id", c.id, "parent_session_id", c.parentID)
+		case core.RecipientDispositionClosedForGood:
+			s.setRetry(key, idleParkedRetry{next: now.Add(idleParkedBlockedRecheckInterval)})
+			slog.Debug("idle parked suspend notice skipped for closed parent", "session_id", c.id, "parent_session_id", c.parentID)
+		}
+		return
+	}
+	s.backoff(key, now, err)
+}
+
+func (s *idleParkedSuspender) setRetry(key idleParkedKey, retry idleParkedRetry) {
+	s.mu.Lock()
+	if s.retries == nil {
+		s.retries = make(map[idleParkedKey]idleParkedRetry)
+	}
+	s.retries[key] = retry
+	s.mu.Unlock()
+}
+
+func (s *idleParkedSuspender) clearRetry(key idleParkedKey) {
+	s.mu.Lock()
+	delete(s.retries, key)
+	s.mu.Unlock()
+}
+
 func (s *idleParkedSuspender) backoff(key idleParkedKey, now time.Time, err error) {
+	s.mu.Lock()
+	if s.retries == nil {
+		s.retries = make(map[idleParkedKey]idleParkedRetry)
+	}
 	entry := s.retries[key]
 	if entry.delay == 0 {
 		entry.delay = idleParkedInitialBackoff
@@ -198,6 +268,7 @@ func (s *idleParkedSuspender) backoff(key idleParkedKey, now time.Time, err erro
 	}
 	entry.next = now.Add(entry.delay)
 	s.retries[key] = entry
+	s.mu.Unlock()
 	slog.Warn("could not auto-suspend idle parked orchestrator; will retry after backoff", "session_id", key.id, "next_retry_at", entry.next, "error", err)
 }
 

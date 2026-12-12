@@ -18924,6 +18924,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "child session is closing or stopped; queued message was not delivered": {
+      "in": [
+        "internal/daemon/daemon_resume.go"
+      ]
+    },
     "choose": {
       "in": [
         "internal/chat/chat_config_picker.go"
