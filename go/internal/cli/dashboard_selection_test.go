@@ -216,10 +216,10 @@ func TestPromptPressFocusesBeforeReleaseAndPreservesDragSelection(t *testing.T) 
 	}
 }
 
-func TestPriorityHandoffGuardRunsBeforeSelectionRouting(t *testing.T) {
+func TestPreviewTextGestureOwnsReplayAcrossLiveHandoff(t *testing.T) {
 	dashboard := populatedDashboard()
 	sessionID := "session-1"
-	request := core.ElicitationRequest{ID: "guard-request", Message: "Choose", Fields: []core.ElicitationField{{ID: "choice", Title: "Choice", Kind: core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "a", Title: "Alpha"}}}}}}
+	request := core.ElicitationRequest{ID: "preview-gesture", Message: "Choose a path", Fields: []core.ElicitationField{{ID: "choice", Title: "Choice", Kind: core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "a", Title: "Alpha"}, {Value: "b", Title: "Beta"}}}}}}
 	materialized := core.MaterializedSessionEmpty(sessionID)
 	materialized.PendingElicitations = []core.ElicitationRequest{request}
 	dashboard.ApplyMaterializedSession(&materialized)
@@ -227,6 +227,8 @@ func TestPriorityHandoffGuardRunsBeforeSelectionRouting(t *testing.T) {
 	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
 	cards.Insert(sessionID, wiretypes.NotificationCard{SinceMs: 1, Badge: core.NotificationKindNeedsInput, Form: &form})
 	dashboard.SetNotificationCards(&cards)
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
 	fixture := client.NewReplacementSessionTestFixture(sessionID, 1)
 	relay := core.NewRelaySnapshot(sessionID)
 	fixture.ReplacementView.SendReplace(client.ManagedSessionView{Connected: true, ConnectionGeneration: 1, Snapshot: &core.ManagedSessionSnapshot{Materialized: materialized, Operational: core.NewSharedSnapshot(relay.OperationalState())}})
@@ -235,39 +237,80 @@ func TestPriorityHandoffGuardRunsBeforeSelectionRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	active := chat.ActiveChatOpen(handle, "bundle-1", nil, fixture.Control, chat.SessionHeaderIdentity{}, "", chat.NewNotices())
-	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
-	chats := map[string]*chat.ActiveChat{sessionID: active}
-	terminal := newDashboardTerminal(120, 40)
-	terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, dashboard, chats, map[tui.PaneId]string{}, false) })
-	if !active.GuardElicitationPreviewClick(request.ID, 1, 1, time.Now()) {
-		t.Fatal("could not arm handoff guard")
-	}
+	chats := map[string]*chat.ActiveChat{}
 	context := &dashboardContext{dashboard: dashboard, chats: chats, selection: chat.NewSelectionState()}
-	requireRouting(t, context.routeSelection(leftMouseDown(1, 1)), selectionRoutingConsumed{})
-	requireRouting(t, context.routeSelection(leftMouseUp(1, 1)), selectionRoutingConsumed{})
-	// A selection that already owns the pointer keeps its release even if
-	// it ends within the guarded cell's neighborhood.
-	var x, y int
-	found := false
-	for yy := 0; yy < 40 && !found; yy++ {
-		for xx := 0; xx < 118; xx++ {
-			surface := dashboard.FrameSurfaces().SurfaceAt(xx, yy)
-			if surface != nil && xx+1 < surface.Rect.Max.X {
-				x, y, found = xx, yy, true
-				break
-			}
+	terminal := newDashboardTerminal(120, 40)
+	draw := func() {
+		terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, dashboard, chats, map[tui.PaneId]string{}, false) })
+	}
+	draw()
+	// Press a point in the preview's selectable text, then attach before release.
+	rows := terminal.rows()
+	x, y := -1, -1
+	for row, line := range rows {
+		if i := strings.Index(line, "Decline"); i >= 0 {
+			x = chat.RawLine(line[:i]).Width()
+		}
+		if strings.Contains(line, "Loading form…") {
+			y = row
 		}
 	}
-	if !found {
-		t.Fatal("missing selection surface")
+	if x < 0 {
+		t.Fatalf("preview missing: %s", strings.Join(rows, "\n"))
 	}
-	context.selection.OnMouseDown(x, y, dashboard.FrameSurfaces())
-	context.selection.OnMouseDrag(x+1, y, dashboard.FrameSurfaces())
-	if !active.GuardElicitationPreviewClick(request.ID, x+1, y, time.Now()) {
-		t.Fatal("could not rearm guard")
+	route := context.routeSelection(leftMouseDown(x, y))
+	if _, ok := route.(selectionRoutingConsumed); !ok {
+		t.Fatalf("preview press routed %T", route)
 	}
-	if _, ok := context.routeSelection(leftMouseUp(x+1, y)).(selectionRoutingCopy); !ok {
-		t.Fatal("guard stole an active selection release")
+	chats[sessionID] = active
+	draw()
+	route = context.routeSelection(leftMouseUp(x, y))
+	if forward, ok := route.(selectionRoutingForward); ok {
+		var action tui.DashboardAction
+		var outcome chat.ChatEventOutcome
+		dispatchEvent(context, forward.event, &action, &outcome)
+	}
+	rows = terminal.rows()
+	dx, dy := -1, -1
+	for row, line := range rows {
+		if i := strings.Index(line, "Decline"); i >= 0 {
+			dx = chat.RawLine(line[:i]).Width()
+			dy = row
+			break
+		}
+	}
+	if dx != x || dy != y {
+		t.Fatalf("fixture did not reflow Decline under preview click: preview=(%d,%d) live=(%d,%d)", x, y, dx, dy)
+	}
+	if dx < 0 {
+		t.Fatalf("live Decline missing: %s", strings.Join(rows, "\n"))
+	}
+	for _, event := range []tea.Msg{leftMouseDown(dx+2, dy), leftMouseUp(dx+2, dy)} {
+		if forward, ok := context.routeSelection(event).(selectionRoutingForward); ok {
+			var action tui.DashboardAction
+			var outcome chat.ChatEventOutcome
+			dispatchEvent(context, forward.event, &action, &outcome)
+		}
+	}
+	if !active.HasElicitation() {
+		t.Fatal("quick follow-up answered the request")
+	}
+	// An ignored click must not extend the window from the original release.
+	time.Sleep(chat.DoubleClickInterval / 2)
+	for _, event := range []tea.Msg{leftMouseDown(dx+2, dy), leftMouseUp(dx+2, dy)} {
+		if _, ok := context.routeSelection(event).(selectionRoutingForward); ok {
+			t.Fatal("follow-up inside the window escaped")
+		}
+	}
+	time.Sleep(chat.DoubleClickInterval/2 + 25*time.Millisecond)
+	for _, event := range []tea.Msg{leftMouseDown(dx+2, dy), leftMouseUp(dx+2, dy)} {
+		if forward, ok := context.routeSelection(event).(selectionRoutingForward); ok {
+			var action tui.DashboardAction
+			var outcome chat.ChatEventOutcome
+			dispatchEvent(context, forward.event, &action, &outcome)
+		}
+	}
+	if active.HasElicitation() {
+		t.Fatal("later click did not act")
 	}
 }

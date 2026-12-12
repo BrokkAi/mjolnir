@@ -1956,6 +1956,10 @@ func TestPreviewKeepsLargeOptionsAndPreviewOutOfCellGrid(t *testing.T) {
 func TestBurstGuardAllowsNearbyCompanionEditor(t *testing.T) {
 	request := elPairedRequest(1, false)
 	request.Fields[1].Description = nil
+	detailFor := "alpha"
+	request.Fields[1].CustomAnswerOption = &detailFor
+	optionValue := "alpha"
+	request.Fields[1].CustomAnswerOption = &optionValue
 	kind := request.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
 	for i := range kind.Options {
 		kind.Options[i].Description = nil
@@ -1971,13 +1975,13 @@ func TestBurstGuardAllowsNearbyCompanionEditor(t *testing.T) {
 	buffer := elRenderedInPane(dialog, 110, 22)
 	otherRow := -1
 	for y := range buffer.Height() {
-		if strings.Contains(elBufferRow(buffer, y, 0, buffer.Width()), "Other") {
+		if strings.Contains(elBufferRow(buffer, y, 0, buffer.Width()), "Alpha") {
 			otherRow = y
 			break
 		}
 	}
 	if otherRow < 0 {
-		t.Fatal("Other row not drawn")
+		t.Fatal("Alpha row not drawn")
 	}
 	control := dialog.view.form.core.control(elicitationControlField(0))
 	if control == nil {
@@ -1985,15 +1989,15 @@ func TestBurstGuardAllowsNearbyCompanionEditor(t *testing.T) {
 	}
 	column := control.area.Min.X + 2
 	now := time.Now()
-	if !active.PickElicitationPreviewOption(request.ID, request, ElicitationPreviewOption{Field: 0, Option: len(kind.Options)}, column, otherRow, now) {
-		t.Fatal("preview Other did not pick")
+	if response := elClickCellAt(dialog, column, otherRow, now); response != nil {
+		t.Fatal("option click answered")
 	}
 	if dialog.view.lastOptionClick == nil {
-		t.Fatal("preview pick did not arm the guard")
+		t.Fatal("option pick did not arm the guard")
 	}
 	custom := *dialog.displayFields[0].custom
 	if !dialog.activeCustomFields.contains(custom) {
-		t.Fatal("Other was not picked")
+		t.Fatal("option companion was not activated")
 	}
 	input := dialog.values[custom].(*fieldValueText)
 	input.Input.SetValue("abcd")
@@ -2007,7 +2011,7 @@ func TestBurstGuardAllowsNearbyCompanionEditor(t *testing.T) {
 	if at.X != column || at.Y != otherRow+1 {
 		t.Fatalf("editor must be within one cell: Other=(%d,%d), editor=%v", column, otherRow, at)
 	}
-	if active.AbsorbsPriorityHandoffClick(at.X, at.Y, now.Add(DoubleClickInterval/2)) {
+	if dialog.burstClick(dialog.surface, at.X, at.Y, now.Add(DoubleClickInterval/2)) == burstClickAbsorb {
 		t.Fatal("early guard swallowed the companion editor")
 	}
 	press := tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft}

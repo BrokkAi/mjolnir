@@ -2439,13 +2439,22 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 			display := dialog.displayFields[focusedField]
 			count, selectable := selectOptionCount(&dialog.req.Fields[display.field])
 			if focus.title != nil {
-				preview.Focus = append(preview.Focus, NewParagraph(TextFrom(*focus.title)).clippedStyledRow(inner.Dx()))
+				title := NewParagraph(TextFrom(*focus.title)).clippedStyledRow(inner.Dx())
+				preview.Focus = append(preview.Focus, title)
+				preview.FocusText = append(preview.FocusText, title.String())
+				preview.FocusContinuation = append(preview.FocusContinuation, false)
 			}
 			for i, line := range focus.lines {
 				wrapped := NewParagraph(TextFrom(line)).WithWrap(Wrap{Trim: false}).WrappedStyledRows(inner.Dx())
-				for _, row := range wrapped {
+				for rowIndex, row := range wrapped {
 					index := len(preview.Focus)
 					preview.Focus = append(preview.Focus, row)
+					text := ""
+					if rowIndex == 0 {
+						text = line.String()
+					}
+					preview.FocusText = append(preview.FocusText, text)
+					preview.FocusContinuation = append(preview.FocusContinuation, rowIndex > 0)
 					if selectable && i < len(focus.optionRows) && focus.optionRows[i] != nil && previewOption(display, count, *focus.optionRows[i]) {
 						preview.Options[index] = ElicitationPreviewOption{Field: display.field, Option: *focus.optionRows[i]}
 					}
@@ -2453,6 +2462,8 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 			}
 			if len(focus.lines) == 0 {
 				preview.Focus = append(preview.Focus, Line{})
+				preview.FocusText = append(preview.FocusText, "")
+				preview.FocusContinuation = append(preview.FocusContinuation, false)
 			}
 		}
 	} else {

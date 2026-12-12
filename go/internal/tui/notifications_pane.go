@@ -34,7 +34,8 @@ type NotificationsPane struct {
 	// priority is the tabs, and each tab's active card and scroll.
 	priority           priorityState
 	previewTextCards   []priorityPreviewTextCard
-	previewOptionAreas []uv.Rectangle
+	previewOptionAreas []priorityPreviewOptionArea
+	priorityCardAreas  []priorityCardArea
 	skipped            []SkippedCard
 	errors             map[string]string
 	gesture            *NotificationGesture
@@ -1392,9 +1393,8 @@ func (d *DashboardState) ConversationPointerSession(chats map[string]*chat.Activ
 	return "", false
 }
 
-// AbsorbsPriorityHandoffClick is the one early decision for a nearby click
-// that followed a preview handoff, before selection or any control sees it.
-func (d *DashboardState) AbsorbsPriorityHandoffClick(chats map[string]*chat.ActiveChat, mouse tea.MouseMsg) bool {
+// AbsorbsLiveFormBurstClick applies the live dialog's burst rule before dashboard controls.
+func (d *DashboardState) AbsorbsLiveFormBurstClick(chats map[string]*chat.ActiveChat, mouse tea.MouseMsg) bool {
 	if d.ModalOpen() || !d.ViewingPriority() {
 		return false
 	}
@@ -1409,7 +1409,7 @@ func (d *DashboardState) AbsorbsPriorityHandoffClick(chats map[string]*chat.Acti
 		return false
 	}
 	active := chats[session]
-	return active != nil && active.HasLiveComposer() && active.AbsorbsPriorityHandoffClick(at.X, at.Y, time.Now())
+	return active != nil && active.HasLiveComposer() && active.AbsorbsLiveFormBurstClick(at.X, at.Y, time.Now())
 }
 
 // NotificationFormMouseOwnership reports (owned, true) when this

@@ -73,9 +73,8 @@ func (c *ActiveChat) ElicitationComponentHandlesMouseIn(surface ElicitationSurfa
 	return c.elicitation != nil && c.elicitation.componentHandlesMouseIn(surface, mouse.X, mouse.Y)
 }
 
-// AbsorbsPriorityHandoffClick preserves nearby non-option clicks for the
-// existing dialog burst guard. Form options and editors remain actionable.
-func (c *ActiveChat) AbsorbsPriorityHandoffClick(x, y int, now time.Time) bool {
+// AbsorbsLiveFormBurstClick extends the live dialog's burst rule to dashboard controls.
+func (c *ActiveChat) AbsorbsLiveFormBurstClick(x, y int, now time.Time) bool {
 	return c.elicitation != nil && c.elicitation.burstClick(ElicitationSurfaceNotification, x, y, now) == burstClickAbsorb
 }
 
@@ -298,11 +297,13 @@ type ElicitationPreviewOption struct{ Field, Option int }
 
 // ElicitationPreviewRender holds the private rendering and its option rows.
 type ElicitationPreviewRender struct {
-	Buffer  *uv.Buffer
-	Message []string
-	Focus   []Line
-	Options map[int]ElicitationPreviewOption
-	Actions map[int]bool
+	Buffer            *uv.Buffer
+	Message           []WrappedTextRow
+	Focus             []Line
+	FocusText         []string
+	FocusContinuation []bool
+	Options           map[int]ElicitationPreviewOption
+	Actions           map[int]bool
 }
 
 // ElicitationPreviewDraft snapshots the matching open or deferred draft.
@@ -344,7 +345,7 @@ func ElicitationPreview(request core.ElicitationRequest, draft *ElicitationDraft
 
 	message := NewParagraph(RawText(d.promptText())).WithWrap(Wrap{Trim: true}).WrappedTextRows(width)
 	if len(message) == 0 {
-		message = []string{""}
+		message = []WrappedTextRow{{}}
 	}
 	height := len(d.actionRows(width)) + 1
 	result := &ElicitationPreviewRender{Buffer: uv.NewBuffer(width, height), Message: message, Options: make(map[int]ElicitationPreviewOption), Actions: make(map[int]bool)}
@@ -353,21 +354,8 @@ func ElicitationPreview(request core.ElicitationRequest, draft *ElicitationDraft
 	return result
 }
 
-// GuardElicitationPreviewClick protects a preview click's handoff to the live
-// form. The guard is about where the pointer is, not what the request says, so
-// it holds even when the live form already shows a newer copy of the request.
-func (c *ActiveChat) GuardElicitationPreviewClick(requestID string, x, y int, now time.Time) bool {
-	if !c.SelectElicitationRequest(requestID) {
-		return false
-	}
-	d := c.elicitation
-	d.selectSurface(ElicitationSurfaceNotification)
-	d.view.lastOptionClick = &optionClick{field: -1, option: -1, column: x, row: y, at: now}
-	return true
-}
-
 // PickElicitationPreviewOption applies an option from the preview's request.
-func (c *ActiveChat) PickElicitationPreviewOption(requestID string, request core.ElicitationRequest, option ElicitationPreviewOption, x, y int, now time.Time) bool {
+func (c *ActiveChat) PickElicitationPreviewOption(requestID string, request core.ElicitationRequest, option ElicitationPreviewOption) bool {
 	if !c.SelectElicitationRequest(requestID) {
 		return false
 	}
@@ -384,7 +372,6 @@ func (c *ActiveChat) PickElicitationPreviewOption(requestID string, request core
 		d.focusControl(index)
 		d.selectOption(option.Option)
 		d.pickOption(display, option.Option)
-		d.view.lastOptionClick = &optionClick{field: index, option: option.Option, column: x, row: y, at: now}
 		return true
 	}
 	return false

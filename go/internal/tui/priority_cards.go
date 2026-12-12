@@ -70,13 +70,13 @@ func (c *streamContext) cachedElicitationPreview(entry *NotificationEntry, sessi
 	}
 	cached = &priorityPreview{request: request, draft: draft, width: c.width, theme: chat.Current(), ascii: chat.ASCII(), language: l10n.Current(), active: active}
 	for _, line := range rendered.Message {
-		cached.rows = append(cached.rows, streamRow{text: line, previewMessage: true})
+		cached.rows = append(cached.rows, streamRow{text: line.Text, continuation: line.Continuation, previewMessage: true, previewPaint: line.Paint})
 	}
 	for i := range rendered.Focus {
 		line := &rendered.Focus[i]
-		row := streamRow{text: strings.TrimRight(line.String(), " "), previewFocus: line}
+		row := streamRow{text: rendered.FocusText[i], continuation: rendered.FocusContinuation[i], previewFocus: line}
 		if option, ok := rendered.Options[i]; ok {
-			row.previewOption = &SurfaceControlPriority{Kind: priorityControlPreviewOption, SessionID: entry.sessionID, DecisionID: entry.decisionID(), RequestID: requestID, Field: option.Field, Index: option.Option}
+			row.previewOption = &priorityPreviewOption{key: key, option: option}
 		}
 		cached.rows = append(cached.rows, row)
 	}
@@ -90,12 +90,6 @@ func (c *streamContext) cachedElicitationPreview(entry *NotificationEntry, sessi
 				}
 			}
 		}}
-		if rendered.Actions[y] {
-			control := c.cardControl(entry)
-			control.Index = priorityCardPreviewActions
-			control.RequestID = requestID
-			row.previewOption = &control
-		}
 		cached.rows = append(cached.rows, row)
 	}
 	state.previews[key] = cached
@@ -466,7 +460,6 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	requestID, _ := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published)
 	formOpen := false
 	natural := 0
-
 	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.HasLiveComposer() && dashboard.ChatInputAvailable(sessionID) && c.activeChat.SelectElicitationRequest(requestID) {
 		natural, formOpen = c.activeChat.ElicitationCardHeight(c.width)
 	}
@@ -497,14 +490,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			}
 		}
 	}
-	// A press on this card's preview, released or not, starts a click burst
-	// the form must guard once it opens in the preview's place.
-	if press := dashboard.notifications.priority.previewPress; active && formOpen && press != nil && press.key.card == entry.key() {
-		if press.key.requestID == requestID && press.key.sessionID == sessionID {
-			c.activeChat.GuardElicitationPreviewClick(requestID, press.x, press.y, press.at)
-		}
-		dashboard.notifications.priority.previewPress = nil
-	}
+
 	// The request's title stays above its form while it is answered: the
 	// borderless form draws the field and message, not the request title.
 	height := 0
@@ -544,9 +530,6 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 		left := chat.LineFrom(chat.StyledSpan(badge, badgeStyle), chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", entry.project, entry.title, age), chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold)))
 		area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
 		control := c.cardControl(entry)
-		if showPreview {
-			control.RequestID = requestID
-		}
 		dashboard.surfaceForm.Register(control, chat.ControlKindButton{}, area, true)
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, leftWidth))), area)
 		if statusWidth > 0 {
@@ -644,6 +627,15 @@ func (c *streamContext) addCardFormBlock(stream *priorityStream, index int, entr
 		}
 		var surfaces chat.FrameSurfaces
 		if borderless {
+			requestID, _ := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published)
+			key := priorityPreviewKey{card: entry.key(), sessionID: sessionID, requestID: requestID}
+			state := &dashboard.notifications.priority
+			if state.previewGesture != nil && state.previewGesture.key == key {
+				state.previewGesture.transitioned = true
+			}
+			if state.previewClick != nil && state.previewClick.key == key {
+				state.previewClick.transitioned = true
+			}
 			surfaces = activeChat.DrawElicitationCardIn(frame, body, c.focused && !dashboard.ModalOpen())
 		} else {
 			surfaces = activeChat.DrawElicitationIn(frame, body, c.focused && !dashboard.ModalOpen())

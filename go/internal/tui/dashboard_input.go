@@ -348,13 +348,6 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 		return action
 	}
 	if inputMouseLeftDown(mouse) {
-		for _, card := range d.notifications.previewTextCards {
-			if rectContains(card.area, column, row) {
-				control := SurfaceControlPriority{Kind: priorityControlCard, SessionID: card.key.card.sessionID, DecisionID: card.key.card.decisionID, RequestID: card.key.requestID}
-				d.recordEventHandled()
-				return d.activatePriorityControl(control, at)
-			}
-		}
 		if action := workspaceTabClick(d, column, row); action != nil {
 			return action
 		}

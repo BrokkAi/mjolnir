@@ -556,25 +556,41 @@ func (p Paragraph) LineCount(width int) int {
 	return count + top + bottom
 }
 
+// WrappedTextRow carries a painted row and its source line for selection.
+type WrappedTextRow struct {
+	Paint        string
+	Text         string
+	Continuation bool
+}
+
 // WrappedTextRows returns the same unstyled rows the wrapped paragraph paints.
-func (p Paragraph) WrappedTextRows(width int) []string {
+func (p Paragraph) WrappedTextRows(width int) []WrappedTextRow {
 	if width < 1 {
 		return nil
 	}
-	wrapper := newWordWrapper(p.styledLines(p.Text.Style), width, p.Wrap != nil && p.Wrap.Trim)
-	var rows []string
-	for {
-		graphemes, _, _, ok := wrapper.nextLine()
-		if !ok {
-			break
-		}
-		var line strings.Builder
-		for _, grapheme := range graphemes {
-			if displayWidth(grapheme.symbol) > 0 {
-				line.WriteString(grapheme.symbol)
+	var rows []WrappedTextRow
+	for _, logical := range p.Text.Lines {
+		paragraph := NewParagraph(TextFrom(logical)).WithWrap(Wrap{Trim: p.Wrap != nil && p.Wrap.Trim})
+		wrapper := newWordWrapper(paragraph.styledLines(p.Text.Style), width, paragraph.Wrap.Trim)
+		continuation := false
+		for {
+			graphemes, _, _, ok := wrapper.nextLine()
+			if !ok {
+				break
 			}
+			var line strings.Builder
+			for _, grapheme := range graphemes {
+				if displayWidth(grapheme.symbol) > 0 {
+					line.WriteString(grapheme.symbol)
+				}
+			}
+			text := ""
+			if !continuation {
+				text = logical.String()
+			}
+			rows = append(rows, WrappedTextRow{Paint: strings.TrimRight(line.String(), " "), Text: text, Continuation: continuation})
+			continuation = true
 		}
-		rows = append(rows, strings.TrimRight(line.String(), " "))
 	}
 	return rows
 }

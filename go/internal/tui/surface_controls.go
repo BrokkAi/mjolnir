@@ -144,6 +144,7 @@ func adjacentEnabledSessionAction(dashboard *DashboardState, current CommandId, 
 func (d *DashboardState) beginSurfaceFrame() {
 	d.notifications.previewTextCards = nil
 	d.notifications.previewOptionAreas = nil
+	d.notifications.priorityCardAreas = nil
 	sessions := []string{}
 	for _, session := range d.orderedSessions() {
 		sessions = append(sessions, session.ID)
@@ -225,7 +226,7 @@ func (d *DashboardState) handleSurfaceMouse(mouse tea.MouseMsg) (DashboardAction
 	if activate, ok := result.Action.(chat.InteractionActivate[SurfaceControl]); ok {
 		d.lastRowClick = nil
 		if control, ok := activate.ID.(SurfaceControlPriority); ok {
-			return d.activatePriorityControl(control, position), true
+			return d.activatePriorityControl(control), true
 		}
 		return d.activateSurfaceControl(activate.ID), true
 	}
@@ -260,7 +261,7 @@ func (d *DashboardState) activateSurfaceControl(control SurfaceControl) Dashboar
 		}
 		return DashboardActionNone{}
 	case SurfaceControlPriority:
-		return d.activatePriorityControl(control, tea.Mouse{})
+		return d.activatePriorityControl(control)
 	case SurfaceControlPaneTitleMenu:
 		d.beginSupportPaneMenu(SupportPane(control))
 		return DashboardActionNone{}

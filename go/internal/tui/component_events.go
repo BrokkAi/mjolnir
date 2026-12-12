@@ -14,6 +14,104 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 )
 
+// RoutePriorityPreviewGesture owns preview presses through their real release.
+// Selection can still turn a preview press into a drag, without delivering the
+// release or a replayed click to a newly displayed form.
+func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, chats map[string]*chat.ActiveChat, selection *chat.SelectionState) (bool, *chat.SelectionActionCopyRequested) {
+	state := &d.notifications.priority
+	switch mouse := event.(type) {
+	case tea.MouseClickMsg:
+		if mouse.Button != tea.MouseLeft {
+			return false, nil
+		}
+		state.previewGesture = nil
+		if d.ModalOpen() || !d.ViewingPriority() {
+			return false, nil
+		}
+		point := uv.Pos(mouse.X, mouse.Y)
+		if last := state.previewClick; last != nil && last.transitioned && time.Since(last.completed) <= chat.DoubleClickInterval {
+			for _, card := range d.notifications.priorityCardAreas {
+				if card.key == last.key.card && point.In(card.area) {
+					state.previewGesture = &priorityPreviewGesture{ignored: true}
+					selection.Clear()
+					return true, nil
+				}
+			}
+		}
+		// Session and skip buttons are dashboard actions outside the preview body.
+		for _, control := range d.notifications.controls {
+			if area, ok := d.surfaceForm.ControlArea(control.control()); ok && point.In(area) {
+				return false, nil
+			}
+		}
+		for _, card := range d.notifications.previewTextCards {
+			if !point.In(card.area) {
+				continue
+			}
+			preview := state.previews[card.key]
+			if preview == nil {
+				return false, nil
+			}
+			gesture := &priorityPreviewGesture{key: card.key, request: preview.request, x: mouse.X, y: mouse.Y, ready: preview.active != nil && preview.active.HasLiveComposer() && d.ChatInputAvailable(card.key.sessionID)}
+			for _, area := range d.notifications.previewOptionAreas {
+				if point.In(area.area) && area.option.key == card.key {
+					option := area.option.option
+					gesture.option = &option
+					break
+				}
+			}
+			state.previewGesture = gesture
+			selection.OnMouseDown(mouse.X, mouse.Y, d.FrameSurfaces())
+			return true, nil
+		}
+	case tea.MouseMotionMsg:
+		gesture := state.previewGesture
+		if gesture == nil || mouse.Button != tea.MouseLeft {
+			return false, nil
+		}
+		if !gesture.ignored {
+			gesture.moved = gesture.moved || mouse.X != gesture.x || mouse.Y != gesture.y
+			selection.OnMouseDrag(mouse.X, mouse.Y, d.FrameSurfaces())
+		}
+		return true, nil
+	case tea.MouseReleaseMsg:
+		gesture := state.previewGesture
+		if gesture == nil || mouse.Button != tea.MouseLeft {
+			return false, nil
+		}
+		state.previewGesture = nil
+		if gesture.ignored {
+			return true, nil
+		}
+		moved := gesture.moved || mouse.X != gesture.x || mouse.Y != gesture.y
+		var action chat.SelectionAction
+		if selection.OwnsPointer() {
+			action = selection.OnMouseUp(mouse.X, mouse.Y, d.FrameSurfaces())
+		}
+		if moved {
+			if copied, ok := action.(chat.SelectionActionCopyRequested); ok {
+				return true, &copied
+			}
+			selection.Clear()
+			return true, nil
+		}
+		selection.Clear()
+		if !d.focusPriorityCard(gesture.key.card) {
+			return true, nil
+		}
+		d.notifications.priority.current().reveal = true
+		d.focus = FocusNotifications
+		if gesture.ready && gesture.option != nil {
+			if active := chats[gesture.key.sessionID]; active != nil && active.HasLiveComposer() && d.ChatInputAvailable(gesture.key.sessionID) {
+				active.PickElicitationPreviewOption(gesture.key.requestID, gesture.request, *gesture.option)
+			}
+		}
+		state.previewClick = &priorityPreviewClick{key: gesture.key, completed: time.Now(), transitioned: gesture.transitioned}
+		return true, nil
+	}
+	return false, nil
+}
+
 // RouteQuestionPress lets a press on a question's answer rows still reach
 // the form, which acts on release, while the selection engine tracks it too
 // so a drag can select the drawn text instead. It returns the event to hand
@@ -25,17 +123,6 @@ func (d *DashboardState) RouteQuestionPress(selection *chat.SelectionState, chat
 			return nil
 		}
 		d.questionPress = nil
-		d.notifications.priority.previewPress = nil
-		if !d.ModalOpen() {
-			for _, card := range d.notifications.previewTextCards {
-				if uv.Pos(mouse.X, mouse.Y).In(card.area) {
-					if preview := d.notifications.priority.previews[card.key]; preview != nil {
-						d.notifications.priority.previewPress = &priorityPreviewPress{key: card.key, request: preview.request, x: mouse.X, y: mouse.Y, at: time.Now()}
-					}
-					break
-				}
-			}
-		}
 		surfaces := d.FrameSurfaces()
 		answerRow := false
 		if !d.ModalOpen() {
@@ -48,14 +135,6 @@ func (d *DashboardState) RouteQuestionPress(selection *chat.SelectionState, chat
 				case chat.SurfaceIdModalBody:
 					answerRow = surfaces.Surface(chat.SurfaceIdElicitationMessage{}) != nil
 				default:
-				}
-			}
-		}
-		if !chatOwnsPointer {
-			for _, area := range d.notifications.previewOptionAreas {
-				if uv.Pos(mouse.X, mouse.Y).In(area) {
-					chatOwnsPointer = true
-					break
 				}
 			}
 		}

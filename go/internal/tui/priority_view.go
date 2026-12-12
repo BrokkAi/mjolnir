@@ -52,6 +52,21 @@ type priorityPreviewTextCard struct {
 	key  priorityPreviewKey
 }
 
+type priorityPreviewOptionArea struct {
+	area   uv.Rectangle
+	option priorityPreviewOption
+}
+
+type priorityPreviewOption struct {
+	key    priorityPreviewKey
+	option chat.ElicitationPreviewOption
+}
+
+type priorityCardArea struct {
+	area uv.Rectangle
+	key  priorityCardKey
+}
+
 // streamRow is one row of the virtual stream.
 type streamRow struct {
 	// card is the deck position of the card the row belongs to, or -1 for the
@@ -70,8 +85,9 @@ type streamRow struct {
 	// column. It runs only for a row in view, so the controls it registers are
 	// the controls on screen.
 	paint          func(frame *chat.Frame, row uv.Rectangle)
-	previewOption  *SurfaceControlPriority
+	previewOption  *priorityPreviewOption
 	previewMessage bool
+	previewPaint   string
 	previewFocus   *chat.Line
 }
 
@@ -441,6 +457,9 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		}
 	}
 	active := dashboard.priorityActiveIndex(deck)
+	if last := pane.priority.previewClick; last != nil && (len(deck) == 0 || deck[active].key() != last.key.card) {
+		pane.priority.previewClick = nil
+	}
 	if len(deck) > 0 {
 		dashboard.syncNotificationSelection(&deck[active])
 	} else {
@@ -569,6 +588,12 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		pane.formText = nil
 	}
 	registerPriorityText(frame, dashboard, stream, uv.Rect(textX, streamArea.Min.Y, context.width, height), top)
+	for index, span := range stream.spans {
+		first, last := max(span.start, top), min(span.end, top+height)
+		if first < last {
+			pane.priorityCardAreas = append(pane.priorityCardAreas, priorityCardArea{area: uv.Rect(streamArea.Min.X, streamArea.Min.Y+first-top, context.width+priorityRailWidth, last-first), key: deck[index].key()})
+		}
+	}
 	for index, key := range stream.previews {
 		span := stream.spans[index]
 		first, last := max(span.start, top), min(span.end, top+height)
@@ -599,7 +624,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		}
 		area := uv.Rect(textX, y, context.width, 1)
 		if row.previewMessage {
-			frame.RenderWidget(chat.NewParagraph(chat.RawText(row.text)), area)
+			frame.RenderWidget(chat.NewParagraph(chat.RawText(row.previewPaint)), area)
 		} else if row.previewFocus != nil {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(*row.previewFocus)), area)
 		} else if row.paint != nil {
@@ -623,10 +648,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			end++
 		}
 		area := uv.Rect(textX, streamArea.Min.Y+offset, context.width, end-offset)
-		dashboard.surfaceForm.Register(*control, chat.ControlKindButton{}, area, true)
-		if control.Kind == priorityControlPreviewOption {
-			pane.previewOptionAreas = append(pane.previewOptionAreas, area)
-		}
+		pane.previewOptionAreas = append(pane.previewOptionAreas, priorityPreviewOptionArea{area: area, option: *control})
 		offset = end
 	}
 

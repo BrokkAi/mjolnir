@@ -20,8 +20,6 @@ import (
 	"strings"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
-
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -99,52 +97,31 @@ type priorityScrollAnchor struct {
 // priorityState is the Priority view's own state. It survives a trip to a
 // session: leaving Priority changes only [DashboardState.mainView].
 type priorityState struct {
-	tab          PriorityTab
-	tabs         [2]priorityTabState
-	previews     map[priorityPreviewKey]*priorityPreview
-	previewPress *priorityPreviewPress
+	tab            PriorityTab
+	tabs           [2]priorityTabState
+	previews       map[priorityPreviewKey]*priorityPreview
+	previewGesture *priorityPreviewGesture
+	previewClick   *priorityPreviewClick
 }
 
 func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
 
-// priorityPreviewPress is the latest left press on a preview. It starts the
-// click burst the live form must guard, whether that form opens before the
-// release, after it, or while the conversation loads, and it holds the
-// request the user saw when pressing, which a pick must still match.
-type priorityPreviewPress struct {
-	key     priorityPreviewKey
-	request core.ElicitationRequest
-	x, y    int
-	at      time.Time
+// priorityPreviewGesture owns a press until its release, even if the card reflows.
+type priorityPreviewGesture struct {
+	key          priorityPreviewKey
+	request      core.ElicitationRequest
+	option       *chat.ElicitationPreviewOption
+	ready        bool
+	transitioned bool
+	ignored      bool
+	moved        bool
+	x, y         int
 }
 
-func (d *DashboardState) handoffPreview(control SurfaceControlPriority, option *chat.ElicitationPreviewOption, mouse tea.Mouse) {
-	state := &d.notifications.priority
-	key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}
-	for k, preview := range state.previews {
-		if k.card != key || k.requestID != control.RequestID {
-			continue
-		}
-		press := state.previewPress
-		if press == nil || press.key != k || press.x != mouse.X || press.y != mouse.Y {
-			// Without its press this release is no click burst to carry.
-			return
-		}
-		if preview.active != nil && preview.active.HasLiveComposer() && d.ChatInputAvailable(k.sessionID) && preview.active.SelectElicitationRequest(k.requestID) {
-			state.previewPress = nil
-			// A pick applies only when the preview still shows the request
-			// that was pressed, and the live form still holds it. Any other
-			// click, or a pick on a request that changed since the press,
-			// only guards the reflowed form under the pointer.
-			if option == nil || !press.request.Equal(&preview.request) ||
-				!preview.active.PickElicitationPreviewOption(k.requestID, press.request, *option, mouse.X, mouse.Y, press.at) {
-				preview.active.GuardElicitationPreviewClick(k.requestID, mouse.X, mouse.Y, press.at)
-			}
-		}
-		// Otherwise the press stays: the card hands it to the form as a
-		// guard when the form opens.
-		return
-	}
+type priorityPreviewClick struct {
+	key          priorityPreviewKey
+	completed    time.Time
+	transitioned bool
 }
 
 // prioritySnapshot is one frame's shared Priority work: the candidates,
@@ -198,8 +175,6 @@ type SurfaceControlPriority struct {
 	// Index is priorityCardHeader or priorityCardReply.
 	SessionID  string
 	DecisionID string
-	RequestID  string
-	Field      int
 	// Index is the filter for priorityControlFilter.
 	Index int
 }
@@ -208,15 +183,13 @@ type priorityControlKind uint8
 
 // The two places on a card that focus it: its header, and its Quick reply.
 const (
-	priorityCardHeader         = 0
-	priorityCardReply          = 1
-	priorityCardPreviewActions = 2
+	priorityCardHeader = 0
+	priorityCardReply  = 1
 )
 
 const (
 	// priorityControlCard selects the named card.
 	priorityControlCard priorityControlKind = iota
-	priorityControlPreviewOption
 	// priorityControlFilter shows the tab PriorityTab(Index).
 	priorityControlFilter
 	// priorityControlStep moves the active card by Index (-1 or 1).
@@ -676,22 +649,15 @@ func (d *DashboardState) togglePriorityTab() DashboardAction {
 }
 
 // activatePriorityControl runs a click on the deck's own controls.
-func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority, mouse tea.Mouse) DashboardAction {
+func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority) DashboardAction {
 	switch control.Kind {
-	case priorityControlCard, priorityControlPreviewOption:
+	case priorityControlCard:
 		key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}
 		if d.focusPriorityCard(key) {
 			state := d.notifications.priority.current()
 			state.reveal = true
-			state.revealInput = control.Kind == priorityControlCard && control.Index == priorityCardReply
+			state.revealInput = control.Index == priorityCardReply
 			d.focus = FocusNotifications
-			if control.RequestID != "" {
-				var option *chat.ElicitationPreviewOption
-				if control.Kind == priorityControlPreviewOption {
-					option = &chat.ElicitationPreviewOption{Field: control.Field, Option: control.Index}
-				}
-				d.handoffPreview(control, option, mouse)
-			}
 		}
 	case priorityControlStep:
 		d.movePriorityCard(control.Index)
