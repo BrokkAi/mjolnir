@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1509,4 +1511,22 @@ func TestDeliverSubagentInputAppliesDeadlineWhileWaitingForAutoSuspend(t *testin
 			t.Fatal("UnparkSubagent did not receive a deadline-bounded context")
 		}
 	})
+}
+
+func TestIdleParkedBackoffReportsChangedFailure(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	s := &idleParkedSuspender{}
+	key := idleParkedKey{id: "child", episode: "first"}
+	now := time.Now()
+	s.backoff(key, now, errors.New("first"))
+	s.backoff(key, now, errors.New("first"))
+	s.backoff(key, now, errors.New("second"))
+	s.clearRetry(key)
+	s.backoff(key, now, errors.New("second"))
+	if got := strings.Count(logs.String(), "could not auto-suspend"); got != 3 {
+		t.Fatalf("warnings = %d, want 3: %s", got, logs.String())
+	}
 }

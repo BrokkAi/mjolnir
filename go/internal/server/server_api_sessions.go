@@ -781,16 +781,21 @@ func awaitResumeStarted(ctx context.Context, state *serverState, sessionID strin
 		if !found || session.Operation != nil || session.Lifecycle.IsDashboardVisible() {
 			return
 		}
+		waitStarted := time.Now()
 		select {
 		case <-snapshotRx.ChangedReady():
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			if snapshotRx.Changed(ctx) != nil {
 				return
 			}
 		case <-deadline.C:
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			return
 		case <-state.shutdown.Done():
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			return
 		case <-ctx.Done():
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			return
 		}
 	}

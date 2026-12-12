@@ -346,11 +346,17 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 			if kind, ok := dashboard.waitingChildKind(session.ID); ok {
 				waitingChild = &kind
 			}
+			// A sub-agent's row is led by its role, so a list of children
+			// says which is the oracle or the orchestrator.
+			role := ""
+			if relation, isChild := dashboard.state.Get().Subagents.Get(session.ID); isChild {
+				role = relation.Role()
+			}
 			switch form := presentation.form.(type) {
 			case SessionRowFormRepair:
 				errorStyle := chat.Style{}.Foreground(chat.ThemePalette().SessionError)
 				lines = append(lines,
-					chat.StyledLine(prefix+displayName, errorStyle),
+					chat.StyledLine(prefix+fitRoleAndName(role, displayName, max(width-3, 0)-cellWidth(prefix))+displayName, errorStyle),
 					chat.StyledLine("  "+l10n.T("Needs config repair"), errorStyle))
 				if form.Hint {
 					hint := l10n.T("Enter for repair details")
@@ -361,18 +367,18 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				}
 			case SessionRowFormTransition:
 				if !form.Failed {
-					lines = append(lines, sessionTransitionLine(prefix, session, displayName, form.Kind,
+					lines = append(lines, sessionTransitionLine(prefix, session, displayName, role, form.Kind,
 						operation, nowEpochSeconds, target, width, nil))
 				} else {
-					lines = append(lines, sessionTransitionLine(prefix, session, displayName, form.Kind,
+					lines = append(lines, sessionTransitionLine(prefix, session, displayName, role, form.Kind,
 						nil, nowEpochSeconds, target, width, session.LastError))
 				}
 			case SessionRowFormExpanded:
-				expandedSessionLines(&lines, session, displayName, detail, reviews, unreachable, diskFull,
+				expandedSessionLines(&lines, session, displayName, role, detail, reviews, unreachable, diskFull,
 					attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission, width,
 					titleWidth, prefix, spinner, config.Advanced.DetailedActivityClocks, git)
 			case SessionRowFormCompact:
-				compactSessionLines(&lines, prefix, session, displayName, detail, reviews, unreachable,
+				compactSessionLines(&lines, prefix, session, displayName, role, detail, reviews, unreachable,
 					diskFull, attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission,
 					spinner, width, titleWidth)
 			}
@@ -524,6 +530,7 @@ func expandedSessionLines(
 	lines *[]chat.Line,
 	session *core.SessionRecord,
 	displayName string,
+	role string,
 	detail *SessionDetail,
 	reviews []wiretypes.RuntimeReviewView,
 	unreachable bool,
@@ -549,7 +556,7 @@ func expandedSessionLines(
 	// Keep the activity and output lines at the full content width so a
 	// running clock and queued count remain readable in a compact pane.
 	*lines = append(*lines,
-		chat.LineFrom(sessionTitleSpans(prefix, name, style, git, cpu, titleWidth)...),
+		chat.LineFrom(sessionTitleSpans(prefix, role, name, style, git, cpu, titleWidth)...),
 		sessionActivityLine("  ", session, detail, reviews, unreachable, diskFull, attention, waitingChild,
 			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, detailedActivityClocks))
 
@@ -598,12 +605,34 @@ func cpuRowLabel(cpu *CpuShare) (string, bool) {
 	return cpu.label(), true
 }
 
+// fitRoleAndName is the role badge for a title with room cells, or "" when
+// the name would then show fewer than minRoleNameCells cells of itself (or
+// its own width, if shorter). The name tells siblings of one role apart, so
+// it wins; the ellipsis of a truncated name shows none of it.
+func fitRoleAndName(role string, name string, room int) string {
+	if role == "" {
+		return ""
+	}
+	badge := "[" + role + "] "
+	shown := truncateToCells(name, max(room-cellWidth(badge), 0), TruncatePlain)
+	if shown != name {
+		shown = strings.TrimSuffix(shown, chat.ThemeGlyphs().Ellipsis)
+	}
+	if cellWidth(shown) < min(cellWidth(name), minRoleNameCells) {
+		return ""
+	}
+	return badge
+}
+
+// minRoleNameCells is the fewest name cells worth showing beside a role badge.
+const minRoleNameCells = 12
+
 // sessionTitleSpans is the first row of a session: the name, the branch
 // when there is room, and the CPU figure right-justified to titleWidth, the
 // edge the row's controls leave clear. A narrow row truncates the name before
 // it gives up the CPU; the CPU goes only when the name would get fewer than
 // [minNameCellsWithCPU] cells (or its own width, if shorter).
-func sessionTitleSpans(prefix string, name string, style chat.Style, branch *string, cpu *CpuShare, titleWidth int) []chat.Span {
+func sessionTitleSpans(prefix string, role string, name string, style chat.Style, branch *string, cpu *CpuShare, titleWidth int) []chat.Span {
 	prefixWidth := chat.RawLine(prefix).Width()
 	nameRoom := max(titleWidth-prefixWidth, 0)
 	cpuText, hasCPU := cpuRowLabel(cpu)
@@ -616,7 +645,9 @@ func sessionTitleSpans(prefix string, name string, style chat.Style, branch *str
 	if hasCPU {
 		cpuWidth = chat.RawLine(cpuText).Width() + 1
 	}
-	title := truncateToCells(name, max(nameRoom-cpuWidth, 0), TruncatePlain)
+	room := max(nameRoom-cpuWidth, 0)
+	badge := fitRoleAndName(role, name, room)
+	title := badge + truncateToCells(name, max(room-cellWidth(badge), 0), TruncatePlain)
 	titleCells := chat.RawLine(title).Width()
 	spans := []chat.Span{chat.StyledSpan(prefix+title, style)}
 	used := prefixWidth + titleCells
@@ -836,6 +867,7 @@ func compactSessionLines(
 	prefix string,
 	session *core.SessionRecord,
 	displayName string,
+	role string,
 	detail *SessionDetail,
 	reviews []wiretypes.RuntimeReviewView,
 	unreachable bool,
@@ -864,7 +896,7 @@ func compactSessionLines(
 	// The pin and ellipsis actions occupy the right of the first line only;
 	// retain the full width for the status line below it.
 	*lines = append(*lines,
-		chat.LineFrom(sessionTitleSpans(prefix, name, style, nil, cpu, titleWidth)...),
+		chat.LineFrom(sessionTitleSpans(prefix, role, name, style, nil, cpu, titleWidth)...),
 		sessionActivityLine("  ", session, detail, reviews, unreachable, diskFull, attention, waitingChild,
 			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, false))
 }
@@ -1808,6 +1840,7 @@ func sessionTransitionLine(
 	prefix string,
 	session *core.SessionRecord,
 	displayName string,
+	role string,
 	transition core.SessionTransitionKind,
 	operation *SessionOperationDisplay,
 	nowEpochSeconds uint64,
@@ -1846,7 +1879,9 @@ func sessionTransitionLine(
 	// sessions starting together on one target differ only by their names.
 	// Keep the name to half the row so the stage and clock always survive.
 	contentWidth := max(max(width-3, 0)-cellWidth(prefix), 0)
-	name := truncateToCells(displayName, max(contentWidth/2, 12), TruncatePlain)
+	nameRoom := min(max(contentWidth/2, 12), contentWidth)
+	badge := fitRoleAndName(role, displayName, nameRoom)
+	name := badge + truncateToCells(displayName, max(nameRoom-cellWidth(badge), 0), TruncatePlain)
 	failed := ""
 	if failure != nil {
 		failed = " · " + l10n.F("failed: %s", core.SanitizeTerminalLine(*failure))

@@ -330,27 +330,33 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 		answered := false
 		var result WaitResponse
 		var failure error
+		waitStarted := time.Now()
 		select {
 		// An error means the actor stopped, which the next pass rereads like
 		// any other change.
 		case <-changedDone: //nolint:errcheck // a stopped actor is a change too
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			// The change was consumed here: this pass is its wake-up.
 			changed.cancel()
 			changed = nil
 			current = wakeSession
 		case <-polled:
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			current = wakeSession
 		case <-reportDue:
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			current = wakeSession
 		// A closed snapshot channel means the control loop that publishes
 		// session facts is gone. Ignoring the error would spin this loop,
 		// because a closed watch reports "changed" immediately and forever.
 		case <-snapshotRx.ChangedReady():
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			if snapshotRx.Changed(ctx) != nil {
 				failure = ApiFailureUnavailablef("the controller stopped publishing session state")
 			}
 			current = wakePublished
 		case <-deadline.C:
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			snapshot := snapshotRx.Borrow()
 			session, err := requireSessionRecord(&snapshot, sessionID)
 			if err != nil {
@@ -362,8 +368,10 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 		// A wait is a read. When an upgrade handoff ends it, the answer
 		// tells the client to ask the next daemon, which waits on.
 		case <-state.shutdown.Done():
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			failure = apiFailureShutdown(state)
 		case <-ctx.Done():
+			RecordRequestWait(ctx, time.Since(waitStarted))
 			failure = ctx.Err()
 		}
 		if reportTimer != nil {

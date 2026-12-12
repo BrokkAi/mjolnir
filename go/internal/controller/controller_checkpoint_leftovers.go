@@ -230,8 +230,9 @@ func checkpointCommandRunning(root string, running []string) bool {
 var hostSweepBackoffSeconds = []int64{60, 120, 240, 480, 900, 1800}
 
 type hostSweepBackoff struct {
-	failures int
-	retryAt  time.Time
+	failures  int
+	retryAt   time.Time
+	errorText string
 }
 
 // hostSweepLedgerKey names a host within one data directory.
@@ -267,7 +268,9 @@ func hostIsBackedOff(host string, now time.Time) bool {
 	return ok && backoff.retryAt.After(now)
 }
 
-func recordHostSweepFailure(host string, now time.Time) {
+// recordHostSweepFailure backs the host off and reports whether this failure
+// is new for it: the first, or a different error from the last.
+func recordHostSweepFailure(host string, now time.Time, failure string) bool {
 	ledger := leftoversHostSweepBackoff()
 	entries := ledger.Lock()
 	defer ledger.Unlock()
@@ -277,9 +280,12 @@ func recordHostSweepFailure(host string, now time.Time) {
 		backoff = hostSweepBackoff{failures: 0, retryAt: now}
 	}
 	delay := hostSweepBackoffSeconds[min(backoff.failures, len(hostSweepBackoffSeconds)-1)]
+	report := backoff.errorText != failure
+	backoff.errorText = failure
 	backoff.failures++
 	backoff.retryAt = now.Add(time.Duration(delay) * time.Second)
 	(*entries)[key] = backoff
+	return report
 }
 
 func clearHostSweepBackoff(host string) {
@@ -327,23 +333,24 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 			}
 			continue
 		}
-		slog.Warn("could not remove overdue host snapshot cache file; keeping row for retry",
-			"row_id", entry.ID,
-			"host", entry.Host,
-			"path", entry.Path,
-			"error", alternateErrorText(err))
-		if _, ssh := host.(hostCacheTargetSsh); ssh {
+		key := pathKey
+		if _, ok := host.(hostCacheTargetSsh); ok {
 			var pathFailure *hostCachePathFailure
-			if errors.As(err, &pathFailure) {
-				// The host answered; only this path failed. Its other
-				// rows are still worth trying.
-				clearHostSweepBackoff(hostKey)
-				recordHostSweepFailure(pathKey, now)
+			if !errors.As(err, &pathFailure) {
+				key = hostKey
 			} else {
-				recordHostSweepFailure(hostKey, now)
-				return swept
+				// The host answered; only this path failed. Its other rows
+				// are still worth trying.
+				clearHostSweepBackoff(hostKey)
 			}
 		}
+		if recordHostSweepFailure(key, now, alternateErrorText(err)) {
+			slog.Warn("could not remove overdue host snapshot cache file; keeping row for retry", "row_id", entry.ID, "host", entry.Host, "path", entry.Path, "error", alternateErrorText(err))
+		}
+		if key == hostKey {
+			return swept
+		}
+
 	}
 	return swept
 }

@@ -705,7 +705,7 @@ func (r *RuntimeState) WikiSyncRequest() (client.WikiSyncStatus, error) {
 
 // Rust: `ExportRuntime::wiki_sync_watch`.
 func (r *RuntimeState) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error) {
-	return r.wiki.WatchAfter(ctx, epoch, after)
+	return r.wiki.WatchAfter(ctx, epoch, after, func(d time.Duration) { server.RecordRequestWait(ctx, d) })
 }
 
 // Rust: `ExportRuntime::wiki_search`.
@@ -4051,12 +4051,7 @@ func listTargets(projection *wiretypes.RuntimeProjection, parentID string, now u
 }
 
 func listedAgentRole(relation *core.SubagentRecord, category *string) string {
-	if relation.Orchestrator || (category != nil && (*category == "supervisor" || *category == "orchestrator")) {
-		return "orchestrator"
-	} else if category != nil && *category == "subtle" {
-		return "subtle"
-	}
-	return "straightforward"
+	return relation.Role(category)
 }
 
 func liveDirectChildren(projection *wiretypes.RuntimeProjection) map[string]int {

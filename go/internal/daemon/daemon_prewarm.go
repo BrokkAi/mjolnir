@@ -262,7 +262,7 @@ func prewarmHost(ctx context.Context, plan hostPlan, session core.SessionRecord,
 				if skipped, ok := outcome.(workerstaging.PrewarmOutcomeNotApplicable); ok {
 					slog.Debug("reviewer profile prewarm skipped", "host", host, "profile_id", profile, "reason", skipped.Reason)
 				} else {
-					slog.Info("reviewer profile prewarm finished", "host", host, "profile_id", profile)
+					slog.Debug("reviewer profile prewarm finished", "host", host, "profile_id", profile)
 				}
 			case executor.CancellationRequested():
 				slog.Debug("reviewer profile prewarm cancelled", "host", host, "profile_id", profile, "error", errorChainText(err))

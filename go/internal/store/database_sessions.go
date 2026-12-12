@@ -613,9 +613,8 @@ func ListSubagentDetails(parent string) ([]SubagentListingDetails, error) {
 		return nil, err
 	}
 	defer connection.Close()
-	rows, err := connection.Query(`SELECT c.record_json, a.category, t.model, t.effort
+	rows, err := connection.Query(`SELECT c.record_json, `+storedSubagentCategorySQL+`, t.model, t.effort
          FROM subagent_sessions c
-         LEFT JOIN subagent_accounting a USING (child_session_id)
          LEFT JOIN sessions s ON s.session_id = c.child_session_id
          LEFT JOIN session_turn_selections t ON t.rowid = (
              SELECT rowid FROM session_turn_selections

@@ -1316,7 +1316,7 @@ func (w WikiIndexer) Watch() *async.WatchCell[WikiSyncState] { return w.inner.up
 
 // WatchAfter waits for the next publication, or answers immediately for
 // another epoch.
-func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64) (WikiSyncState, error) {
+func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64, recordWait func(time.Duration)) (WikiSyncState, error) {
 	for {
 		changed, stop := w.inner.updates.Subscribe()
 		state := w.inner.updates.Borrow()
@@ -1324,10 +1324,13 @@ func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64)
 			stop()
 			return state, nil
 		}
+		waitStarted := time.Now()
 		select {
 		case <-changed:
+			recordWait(time.Since(waitStarted))
 			stop()
 		case <-ctx.Done():
+			recordWait(time.Since(waitStarted))
 			stop()
 			return WikiSyncState{}, ctx.Err()
 		}
@@ -1443,7 +1446,7 @@ func (i *indexer) runPass(generation uint64, full bool, since *int64) {
 	if since != nil {
 		sinceText = fmt.Sprintf("Some(%d)", *since)
 	}
-	slog.Info("SessionWiki sync started", "generation", generation, "full", full, "since", sinceText)
+	slog.Debug("SessionWiki sync started", "generation", generation, "full", full, "since", sinceText)
 	cache := i.nativeScanCache
 	_, err := runAbandonable(func() (struct{}, error) {
 		return struct{}{}, syncBlocking(since, cache, i)
@@ -1467,7 +1470,13 @@ func (i *indexer) runPass(generation uint64, full bool, since *int64) {
 	if failed, ok := outcome.(client.WikiSyncOutcomeFailed); ok {
 		outcomeText = "Failed(" + core.RustDebugString(failed.Reason) + ")"
 	}
-	slog.Info("SessionWiki sync finished",
+	// A full reindex is a completed operation someone asked for; a routine
+	// incremental pass every few minutes is background detail.
+	level := slog.LevelDebug
+	if full {
+		level = slog.LevelInfo
+	}
+	slog.Log(context.Background(), level, "SessionWiki sync finished",
 		"generation", generation,
 		"duration_ms", time.Since(started).Milliseconds(),
 		"mjolnir_sessions", mjolnirSessions,
