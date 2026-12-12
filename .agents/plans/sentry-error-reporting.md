@@ -172,7 +172,7 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
   Rationale: AGENTS.md, never leave the user stuck; telemetry is optional and its failures are reported at WARN.
   Date/Author: 2026-12-13, Milestone 3 integration.
 
-- Decision: the spool is pruned by the launch time of the oldest retained daemon log, which the shared log pruner's file names give, not by a log file's modification time.
+- Decision: the spool is pruned by the launch time of the oldest retained ordinary daemon log, which the shared log pruner's file names give, not by a log file's modification time. Archived crashed-daemon logs do not count: they have their own retention for diagnosis and can outlive many launches, so counting them would keep every newer event.
   Rationale: a retained log is modified after events are written, so its modification time deleted a fresh event on the next start (found by the integration test).
   Date/Author: 2026-12-13, Milestone 3 integration.
 
