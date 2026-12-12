@@ -439,18 +439,16 @@ func WorkerRecoveryOf(executor core.CommandExecutor, locator *core.TargetsTarget
 	}
 }
 
-// WorkerCrashTakeCommand prints the first 4 KiB of the worker's crash file
-// and retires it as worker.TakeCrashFile does: a file with anything after its
+// WorkerCrashTakeOf prints the first 4 KiB of the worker's crash file
+// and retires it as telemetry.TakeCrashFile does: a file with anything after its
 // header line (telemetry.CrashCategory's rule) replaces
 // worker-crash.previous.txt, and a header-only file is deleted.
-func WorkerCrashTakeCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+func WorkerCrashTakeOf(locator *core.TargetsTargetLocator, workerRoot string) targets.WorkerCrashTake {
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
-		binary := windows.WorkerBinary(workerRoot)
-		args := []string{binary, "take-crash-file", workerRoot}
 		if windows.Local() {
-			return core.NewCommandSpec(binary, args[1:]).WithPurpose("take worker crash file")
+			return targets.WorkerCrashTake{LocalRoot: workerRoot}
 		}
-		return core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, args).WithPurpose("take worker crash file")
+		return targets.WorkerCrashTake{}
 	}
 	path := core.Join(workerRoot, "worker-crash.txt")
 	// awk exits 0 when the file has a second line (anything after the header
@@ -460,7 +458,8 @@ func WorkerCrashTakeCommand(locator *core.TargetsTargetLocator, workerRoot strin
 		"; if [ -e \"$path\" ]; then head -c 4096 < \"$path\" || exit 1;" +
 		" awk 'NR > 1 { found = 1; exit } END { exit !found }' \"$path\";" +
 		" case $? in 0) mv -f \"$path\" \"$previous\" ;; 1) rm -f \"$path\" ;; *) exit 1 ;; esac; fi"
-	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose("take worker crash file")
+	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose("take worker crash file")
+	return targets.WorkerCrashTake{Command: &command}
 }
 
 // WorkerExitRecordReadOf reads the worker's exit record, or JSON null when

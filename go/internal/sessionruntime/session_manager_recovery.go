@@ -147,16 +147,24 @@ func takeWorkerCrash(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, e
 	if sessionID != nil {
 		id = *sessionID
 	}
-	output, err := executor.Execute(plan.CrashTake)
+	var sample []byte
+	var err error
+	if plan.WindowsProbeLocator != nil {
+		var output core.CommandOutput
+		output, err = workerstaging.RunWindowsWorkerOperationForRecovery(executor, plan.WindowsProbeLocator, []string{"take-crash-file", plan.WindowsProbeRoot})
+		if err == nil && output.Status != 0 {
+			err = fmt.Errorf("Windows worker crash take failed: %s", output.Stderr)
+		}
+		sample = output.Stdout
+	} else {
+		sample, err = plan.CrashTake.Take(executor)
+	}
 	if err != nil {
 		slog.Warn("could not take session worker crash file", "session_id", id, "error", err)
 		return
 	}
-	if output.Status != 0 {
-		slog.Warn("could not take session worker crash file", "session_id", id, "status", output.Status)
-		return
-	}
-	if category, crashed := telemetry.CrashCategory(output.Stdout); crashed {
+
+	if category, crashed := telemetry.CrashCategory(sample); crashed {
 		slog.Error("session worker crashed", "session_id", id, "category", category)
 	}
 }

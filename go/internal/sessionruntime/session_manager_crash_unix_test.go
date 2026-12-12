@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -106,7 +107,7 @@ func TestRecoveryReportsWorkerCrash(t *testing.T) {
 	_ = cmd.Wait()
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	exit := workerstaging.WorkerExitRecordReadOf(locator, root)
-	read := workerstaging.WorkerCrashTakeCommand(locator, root)
+	read := workerstaging.WorkerCrashTakeOf(locator, root)
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), ExitRecord: &exit, CrashTake: &read,
 		LivenessProbe: smControlPlan(core.NewCommandSpec("printf", []string{"dead"})),
 		Restart:       recoveryRestartPlan("restart", core.NewCommandSpec("true", nil))}
@@ -154,7 +155,7 @@ func TestRecoveryReportsWorkerCrash(t *testing.T) {
 		t.Fatalf("header-only file: %v: %s", err, logs.String())
 	}
 	bad := core.NewCommandSpec("false", nil).WithPurpose("failing crash read")
-	plan.CrashTake = &bad
+	plan.CrashTake = &targets.WorkerCrashTake{Command: &bad}
 	outcome, err = RecoverWorkerControlled(context.Background(), plan, false, &id, core.ProcessExecutor{})
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
 		t.Fatalf("read failure changed recovery: %+v %v", outcome, err)

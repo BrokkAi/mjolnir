@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 )
 
 // WindowsTarget is a session host that runs Windows, as this controller
@@ -162,6 +163,30 @@ func (r *WorkerExitRecordRead) Read(executor core.CommandExecutor) ([]byte, erro
 			return nil, errors.New("worker exit record reader is unavailable")
 		}
 		return LocalWorkerRecord(r.LocalRoot, core.WorkerExitFile)
+	}
+	output, err := executor.Execute(r.Command)
+	if err != nil {
+		return nil, err
+	}
+	output, err = core.CheckedCommandOutput(r.Command, output)
+	if err != nil {
+		return nil, err
+	}
+	return output.Stdout, nil
+}
+
+// WorkerCrashTake retires a worker crash file and returns its sample.
+type WorkerCrashTake struct {
+	Command   *core.CommandSpec
+	LocalRoot string
+}
+
+func (r *WorkerCrashTake) Take(executor core.CommandExecutor) ([]byte, error) {
+	if r.Command == nil {
+		if r.LocalRoot == "" {
+			return nil, errors.New("worker crash file reader is unavailable")
+		}
+		return telemetry.TakeCrashFile(r.LocalRoot)
 	}
 	output, err := executor.Execute(r.Command)
 	if err != nil {

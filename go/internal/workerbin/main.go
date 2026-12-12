@@ -33,6 +33,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
@@ -657,7 +658,7 @@ func Main() int {
 	}
 	args := os.Args
 	if len(args) == 3 && args[1] == "take-crash-file" {
-		sample, err := worker.TakeCrashFile(args[2])
+		sample, err := telemetry.TakeCrashFile(args[2])
 		if err == nil {
 			_, err = os.Stdout.Write(sample)
 		}

@@ -4,8 +4,11 @@ package telemetry
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -146,4 +149,36 @@ var crashCategories = []categoryGroup{
 		{"TRAP:", "SIGTRAP"},
 		{"SYS:", "SIGSYS"},
 	}},
+}
+
+// TakeCrashFile returns the first 4 KiB of root's worker-crash.txt and
+// retires the file: one that holds a crash replaces worker-crash.previous.txt,
+// and one with only its header is deleted, so a later death without a crash
+// never overwrites the evidence of an earlier one. A missing file gives an
+// empty sample.
+func TakeCrashFile(root string) ([]byte, error) {
+	path := filepath.Join(root, "worker-crash.txt")
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	sample, err := io.ReadAll(io.LimitReader(f, 4096))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, crashed := CrashCategory(sample); crashed {
+		err = os.Rename(path, filepath.Join(root, "worker-crash.previous.txt"))
+	} else {
+		err = os.Remove(path)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("retire worker crash file: %w", err)
+	}
+	return sample, nil
 }
