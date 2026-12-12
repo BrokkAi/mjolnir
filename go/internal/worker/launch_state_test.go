@@ -174,7 +174,11 @@ func TestLaunchStateSharedProbe(t *testing.T) {
 		}
 		probeDone <- err
 	}()
-	<-held
+	select {
+	case <-held:
+	case err := <-probeDone:
+		t.Fatalf("probe ended before acquiring shared lock: %v", err)
+	}
 	done := make(chan struct {
 		result LaunchResult
 		err    error
@@ -220,5 +224,63 @@ func TestLaunchStateLegacySocket(t *testing.T) {
 	record, err := ReadLaunchRecord(root)
 	if err != nil || record.Revision != 0 {
 		t.Fatalf("unexpected state: %+v %v", record, err)
+	}
+}
+
+// Readers of a replaceable record must not prevent its replacement on Windows.
+func TestLaunchStateConcurrentReader(t *testing.T) {
+	root := t.TempDir()
+	result, err := PublishLaunch(root, 0, "", "initial", "digest", "boot")
+	if err != nil || result != LaunchPublished {
+		t.Fatalf("initial publish: %s %v", result, err)
+	}
+	stop := make(chan struct{})
+	ready := make(chan struct{})
+	readDone := make(chan error, 1)
+	go func() {
+		first := true
+		for {
+			_, err := ReadLaunchRecord(root)
+			if err != nil {
+				readDone <- err
+				return
+			}
+			if first {
+				close(ready)
+				first = false
+			}
+			select {
+			case <-stop:
+				readDone <- nil
+				return
+			default:
+			}
+		}
+	}()
+	select {
+	case <-ready:
+	case err := <-readDone:
+		t.Fatalf("initial read: %v", err)
+	}
+	defer func() {
+		close(stop)
+		if err := <-readDone; err != nil {
+			t.Errorf("read launch state: %v", err)
+		}
+	}()
+	revision := uint64(1)
+	id := "initial"
+	for i := range 100 {
+		result, err = RevokeLaunch(root, revision, id)
+		if err != nil || result != LaunchDidRevoke {
+			t.Fatalf("revoke %d: %s %v", i, result, err)
+		}
+		revision++
+		id = fmt.Sprint(i)
+		result, err = PublishLaunch(root, revision, LaunchRevoked, id, "digest", "boot")
+		if err != nil || result != LaunchPublished {
+			t.Fatalf("publish %d: %s %v", i, result, err)
+		}
+		revision++
 	}
 }

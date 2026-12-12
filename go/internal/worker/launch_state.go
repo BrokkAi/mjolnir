@@ -44,7 +44,7 @@ const (
 // ReadLaunchRecord returns a zero record for a root without a launch.
 func ReadLaunchRecord(root string) (LaunchRecord, error) {
 	var record LaunchRecord
-	body, err := os.ReadFile(filepath.Join(root, WorkerLaunchStateFile))
+	body, err := core.ReadSharedFile(filepath.Join(root, WorkerLaunchStateFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return record, nil
 	}
