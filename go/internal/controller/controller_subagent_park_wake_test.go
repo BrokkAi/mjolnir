@@ -76,6 +76,7 @@ type wakeTarget struct {
 	gate              *core.Gate
 	observing         *async.Notify
 	launch            async.Mutex[worker.LaunchRecord]
+	settings          async.Mutex[[]byte]
 }
 
 func newWakeTarget(t *testing.T) *wakeTarget {
@@ -145,6 +146,9 @@ func (w *wakeTarget) ExecuteWithStdin(command *core.CommandSpec, input io.Reader
 		*r = worker.LaunchRecord{Revision: r.Revision + 1, State: worker.LaunchPending, OperationID: arg("--operation-id"), BuildID: arg("--build-id"), BootInputs: "/fixture/boot.json"}
 		result = worker.LaunchPublished
 	})
+	if result == worker.LaunchPublished {
+		w.settings.With(func(current *[]byte) { *current = data })
+	}
 	return core.CommandOutput{Stdout: []byte(result)}, nil
 }
 
@@ -842,7 +846,8 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 			t.Fatalf("yielded %d, held %d, started %d", yielded, held, started)
 		}
 	}
-	launch, err := core.WorkerLaunchConfigRead(filepath.Join(workerRoot, "launch.json"))
+	var launch core.WorkerLaunchConfig
+	executor.settings.With(func(data *[]byte) { err = json.Unmarshal(*data, &launch) })
 	requireNoError(t, err)
 	if crossHarness && launch.Environment["ANTHROPIC_API_KEY"] != "test-only-key" {
 		t.Fatalf("ANTHROPIC_API_KEY = %q", launch.Environment["ANTHROPIC_API_KEY"])

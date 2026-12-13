@@ -326,7 +326,7 @@ func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.Wo
 	if err := workerstaging.InstallStagedWorkerBinary(owner, staging.Name(), executor, backend, sessionID); err != nil {
 		return err
 	}
-	if err := c.installLaunchConfig(ctx, sessionID, backend, &launch, executor); err != nil {
+	if err := c.prepareLaunchConfig(ctx, sessionID, backend, &launch, executor); err != nil {
 		return err
 	}
 	if err := owner.BeginRestart(ctx, target, core.WorkerBuildID()); err != nil {

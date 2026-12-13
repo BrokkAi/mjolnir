@@ -3,10 +3,13 @@ package controller
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 func TestReadLaunchConfigSelectsRootState(t *testing.T) {
@@ -35,6 +38,34 @@ func TestReadLaunchConfigSelectsRootState(t *testing.T) {
 		}
 		if string(got) != tc.want {
 			t.Fatalf("got %s, want %s", got, tc.want)
+		}
+	}
+}
+
+func TestRemoteWindowsReadLaunchConfigUsesNativeProbe(t *testing.T) {
+	const marker = "MJ_WINDOWS_SETTINGS_READER_TEST"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		return
+	}
+	digest := strings.Repeat("a", 64)
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityRemote{SHA256: digest}}}})
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	for _, id := range []string{"legacy", "fenced"} {
+		body := []byte(`{"session_id":"` + id + `","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":"C:\\workspace","execution_policy":"configured_approvals"}`)
+		executor := &checkpointTestsExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Purpose == "detect target platform" {
+				return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+			}
+			line := strings.Join(command.Args, " ")
+			if !strings.Contains(line, digest) || !strings.Contains(line, "windows-probe") || !strings.Contains(line, "settings") {
+				t.Fatalf("unexpected Windows command: %s", line)
+			}
+			return core.CommandOutput{Stdout: body, Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}}
+		launch, got, err := readLaunchConfig(backend, "session", `C:\worker`, executor)
+		if err != nil || launch.SessionID != id || string(got) != string(body) {
+			t.Fatalf("launch=%+v settings=%s err=%v", launch, got, err)
 		}
 	}
 }

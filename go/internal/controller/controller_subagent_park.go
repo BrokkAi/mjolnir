@@ -746,7 +746,7 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		if err := workerstaging.RefreshInstalledWorkerBinary(executor, &backend, sessionID); err != nil {
 			return struct{}{}, fmt.Errorf("%s: %w", restartFromParked.Replace, err)
 		}
-		if err := staging.installLaunchConfig(ctx, sessionID, &backend, &launch, executor); err != nil {
+		if err := staging.prepareLaunchConfig(ctx, sessionID, &backend, &launch, executor); err != nil {
 			return struct{}{}, err
 		}
 		// Keep container startup concurrency bounded through native readiness,

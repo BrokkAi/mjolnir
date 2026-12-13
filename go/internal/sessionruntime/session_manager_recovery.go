@@ -4,12 +4,9 @@ package sessionruntime
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -207,27 +204,6 @@ func RefreshWorkerBinaryIfStale(executor core.CommandExecutor, refresh sessionty
 		return workerstaging.RefreshTargetWorkerBinaryIfStale(executor, &deferred)
 	}
 	return fmt.Errorf("unknown worker binary refresh %T", refresh)
-}
-
-func RefreshWorkerLaunchIfStale(executor core.CommandExecutor, plan *sessiontypes.WorkerLaunchRefreshPlan) error {
-	if plan == nil {
-		return nil
-	}
-	if plan.LocalPath != "" {
-		data, err := os.ReadFile(plan.LocalPath)
-		if err == nil {
-			digest := sha256.Sum256(data)
-			if hex.EncodeToString(digest[:]) == plan.ExpectedSHA256 {
-				return nil
-			}
-		}
-	} else if targets.InstalledDigestMatches(executor, &plan.InstalledDigest, plan.ExpectedSHA256) {
-		return nil
-	}
-	if err := workerstaging.ApplyWorkerLaunchReplacement(executor, plan); err != nil {
-		return fmt.Errorf("replace stale relay worker launch config: %w", err)
-	}
-	return nil
 }
 
 // allowRecoveryWithoutSession is Rust's `cfg!(test)` in

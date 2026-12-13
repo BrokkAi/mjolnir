@@ -2,7 +2,10 @@ package controller
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,9 +19,10 @@ import (
 // the real test executor. The published bytes are the worker's boot snapshot.
 type fenceFixtureExecutor struct {
 	core.CommandExecutor
-	fence    *wakeTarget
-	settings []byte
-	occupied bool
+	fence        *wakeTarget
+	settings     []byte
+	occupied     bool
+	publishFiles bool
 }
 
 func newFenceFixtureExecutor(t *testing.T, executor core.CommandExecutor) *fenceFixtureExecutor {
@@ -59,6 +63,16 @@ func (e *fenceFixtureExecutor) ExecuteWithStdin(command *core.CommandSpec, input
 	output, err := e.fence.ExecuteWithStdin(command, bytes.NewReader(data))
 	if err == nil && string(output.Stdout) == "published" {
 		e.settings = data
+		if e.publishFiles {
+			i := slices.Index(command.Args, "--root")
+			if i < 0 || i+1 >= len(command.Args) {
+				return core.CommandOutput{}, fmt.Errorf("missing launch root")
+			}
+			root := command.Args[i+1]
+			if err := os.WriteFile(filepath.Join(root, core.FencedWorkerSettingsFile), data, 0600); err != nil {
+				return core.CommandOutput{}, err
+			}
+		}
 	}
 	return output, err
 }

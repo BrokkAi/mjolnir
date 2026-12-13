@@ -6,6 +6,7 @@ package workerstaging
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -1486,8 +1487,8 @@ func TestLaunchRefreshPlanRetainsExactSettingsBytes(t *testing.T) {
 	if len(plan.Settings) == 0 {
 		t.Fatal("missing publication settings")
 	}
-	digest := sha256.Sum256(plan.Settings)
-	if plan.ExpectedSHA256 != core.LowerHex(digest[:]) {
-		t.Fatal("settings and refresh digest differ")
+	want, err := EncodeWorkerLaunchSettings(launch)
+	if err != nil || !bytes.Equal(plan.Settings, want) {
+		t.Fatalf("settings differ: %v", err)
 	}
 }

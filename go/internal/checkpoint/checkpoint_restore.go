@@ -381,7 +381,10 @@ func restoreProjectMemory(archive *VerifiedArchive, payloadReader *CheckpointPay
 // to the harness home; nil when the relay has no launch or the launch has no
 // project memory.
 func projectMemoryRoots(spec *CheckpointRestoreSpec) (*[2]string, error) {
-	launchPath := core.Join(spec.RelayRoot, "launch.json")
+	launchPath, err := core.CurrentLocalWorkerSettingsPath(spec.RelayRoot)
+	if err != nil {
+		return nil, err
+	}
 	if !checkpointExists(launchPath) {
 		return nil, nil
 	}

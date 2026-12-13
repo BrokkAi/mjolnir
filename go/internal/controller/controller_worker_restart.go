@@ -648,10 +648,6 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 		return nil, fmt.Errorf("%s: %w", restartForUpgrade.Stop, err)
 	}
 	slog.Debug("worker restart confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
-	// Old workers reject unknown launch fields and may reread on stop.
-	if err := workerstaging.ReplaceInstalledWorkerLaunchConfig(ctx, executor, &backend, sessionID, &launch); err != nil {
-		return nil, withWorkerRestartLeftNoWorker(fmt.Errorf("install the worker launch configuration under its idle reservation: %w", err))
-	}
 	settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
 	if err != nil {
 		return nil, err
@@ -885,9 +881,6 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restartForUpgrade.Stop, err))
 		}
 		slog.Info("suspend worker upgrade confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
-		if err := workerstaging.ReplaceInstalledWorkerLaunchConfig(ctx, executor, &backend, sessionID, &launch); err != nil {
-			return withWorkerRestartLeftNoWorker(fmt.Errorf("install the worker launch configuration under its idle reservation: %w", err))
-		}
 		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
 		if err != nil {
 			return err
@@ -1004,6 +997,9 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 		if session := c.State.Sessions.GetShared(sessionID); session != nil {
 			target = session.Target
 		}
+		if target == nil {
+			return sessionruntime.StandaloneSession{}, errors.New("session has no recorded target; cannot start its worker")
+		}
 		if target != nil {
 			if err := owner.VerifyTarget(target); err != nil {
 				return sessionruntime.StandaloneSession{}, err
@@ -1063,6 +1059,9 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		var target core.TargetLocator
 		if session := c.State.Sessions.GetShared(sessionID); session != nil {
 			target = session.Target
+		}
+		if target == nil {
+			return sessionruntime.StandaloneSession{}, errors.New("session has no recorded target; cannot start its worker")
 		}
 		if target != nil {
 			if err := owner.VerifyTarget(target); err != nil {
@@ -1132,7 +1131,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 					return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
 				}
 				if restart.Launch != nil {
-					if err := c.installLaunchConfig(ctx, sessionID, restart.Backend, restart.Launch, executor); err != nil {
+					if err := c.prepareLaunchConfig(ctx, sessionID, restart.Backend, restart.Launch, executor); err != nil {
 						return err
 					}
 				}
@@ -1167,12 +1166,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 					return err
 				}
 			}
-			var started error
-			if target != nil {
-				started = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github, restart.StagedAwsProfile, restart.Settings)
-			} else {
-				started = workerstaging.StartWorker(owner, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github)
-			}
+			started := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github, restart.StagedAwsProfile, restart.Settings)
 			if started != nil {
 				return fmt.Errorf("%s: %w", restart.Messages.Start, started)
 			}

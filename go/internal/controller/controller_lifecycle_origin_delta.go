@@ -285,13 +285,21 @@ func removeWireFiles(backend *core.TargetsTargetLocator, sessionID string, root 
 }
 
 func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root string, executor core.CommandExecutor) (core.WorkerLaunchConfig, []byte, error) {
+	if windows, ok := targets.WindowsTargetOf(backend); ok && !windows.Local() {
+		output, err := workerstaging.RunWindowsWorkerProbeOperation(executor, backend, root, "settings")
+		if err != nil {
+			return core.WorkerLaunchConfig{}, nil, err
+		}
+		launch, _, err := decodeWire[core.WorkerLaunchConfig](root, "current worker settings", &output.Stdout)
+		return launch, output.Stdout, err
+	}
 	answers, err := readWireBatch(backend, sessionID, root, []string{worker.WorkerLaunchStateFile, core.FencedWorkerSettingsFile, "launch.json"}, "read current worker settings", executor)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, nil, err
 	}
-	name, index := "launch.json", 2
+	name, index := core.CurrentWorkerSettingsName(answers[0] != nil), 2
 	if answers[0] != nil {
-		name, index = core.FencedWorkerSettingsFile, 1
+		index = 1
 	}
 	launch, present, err := decodeWire[core.WorkerLaunchConfig](root, name, answers[index])
 	if err != nil {

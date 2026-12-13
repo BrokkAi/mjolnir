@@ -5,7 +5,6 @@ package workerstaging
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -448,30 +447,6 @@ func InstallStagedWorkerBinary(owner *store.WorkerPermit, staging string, execut
 		root,
 	}).WithPurpose("install the prepared Mjolnir worker"))
 	return err
-}
-
-// ReplaceInstalledWorkerLaunchConfig: ctx carries the session's worker
-// permit (Rust: worker_lifecycle's task-local).
-func ReplaceInstalledWorkerLaunchConfig(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, launch *core.WorkerLaunchConfig) error {
-	if _, err := store.Require(ctx, sessionID); err != nil {
-		return err
-	}
-	plan, err := WorkerLaunchRefreshPlan(locator, sessionID, launch)
-	if err != nil {
-		return err
-	}
-	return ApplyWorkerLaunchReplacement(executor, &plan)
-}
-
-// ApplyWorkerLaunchReplacement writes a launch configuration to an existing root.
-func ApplyWorkerLaunchReplacement(executor core.CommandExecutor, plan *sessiontypes.WorkerLaunchRefreshPlan) error {
-	if plan.LocalPath != "" {
-		return core.AtomicWriteExisting(plan.LocalPath, plan.Settings)
-	}
-	if _, err := plan.Replace.Execute(executor); err != nil {
-		return WindowsPrivateWriteError(err)
-	}
-	return nil
 }
 
 // PrepareManagedHarnessForUpgrade prepares the exact managed harness using
@@ -930,31 +905,12 @@ func InstalledFileDigestCommand(locator *core.TargetsTargetLocator, path, purpos
 		[]string{"sh", "-c", installedFileDigestScript, "mj-worker-digest", path}).WithPurpose(purpose)
 }
 
-func WorkerLaunchRefreshPlan(locator *core.TargetsTargetLocator, sessionID string, launch *core.WorkerLaunchConfig) (sessiontypes.WorkerLaunchRefreshPlan, error) {
-	workerRoot, err := core.WorkerRoot(locator, sessionID)
-	if err != nil {
-		return sessiontypes.WorkerLaunchRefreshPlan{}, err
-	}
-	installed := workerRoot + "/launch.json"
+func WorkerLaunchRefreshPlan(_ *core.TargetsTargetLocator, _ string, launch *core.WorkerLaunchConfig) (sessiontypes.WorkerLaunchRefreshPlan, error) {
 	body, err := EncodeWorkerLaunchSettings(launch)
 	if err != nil {
 		return sessiontypes.WorkerLaunchRefreshPlan{}, fmt.Errorf("serialize worker launch config: %w", err)
 	}
-	digest := sha256.Sum256(body)
-	if windows, ok := targets.WindowsTargetOf(locator); ok && windows.Local() {
-		return sessiontypes.WorkerLaunchRefreshPlan{Settings: body, ExpectedSHA256: core.LowerHex(digest[:]), LocalPath: filepath.Join(workerRoot, "launch.json")}, nil
-	}
-	replace := writeLaunchConfigCommand(locator, installed, body).
-		WithPurpose("replace stale Mjolnir worker launch config")
-	return sessiontypes.WorkerLaunchRefreshPlan{
-		Settings:        body,
-		ExpectedSHA256:  core.LowerHex(digest[:]),
-		InstalledDigest: InstalledFileDigestCommand(locator, installed, "identify installed Mjolnir worker launch config"),
-		Replace: core.CommandPlan{
-			Description: "replace stale Mjolnir launch config for session " + sessionID,
-			Commands:    []core.CommandSpec{replace},
-		},
-	}, nil
+	return sessiontypes.WorkerLaunchRefreshPlan{Settings: body}, nil
 }
 
 // EncodeWorkerLaunchSettings produces the exact bytes sent to publication.
