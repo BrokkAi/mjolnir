@@ -5,6 +5,7 @@ package sessionruntime
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,16 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+type legacyPublicationExecutor struct {
+	*fencedRestartExecutor
+	published chan struct{}
+}
+
+func (e *legacyPublicationExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	close(e.published)
+	return e.fencedRestartExecutor.ExecuteWithStdin(command, input)
+}
 
 func TestLegacyRecoveryWait(t *testing.T) {
 	if !isolatedProjectionChild(t, "MJ_LEGACY_RECOVERY_WAIT") {
@@ -97,6 +108,95 @@ esac
 			return nil
 		})
 		finish(intent)
+	})
+	t.Run("no launch publishes immediately", func(t *testing.T) {
+		_ = os.Remove(filepath.Join(root, "proxy-started"))
+		recovery := probeAndRestartPlan()
+		recovery.SourceTarget, recovery.LaunchLocator, recovery.LaunchRoot = plan.SourceTarget, plan.LaunchLocator, plan.LaunchRoot
+		recovery.LaunchRefresh = &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte("{}")}
+		executor := &legacyPublicationExecutor{fencedRestartExecutor: newFencedRestartExecutor(false), published: make(chan struct{})}
+		outcome, err := RecoverWorkerControlled(context.Background(), recovery, false, &id, executor)
+		if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
+			t.Fatalf("recovery = %+v, %v", outcome, err)
+		}
+		select {
+		case <-executor.published:
+		default:
+			t.Fatal("recovery did not publish")
+		}
+		if _, err := os.Stat(filepath.Join(root, "proxy-started")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected legacy wait: %v", err)
+		}
+		stored, err := store.LoadWorkerRestart(id)
+		if err != nil || stored == nil {
+			t.Fatalf("replacement intent: %+v, %v", stored, err)
+		}
+		finish(*stored)
+	})
+	t.Run("publication follows legacy exit", func(t *testing.T) {
+		_ = os.Remove(filepath.Join(root, "proxy-started"))
+		_ = os.Remove(filepath.Join(root, "ready"))
+		_ = os.Remove(filepath.Join(root, core.WorkerExitFile))
+		begin("")
+		recovery := probeAndRestartPlan()
+		recovery.SourceTarget, recovery.LaunchLocator, recovery.LaunchRoot = plan.SourceTarget, plan.LaunchLocator, plan.LaunchRoot
+		recovery.LaunchRefresh = &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte("{}")}
+		base := newFencedRestartExecutor(false)
+		runCommand := base.execute
+		base.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if cmd.Purpose == "probe worker state" {
+				return (core.ProcessExecutor{}).Execute(cmd)
+			}
+			return runCommand(cmd)
+		}
+		executor := &legacyPublicationExecutor{fencedRestartExecutor: base, published: make(chan struct{})}
+		done := make(chan error, 1)
+		go func() {
+			outcome, err := RecoverWorkerControlled(context.Background(), recovery, false, &id, executor)
+			if err == nil && outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
+				err = errors.New("recovery did not restart dead worker")
+			}
+			done <- err
+		}()
+		deadline := time.After(10 * time.Second)
+		for {
+			if _, err := os.Stat(filepath.Join(root, "proxy-started")); err == nil {
+				break
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("recovery ended before legacy boot: %v", err)
+			case <-deadline:
+				t.Fatal("legacy proxy did not start")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		select {
+		case <-executor.published:
+			t.Fatal("published before legacy boot exited")
+		default:
+		}
+		if err := os.WriteFile(filepath.Join(root, core.WorkerExitFile), []byte(`{"reason":"legacy exit"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("recovery did not publish after legacy exit")
+		}
+		select {
+		case <-executor.published:
+		default:
+			t.Fatal("recovery did not publish")
+		}
+		stored, err := store.LoadWorkerRestart(id)
+		if err != nil || stored == nil {
+			t.Fatalf("replacement intent: %+v, %v", stored, err)
+		}
+		finish(*stored)
 	})
 	for _, tc := range []struct {
 		name   string
