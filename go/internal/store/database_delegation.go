@@ -684,11 +684,15 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			if observedState == "" && observedVersion == "" {
 				observedState, observedVersion = current.State, current.UpdatedAt
 			}
-			pending, err := pendingEc2AutoResume(transaction, childID, current.UpdatedAt)
-			if err != nil {
-				return false, err
+			needsEc2Gate := (hasObservation && finished.Identity.Kind == core.SubagentFinishIdentityTerminal) || observedState == core.SessionStateError || observedState == core.SessionStateLost || observedState == core.SessionStateStopped || observedState == core.SessionStateDestroyedWithDataLoss
+			pending := false
+			if needsEc2Gate && current.State == core.SessionStateError {
+				pending, err = pendingEc2AutoResume(transaction, childID, current.UpdatedAt)
+				if err != nil {
+					return false, err
+				}
 			}
-			if ((hasObservation && finished.Identity.Kind == core.SubagentFinishIdentityTerminal) || observedState == core.SessionStateError || observedState == core.SessionStateLost || observedState == core.SessionStateStopped || observedState == core.SessionStateDestroyedWithDataLoss) && !core.Ec2ShouldDeliverChildFinish(core.Ec2ChildFinishDeliveryInput{
+			if needsEc2Gate && !core.Ec2ShouldDeliverChildFinish(core.Ec2ChildFinishDeliveryInput{
 				ObservedState: observedState, CurrentState: current.State,
 				ObservedVersion: observedVersion, CurrentVersion: current.UpdatedAt,
 				ParkedSuppressed: parkedSuppressed && current.State == core.SessionStateLost, PendingAutoResumeMatch: pending,

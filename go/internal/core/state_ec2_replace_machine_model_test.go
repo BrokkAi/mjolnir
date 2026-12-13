@@ -214,6 +214,15 @@ func TestEc2ReplaceMachineLifecycleGuards(t *testing.T) {
 	if Ec2ShouldDeliverChildFinish(Ec2ChildFinishDeliveryInput{ObservedState: SessionStateError, CurrentState: SessionStateError, ObservedVersion: "1", CurrentVersion: "1", PendingAutoResumeMatch: true}) {
 		t.Fatal("pending resume reported")
 	}
+	for _, state := range []SessionState{SessionStateParked, SessionStateRunning} {
+		if !Ec2ShouldDeliverChildFinish(Ec2ChildFinishDeliveryInput{ObservedState: state, CurrentState: state, ObservedVersion: "v", CurrentVersion: "v"}) {
+			t.Fatalf("matching %s report rejected", state)
+		}
+	}
+	if Ec2ShouldDeliverChildFinish(Ec2ChildFinishDeliveryInput{ObservedState: SessionStateParked, CurrentState: SessionStateLost, ObservedVersion: "v", CurrentVersion: "v", ParkedSuppressed: true}) {
+		t.Fatal("stale parked report delivered")
+	}
+
 }
 
 func TestEc2ReplaceMachineCleanupAndLineage(t *testing.T) {
@@ -1161,5 +1170,5 @@ func ec2ResumeWithoutPreserve(i Ec2ResumeOriginInput) Ec2ResumeDecision {
 }
 
 func ec2FinishWithoutVersion(i Ec2ChildFinishDeliveryInput) bool {
-	return i.ObservedState == i.CurrentState && !i.AlreadyDelivered && !i.ParkedSuppressed && !(i.PendingAutoResumeMatch && i.CurrentState == SessionStateError) && (i.CurrentState == SessionStateError || i.CurrentState == SessionStateLost || i.CurrentState == SessionStateStopped || i.CurrentState == SessionStateDestroyedWithDataLoss)
+	return i.ObservedState == i.CurrentState && !i.AlreadyDelivered && !i.ParkedSuppressed && !(i.PendingAutoResumeMatch && i.CurrentState == SessionStateError)
 }

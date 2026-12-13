@@ -458,5 +458,5 @@ type Ec2ChildFinishDeliveryInput struct {
 
 // Ec2ShouldDeliverChildFinish rejects stale, suppressed, or already delivered terminal reports.
 func Ec2ShouldDeliverChildFinish(i Ec2ChildFinishDeliveryInput) bool {
-	return i.ObservedState == i.CurrentState && i.ObservedVersion == i.CurrentVersion && !i.AlreadyDelivered && !i.ParkedSuppressed && !(i.PendingAutoResumeMatch && i.CurrentState == SessionStateError) && (i.CurrentState == SessionStateError || i.CurrentState == SessionStateLost || i.CurrentState == SessionStateStopped || i.CurrentState == SessionStateDestroyedWithDataLoss)
+	return i.ObservedState == i.CurrentState && i.ObservedVersion == i.CurrentVersion && !i.AlreadyDelivered && !i.ParkedSuppressed && !(i.PendingAutoResumeMatch && i.CurrentState == SessionStateError)
 }

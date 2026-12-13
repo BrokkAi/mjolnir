@@ -480,6 +480,14 @@ func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 	if count() != 0 {
 		t.Fatal("pending resume was enqueued")
 	}
+	turn := report
+	turn.Identity = core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTurn, StartPosition: 1, CompletedOrdinal: 2, State: "completed"}
+	if err := EnqueueSubagentReports(parent.ID, []SubagentFinishReport{turn}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 0 {
+		t.Fatal("turn report bypassed pending resume")
+	}
 	if _, ok, err := UpdateEc2HostReplacementCAS("host", "r", core.Ec2ReplacementPhaseFencing, func(r *core.Ec2HostReplacementRecord) error {
 		r.ResumedSessions = map[string]string{child.ID: "skipped"}
 		return nil
@@ -514,6 +522,15 @@ func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 	}
 	if count() != 1 {
 		t.Fatal("parked loss was reported twice")
+	}
+	turn.Report.ChildSessionID = parked.ID
+	turn.ObservedState = core.SessionStateLost
+	turn.ObservedUpdatedAt = parked.UpdatedAt
+	if err := EnqueueSubagentReports(parent.ID, []SubagentFinishReport{turn}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 1 {
+		t.Fatal("turn report bypassed parked loss suppression")
 	}
 	parked.State = core.SessionStateRunning
 	if err := SaveSession(&parked); err != nil {
@@ -561,4 +578,26 @@ func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 			t.Fatalf("%s not reported: %d", id, got)
 		}
 	}
+	before := count()
+	for _, tc := range []struct {
+		name  string
+		state core.SessionState
+	}{{"parked-failure", core.SessionStateParked}, {"running-start-failed", core.SessionStateRunning}} {
+		child := session(tc.name, "project")
+		child.State = tc.state
+		child.Target = nil
+		relation := testSubagent(parent.ID, child.ID)
+		if err := SaveSubagentSession(&child, &relation); err != nil {
+			t.Fatal(err)
+		}
+		report := SubagentFinishReport{ObservedState: tc.state, ObservedUpdatedAt: child.UpdatedAt, Identity: core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTerminal, State: "failed"}, Report: core.SubagentFinishedReport{ChildSessionID: child.ID, TaskName: "task", State: "failed", Finished: true}}
+		if err := EnqueueSubagentReports(parent.ID, []SubagentFinishReport{report}, nil); err != nil {
+			t.Fatal(err)
+		}
+		before++
+		if got := count(); got != before {
+			t.Fatalf("%s not delivered: %d", tc.name, got)
+		}
+	}
+
 }

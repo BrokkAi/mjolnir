@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -115,7 +118,7 @@ func TestEc2ReplacementAdmissionBlockHydration(t *testing.T) {
 }
 
 func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
-	for _, kind := range []string{"row", "tombstone"} {
+	for _, kind := range []string{"row", "tombstone", "unreadable"} {
 		t.Run(kind, func(t *testing.T) {
 			if !isolatedTestStore(t, daemonTestsModule) {
 				return
@@ -133,6 +136,14 @@ func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
 				row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: operation, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
 				if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
 					t.Fatalf("claim: %v %v", ok, err)
+				}
+			} else if kind == "unreadable" {
+				dir := filepath.Join(core.Ec2RecordsDir(), operation)
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "resources.json"), []byte("bad json"), 0600); err != nil {
+					t.Fatal(err)
 				}
 			} else {
 				record := controller.Ec2Record{Operation: operation, Target: "spot", Region: "region", Account: "account", State: controller.Ec2RecordStateCleanedUp, InstanceTerminated: true, ReplacementTombstone: true}
@@ -228,5 +239,125 @@ func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T
 	r.notices.Unlock()
 	if !found {
 		t.Fatal("missing broken-target notice")
+	}
+}
+
+func TestEc2AdmissionUnreadableRevalidation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	cfg := core.DefaultConfig()
+	ops := map[string]string{"healthy": strings.Repeat("a", 32), "terminated": strings.Repeat("b", 32), "row": strings.Repeat("c", 32), "concurrent": strings.Repeat("d", 32)}
+	for name, op := range ops {
+		identity := filepath.Join(root, op, "id_ed25519")
+		ssh := core.SshConnection{IdentityFile: &identity}
+		cfg.Machines[core.MachineID(name)] = core.MachineSsh{SSH: ssh}
+		cfg.Targets[name] = core.TargetTemplateSshBare{SSH: ssh}
+		dir := filepath.Join(root, op)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "resources.json"), []byte("bad json"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := core.Ec2HostReplacementRecord{TargetName: "row", ReplacementID: "r", OldOperation: ops["row"], Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim %v", err)
+	}
+	if _, ok, err := store.UpdateEc2HostReplacementCAS("row", "r", row.Phase, func(r *core.Ec2HostReplacementRecord) error { r.Phase = core.Ec2ReplacementPhasePaused; return nil }); err != nil || !ok {
+		t.Fatalf("pause %v", err)
+	}
+	r := testRuntimeState(t)
+	withOwner(r, func(o *runtimeStateOwner) struct{} { o.controllerField.Config = cfg; return struct{}{} })
+	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	expectRefusal := func(name, contains string) {
+		t.Helper()
+		_, err := r.acquireEc2AdmissionGuard(&cfg, name)
+		var refusal *ec2AdmissionError
+		if !errors.As(err, &refusal) || !strings.Contains(err.Error(), contains) {
+			t.Fatalf("%s error %v", name, err)
+		}
+	}
+	expectRefusal("healthy", "could not be read")
+	if err := os.Remove(filepath.Join(root, ops["healthy"], "resources.json")); err != nil {
+		t.Fatal(err)
+	}
+	expectRefusal("healthy", "is missing")
+	save := func(name string, dead bool) {
+		t.Helper()
+		rec := controller.Ec2Record{Operation: ops[name], Target: name, Region: "region", State: controller.Ec2RecordStateActive, InstanceTerminated: dead, ReplacementTombstone: dead}
+		if err := rec.Save(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("healthy", false)
+	release, err := r.acquireEc2AdmissionGuard(&cfg, "healthy")
+	if err != nil {
+		t.Fatalf("healthy repair %v", err)
+	}
+	release()
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{})
+	s.wakes.stop()
+	woken := make(chan string, 1)
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Second, func(_ context.Context, name string, _ bool) { woken <- name })
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	save("terminated", true)
+	expectRefusal("terminated", "terminated or replaced")
+	select {
+	case name := <-woken:
+		if name != "terminated" {
+			t.Fatalf("wake %s", name)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("replacement recovery not woken")
+	}
+	save("row", false)
+	expectRefusal("row", "terminated or replaced")
+	save("concurrent", false)
+	identity := filepath.Join(root, ops["concurrent"], "id_ed25519")
+	done := make(chan struct{})
+	go func() { r.markEc2OperationDead(identity, "concurrent", ops["concurrent"], "confirmed"); close(done) }()
+	<-done
+	r.markEc2OperationUnreadable(identity, "concurrent", ops["concurrent"], "unreadable")
+	expectRefusal("concurrent", "terminated or replaced")
+
+	for range 25 {
+		withOwner(r, func(o *runtimeStateOwner) struct{} {
+			delete(o.deadConfiguredEc2Operations, identity)
+			return struct{}{}
+		})
+		r.markEc2OperationUnreadable(identity, "concurrent", ops["concurrent"], "unreadable")
+		start := make(chan struct{})
+		marked := make(chan struct{})
+		admitted := make(chan error, 1)
+		go func() {
+			<-start
+			r.markEc2OperationDead(identity, "concurrent", ops["concurrent"], "confirmed")
+			close(marked)
+		}()
+		go func() {
+			<-start
+			release, err := r.acquireEc2AdmissionGuard(&cfg, "concurrent")
+			if err == nil {
+				release()
+			}
+			admitted <- err
+		}()
+		close(start)
+		<-marked
+		err := <-admitted
+		if err != nil {
+			var refusal *ec2AdmissionError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		}
+		expectRefusal("concurrent", "terminated or replaced")
 	}
 }

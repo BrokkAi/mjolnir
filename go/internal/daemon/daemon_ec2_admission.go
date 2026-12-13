@@ -14,13 +14,19 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-type ec2AdmissionError struct{ target string }
+type ec2AdmissionError struct{ target, message string }
 
 func (e *ec2AdmissionError) Error() string {
+	if e.message != "" {
+		return e.message
+	}
 	return fmt.Sprintf("target %s EC2 Spot host was terminated or replaced; choose another target such as localhost", e.target)
 }
 
-type deadEc2OperationInfo struct{ TargetName, OldOperation, Reason string }
+type deadEc2OperationInfo struct {
+	TargetName, OldOperation, Reason string
+	Unreadable                       bool
+}
 
 func canonicalEc2Identity(identity string) string {
 	if identity == "" {
@@ -62,7 +68,23 @@ func (r *RuntimeState) markEc2OperationDead(identityPath, targetName, oldOperati
 		if o.deadConfiguredEc2Operations == nil {
 			o.deadConfiguredEc2Operations = make(map[string]deadEc2OperationInfo)
 		}
-		o.deadConfiguredEc2Operations[identityPath] = deadEc2OperationInfo{targetName, oldOperation, reason}
+		o.deadConfiguredEc2Operations[identityPath] = deadEc2OperationInfo{TargetName: targetName, OldOperation: oldOperation, Reason: reason}
+		return struct{}{}
+	})
+}
+func (r *RuntimeState) markEc2OperationUnreadable(identityPath, targetName, oldOperation, reason string) {
+	identityPath = canonicalEc2Identity(identityPath)
+	if identityPath == "" {
+		return
+	}
+	withOwner(r, func(o *runtimeStateOwner) struct{} {
+		if o.deadConfiguredEc2Operations == nil {
+			o.deadConfiguredEc2Operations = make(map[string]deadEc2OperationInfo)
+		}
+		existing, ok := o.deadConfiguredEc2Operations[identityPath]
+		if !ok || existing.Unreadable {
+			o.deadConfiguredEc2Operations[identityPath] = deadEc2OperationInfo{TargetName: targetName, OldOperation: oldOperation, Reason: reason, Unreadable: true}
+		}
 		return struct{}{}
 	})
 }
@@ -77,7 +99,7 @@ func (r *RuntimeState) hasPreSwapAdmissionsForEc2Identity(identityPath string) b
 }
 func (r *RuntimeState) acquireEc2AdmissionGuard(cfg *core.Config, targetID string) (func(), error) {
 	selected := r.ec2IdentityForTargetInConfig(cfg, targetID)
-	allowed := withOwner(r, func(o *runtimeStateOwner) bool {
+	admitLocked := func(o *runtimeStateOwner) bool {
 		current := r.ec2IdentityForTargetInConfig(&o.controllerField.Config, targetID)
 		dead := make(map[string]struct{}, len(o.deadConfiguredEc2Operations))
 		for k := range o.deadConfiguredEc2Operations {
@@ -93,9 +115,51 @@ func (r *RuntimeState) acquireEc2AdmissionGuard(cfg *core.Config, targetID strin
 			o.preSwapAdmissions[selected]++
 		}
 		return true
+	}
+	type decision struct {
+		allowed bool
+		recheck *deadEc2OperationInfo
+	}
+	result := withOwner(r, func(o *runtimeStateOwner) decision {
+		current := r.ec2IdentityForTargetInConfig(&o.controllerField.Config, targetID)
+		if selected != current {
+			return decision{}
+		}
+		if selected != "" {
+			if info, blocked := o.deadConfiguredEc2Operations[selected]; blocked && info.Unreadable {
+				return decision{recheck: &info}
+			}
+		}
+		return decision{allowed: admitLocked(o)}
 	})
-	if !allowed {
-		return nil, &ec2AdmissionError{target: targetID}
+	if !result.allowed {
+		if result.recheck == nil {
+			return nil, &ec2AdmissionError{target: targetID}
+		}
+		info := result.recheck
+		record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), info.OldOperation)
+		if err != nil {
+			return nil, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s could not be read: %v", targetID, info.OldOperation, err)}
+		}
+		if !found {
+			return nil, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s is missing; restore the record before using this target", targetID, info.OldOperation)}
+		}
+		if record.InstanceTerminated && record.ReplacementTombstone {
+			r.markEc2OperationDead(selected, info.TargetName, info.OldOperation, "confirmed terminated")
+			if svc := r.ec2Replacement.Load(); svc != nil {
+				svc.wakes.wake(info.TargetName, false)
+			}
+			return nil, &ec2AdmissionError{target: targetID}
+		}
+		allowed := withOwner(r, func(o *runtimeStateOwner) bool {
+			if current, ok := o.deadConfiguredEc2Operations[selected]; ok && current.Unreadable {
+				delete(o.deadConfiguredEc2Operations, selected)
+			}
+			return admitLocked(o)
+		})
+		if !allowed {
+			return nil, &ec2AdmissionError{target: targetID}
+		}
 	}
 	var once sync.Once
 	return func() {
@@ -139,7 +203,7 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 		if err != nil {
 			slog.Warn("could not read EC2 host record during startup hydration; blocking target", "target_id", string(name), "operation", operation, "error", err)
 			r.pushNotice("", l10n.F("EC2 host %s record %s could not be read: %s", string(name), operation, err.Error()))
-			r.markEc2OperationDead(identity, string(name), operation, "unreadable EC2 record")
+			r.markEc2OperationUnreadable(identity, string(name), operation, "unreadable EC2 record")
 			continue
 		}
 		if found && record.InstanceTerminated && record.ReplacementTombstone {
