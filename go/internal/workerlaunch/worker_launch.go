@@ -896,18 +896,6 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 	if err != nil {
 		return fail(err)
 	}
-	restart, err := targets.NewWorkerControlPlan(
-		fmt.Sprintf("restart Mjolnir worker for session %s", sessionID),
-		[]targets.ControlCommand{
-			workerstaging.StopWorkerCommand(&backend, workerRoot),
-			targets.ControlCommandFromCommandSpec(workerstaging.StartWorkerCommand(&backend, workerRoot)),
-		},
-		&backend,
-		sessionID,
-	)
-	if err != nil {
-		return fail(err)
-	}
 	return sessiontypes.WorkerRecoveryPlan{
 		SourceTarget:  sourceTarget,
 		Target:        target,
@@ -925,7 +913,6 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 		LaunchRefresh:    &launchRefresh,
 		LaunchLocator:    backend,
 		LaunchRoot:       workerRoot,
-		Restart:          restart,
 	}, nil
 }
 
