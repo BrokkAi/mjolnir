@@ -33,6 +33,9 @@ func TestWindowsSSHRefreshAndCandidateUseDirectWorkerCommands(t *testing.T) {
 	executor := &workerTestExecutor{}
 	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 		check(command)
+		if strings.Contains(strings.Join(command.Args, " "), "read-launch") {
+			return core.CommandOutput{Stdout: []byte(`{}`)}, nil
+		}
 		return core.CommandOutput{}, nil
 	}
 	executor.executeWithStdin = func(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
