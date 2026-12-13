@@ -334,7 +334,7 @@ func (c *Controller) RunCreate(ctx context.Context, sessionID string, executor c
 			if err != nil {
 				return struct{}{}, err
 			}
-			return struct{}{}, store.FinishWorkerRestart(ctx, sessionID, owner.OperationID())
+			return struct{}{}, owner.FinishRestart(ctx)
 		}
 		failure := startErr
 		switch {

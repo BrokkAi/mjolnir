@@ -930,7 +930,7 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 	if errors.Is(err, workerstaging.ErrWorkerLaunchOccupied) {
 		// Publication did not create this intent's launch. Release it so the
 		// incumbent can reconnect and go through the normal idle swap.
-		if settleErr := store.FinishWorkerRestart(ctx, owner.SessionID(), owner.BootID()); settleErr != nil {
+		if settleErr := owner.FinishRestart(ctx); settleErr != nil {
 			return settleErr
 		}
 	}

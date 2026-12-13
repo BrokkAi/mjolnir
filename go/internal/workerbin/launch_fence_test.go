@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -83,6 +84,50 @@ func makeCandidateCleanupFixture(t *testing.T, root string) []string {
 }
 
 func TestFenceAcceptedProcessKeepsRoot(t *testing.T) {
+	t.Run("invalid reload records full accepted launch failure", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("reload candidate cleanup runs only on Unix")
+		}
+		root := t.TempDir()
+		settings := []byte(fmt.Sprintf(`{"session_id":"018f9dd2-a3b4-7c8d-9000-123456789abc","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":%q,"execution_policy":"configured_approvals"}`, root))
+		digest := sha256.Sum256(settings)
+		result, err := worker.PublishSettingsLaunch(root, 0, "", "worker-owner-live", core.WorkerBuildID(), settings, hex.EncodeToString(digest[:]))
+		if err != nil || result != worker.LaunchPublished {
+			t.Fatalf("publish: %s %v", result, err)
+		}
+		record, err := worker.ReadLaunchRecord(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, core.FencedPendingReloadFile), []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, core.FencedWorkerExitFile), []byte(`{}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(os.Args[0], "worker", "run", "--root", root, "--config", record.BootInputs, "--launch-id", record.OperationID, "--launch-revision", fmt.Sprint(record.Revision))
+		if output, err := cmd.CombinedOutput(); err == nil {
+			t.Fatalf("invalid reload started worker: %s", output)
+		}
+		accepted, err := worker.ReadLaunchRecord(root)
+		if err != nil || accepted.State != worker.LaunchAccepted {
+			t.Fatalf("launch = %+v, %v", accepted, err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, core.FencedWorkerExitFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var exit struct {
+			LaunchID string `json:"launch_id"`
+			Reason   string `json:"reason"`
+		}
+		if err := json.Unmarshal(data, &exit); err != nil || exit.LaunchID != record.OperationID || exit.Reason != "clean fenced reload candidates: unexpected end of JSON input" {
+			t.Fatalf("exit = %s, %v", data, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, core.FencedWorkerStartupFile)); !os.IsNotExist(err) {
+			t.Fatalf("startup record exists or cannot be inspected: %v", err)
+		}
+	})
 	root := t.TempDir()
 	relay, err := worker.DurableRelayOpen(root, "018f9dd2-a3b4-7c8d-9000-123456789abc", "test")
 	if err != nil {

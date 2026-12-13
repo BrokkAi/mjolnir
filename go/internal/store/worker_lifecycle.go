@@ -293,6 +293,11 @@ func (p *WorkerPermit) BootID() string {
 	return a.bootID(a.bootNumber)
 }
 
+// FinishRestart retires the current boot's restart intent, if it still exists.
+func (p *WorkerPermit) FinishRestart(ctx context.Context) error {
+	return FinishWorkerRestart(ctx, p.SessionID(), p.BootID())
+}
+
 // OwnsBoot reports only IDs actually allocated by this permit.
 func (p *WorkerPermit) OwnsBoot(id string) bool {
 	a := p.admission

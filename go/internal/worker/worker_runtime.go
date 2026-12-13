@@ -40,6 +40,12 @@ var evidenceLaunchID string
 
 func SetEvidenceLaunchID(id string) { evidenceLaunchID = id }
 
+// SetFencedLaunch selects the layout proved by an accepted launch.
+func SetFencedLaunch(id string) {
+	workerRootLayout = core.WorkerRootLayouts(true)
+	evidenceLaunchID = id
+}
+
 var workerRootLayout = core.WorkerRootLayouts(false)
 
 // SetWorkerRootLayout selects the layout from the root's persisted state.

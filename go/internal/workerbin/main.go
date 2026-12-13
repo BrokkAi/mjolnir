@@ -756,24 +756,8 @@ func workerMain(argv []string) int {
 				owner.Release()
 				return launchRejectedExitCode
 			}
-			// Legacy startup did this cleanup only on Unix. The accepted
-			// owner does it once, before the login-environment re-exec.
-			if runtime.GOOS != "windows" {
-				if err := worker.CleanFencedReloadCandidates(run.root); err != nil {
-					owner.Release()
-					return reportMainError(err)
-				}
-			}
 		}
-		if err := worker.SetWorkerRootLayout(run.root); err != nil {
-			owner.Release()
-			return reportMainError(err)
-		}
-		worker.SetEvidenceLaunchID(run.launchID)
-		if err := prepareRootOwner(owner, parsed.loginEnvironmentReady); err != nil {
-			owner.Release()
-			return reportMainError(err)
-		}
+		worker.SetFencedLaunch(run.launchID)
 	}
 	// A detached worker's only channel is its root directory, so the exit
 	// record has to cover the whole of startup: a panic or an error in the
@@ -787,6 +771,14 @@ func workerMain(argv []string) int {
 	err = func() error {
 		if exitRoot != "" {
 			defer recordWorkerLastWords()
+			if err := prepareRootOwner(owner, parsed.loginEnvironmentReady); err != nil {
+				return err
+			}
+			if parsed.workerRootLockFD == nil && runtime.GOOS != "windows" {
+				if err := worker.CleanFencedReloadCandidates(exitRoot); err != nil {
+					return fmt.Errorf("clean fenced reload candidates: %w", err)
+				}
+			}
 			// The job comes before the startup record, so a failure to
 			// create it leaves no stale record of a started worker.
 			if err := setupWorkerJob(); err != nil {

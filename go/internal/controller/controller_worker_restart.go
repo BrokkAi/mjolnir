@@ -1280,7 +1280,7 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 		if outcome != core.WorkerRestartMachineEffectActivateIntent && outcome != core.WorkerRestartMachineEffectRetireIntent {
 			return sessionruntime.StandaloneSession{}, errors.New("restarted worker did not finish preparation")
 		}
-		if err := store.FinishWorkerRestart(ctx, sessionID, owner.BootID()); err != nil {
+		if err := owner.FinishRestart(ctx); err != nil {
 			return sessionruntime.StandaloneSession{}, err
 		}
 	}

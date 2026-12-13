@@ -334,7 +334,7 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	if err := store.FinishWorkerRestart(ctx, sessionID, owner.OperationID()); err != nil {
+	if err := owner.FinishRestart(ctx); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	snapshot, err := relay.Sync(ctx)
