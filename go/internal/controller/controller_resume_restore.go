@@ -194,9 +194,15 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 		QueuePolicy:           queuePolicy,
 	}
 
-	// Prepare the worker root before the worker binary is installed:
-	// a surviving daemon still holds the old binary open, and the
-	// install would land on a running executable.
+	// Install the worker this restore will use before resetting the root, so
+	// even a legacy or interrupted root is cut over under its lock.
+	worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
+	if err != nil {
+		return core.MaterializedSession{}, err
+	}
+	if err := workerstaging.InstallWorkerBinary(executor, &backend, sessionID, worker, "hel"); err != nil {
+		return core.MaterializedSession{}, err
+	}
 	if err := resetWorkerRoot(&backend, sessionID, workerRoot, restore.WorkerRootReset, executor); err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -357,15 +363,8 @@ func restoreTargetPath(backend *core.TargetsTargetLocator, path string) string {
 	return path
 }
 
-// Prepare the worker root before the worker binary is installed.
+// Stop the worker and reset its root under the launch lock.
 func resetWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, workerRoot string, reset workerRootReset, executor core.CommandExecutor) error {
-	_, supported, err := workerstaging.ReadInstalledLaunchFence(executor, backend, workerRoot)
-	if err != nil {
-		return err
-	}
-	if !supported {
-		return resetLegacyWorkerRoot(backend, sessionID, workerRoot, reset, executor)
-	}
 	syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	defer syncing.End()
 	plan, err := targets.StopWorkerPlan(backend, sessionID, "stop worker before root reset")
@@ -388,58 +387,6 @@ func resetWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, worke
 		panic("unknown workerRootReset")
 	}
 	return workerstaging.ResetWorkerRoot(&syncing, backend, workerRoot, mode, profile)
-}
-
-func resetLegacyWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, workerRoot string, reset workerRootReset, executor core.CommandExecutor) error {
-	syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
-	defer syncing.End()
-	switch reset := reset.(type) {
-	// A bare target keeps the closed session's worker root on
-	// the host. Stop anything still writing there and clear the
-	// leftover relay state, or the restore's seed loses to a
-	// stale snapshot whose frontier no journal can support.
-	case workerRootResetFreshTarget:
-		plan, err := targets.ClearRelayStatePlan(backend, sessionID)
-		if err != nil {
-			return err
-		}
-		if plan != nil {
-			if _, err := plan.Execute(&syncing, workerstaging.ControlWorker{}); err != nil {
-				return err
-			}
-		}
-		// Both lanes below write into the worker root, so it
-		// exists first.
-		command, err := core.CommandOnLocator(
-			core.SshTrafficClassControl,
-			backend,
-			sessionID,
-			[]string{"mkdir", "-p", workerRoot},
-			"create the session worker root",
-		)
-		if err != nil {
-			return err
-		}
-		_, err = targets.ExecuteChecked(&syncing, command)
-		return err
-	// Stop the owning process before changing its files. A
-	// native continuation needs only a fresh relay; a new
-	// harness also replaces its executable and native home.
-	case workerRootResetInPlace:
-		var plan targets.WorkerControlPlan
-		var err error
-		if reset.retainNative {
-			plan, err = targets.RetainedNativeWorkerResetPlan(backend, sessionID)
-		} else {
-			plan, err = targets.InPlaceWorkerResetPlan(backend, sessionID, reset.previousProfileRoot)
-		}
-		if err != nil {
-			return err
-		}
-		_, err = plan.Execute(&syncing, workerstaging.ControlWorker{})
-		return err
-	}
-	panic("unknown workerRootReset")
 }
 
 // A compatible native Move keeps its executable and native home: only the
@@ -542,14 +489,14 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 		staged, err := func() (*workerlaunch.StagedWorkerProfile, error) {
 			syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 			defer syncing.End()
-			profile, err := c.prepareWorkerFiles(ctx, sessionID, backend, workerRoot, &syncing, workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession})
+			profile, err := c.prepareWorkerFilesFor(ctx, sessionID, backend, workerRoot, &syncing, workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationInstall, BinaryInstalled: true}, workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession})
 			if err != nil {
 				return nil, err
 			}
 			if err := installInheritedGitSettings(&syncing, backend, sessionID); err != nil {
 				return nil, err
 			}
-			return profile, nil
+			return &profile, nil
 		}()
 		if err != nil {
 			return nil, err
@@ -596,14 +543,14 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 			func() (*workerlaunch.StagedWorkerProfile, error) {
 				syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 				defer syncing.End()
-				profile, err := c.prepareWorkerFiles(ctx, sessionID, backend, workerRoot, &syncing, workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession})
+				profile, err := c.prepareWorkerFilesFor(ctx, sessionID, backend, workerRoot, &syncing, workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationInstall, BinaryInstalled: true}, workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession})
 				if err != nil {
 					return nil, err
 				}
 				if err := installInheritedGitSettings(&syncing, backend, sessionID); err != nil {
 					return nil, err
 				}
-				return profile, nil
+				return &profile, nil
 			},
 			func() (struct{}, error) {
 				restoring := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageRestoring})

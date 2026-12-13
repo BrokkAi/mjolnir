@@ -636,20 +636,15 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err != nil {
 		return fail(err)
 	}
-	if err := workerstaging.InstallWorkerFiles(
-		executor,
-		backend,
-		sessionID,
-		workerRoot,
-		targetProfileHome,
-		worker,
-		launchPath,
-		ownershipPath,
-		profileStage,
-		sharedLogin,
-		sharedPaths,
-		layout,
-	); err != nil {
+	if preparation.BinaryInstalled {
+		err = workerstaging.InstallWorkerProfileFiles(executor, backend, sessionID, workerRoot, targetProfileHome, workerstaging.StagedWorkerProfile{
+			Launch: launchPath, Ownership: ownershipPath, Profile: profileStage,
+			SharedLogin: sharedLogin, SharedPaths: sharedPaths,
+		}, layout)
+	} else {
+		err = workerstaging.InstallWorkerFiles(executor, backend, sessionID, workerRoot, targetProfileHome, worker, launchPath, ownershipPath, profileStage, sharedLogin, sharedPaths, layout)
+	}
+	if err != nil {
 		return fail(err)
 	}
 	source, _ := worker.HostBinary()
