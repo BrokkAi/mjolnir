@@ -124,7 +124,7 @@ func TestLocalWindowsMissingExecutableDestroy(t *testing.T) {
 				}
 			}
 			if held {
-				probe, err := localWindowsWorkerProbe(core.ProcessExecutor{}, root)
+				probe, err := ProbeWorker(core.ProcessExecutor{}, locator, id, root)
 				if err != nil || probe.Holder != "held" || !probe.Alive() || len(probe.Pids) != 0 {
 					t.Fatalf("probe=%+v err=%v", probe, err)
 				}
