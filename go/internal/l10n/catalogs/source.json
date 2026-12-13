@@ -4469,6 +4469,11 @@
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
+    "Automatic resume failed: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_resume.go"
+      ]
+    },
     "Automatic review is off; /review reviews commits": {
       "in": [
         "internal/chat/chat.go"

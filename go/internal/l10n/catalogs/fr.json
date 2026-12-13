@@ -1168,6 +1168,7 @@
     "Autoconfigure unavailable: no supported models": "Configuration automatique indisponible : aucun modèle pris en charge",
     "Automatic": "Automatique",
     "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": "La relecture de code automatique a été désactivée : aucun de vos profils ne propose un modèle pris en charge par Configurer automatiquement. Choisissez les relecteurs dans Paramètres › Relecture de code.",
+    "Automatic resume failed: %s": "La reprise automatique a échoué : %s",
     "Automatic review is off; /review reviews commits": "La relecture automatique est désactivée ; /review relit les commits",
     "Automatically replace an interrupted Podman Spot host": "Remplacer automatiquement un hôte Spot Podman interrompu",
     "Available logical CPUs": "CPU logiques disponibles",
