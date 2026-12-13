@@ -320,6 +320,10 @@ func (o *WorkerRootOwner) writeLaunchRecord(record LaunchRecord) error {
 // running worker changes its current settings. The worker keeps root.lock;
 // this mutex serializes record changes inside that worker process.
 func (o *WorkerRootOwner) AdvanceSettingsRevision() error {
+	return o.advanceSettingsRevision("")
+}
+
+func (o *WorkerRootOwner) advanceSettingsRevision(includedReloadID string) error {
 	o.launchMu.Lock()
 	defer o.launchMu.Unlock()
 	if o.file == nil {
@@ -331,6 +335,9 @@ func (o *WorkerRootOwner) AdvanceSettingsRevision() error {
 	}
 	if record.State != LaunchAccepted {
 		return errors.New("worker launch is not accepted")
+	}
+	if includedReloadID != "" {
+		record.IncludedReloadID = includedReloadID
 	}
 	return o.writeLaunchRecord(record)
 }

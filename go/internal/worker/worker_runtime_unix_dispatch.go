@@ -1731,7 +1731,7 @@ func reloadFailureResolutionLocked(guard *DurableRelay, message string) (ReloadR
 	if existing, ok := guard.failedAfterCommitReloadMessage(); ok {
 		return ReloadResolution{Kind: ReloadResolutionFailedAfterCommit, Message: existing}, nil
 	}
-	_, statErr := os.Stat(filepath.Join(guard.Root(), core.PendingReloadFile))
+	_, statErr := os.Stat(filepath.Join(guard.Root(), runtimeReloadLayout().pending))
 	pendingExists := statErr == nil
 	operation, store, committed := guard.committedReloadOperation()
 	if pendingExists || committed {
@@ -1782,6 +1782,11 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 			name := filepath.Base(setup.path)
 			pending.GitSetupName = &name
 			committed, err := core.SpawnBlocking(func() error {
+				if relay.rootOwner != nil && evidenceLaunchID != "" {
+					if err := relay.rootOwner.AdvanceSettingsRevision(); err != nil {
+						return err
+					}
+				}
 				return commitPendingReload(root, &pending)
 			}).Join(ctx)
 			if err == nil {
@@ -1796,7 +1801,7 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 			if err != nil {
 				return nil, err
 			}
-			if err := applyReloadWithProjectMemory(ctx, monitors.projectMemoryEndpoint(), root, pending, launchConfig.ProjectMemory); err != nil {
+			if err := applyReloadWithProjectMemory(ctx, monitors.projectMemoryEndpoint(), root, pending, launchConfig.ProjectMemory, relay.rootOwner); err != nil {
 				return nil, err
 			}
 		} else if err := publishGitSetup(root, setup); err != nil {
@@ -1817,7 +1822,12 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 					return nil, err
 				}
 			}
-			if err := action.diskLaunch.Write(filepath.Join(root, "launch.json")); err != nil {
+			if relay.rootOwner != nil && evidenceLaunchID != "" {
+				if err := relay.rootOwner.AdvanceSettingsRevision(); err != nil {
+					return nil, err
+				}
+			}
+			if err := action.diskLaunch.Write(filepath.Join(root, runtimeReloadLayout().settings)); err != nil {
 				return nil, err
 			}
 		}
@@ -1915,7 +1925,7 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 // project memory I/O permit, and publishes the next project memory
 // configuration under the same permit, so a relay memory request can never
 // see the replica or baseline mid-reload.
-func applyReloadWithProjectMemory(ctx context.Context, memory projectMemoryEndpoint, root string, pending core.PendingInPlaceReload, nextMemory *core.ProjectMemoryLaunchConfig) error {
+func applyReloadWithProjectMemory(ctx context.Context, memory projectMemoryEndpoint, root string, pending core.PendingInPlaceReload, nextMemory *core.ProjectMemoryLaunchConfig, owner *WorkerRootOwner) error {
 	// The semaphore is never closed; only the caller's cancellation ends the
 	// wait, as dropping Rust's future does. The test notification fires once
 	// the reload is in line, which Rust's single-threaded test runtime
@@ -1928,7 +1938,17 @@ func applyReloadWithProjectMemory(ctx context.Context, memory projectMemoryEndpo
 		if err := syncPendingReloadDir(root); err != nil {
 			return err
 		}
-		if _, err := applyCommittedReload(root, &pending); err != nil {
+		if owner != nil && evidenceLaunchID != "" {
+			if _, err := applyCommittedReloadIn(root, &pending, retireAppliedCandidate, fencedReloadLayout, false); err != nil {
+				return err
+			}
+			if err := owner.advanceSettingsRevision(pending.OperationID); err != nil {
+				return err
+			}
+			if err := removeIncludedReload(root, pending.OperationID); err != nil {
+				return err
+			}
+		} else if _, err := applyCommittedReload(root, &pending); err != nil {
 			return err
 		}
 		memory.config.set(nextMemory)

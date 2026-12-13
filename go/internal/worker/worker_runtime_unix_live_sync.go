@@ -93,7 +93,7 @@ func prepareLiveSync(ctx context.Context, root string, known []core.KnownFile, r
 
 // stage fills the staging directory and describes it.
 func (prepared *preparedSync) stage(ctx context.Context, root string, known []core.KnownFile, repositories []core.SyncRepository, reportDirectories *[]string, fields core.SyncWorkerFields, nativeID *string) (core.RelayResponsePayload, error) {
-	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
+	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, runtimeReloadLayout().settings))
 	if err != nil {
 		return nil, err
 	}
