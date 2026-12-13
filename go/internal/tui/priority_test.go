@@ -2204,8 +2204,10 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 		// 6-row pane (4 interior rows) collapses Priority to 1 row so both the
 		// project heading and a clickable session title row fit.
 		{6, 1, 0, true},
-		// Preserve the session status before the optional band rows.
-		{7, 1, 0, true},
+		// 7 rows: the padding yields but the decision preview stays, beside
+		// the project heading and a clickable session title, as before the
+		// padding existed.
+		{7, 2, 0, true},
 		{8, 2, 0, true},
 		{9, 3, 0, true},
 		{10, 3, 1, true},
@@ -4456,9 +4458,10 @@ func TestPriorityHeaderCollapseOrder(t *testing.T) {
 		space, rows, gap int
 		pad              bool
 	}{
-		// The spacer goes first, then the padding; two rows keep the
-		// heading and the decision preview.
-		{4, 3, 1, true}, {3, 3, 0, true}, {2, 2, 0, false}, {1, 1, 0, false},
+		// The spacer goes first, then the padding, each needing room for a
+		// whole session entry. The decision preview stays while the list
+		// keeps a heading and a clickable title (space 1 is a seven-row pane).
+		{4, 3, 1, true}, {3, 3, 0, true}, {2, 2, 0, false}, {1, 2, 0, false}, {0, 1, 0, false},
 	} {
 		rows, gap, pad := priorityHeaderLayout(base+tc.space, 3, false, false, true, 1)
 		if rows != tc.rows || gap != tc.gap || pad != tc.pad {

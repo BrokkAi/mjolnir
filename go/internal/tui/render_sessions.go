@@ -1543,23 +1543,26 @@ func priorityHeaderLayout(areaHeight, priorityRows int, minimized, hasSyncLine, 
 	if minimized {
 		return priorityRows, 0, false
 	}
+	// Whitespace (the spacer below the band, then the padding above its
+	// text) shows only with room for a whole first session entry: heading,
+	// title and status, or the whole empty-state guidance.
 	minListRows := max(emptyLines, 1)
 	if hasSessions {
 		minListRows = 3
 	}
-	available := areaHeight - 2 - sessionActionsHeight - combinedFlag(hasSyncLine) - minListRows
+	roomy := areaHeight - 2 - sessionActionsHeight - combinedFlag(hasSyncLine) - minListRows
 	spacing = priorityRowSpacing
-	if priorityRows+spacing > available {
+	if priorityRows+spacing > roomy {
 		spacing = 0
 	}
-	// The padding is decoration and goes before the decision preview, which
-	// is content.
 	padded = true
-	if priorityRows > available {
+	if priorityRows > roomy {
 		priorityRows--
 		padded = false
 	}
-	if priorityRows > 1 && priorityRows > available {
+	// The decision preview is content: it yields only when the list could
+	// not show a heading and one clickable session title beside it.
+	if priorityRows > priorityRowHeight && areaHeight < sessionsMinimumHeight(priorityRows, hasSyncLine, hasSessions) {
 		priorityRows--
 	}
 	return priorityRows, spacing, padded
