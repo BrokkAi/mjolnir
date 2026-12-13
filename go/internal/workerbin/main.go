@@ -224,7 +224,7 @@ type workerCommandPublishLaunch struct {
 type workerCommandRevokeLaunch struct{ root, operationID, revision, state string }
 type workerCommandReadLaunch struct{ root string }
 type workerCommandFinishCutover struct{ root string }
-type workerCommandResetRoot struct{ root, mode, profile string }
+type workerCommandResetRoot struct{ root, mode, profile, revision, state string }
 
 // workerCommandWritePrivateFile atomically installs private bytes from stdin.
 type workerCommandWritePrivateFile struct {
@@ -1010,7 +1010,11 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		_, err = fmt.Fprintln(os.Stdout, result)
 		return err
 	case workerCommandResetRoot:
-		result, err := worker.ResetRoot(command.root, worker.RootReset{Mode: command.mode, PreviousProfileRoot: command.profile})
+		revision, err := strconv.ParseUint(command.revision, 10, 64)
+		if err != nil {
+			return err
+		}
+		result, err := worker.ResetRoot(command.root, worker.RootReset{Mode: command.mode, PreviousProfileRoot: command.profile, ExpectedRevision: revision, ExpectedState: worker.LaunchState(command.state)})
 		if err != nil {
 			return err
 		}

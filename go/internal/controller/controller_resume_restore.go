@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -397,7 +398,25 @@ func resetWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, worke
 	default:
 		panic("unknown workerRootReset")
 	}
-	return workerstaging.ResetWorkerRoot(&syncing, backend, workerRoot, mode, profile)
+	previous, err := workerstaging.ReadResetLaunchFence(&syncing, backend, workerRoot)
+	if err != nil {
+		return err
+	}
+	result, err := workerstaging.ResetWorkerRoot(&syncing, backend, workerRoot, mode, profile, previous)
+	if err != nil {
+		return err
+	}
+	if result == worker.LaunchUnexpectedRevision {
+		current, err := workerstaging.ReadResetLaunchFence(&syncing, backend, workerRoot)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("reset worker root: launch changed from revision %d (%s) to %d (%s); retry restore", previous.Revision, previous.State, current.Revision, current.State)
+	}
+	if result != worker.LaunchDidRevoke {
+		return fmt.Errorf("reset worker root: %s", result)
+	}
+	return nil
 }
 
 // A compatible native Move keeps its native home while replacing the

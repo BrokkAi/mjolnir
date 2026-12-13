@@ -146,7 +146,7 @@ func TestPublicationFinishesInterruptedReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(RootReset{Mode: "fresh"})
+	data, err := json.Marshal(RootReset{Mode: "fresh", ResetRevision: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,5 +188,109 @@ func TestReplaceResetKeepsInstalledWorkerForInterruptedRecovery(t *testing.T) {
 	}
 	if _, err := os.Stat(profile); !os.IsNotExist(err) {
 		t.Fatalf("profile remains: %v", err)
+	}
+}
+
+func TestResetRootComparesObservedLaunch(t *testing.T) {
+	root := t.TempDir()
+	profile := filepath.Join(t.TempDir(), "profile")
+	if err := os.MkdirAll(profile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := publishFixture(root, 0, "", "new-launch", "build", launchTestSettings("new"))
+	if err != nil || result != LaunchPublished {
+		t.Fatalf("publish: %s %v", result, err)
+	}
+	before, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := filepath.Join(root, core.RelayStateFile)
+	if err := os.WriteFile(relay, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reset := RootReset{Mode: "replace", PreviousProfileRoot: profile}
+	result, err = ResetRoot(root, reset)
+	if err != nil || result != LaunchUnexpectedRevision {
+		t.Fatalf("stale reset: %s %v", result, err)
+	}
+	after, err := ReadLaunchRecord(root)
+	if err != nil || after != before || after.State != LaunchPending {
+		t.Fatalf("changed launch: %+v %v", after, err)
+	}
+	if b, err := os.ReadFile(relay); err != nil || string(b) != "keep" {
+		t.Fatalf("changed relay: %q %v", b, err)
+	}
+	if _, err := os.Stat(profile); err != nil {
+		t.Fatalf("changed profile: %v", err)
+	}
+	reset.ExpectedRevision, reset.ExpectedState = before.Revision, LaunchAccepted
+	result, err = ResetRoot(root, reset)
+	if err != nil || result != LaunchUnexpectedRevision {
+		t.Fatalf("stale state reset: %s %v", result, err)
+	}
+	if b, err := os.ReadFile(relay); err != nil || string(b) != "keep" {
+		t.Fatalf("stale state changed relay: %q %v", b, err)
+	}
+	reset.ExpectedState = before.State
+	result, err = ResetRoot(root, reset)
+	if err != nil || result != LaunchDidRevoke {
+		t.Fatalf("fresh reset: %s %v", result, err)
+	}
+	after, err = ReadLaunchRecord(root)
+	if err != nil || after.Revision != before.Revision+1 || after.State != LaunchRevoked {
+		t.Fatalf("reset launch: %+v %v", after, err)
+	}
+	if _, err := os.Stat(profile); !os.IsNotExist(err) {
+		t.Fatalf("profile remains: %v", err)
+	}
+	if _, err := os.Stat(relay); !os.IsNotExist(err) {
+		t.Fatalf("relay remains: %v", err)
+	}
+}
+
+func TestInterruptedResetAdvancesRevisionOnce(t *testing.T) {
+	for _, written := range []bool{false, true} {
+		t.Run(fmt.Sprint(written), func(t *testing.T) {
+			root := t.TempDir()
+			result, err := publishFixture(root, 0, "", "new-launch", "build", launchTestSettings("new"))
+			if err != nil || result != LaunchPublished {
+				t.Fatalf("publish: %s %v", result, err)
+			}
+			before, err := ReadLaunchRecord(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner, err := WorkerRootOwnerAcquire(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reset := RootReset{Mode: "fresh", ExpectedRevision: before.Revision, ExpectedState: before.State, ResetRevision: before.Revision + 1}
+			data, err := json.Marshal(reset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, resetRecordFile), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if written {
+				before.State = LaunchRevoked
+				if err := owner.writeLaunchRecord(before); err != nil {
+					t.Fatal(err)
+				}
+			}
+			owner.Release()
+			result, err = ResetRoot(root, reset)
+			if err != nil || result != LaunchUnexpectedRevision {
+				t.Fatalf("finish: %s %v", result, err)
+			}
+			after, err := ReadLaunchRecord(root)
+			if err != nil || after.Revision != reset.ResetRevision || after.State != LaunchRevoked {
+				t.Fatalf("record: %+v %v", after, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, resetRecordFile)); !os.IsNotExist(err) {
+				t.Fatalf("reset marker remains: %v", err)
+			}
+		})
 	}
 }

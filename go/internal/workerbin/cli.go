@@ -739,6 +739,8 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("reset-root", "Reset worker state under its root lock", true, func(flags *pflag.FlagSet) {
 			path(flags, &resetRoot.root, "root", "")
 			text(flags, &resetRoot.mode, "mode", "")
+			text(flags, &resetRoot.revision, "expected_revision", "")
+			text(flags, &resetRoot.state, "expected_state", "")
 			optionalString(flags, &resetRoot.profile, "profile", "")
 		}, func() workerCommand { return resetRoot }),
 		leaf("publish-launch", "Publish a worker launch", true, func(flags *pflag.FlagSet) {

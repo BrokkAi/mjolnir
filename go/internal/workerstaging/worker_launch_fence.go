@@ -214,24 +214,40 @@ func FenceDeadWorkerWithPrepared(ctx context.Context, owner *store.WorkerPermit,
 	}
 }
 
-// ResetWorkerRoot runs the reset as one operation under the target's root lock.
-func ResetWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode, profile string) error {
+// ReadResetLaunchFence settles cutover before reading with the installed worker.
+func ReadResetLaunchFence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (worker.LaunchRecord, error) {
+	if _, err := SettledWorkerRootLayout(executor, locator, root, ""); err != nil {
+		return worker.LaunchRecord{}, err
+	}
 	executable := root + "/hel"
 	if _, ok := targets.WindowsTargetOf(locator); ok {
 		executable = targets.WindowsWorkerBinary(root)
 	}
-	args := []string{"reset-root", "--root", root, "--mode", mode}
+	return ReadLaunchFence(executor, locator, root, executable)
+}
+
+// ResetWorkerRoot runs the reset as one operation under the target's root lock.
+func ResetWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode, profile string, previous worker.LaunchRecord) (worker.LaunchResult, error) {
+	executable := root + "/hel"
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		executable = targets.WindowsWorkerBinary(root)
+	}
+	args := []string{"reset-root", "--root", root, "--mode", mode,
+		"--expected-revision", strconv.FormatUint(previous.Revision, 10), "--expected-state", string(previous.State)}
 	if profile != "" {
 		args = append(args, "--profile", profile)
 	}
 	output, err := targets.ExecuteChecked(executor, launchfence.Command(locator, executable, args...))
 	if err != nil {
-		return err
+		return "", err
 	}
-	if worker.LaunchResult(strings.TrimSpace(string(output.Stdout))) != worker.LaunchDidRevoke {
-		return fmt.Errorf("reset worker root: %s", strings.TrimSpace(string(output.Stdout)))
+	result := worker.LaunchResult(strings.TrimSpace(string(output.Stdout)))
+	switch result {
+	case worker.LaunchDidRevoke, worker.LaunchOccupied, worker.LaunchUnexpectedRevision:
+		return result, nil
+	default:
+		return "", fmt.Errorf("unknown worker reset result %q", result)
 	}
-	return nil
 }
 
 // PublishLaunchFence asks the target to compare and publish under its root lock.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,8 +16,11 @@ const resetRecordFile = "worker-reset.json"
 
 // RootReset describes the files to clear while preserving the root's fence.
 type RootReset struct {
-	Mode                string `json:"mode"`
-	PreviousProfileRoot string `json:"previous_profile_root,omitempty"`
+	Mode                string      `json:"mode"`
+	PreviousProfileRoot string      `json:"previous_profile_root,omitempty"`
+	ExpectedRevision    uint64      `json:"expected_revision"`
+	ExpectedState       LaunchState `json:"expected_state"`
+	ResetRevision       uint64      `json:"reset_revision"`
 }
 
 // ResetRoot records a resumable reset and performs it under the root lock.
@@ -28,6 +32,17 @@ func ResetRoot(root string, reset RootReset) (LaunchResult, error) {
 		if err := owner.finishRootReset(); err != nil {
 			return "", err
 		}
+		record, err := ReadLaunchRecord(owner.root)
+		if err != nil {
+			return "", err
+		}
+		if record.Revision != reset.ExpectedRevision || record.State != reset.ExpectedState {
+			return LaunchUnexpectedRevision, nil
+		}
+		if record.Revision == math.MaxUint64 {
+			return "", errors.New("launch revision exhausted")
+		}
+		reset.ResetRevision = record.Revision + 1
 		if reset.Mode == "replace" {
 			if reset.PreviousProfileRoot == "" {
 				return "", errors.New("previous profile root is required")
@@ -78,14 +93,25 @@ func (o *WorkerRootOwner) finishRootReset() error {
 	if err != nil {
 		return err
 	}
-	if record.Revision == 0 {
-		record.State = LaunchCutover
+	if reset.ResetRevision == 0 || reset.ResetRevision-1 != reset.ExpectedRevision {
+		return errors.New("invalid worker reset revision")
 	}
-	if record.State == LaunchPending {
-		record.State = LaunchRevoked
+	state := reset.ExpectedState
+	if reset.ExpectedRevision == 0 {
+		state = LaunchCutover
+	} else if state == LaunchPending {
+		state = LaunchRevoked
 	}
-	if err := o.writeLaunchRecord(record); err != nil {
-		return err
+	switch {
+	case record.Revision == reset.ExpectedRevision && record.State == reset.ExpectedState:
+		record.State = state
+		if err := o.writeLaunchRecord(record); err != nil {
+			return err
+		}
+	case record.Revision == reset.ResetRevision && record.State == state:
+		// The reset wrote its fence before interruption.
+	default:
+		return errors.New("worker reset launch revision changed")
 	}
 	if err := cutoverLegacyLaunch(o.root); err != nil {
 		return err
