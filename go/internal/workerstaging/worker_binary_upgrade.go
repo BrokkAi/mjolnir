@@ -768,13 +768,25 @@ func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core
 		return nil
 	}
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
-		// The storage board does not yet measure Windows SSH hosts (#1967).
-		config := targets.WindowsWorkerFile(workerRoot, "launch.json")
+		// Keep this input private to the preparation, including across reloads.
+		id, err := core.NewCommandID("harness-config")
+		if err != nil {
+			return err
+		}
+		config := targets.WindowsWorkerFile(workerRoot, id)
 		if windows.Local() {
-			config = filepath.Join(workerRoot, "launch.json")
+			config = filepath.Join(workerRoot, id)
+		}
+		write := windows.WorkerCommand(core.SshTrafficClassBulk, workerRoot, []string{"write-private-file", "--path", config, "--size", strconv.Itoa(len(settings))}).WithSensitiveStdin(settings)
+		if _, err := targets.ExecuteChecked(executor, write.WithPurpose("stage private managed harness configuration")); err != nil {
+			return err
 		}
 		command := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"prepare-harness", "--config", config})
-		_, err := targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
+		if _, err := targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup")); err != nil {
+			return err
+		}
+		cleanup := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"windows-store", "--operation", "remove-pin", "--store", workerRoot, "--root", config})
+		_, err = targets.ExecuteChecked(executor, cleanup.WithPurpose("remove private managed harness configuration"))
 		return err
 	}
 	if err := targets.EnsureRoomFor(locator, []string{targets.HarnessCachePath(locator), launch.HarnessHome}, func() (uint64, error) { return 0, nil }, "install the managed harness"); err != nil {

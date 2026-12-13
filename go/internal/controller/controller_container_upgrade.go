@@ -329,7 +329,11 @@ func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.Wo
 	if err := owner.BeginRestart(ctx, target, core.WorkerBuildID()); err != nil {
 		return err
 	}
-	return workerstaging.StartWorkerDurably(ctx, owner, target, executor, backend, root, &c.Config.Github)
+	settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+	if err != nil {
+		return err
+	}
+	return workerstaging.StartWorkerDurably(ctx, owner, target, executor, backend, root, &c.Config.Github, settings)
 }
 
 // The answer of an idle reservation: nil when the worker is not idle yet.

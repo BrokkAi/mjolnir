@@ -553,8 +553,8 @@ func admitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, 
 // replacement state machine. This includes provisioning and resume, not
 // just automatic upgrades. ctx is the context the owner's restart records
 // are written under (Rust: worker_lifecycle's task-local).
-func StartWorkerDurably(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
-	return StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, locator, workerRoot, github, nil, nil)
+func StartWorkerDurably(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig, settings []byte) error {
+	return StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, locator, workerRoot, github, nil, settings)
 }
 
 // StartWorkerDurablyWithAwsProfile is StartWorkerDurably that first binds

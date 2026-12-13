@@ -655,7 +655,11 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err := workerstaging.ReplaceInstalledWorkerLaunchConfig(ctx, executor, &backend, sessionID, &launch); err != nil {
 		return nil, withWorkerRestartLeftNoWorker(fmt.Errorf("install the worker launch configuration under its idle reservation: %w", err))
 	}
-	if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github); err != nil {
+	settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+	if err != nil {
+		return nil, err
+	}
+	if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, settings); err != nil {
 		return nil, withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restartForUpgrade.Start, err))
 	}
 	// The process now owns boot/journal recovery. Waiting for its socket
@@ -892,7 +896,11 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err := workerstaging.ReplaceInstalledWorkerLaunchConfig(ctx, executor, &backend, sessionID, &launch); err != nil {
 			return withWorkerRestartLeftNoWorker(fmt.Errorf("install the worker launch configuration under its idle reservation: %w", err))
 		}
-		if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github); err != nil {
+		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+		if err != nil {
+			return err
+		}
+		if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, settings); err != nil {
 			return withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restartForUpgrade.Start, err))
 		}
 		// The process now owns boot/journal recovery. Waiting for its socket

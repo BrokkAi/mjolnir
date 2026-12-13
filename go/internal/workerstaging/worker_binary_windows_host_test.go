@@ -82,7 +82,8 @@ func (h *windowsTestHost) executor() core.CommandExecutor {
 	}
 	return &workerTestExecutor{
 		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-			return run(command, strings.NewReader(""))
+			input, _ := command.SensitiveStdin()
+			return run(command, bytes.NewReader(input))
 		},
 		executeWithStdin: run,
 	}
@@ -362,5 +363,26 @@ func TestWindowsStoreFailedLinkRecheckDoesNotHideFailure(t *testing.T) {
 	err := installWindowsWorkerBinary(host.executor(), WindowsHost(&locator), &locator, "", source, `root\hel.exe`)
 	if err == nil || len(host.seen) != 3 {
 		t.Fatalf("err=%v commands=%+v", err, host.seen)
+	}
+}
+
+func TestWindowsInstalledHarnessPreparationUsesPrivateSettings(t *testing.T) {
+	locator := windowsTestLocator()
+	host := newWindowsTestHost(nil)
+	settings := bytes.Repeat([]byte("private settings"), 5000)
+	launch := core.WorkerLaunchConfig{HarnessRuntime: core.HarnessRuntimePolicyManaged}
+	if err := PrepareInstalledManagedHarness(host.executor(), &locator, `.local\share\hel\workers\session`, &launch, settings); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.seen) != 3 {
+		t.Fatalf("commands: %+v", host.seen)
+	}
+	if !bytes.Equal(host.seen[0].input, settings) || !strings.Contains(host.seen[0].script, "write-private-file") || !strings.Contains(host.seen[1].script, "prepare-harness") || !strings.Contains(host.seen[2].script, "remove-pin") {
+		t.Fatalf("commands: %+v", host.seen)
+	}
+	for _, command := range host.seen {
+		if strings.Contains(command.script, "launch.json") {
+			t.Fatal("used shared launch config")
+		}
 	}
 }

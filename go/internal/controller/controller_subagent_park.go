@@ -583,7 +583,7 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			if err := store.RecordWorkerRestartAwsProfile(ctx, sessionID, owner.OperationID(), awsProfile); err != nil {
 				return struct{}{}, err
 			}
-			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github); err != nil {
+			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, output.Stdout); err != nil {
 				return struct{}{}, explainProcessExhaustion(fmt.Errorf("%s: %w", restartFromParked.Start, err), &backend, sessionID)
 			}
 			activeOperationID = owner.OperationID()
@@ -785,8 +785,12 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		}, destination, &stagedAws); err != nil {
 			return struct{}{}, err
 		}
+		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+		if err != nil {
+			return struct{}{}, err
+		}
 		observed, observeErr := func() (sessionruntime.StandaloneSession, error) {
-			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github); err != nil {
+			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, settings); err != nil {
 				return sessionruntime.StandaloneSession{}, explainProcessExhaustion(fmt.Errorf("%s: %w", restartFromParked.Start, err), &backend, sessionID)
 			}
 			// The active record and boot intent are durable. Handoff may cancel
