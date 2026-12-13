@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -1745,5 +1746,72 @@ func TestReloadCommitARetiredLoginOfAnotherIdentityNeverReadsTheDestination(t *t
 	}
 	if got := reloadCommitRead(t, filepath.Join(home, "credentials")); got != "not a directory" {
 		t.Fatal(got)
+	}
+}
+
+func TestLegacyReloadCutoverResumesAfterInterruption(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not apply committed reloads at publication")
+	}
+	for _, afterMoves := range []bool{false, true} {
+		t.Run(fmt.Sprintf("after_moves=%t", afterMoves), func(t *testing.T) {
+			root := t.TempDir()
+			pending := reloadCommitCopiedFixture(t, root, core.HarnessKindCodex, []byte(`{"tokens":{"account_id":"old"}}`), []byte(`{"tokens":{"account_id":"new"}}`))
+			want := reloadCommitRead(t, filepath.Join(root, core.ReloadCandidatesDir, pending.CandidateID, "launch.json"))
+			marker, err := core.SerdeJSON(pending)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, core.PendingReloadFile), marker, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if !afterMoves {
+				if err := os.WriteFile(filepath.Join(root, core.FencedReloadCandidatesDir), []byte("block"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				_, err := publishFixture(root, 0, "", "worker-owner-cutover", "build", launchTestSettings("input"))
+				if err == nil {
+					t.Fatal("blocked move succeeded")
+				}
+				if err := os.Remove(filepath.Join(root, core.FencedReloadCandidatesDir)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				owner, err := WorkerRootOwnerAcquire(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = owner.writeLaunchRecord(LaunchRecord{State: LaunchCutover})
+				owner.Release()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := cutoverLegacyLaunch(root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			record, err := ReadLaunchRecord(root)
+			if err != nil || record.State != LaunchCutover {
+				t.Fatalf("cutover record = %+v, %v", record, err)
+			}
+			path, err := core.CurrentLocalWorkerSettingsPath(root)
+			if err != nil || path != filepath.Join(root, core.FencedWorkerSettingsFile) {
+				t.Fatalf("settings = %s, %v", path, err)
+			}
+			result, err := publishFixture(root, record.Revision, record.State, "worker-owner-cutover", "build", launchTestSettings("input"))
+			if err != nil || result != LaunchPublished {
+				t.Fatalf("publish = %s, %v", result, err)
+			}
+			record, err = ReadLaunchRecord(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := reloadCommitRead(t, record.BootInputs); got != want {
+				t.Fatalf("boot settings %s, want %s", got, want)
+			}
+			if _, err := os.Stat(filepath.Join(root, core.PendingReloadFile)); !os.IsNotExist(err) {
+				t.Fatalf("legacy marker: %v", err)
+			}
+		})
 	}
 }
