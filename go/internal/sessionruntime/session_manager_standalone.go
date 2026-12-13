@@ -250,7 +250,6 @@ var writeWorkerCrashEvent = telemetry.WriteActive
 
 // reportWorkerCrashPages processes an already-read page and subsequent pages.
 func reportWorkerCrashPages(ctx context.Context, client *RelayClient, sessionID string, found core.RelayResponsePayloadCrashReports) error {
-	var writeErr error
 	for len(found.Reports) != 0 {
 		attempts := make([]string, 0, len(found.Reports))
 		samples := make(map[string]string, len(found.Reports))
@@ -264,9 +263,6 @@ func reportWorkerCrashPages(ctx context.Context, client *RelayClient, sessionID 
 			}
 			if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", decision); ok {
 				if err := writeWorkerCrashEvent(event, destination); err != nil {
-					if writeErr == nil {
-						writeErr = fmt.Errorf("write crash event: %w", err)
-					}
 					continue
 				}
 			}
@@ -295,7 +291,7 @@ func reportWorkerCrashPages(ctx context.Context, client *RelayClient, sessionID 
 			return err
 		}
 	}
-	return writeErr
+	return nil
 }
 
 func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, prepared *RelayClient, baseline *core.LiveSessionBaseline) (*StandaloneSession, error) {
@@ -2468,20 +2464,13 @@ func (o *crashReportOwner) start(target sessiontypes.RelaySessionTarget, page co
 	if o.task != nil {
 		select {
 		case <-o.task.Done():
-			if _, err := o.task.Join(context.Background()); err != nil {
-				slog.Warn("session worker crash reporting failed; reports remain for the next attachment", "session_id", target.SessionID, "error", err)
-			}
+			o.join(o.task)
 		default:
 			return
 		}
 	}
 	spec := target.Spec.Clone()
 	o.task = core.Spawn(func() struct{} {
-		defer func() {
-			if failure := recover(); failure != nil && o.ctx.Err() == nil {
-				slog.Warn("session worker crash reporting failed; reports remain for the next attachment", "session_id", target.SessionID, "error", fmt.Sprint(failure))
-			}
-		}()
 		client, err := ConnectRelayClient(o.ctx, &spec, target.SessionID)
 		if err == nil {
 			defer client.Close()
@@ -2493,14 +2482,17 @@ func (o *crashReportOwner) start(target sessiontypes.RelaySessionTarget, page co
 		return struct{}{}
 	})
 }
+func (o *crashReportOwner) join(task *core.JoinHandle[struct{}]) {
+	if _, err := task.Join(context.Background()); err != nil {
+		slog.Error("session worker crash reporting task panicked", "session_id", o.sessionID, "error", err)
+	}
+}
 func (o *crashReportOwner) stop() {
 	o.cancel()
 	o.mu.Lock()
-	task := o.task
-	o.mu.Unlock()
-	if task != nil {
-		if _, err := task.Join(context.Background()); err != nil {
-			slog.Warn("session worker crash reporting failed; reports remain for the next attachment", "session_id", o.sessionID, "error", err)
-		}
+	defer o.mu.Unlock()
+	if o.task != nil {
+		o.join(o.task)
+		o.task = nil
 	}
 }

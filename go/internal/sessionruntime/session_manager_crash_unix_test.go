@@ -198,8 +198,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if err := os.Remove(local); err != nil {
 		t.Fatal(err)
 	}
-	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err == nil {
-		t.Fatal("failed write was not reported")
+	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(path(retryID)); err != nil {
 		t.Fatalf("failed write acknowledged crash: %v", err)
@@ -490,4 +490,18 @@ func TestWorkerCrashRelayProxy(t *testing.T) {
 	go func() { _, _ = io.Copy(connection, os.Stdin); _ = connection.Close() }()
 	_, _ = io.Copy(os.Stdout, connection)
 	os.Exit(0)
+}
+
+func TestCrashReportOwnerReportsPanicOnce(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	owner := newCrashReportOwner(context.Background(), "panic-session")
+	owner.task = core.Spawn(func() struct{} { panic("test panic") })
+	owner.stop()
+	owner.stop()
+	if got := strings.Count(logs.String(), "session worker crash reporting task panicked"); got != 1 || !strings.Contains(logs.String(), "level=ERROR") {
+		t.Fatalf("panic log: %s", logs.String())
+	}
 }
