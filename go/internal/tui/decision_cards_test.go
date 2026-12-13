@@ -130,6 +130,9 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 
 	// A muted session shows no card, as it shows no other notification.
 	dashboard.state.Mut().Sessions.GetMut("d2").NotificationsIgnored = true
+	muted := decisionFixtureCard("dec_2", "d2")
+	muted.HiddenInPriority = true
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), muted})
 	if got := entryIDs(dashboard); !slices.Equal(got, []string{"dec_1", "f1", "i1", "q1"}) {
 		t.Fatalf("muted session's card shown: %q", got)
 	}

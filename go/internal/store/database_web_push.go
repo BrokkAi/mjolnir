@@ -343,7 +343,7 @@ func pushReconcileStateWith(db *Connection, runtime *wiretypes.RuntimeProjection
 			if err := tx.QueryRow(`SELECT EXISTS(
 				SELECT 1 FROM push_entries e CROSS JOIN push_devices d
 				LEFT JOIN push_entry_deliveries q ON q.endpoint=d.endpoint AND q.identity=e.identity
-				WHERE e.visible=1 AND e.session IS NOT NULL
+				WHERE e.visible=1 AND e.phone_eligible=1 AND e.session IS NOT NULL
 				  AND ((e.baseline=0 AND q.endpoint IS NULL) OR (q.accepted=0 AND q.retry_at<9223372036854775807))
 			)`).Scan(&lagged); err != nil {
 				return nil, nil, err
@@ -397,13 +397,13 @@ func pushObserveIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map
 	identities := slices.Sorted(maps.Keys(entries))
 	for _, identity := range identities {
 		entry := entries[identity]
-		if _, err := tx.Exec(`INSERT INTO push_entries(identity,session,completed_ordinal,visible,baseline,first_seen_at_ms)
-         VALUES(?1,?2,?3,?4,?5,?6)
+		if _, err := tx.Exec(`INSERT INTO push_entries(identity,session,completed_ordinal,visible,baseline,first_seen_at_ms,phone_eligible)
+         VALUES(?1,?2,?3,?4,?5,?6,?7)
          ON CONFLICT(identity) DO UPDATE SET session=excluded.session,
-             completed_ordinal=excluded.completed_ordinal,visible=excluded.visible
+             completed_ordinal=excluded.completed_ordinal,visible=excluded.visible,phone_eligible=excluded.phone_eligible
          WHERE session IS NOT excluded.session OR completed_ordinal IS NOT excluded.completed_ordinal
-             OR visible IS NOT excluded.visible`,
-			identity, entry.Session, entry.CompletedOrdinal, !entry.Paused, baseline, core.SaturatingMulInt64(now, 1_000)); err != nil {
+             OR visible IS NOT excluded.visible OR phone_eligible IS NOT excluded.phone_eligible`,
+			identity, entry.Session, entry.CompletedOrdinal, !entry.Paused, baseline, core.SaturatingMulInt64(now, 1_000), entry.PhoneEligible); err != nil {
 			return false, err
 		}
 	}
@@ -412,7 +412,7 @@ func pushObserveIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map
 	// decision.
 	for _, identity := range identities {
 		entry := entries[identity]
-		if entry.Paused {
+		if entry.Paused || entry.SuppressAlert {
 			continue
 		}
 		var eligible bool
@@ -499,7 +499,7 @@ const readyPush = `WITH ranked AS (
         ) AS rank
  FROM push_entry_deliveries q JOIN push_devices d USING(endpoint) JOIN push_entries e USING(identity)
  WHERE q.accepted=0 AND q.retry_at<9223372036854775807
-   AND e.visible=1 AND (e.session IS NULL OR ?1)
+   AND e.visible=1 AND (e.session IS NULL OR (?1 AND e.phone_eligible=1))
    AND NOT EXISTS(
        SELECT 1 FROM push_entry_deliveries flight
        WHERE flight.endpoint=q.endpoint AND flight.accepted=3
@@ -513,7 +513,7 @@ func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[s
 	if automatic {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO push_entry_deliveries(endpoint,identity)
              SELECT d.endpoint,e.identity FROM push_entries e CROSS JOIN push_devices d
-             WHERE e.visible=1 AND e.session IS NOT NULL AND e.baseline=0`); err != nil {
+             WHERE e.visible=1 AND e.phone_eligible=1 AND e.session IS NOT NULL AND e.baseline=0`); err != nil {
 			return nil, false, err
 		}
 	}
@@ -553,17 +553,10 @@ func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[s
 		var payload string
 		if row.session != nil {
 			entry, ok := entries[row.identity]
-			if entries == nil || !ok {
-				// The delivery snapshot can advance before the notification
-				// owner hides its ledger row. Its reconciliation wakes us, and
-				// snapshotLagged covers an ABA flip coalesced before then.
-				snapshotLagged = true
-				continue
-			}
-			if entry.Paused {
-				// Availability can change before the observer hides the
-				// ledger row. The consumer must not admit that stale
-				// decision.
+			if !ok || entry.Paused || !entry.PhoneEligible {
+				// The runtime can advance before the observer updates the
+				// ledger. Its reconciliation wakes us, and snapshotLagged
+				// also covers a change that reverses before it is observed.
 				snapshotLagged = true
 				continue
 			}

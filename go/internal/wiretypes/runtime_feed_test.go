@@ -42,6 +42,9 @@ func TestShownQuestionSurvivesALiveFormOnTheSameCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(string(encoded), `"has_decision_form":true`) {
+		t.Fatalf("the web viewer received no Decisions membership: %s", encoded)
+	}
 	if err := json.Unmarshal(encoded, &wire); err != nil {
 		t.Fatal(err)
 	}
