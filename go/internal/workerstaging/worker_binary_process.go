@@ -1100,6 +1100,32 @@ func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocat
 	return parseWorkerProbe(&outputs[len(outputs)-1])
 }
 
+// ProbeLegacyWorker reads the evidence of a pre-fence launch during cutover.
+func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
+	if localWindows(locator) {
+		return localWindowsWorkerProbeRecords(workerRoot, core.WorkerStartupFile, core.WorkerExitFile)
+	}
+	if WindowsHost(locator) != nil {
+		output, err := RunWindowsWorkerProbeOperation(executor, locator, workerRoot, "probe")
+		if err != nil {
+			return nil, err
+		}
+		if output.Status != 0 {
+			return nil, fmt.Errorf("legacy worker evidence exited %d: %s", output.Status, output.Stderr)
+		}
+		return parseWindowsProbe(output.Stdout)
+	}
+	command := workerProbeScriptWithRecords(workerRoot, core.WorkerStartupFile, core.WorkerExitFile).IntoCommand(func(script string) core.CommandSpec {
+		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose("probe worker state")
+	})
+	spec := command.UnstagedCommand()
+	output, err := targets.ExecuteChecked(executor, spec)
+	if err != nil {
+		return nil, err
+	}
+	return parseWorkerProbe(&output)
+}
+
 // DiagnoseWorkerReadOnly is ProbeWorker for a diagnosis that only reports:
 // it never installs and never waits on the worker store. When nothing in
 // the root serves the probe, the diagnosis says so as its finding.
@@ -1210,15 +1236,19 @@ func parseWorkerProbe(output *core.CommandOutput) (*WorkerProbe, error) {
 // is the holder of the worker lock, the same fact the liveness probe
 // reports.
 func workerProbeScript(workerRoot string) targets.ControlScript {
+	return workerProbeScriptWithRecords(workerRoot, core.FencedWorkerStartupFile, core.FencedWorkerExitFile)
+}
+
+func workerProbeScriptWithRecords(workerRoot, startupFile, exitFile string) targets.ControlScript {
 	return targets.WorkerDaemonHolderScript(workerRoot).MapScript(func(holder string) string {
 		return "hel_root=" + core.PosixQuote(workerRoot) + "\n" +
 			"hel_record() {\n" +
 			"    if [ -s \"$1\" ]; then cat \"$1\"; else printf null; fi\n" +
 			"}\n" +
 			"printf '{\"startup\":'\n" +
-			"hel_record \"$hel_root/" + core.FencedWorkerStartupFile + "\"\n" +
+			"hel_record \"$hel_root/" + startupFile + "\"\n" +
 			"printf ',\"exit\":'\n" +
-			"hel_record \"$hel_root/" + core.FencedWorkerExitFile + "\"\n" +
+			"hel_record \"$hel_root/" + exitFile + "\"\n" +
 			"printf ',\"pids\":['\n" +
 			holder + "\n" +
 			"printf ']}\\n'\n"

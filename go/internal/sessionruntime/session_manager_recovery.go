@@ -130,6 +130,10 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	if expected == "" || record.LaunchID != expected {
 		return nil, nil
 	}
+	return reportDeadWorkerStartupFailure(record, host, paths), nil
+}
+
+func reportDeadWorkerStartupFailure(record *workerstaging.WorkerExitRecord, host string, paths core.SessionStoragePaths) *core.WorkerHarnessStartupFailure {
 	if core.ReportsNoSpace(record.Reason) {
 		// The record does not say which filesystem refused the write: the
 		// journal is in the worker root, but the harness also writes the
@@ -143,7 +147,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	}
 	// A harness that failed to open for lack of space must not end recovery:
 	// the storage owner restarts it once space returns.
-	return record.HarnessFailedToOpen(), nil
+	return record.HarnessFailedToOpen()
 }
 
 func planWorkspace(plan *sessiontypes.WorkerRecoveryPlan) (string, bool) {
@@ -355,7 +359,7 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 					}
 					attempt = started
 				}
-				work := context.WithoutCancel(ctx)
+				work := context.WithValue(context.WithoutCancel(ctx), legacyRecoveryContextKey{}, ctx)
 				cancelled := new(atomic.Bool)
 				var admission *core.SessionAdmission
 				if attempt != nil {
@@ -461,6 +465,17 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	if recovered == core.TargetRecoveryOutcomeMissing {
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing}, nil
 	}
+	legacyWaited := false
+	if sessionID != nil {
+		var ready bool
+		legacyWaited, ready, err = waitForLegacyRecoveryLaunch(ctx, &plan, *sessionID, executor)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		if ready {
+			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+		}
+	}
 	// The probe plan stages the current worker, then runs it.
 	var outputs []core.CommandOutput
 	if plan.WindowsProbeLocator != nil {
@@ -532,7 +547,12 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		// Check that first: a harness that failed to open for lack of space
 		// waits and restarts once space returns, as any other no-space exit
 		// does. A marked failure on a target with space ends recovery.
-		startupFailure, err := deadWorkerStartupFailure(&plan, sessionID, executor)
+		var startupFailure *core.WorkerHarnessStartupFailure
+		if legacyWaited {
+			startupFailure, err = legacyDeadWorkerStartupFailure(&plan, *sessionID, executor)
+		} else {
+			startupFailure, err = deadWorkerStartupFailure(&plan, sessionID, executor)
+		}
 		if err != nil && plan.WindowsProbeLocator == nil {
 			return WorkerRecoveryOutcome{}, err
 		}
@@ -591,7 +611,7 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	if _, ok := targets.WindowsTargetOf(&plan.LaunchLocator); ok {
 		executable = targets.WindowsWorkerBinary(plan.LaunchRoot)
 	}
-	record, err := workerstaging.ReadLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
+	record, _, err := workerstaging.ReadInstalledLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
 	if err != nil {
 		return nil, err
 	}

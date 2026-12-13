@@ -126,7 +126,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	intent := store.WorkerRestartIntent{
 		OperationID:  "replacement",
 		Target:       smRecoverySourceTarget(),
-		DesiredBuild: "new-build",
+		DesiredBuild: core.WorkerBuildID(),
 	}
 	runBlocking := func(work func(ctx context.Context) error) error {
 		_, err := store.WorkerTestRunBlocking(ctx, id, "test intent", core.ProcessExecutor{}, func(ctx context.Context) (struct{}, error) {
@@ -177,7 +177,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	if outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
 		t.Fatalf("outcome = %+v", outcome)
 	}
-	if got, want := executor.commands, []string{"probe", "read-launch", "build-id", "read-launch", "publish-launch", "read-launch", "start"}; !reflect.DeepEqual(got, want) {
+	if got, want := executor.commands, []string{"probe", "read-launch", "read-launch", "build-id", "read-launch", "publish-launch", "read-launch", "start"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("commands = %v, want %v", got, want)
 	}
 	stale := intent
