@@ -229,6 +229,8 @@ func RefreshWorkerBinaryIfStale(executor core.CommandExecutor, refresh sessionty
 // that has no session.
 var allowRecoveryWithoutSession bool
 
+var errRecoveryWorkerNeedsPreparation = errors.New("recovery worker needs preparation")
+
 type windowsRecoveryBinaryState uint8
 
 const (
@@ -293,6 +295,12 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				if refresh, ok := plan.BinaryRefresh.(sessiontypes.WorkerBinaryRefreshDeferred); ok {
 					var err error
 					staged, err = workerstaging.PrepareRecoveryWorkerBinary(executor, &refresh.Refresh)
+					if err == nil {
+						state = windowsRecoveryBinaryCurrent
+						if staged != nil {
+							state = windowsRecoveryBinaryPinned
+						}
+					}
 					return WorkerRecoveryOutcome{}, false, err
 				}
 				return WorkerRecoveryOutcome{}, false, nil
@@ -314,15 +322,6 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				}
 			}
 			return WorkerRecoveryOutcome{}, false, err
-		}
-		if windowsLocator == nil {
-			cancelled := new(atomic.Bool)
-			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
-			outcome, blocked, err := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)), false)
-			stop()
-			if blocked || err != nil {
-				return outcome, err
-			}
 		}
 		var preparationError error
 		if windowsLocator != nil && !localWindows {
@@ -384,7 +383,8 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				result, err := recoverWorkerWithAdmission(work, plan, restartUnresponsive, sessionID, admission, wrap(executor), state, staged)
 				return result, err
 			}()
-			if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || windowsLocator == nil || retriedPreparation {
+			var needsInstall *launchfence.WorkerInstallRequired
+			if !(errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || errors.Is(err, errRecoveryWorkerNeedsPreparation) || errors.As(err, &needsInstall)) || retriedPreparation {
 				return outcome, err
 			}
 			if preparationError != nil {
@@ -392,18 +392,16 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			}
 			cancelled := new(atomic.Bool)
 			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
-			full, blocked, prepareErr := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)), false)
+			full, blocked, prepareErr := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)), needsInstall != nil)
 			stop()
 			if err := ctx.Err(); err != nil {
 				return WorkerRecoveryOutcome{}, err
 			}
 			if blocked {
-				if full.Kind == WorkerRecoveryOutcomeKindAdmissionRefused {
-					return full, nil
-				}
+				return full, nil
 			}
 			if prepareErr != nil {
-				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery worker: %w", prepareErr)
+				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare recovery worker: %w", prepareErr)
 			}
 			retriedPreparation = true
 		}
@@ -632,7 +630,7 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	if !fenced || record.State == worker.LaunchCutover {
 		return nil, nil // No published launch: the recovery path publishes it.
 	}
-	if !preparedControl && liveness == "dead" {
+	if !preparedControl && (liveness == "dead" || liveness == "starting") {
 		_, capable, err := workerstaging.ReadInstalledLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
 		if err != nil {
 			return nil, err
@@ -646,6 +644,10 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 				return nil, err
 			}
 			preparedControl = true
+			record, err = workerstaging.ReadLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	swap, err := core.UpgradeActivityUnlessDraining("worker recovery swap")
@@ -837,6 +839,9 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 		}
 		return targets.WindowsTargetOf(&deferred.Locator)
 	}()
+	if deferred != nil && !windowsTarget && state == windowsRecoveryBinaryNotPrepared {
+		return errRecoveryWorkerNeedsPreparation
+	}
 	if deferred != nil && windowsTarget {
 		switch state {
 		case windowsRecoveryBinaryNotPrepared:
