@@ -162,24 +162,29 @@ func WaitUntilTheActorServesAgain(ctx context.Context, handle *sessionruntime.Ma
 	}
 }
 
+type fixtureCleanup interface {
+	Cleanup(func())
+	Errorf(string, ...any)
+}
+
 // A live session behind the scripted relay, in `state`, whose installed
 // archive holds exactly what that relay journals at startup, so a close
 // reuses the archive and nothing but the scripted write moves the cut.
 // Rust: #[cfg(unix)]
-func CloseCutController(ctx context.Context, state core.SessionState) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
-	return CloseCutControllerWith(ctx, state, false)
+func CloseCutController(t fixtureCleanup, ctx context.Context, state core.SessionState) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
+	return CloseCutControllerWith(t, ctx, state, false)
 }
 
 // [`close_cut_controller`], with the stand-in worker holding a running turn
 // when `running`.
 // Rust: #[cfg(unix)]
-func CloseCutControllerWith(ctx context.Context, state core.SessionState, running bool) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
-	return CloseCutControllerForChild(ctx, state, running, nil)
+func CloseCutControllerWith(t fixtureCleanup, ctx context.Context, state core.SessionState, running bool) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
+	return CloseCutControllerForChild(t, ctx, state, running, nil)
 }
 
 // Rust: #[cfg(unix)]
-func CloseCutControllerForChild(ctx context.Context, state core.SessionState, running bool, relation *core.SubagentRecord) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
-	return closeCutController(ctx, state, running, relation, nil)
+func CloseCutControllerForChild(t fixtureCleanup, ctx context.Context, state core.SessionState, running bool, relation *core.SubagentRecord) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
+	return closeCutController(t, ctx, state, running, relation, nil)
 }
 
 // CloseCutControllerPlaced is CloseCutControllerWith with the session placed
@@ -187,11 +192,11 @@ func CloseCutControllerForChild(ctx context.Context, state core.SessionState, ru
 // configuration, before the session is first saved. The default placement is
 // a local bare worker root in its POSIX form, which a Windows controller's
 // tests place elsewhere (#1291).
-func CloseCutControllerPlaced(ctx context.Context, state core.SessionState, running bool, place func(*core.SessionRecord, *core.Config)) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
-	return closeCutController(ctx, state, running, nil, place)
+func CloseCutControllerPlaced(t fixtureCleanup, ctx context.Context, state core.SessionState, running bool, place func(*core.SessionRecord, *core.Config)) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
+	return closeCutController(t, ctx, state, running, nil, place)
 }
 
-func closeCutController(ctx context.Context, state core.SessionState, running bool, relation *core.SubagentRecord, place func(*core.SessionRecord, *core.Config)) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
+func closeCutController(t fixtureCleanup, ctx context.Context, state core.SessionState, running bool, relation *core.SubagentRecord, place func(*core.SessionRecord, *core.Config)) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
 	// The Rust fixture exits the process when a suspend hangs. A Go test
 	// binary runs many tests, so the watchdog also stops with the test's
 	// context.
@@ -269,6 +274,16 @@ func closeCutController(ctx context.Context, state core.SessionState, running bo
 	if err != nil {
 		panic(err)
 	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+		defer cancel()
+		if err := channels.Shutdown.Shutdown(cleanupCtx); err != nil {
+			t.Errorf("shut down session manager: %v", err)
+		}
+		if err := sessionruntime.RelayProxiesEndedForTest(cleanupCtx); err != nil {
+			t.Errorf("wait for relay processes: %v", err)
+		}
+	})
 	if err := channels.Targets.Send([]sessiontypes.RelaySessionTarget{
 		LatchRelayTarget(relayRoot, nil, ReleaseSupportSupported, running),
 	}); err != nil {

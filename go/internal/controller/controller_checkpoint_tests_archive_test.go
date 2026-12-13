@@ -103,7 +103,7 @@ func TestSuspendedArchiveSerializesCompactToolAndTerminalBodies(t *testing.T) {
 	}
 	relay.Shutdown()
 
-	controller, channels, handle := CloseCutController(ctx, core.SessionStateClosing)
+	controller, channels, handle := CloseCutController(t, ctx, core.SessionStateClosing)
 	WaitUntilTheActorServesAgain(ctx, handle)
 	manifest := checkpoint.Manifest{
 		Files:               MirrorGitParts(core.LatchRelaySession, []string{"project"}),

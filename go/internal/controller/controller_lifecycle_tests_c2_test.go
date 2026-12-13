@@ -197,7 +197,7 @@ func TestInterruptedStoppedRawAndPlainSuspendsRollBack(t *testing.T) {
 		checkout = filepath.Join(data, "plain")
 		requireNoError(t, os.MkdirAll(checkout, 0o777))
 	}
-	controller, channels, _ := CloseCutControllerWith(ctx, core.SessionStateClosing, false)
+	controller, channels, _ := CloseCutControllerWith(t, ctx, core.SessionStateClosing, false)
 	controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
 	workerRoot := filepath.Join(data, "stopped-worker", core.LatchRelaySession)
 	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
@@ -281,7 +281,6 @@ func TestInterruptedStoppedRawAndPlainSuspendsRollBack(t *testing.T) {
 	if _, err := os.Stat(checkout); err != nil {
 		t.Fatalf("the checkout is gone: %v", err)
 	}
-	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 }
 
 // The cancellation a probe of the retained container reports. Rust:

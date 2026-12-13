@@ -367,7 +367,7 @@ func TestLifecycleInvalidPublishedMirrorRestartsRetainedWorker(t *testing.T) {
 		t.Fatal("MJ_DATA_DIR is not set")
 	}
 	origin, checkout := initManagedCloneWithOrigin(t, data, core.LatchRelaySession)
-	controller, channels, _ := CloseCutControllerWith(ctx, core.SessionStateClosing, false)
+	controller, channels, _ := CloseCutControllerWith(t, ctx, core.SessionStateClosing, false)
 	controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
 	session := controller.State.Sessions.GetMut(core.LatchRelaySession)
 	session.TargetTemplateID = "local"
