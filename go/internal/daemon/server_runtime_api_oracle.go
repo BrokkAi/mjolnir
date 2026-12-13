@@ -21,15 +21,36 @@ import (
 
 const acceptedNextAction = "The oracle's answer arrives later as a Mjolnir message. Do independent work meanwhile; if none remains, end your turn with a brief waiting status."
 
+// oraclePoolError keeps infrastructure failures queued, while an open-round
+// refusal remains an ordinary answer to the caller.
+func oraclePoolError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var open store.OraclePoolRoundOpen
+	var settled store.OraclePoolMemberSettled
+	var retryable *retryableDelegationError
+	if errors.As(err, &open) || errors.As(err, &settled) || errors.As(err, &retryable) {
+		return err
+	}
+	return &retryableDelegationError{err}
+}
+
+// oraclePoolStore makes every store failure retryable at the pool boundary.
+func oraclePoolStore[T any](ctx context.Context, label string, work func() (T, error)) (T, error) {
+	value, err := apiBlocking(ctx, label, work)
+	return value, oraclePoolError(err)
+}
+
 func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *core.SubagentToolRequest, prepared *store.PreparedDelegation, message string) (any, error) {
 	if strings.TrimSpace(message) == "" {
 		return nil, errors.New("the question cannot be empty")
 	}
-	ownsEnvironment, err := apiBlocking(ctx, "check oracle workspace ownership", func() (bool, error) {
+	ownsEnvironment, err := oraclePoolStore(ctx, "check oracle workspace ownership", func() (bool, error) {
 		return store.SessionOwnsEnvironment(primaryID)
 	})
 	if err != nil {
-		return nil, err
+		return nil, oraclePoolError(err)
 	}
 	if !ownsEnvironment {
 		return nil, errors.New("only workspace owners may ask the oracle")
@@ -41,7 +62,7 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 	}
 	config := a.exports.SubagentConfig()
 	type roundLookup struct{ found bool }
-	lookup, err := apiBlocking(ctx, "check existing oracle pool round", func() (roundLookup, error) {
+	lookup, err := oraclePoolStore(ctx, "check existing oracle pool round", func() (roundLookup, error) {
 		_, found, err := store.LoadOraclePoolRound(primaryID, request.RequestID)
 		if err != nil {
 			return roundLookup{}, err
@@ -49,13 +70,14 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 		return roundLookup{found}, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, oraclePoolError(err)
 	}
 	if lookup.found || (config.PoolsOracles() && (prepared == nil || prepared.Spawn == nil)) {
 		if !lookup.found && len(primary.EffectiveOracle(&config)) == 0 {
 			return nil, errors.New("The oracle is not configured for this session.")
 		}
-		return a.askOraclePool(ctx, primaryID, primary.LastProfile, request, question, slices.Clone(primary.EffectiveOracle(&config)))
+		result, err := a.askOraclePool(ctx, primaryID, primary.LastProfile, request, question, slices.Clone(primary.EffectiveOracle(&config)))
+		return result, oraclePoolError(err)
 	}
 	// A replay of a start that already chose its model starts it again
 	// unchanged, as `spawn` does.

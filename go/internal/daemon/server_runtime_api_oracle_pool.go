@@ -19,7 +19,7 @@ func (a *ApiBackend) askOraclePool(ctx context.Context, owner, profile string, r
 		round   store.OraclePoolRound
 		created bool
 	}
-	result, err := apiBlocking(ctx, "open oracle pool round", func() (opened, error) {
+	result, err := oraclePoolStore(ctx, "open oracle pool round", func() (opened, error) {
 		round, created, err := store.OpenOraclePoolRound(owner, request.RequestID, choices)
 		return opened{round, created}, err
 	})
@@ -46,7 +46,12 @@ func (a *ApiBackend) askOraclePool(ctx context.Context, owner, profile string, r
 				if dispatchErr == nil || errors.As(dispatchErr, &alreadySettled) {
 					return
 				}
-				_, results[index].err = apiBlocking(ctx, "settle failed oracle pool member", func() (struct{}, error) {
+				var retryable *retryableDelegationError
+				if errors.As(dispatchErr, &retryable) {
+					results[index].err = dispatchErr
+					return
+				}
+				_, results[index].err = oraclePoolStore(ctx, "settle failed oracle pool member", func() (struct{}, error) {
 					return struct{}{}, store.SettleOraclePoolMember(member.DispatchKey, core.OraclePoolOutcome{State: "failed", Failure: dispatchErr.Error()})
 				})
 			})
@@ -60,7 +65,7 @@ func (a *ApiBackend) askOraclePool(ctx context.Context, owner, profile string, r
 			}
 		}
 		if err := errors.Join(settlementErrors...); err != nil {
-			return nil, &retryableDelegationError{fmt.Errorf("store oracle pool failure: %w", err)}
+			return nil, oraclePoolError(fmt.Errorf("oracle pool dispatch: %w", err))
 		}
 	}
 	reply := jsonvalue.Object{
@@ -76,34 +81,50 @@ func (a *ApiBackend) askOraclePool(ctx context.Context, owner, profile string, r
 }
 
 func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile string, request *core.SubagentToolRequest, question string, member store.OraclePoolMember) (bool, error) {
-	if member.ChildSessionID != nil {
-		mailbox, _, accepted, err := parentInputAcceptance(ctx, *member.ChildSessionID, member.DispatchKey)
-		if err != nil {
-			return false, err
-		}
-		if mailbox || accepted {
-			return false, nil
-		}
-	}
-	children, err := apiBlocking(ctx, "list pooled oracles", func() ([]store.OraclePoolChild, error) { return store.OraclePoolChildren(owner) })
+	children, err := oraclePoolStore(ctx, "list pooled oracles", func() ([]store.OraclePoolChild, error) { return store.OraclePoolChildren(owner) })
 	if err != nil {
 		return false, err
 	}
 	for _, child := range children {
 		if child.Relation.RequestKey == member.DispatchKey {
-			_, err := apiBlocking(ctx, "bind registered oracle pool member", func() (struct{}, error) {
+			relation := child.Relation
+			category := "oracle"
+			if relation.TaskType != nil {
+				category = *relation.TaskType
+			}
+			// Pool registration commits its startup steps with the relation.
+			// Recovery preserves those steps, including any fast-mode choice.
+			_, err := a.StartSubagent(ctx, sessiontypes.RegisterSubagentRequest{
+				SpawnWorktree: relation.SpawnWorktree, Kind: relation.Kind,
+				Orchestrator: relation.Orchestrator, ReviewerLaunch: relation.ReviewerLaunch,
+				ParentSessionID: relation.ParentSessionID, TaskName: relation.TaskName,
+				ProfileID: relation.ProfileID, Model: relation.Model, Effort: relation.Effort,
+				WorkingDirectory: relation.WorkingDirectory, InitialPrompt: relation.InitialPrompt,
+				RequestKey: relation.RequestKey, Category: category,
+			})
+			if err != nil {
+				return false, err
+			}
+			_, err = oraclePoolStore(ctx, "bind registered oracle pool member", func() (struct{}, error) {
 				return struct{}{}, store.BindOraclePoolMember(member.DispatchKey, child.Relation.ChildSessionID)
 			})
 			return false, err
 		}
 	}
 	if member.ChildSessionID != nil {
-		if _, err := apiBlocking(ctx, "confirm oracle pool member binding", func() (struct{}, error) {
+		mailbox, _, accepted, err := parentInputAcceptance(ctx, *member.ChildSessionID, member.DispatchKey)
+		if err != nil {
+			return false, oraclePoolError(err)
+		}
+		if mailbox || accepted {
+			return false, nil
+		}
+		if _, err := oraclePoolStore(ctx, "confirm oracle pool member binding", func() (struct{}, error) {
 			return struct{}{}, store.BindOraclePoolMember(member.DispatchKey, *member.ChildSessionID)
 		}); err != nil {
 			return false, err
 		}
-		_, err := a.deliverToOwnChild(ctx, *member.ChildSessionID, question, member.DispatchKey, request.CreatedAtMs, core.PeerEvidenceFromMailbox(false))
+		_, err = a.deliverToOwnChild(ctx, *member.ChildSessionID, question, member.DispatchKey, request.CreatedAtMs, core.PeerEvidenceFromMailbox(false))
 		return false, err
 	}
 	earlier := false
@@ -119,7 +140,7 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 		if record, found := a.exports.SessionRecord(child.Relation.ChildSessionID); !found || !record.State.CanReceiveChildWork() {
 			continue
 		}
-		_, err := apiBlocking(ctx, "bind oracle pool member", func() (struct{}, error) {
+		_, err := oraclePoolStore(ctx, "bind oracle pool member", func() (struct{}, error) {
 			return struct{}{}, store.BindOraclePoolMember(member.DispatchKey, child.Relation.ChildSessionID)
 		})
 		if err != nil {
@@ -129,7 +150,7 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 		return false, err
 	}
 	if !earlier {
-		earlier, err = apiBlocking(ctx, "check earlier balance oracle", func() (bool, error) { return store.HasBalanceOracle(owner) })
+		earlier, err = oraclePoolStore(ctx, "check earlier balance oracle", func() (bool, error) { return store.HasBalanceOracle(owner) })
 		if err != nil {
 			return false, err
 		}
@@ -150,7 +171,7 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 		return earlier, err
 	}
 	reservation.Commit(relation.ChildSessionID)
-	_, err = apiBlocking(ctx, "bind new oracle pool member", func() (struct{}, error) {
+	_, err = oraclePoolStore(ctx, "bind new oracle pool member", func() (struct{}, error) {
 		return struct{}{}, store.BindOraclePoolMember(member.DispatchKey, relation.ChildSessionID)
 	})
 	return earlier, err
