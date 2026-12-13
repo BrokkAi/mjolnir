@@ -3,10 +3,6 @@
 package targets
 
 import (
-	"bytes"
-	"errors"
-	"os/exec"
-	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -77,19 +73,4 @@ func TestSSHControlPlansPreserveQuotedRootStaging(t *testing.T) {
 			t.Fatalf("control = %+v, want root %q", plan.control, expected)
 		}
 	}
-}
-
-// runWorkerDaemonScript runs a probe script with sh (Unix only, as the one
-// Rust case that uses it).
-func runWorkerDaemonScript(t *testing.T, script string) (int, string) {
-	t.Helper()
-	var stdout bytes.Buffer
-	command := exec.Command("sh", "-c", script)
-	command.Stdout = &stdout
-	err := command.Run()
-	var exited *exec.ExitError
-	if err != nil && !errors.As(err, &exited) {
-		t.Fatalf("run the probe script: %v", err)
-	}
-	return command.ProcessState.ExitCode(), strings.TrimSpace(stdout.String())
 }

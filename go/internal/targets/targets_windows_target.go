@@ -56,15 +56,6 @@ func isLocalWindows(locator *core.TargetsTargetLocator) bool {
 	return ok && windows.Local()
 }
 
-// rootFiles is each of names in a worker root on this machine.
-func rootFiles(workerRoot string, names []string) []string {
-	paths := make([]string, len(names))
-	for index, name := range names {
-		paths[index] = filepath.Join(workerRoot, name)
-	}
-	return paths
-}
-
 // workerFile is a file of the worker root as the host spells it.
 func (w WindowsTarget) workerFile(workerRoot, name string) string {
 	if w.Local() {

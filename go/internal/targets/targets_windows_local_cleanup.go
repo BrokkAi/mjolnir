@@ -29,9 +29,6 @@ type localStop int
 const (
 	// localStopNone: the caller holds proof the worker already stopped.
 	localStopNone localStop = iota
-	// localStopGraceful: `worker stop`, for a session that continues from
-	// the root.
-	localStopGraceful
 	// localStopKill: `worker stop --kill`, for a root that is removed next.
 	localStopKill
 )
