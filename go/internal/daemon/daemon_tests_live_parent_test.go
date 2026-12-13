@@ -120,10 +120,13 @@ func liveParentWithAWorkingSubAgent(t *testing.T, recoveryCopy parentRecoveryCop
 		liveMust(t, os.MkdirAll(path, 0o777))
 	}
 	seedLiveSession(t, directory, relayRoot)
-	core.InstallScriptOnlyFake(workerRoot, "hel",
-		"#!/bin/sh\ncase \"$2\" in read-launch|publish-launch|revoke-launch) MJ_TEST_FENCE_COMMAND=1 exec \"$MJ_TEST_FENCE_WORKER\" -test.run=^TestFencedWorkerFixture$ -- \"$@\";; run) MJ_TEST_FENCE_COMMAND=1 exec \"$MJ_TEST_FENCE_WORKER\" -test.run=^TestFencedWorkerFixture$ -- \"$@\";; build-id) echo '"+core.WorkerBuildID()+"'; exit 0;; esac\n"+
+	core.InstallFakeWorker(workerRoot, "hel",
+		"#!/bin/sh\n"+
+			"[ \"$1\" = --version ] && { echo test; exit 0; }\n"+
+			"[ \"$2\" = prepare-harness ] && exit 0\n"+
+			"[ \"$2\" = run ] && exit 0\n"+
 			"[ \"$2\" = stop ] && exit 0\n"+
-			"[ \"$2\" = proxy ] && { grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"harness\"' \"$(dirname \"$0\")/launch.json\" && unset "+core.LatchCheckpointOnly+"; "+
+			"[ \"$2\" = proxy ] && { root=$(dirname \"$0\"); settings=$root/launch.json; [ ! -f \"$root/"+core.WorkerLaunchStateFile+"\" ] || settings=$root/"+core.FencedWorkerSettingsFile+"; grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"harness\"' \"$settings\" && unset "+core.LatchCheckpointOnly+"; "+
 			controller.LatchRelayProxyCommand(relayRoot)+"; exit 0; }\n"+
 			"cat >/dev/null\necho 'No space left on device' >&2\nexit 1\n")
 
@@ -155,6 +158,15 @@ func liveParentWithAWorkingSubAgent(t *testing.T, recoveryCopy parentRecoveryCop
 		parent.Checkpoint = &written
 	}
 	liveMust(t, store.SaveSession(&parent))
+	loaded, err := controller.ControllerLoad()
+	liveMust(t, err)
+	backend, err := targets.BackendLocator(parent.Target, &parent, &loaded.Config)
+	liveMust(t, err)
+	launch, err := workerlaunch.CurrentWorkerLaunchConfig(&loaded.Config, &loaded.State, core.LatchRelaySession, &backend)
+	liveMust(t, err)
+	settings, err := core.SerdeJSON(launch)
+	liveMust(t, err)
+	liveMust(t, os.WriteFile(filepath.Join(workerRoot, "launch.json"), settings, 0o666))
 	empty := core.MaterializedSessionEmpty(core.LatchRelaySession)
 	liveMust(t, store.SaveMaterializedSession(&empty))
 
