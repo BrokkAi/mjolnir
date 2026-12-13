@@ -138,11 +138,41 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 		t.Fatalf("record: %v %v", record, err)
 	}
 	record.Target = sourceTarget
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	runtime.Kind = "ssh-bare"
+	runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: host}}
+	record.TargetRuntime = &runtime
 	if err := store.SaveSession(record); err != nil {
 		t.Fatal(err)
 	}
 	relayRoot := t.TempDir()
 	restarted := filepath.Join(relayRoot, "worker-restarted")
+	workerRoot := filepath.Join(relayRoot, "worker")
+	smWriteFenceWorker(t, workerRoot, restarted)
+	// Run this synthetic SSH target locally, mapping its worker root into the fixture.
+	sshDir := t.TempDir()
+	remoteRoot := ".local/share/hel/workers/" + core.LeasedRelaySession
+	sshScript := fmt.Sprintf(`#!/bin/sh
+ for arg do command="$arg"; done
+ command=$(printf '%%s' "$command" | sed 's|%s|%s|g')
+ exec sh -c "$command"
+`, remoteRoot, workerRoot)
+	if err := os.WriteFile(filepath.Join(sshDir, "ssh"), []byte(sshScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", sshDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	config, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	locator, err := targets.BackendLocator(sourceTarget, record, &config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchRoot, err := core.WorkerRoot(&locator, core.LeasedRelaySession)
+	if err != nil {
+		t.Fatal(err)
+	}
 	stoppedAt := time.Now().UTC().Add(-60 * time.Second)
 	exitRecord := fmt.Sprintf(`{"reason":"relay coordinator failed: No space left on device (os error 28)","at":"%s"}`,
 		stoppedAt.Format("2006-01-02T15:04:05Z"))
@@ -151,6 +181,8 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 		Spec:      smRestartableRelaySpec(t, relayRoot, restarted),
 		WorkerRecovery: &sessiontypes.WorkerRecoveryPlan{
 			SourceTarget:  sourceTarget,
+			LaunchLocator: locator, LaunchRoot: launchRoot,
+			LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte(`{}`)},
 			ExitRecord:    &targets.WorkerExitRecordRead{Command: ptrSpec(core.NewCommandSpec("printf", []string{"%s", exitRecord}).WithPurpose("read test worker exit record"))},
 			LivenessProbe: smControlPlan(core.NewCommandSpec("printf", []string{"dead\n"}).WithPurpose("probe test relay worker")),
 			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{

@@ -139,9 +139,8 @@ func smRegisterWithRecoveryTarget(t *testing.T) {
 // smMissingWorkspaceTarget is the relay target of the missing workspace
 // tests: its worker is unreachable, its workspace is missing, and restarting
 // it touches restarted.
-func smMissingWorkspaceTarget(t *testing.T, missing, restarted string) sessiontypes.RelaySessionTarget {
+func smWriteFenceWorker(t *testing.T, root, restarted string) {
 	t.Helper()
-	root := filepath.Join(t.TempDir(), core.LeasedRelaySession)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +162,12 @@ esac
 	if err := os.WriteFile(filepath.Join(root, "hel"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func smMissingWorkspaceTarget(t *testing.T, missing, restarted string) sessiontypes.RelaySessionTarget {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), core.LeasedRelaySession)
+	smWriteFenceWorker(t, root, restarted)
 	source := core.TargetLocatorLocalBare{WorkerRoot: root}
 	record, err := store.LoadSessionRecord(core.LeasedRelaySession)
 	if err != nil || record == nil {
