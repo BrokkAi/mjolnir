@@ -1169,6 +1169,8 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 // readLaunchSettings reads the launch file beside socket as plain JSON, so
 // fields from older or newer launch files are optional. present is false
 // when there is no launch file.
+// The accepted worker has completed cutover; see
+// worker.TestAcceptedWorkerNeverObservesCutover.
 func readLaunchSettings(socket string) (launch any, present bool, err error) {
 	path, err := core.CurrentLocalWorkerSettingsPath(filepath.Dir(socket))
 	if err != nil {

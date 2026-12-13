@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -630,5 +631,58 @@ func TestFinishCutoverIsRepeatable(t *testing.T) {
 		if err != nil || string(got) != string(settings) {
 			t.Fatalf("settings = %s, %v", got, err)
 		}
+	}
+}
+
+// An accepted worker can read its layout without finishing a cutover itself.
+func TestAcceptedWorkerNeverObservesCutover(t *testing.T) {
+	root := t.TempDir()
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.writeLaunchRecord(LaunchRecord{State: LaunchCutover}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := owner.AcceptLaunch(1, "worker-owner-a", "build", "boot")
+	if err != nil || result != LaunchUnexpectedRevision {
+		t.Fatalf("accept cutover = %s, %v", result, err)
+	}
+	owner.Release()
+	result, err = publishFixture(root, 1, LaunchCutover, "worker-owner-a", "build", launchTestSettings("destination"))
+	if err != nil || result != LaunchPublished {
+		t.Fatalf("publish = %s, %v", result, err)
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil || record.State != LaunchPending {
+		t.Fatalf("published record = %+v, %v", record, err)
+	}
+	owner, err = WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	result, err = owner.AcceptLaunch(record.Revision, record.OperationID, record.BuildID, record.BootInputs)
+	if err != nil || result != LaunchDidAccept {
+		t.Fatalf("accept published = %s, %v", result, err)
+	}
+	record, err = ReadLaunchRecord(root)
+	if err != nil || record.State != LaunchAccepted {
+		t.Fatalf("accepted record = %+v, %v", record, err)
+	}
+}
+
+func TestStandaloneCutoverRefusesAnOccupiedRoot(t *testing.T) {
+	root := t.TempDir()
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	if err := owner.writeLaunchRecord(LaunchRecord{State: LaunchCutover}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SettleStandaloneRoot(root); err == nil || !strings.Contains(err.Error(), "occupied") {
+		t.Fatalf("settle = %v", err)
 	}
 }

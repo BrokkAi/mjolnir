@@ -838,3 +838,20 @@ func (r *removeAfterListing) Run(repository string, command *checkpoint.GitComma
 	}
 	return output, nil
 }
+
+func TestStandaloneCaptureSettlesInterruptedCutover(t *testing.T) {
+	root := t.TempDir()
+	settings := []byte(`{"session_id":"legacy"}`)
+	checkpointTestsMust(t, os.WriteFile(filepath.Join(root, "launch.json"), settings, 0600))
+	checkpointTestsMust(t, os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600))
+	data, err := json.Marshal(checkpoint.CheckpointCaptureSpec{RelayRoot: root, Session: core.SessionManifest{HarnessKind: core.HarnessKindCodex}})
+	checkpointTestsMust(t, err)
+	// An unsupported protocol ends capture after its root is settled.
+	if _, err := CaptureFromSpecReader(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "unsupported checkpoint staging protocol") {
+		t.Fatalf("capture error = %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, core.FencedWorkerSettingsFile))
+	if err != nil || !bytes.Equal(got, settings) {
+		t.Fatalf("settings = %s, %v", got, err)
+	}
+}

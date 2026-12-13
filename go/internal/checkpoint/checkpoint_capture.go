@@ -1548,6 +1548,8 @@ func collectCheckpointRepository(
 // CheckpointHarnessHome uses the installed worker's source paths while
 // retaining the controller's requirement that the export belongs to the
 // same physical harness home.
+// Accepted workers have completed cutover before reading settings; see
+// worker.TestAcceptedWorkerNeverObservesCutover. Standalone callers settle first.
 func CheckpointHarnessHome(relayRoot string, requested string) (string, error) {
 	path, err := launchfence.LocalSettingsPath(relayRoot)
 	if err != nil {

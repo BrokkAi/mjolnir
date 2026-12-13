@@ -21,6 +21,9 @@ type windowsProbeRecords struct {
 
 func runWindowsProbe(command workerCommandWindowsProbe) error {
 	if command.mode == "settings" || command.mode == "settings-legacy" || command.mode == "settings-fenced" {
+		if err := worker.SettleStandaloneRoot(command.root); err != nil {
+			return err
+		}
 		var path string
 		var err error
 		if command.settingsName != "" {

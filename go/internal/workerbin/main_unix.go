@@ -181,6 +181,9 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 }
 
 func branchExportSettings(root string) (core.WorkerLaunchConfig, error) {
+	if err := worker.SettleStandaloneRoot(root); err != nil {
+		return core.WorkerLaunchConfig{}, err
+	}
 	path, err := core.CurrentLocalWorkerSettingsPath(root)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, err

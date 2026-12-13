@@ -390,7 +390,9 @@ func projectMemoryRoots(spec *CheckpointRestoreSpec) (*[2]string, error) {
 			return nil, fmt.Errorf("parse destination worker settings: %w", err)
 		}
 	} else {
-		// Older restore specifications name only a relay root.
+		// Older restore specifications name only a relay root. Accepted workers
+		// have completed cutover (worker.TestAcceptedWorkerNeverObservesCutover);
+		// standalone callers settle first.
 		launchPath, err := launchfence.LocalSettingsPath(spec.RelayRoot)
 		if err != nil {
 			return nil, err

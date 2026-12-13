@@ -220,6 +220,25 @@ func FinishCutover(root string) (LaunchResult, error) {
 	})
 }
 
+// SettleStandaloneRoot finishes a cutover before a separate worker command reads settings.
+func SettleStandaloneRoot(root string) error {
+	record, err := ReadLaunchRecord(root)
+	if err != nil {
+		return err
+	}
+	if record.State != LaunchCutover {
+		return nil
+	}
+	result, err := FinishCutover(root)
+	if err != nil {
+		return err
+	}
+	if result != LaunchPublished {
+		return fmt.Errorf("finish worker cutover: %s", result)
+	}
+	return nil
+}
+
 // cutoverLegacyLaunch leaves the old marker until its candidate is no longer
 // available to an old worker and the old settings have been removed.
 func cutoverLegacyLaunch(root string) error {
