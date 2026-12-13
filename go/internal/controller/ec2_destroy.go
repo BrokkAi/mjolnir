@@ -201,11 +201,36 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 		}
 	}
 	instanceID := ""
-	if record.InstanceID != nil {
+	if progress.InstanceID != nil {
+		instanceID = *progress.InstanceID
+	} else if record.InstanceID != nil {
 		instanceID = *record.InstanceID
+	}
+	if progress.EipAllocationPending {
+		request := Ec2Object("Filters", Ec2ManagedFilters(&record.Operation))
+		if progress.EipAllocationID != nil {
+			request = Ec2Object("AllocationIds", []any{*progress.EipAllocationID})
+		}
+		result, err := cloud.Ec2("describe-addresses", request)
+		if err != nil {
+			return err
+		}
+		addresses, err := RequiredArray(ValueMember(result, "Addresses"), "AWS returned no Addresses")
+		if err != nil {
+			return err
+		}
+		if len(addresses) == 0 {
+			return l10n.Errorf("Elastic IP allocation outcome is uncertain for operation %s; inspect AWS before cleanup", record.Operation)
+		}
 	}
 	if err := ReleaseEc2OperationEIPs(ctx, cloud, record.Operation, instanceID); err != nil {
 		return err
+	}
+	if progress.EipAllocationPending {
+		progress.EipAllocationPending = false
+		if err := progress.Save(root); err != nil {
+			return err
+		}
 	}
 	groups, err := cloud.Ec2("describe-security-groups", Ec2Object("Filters", Ec2ManagedFilters(&record.Operation)))
 	if err != nil {
@@ -358,11 +383,18 @@ func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *
 	if !found || current.Target != record.Target {
 		return fmt.Errorf("EC2 operation %s changed while waiting for its lock", operation)
 	}
-	current.DestroyRequested = true
-	if err := current.Save(root); err != nil {
-		return err
+	cloudCopy := *cloud
+	if cloudCopy.Region != nil && *cloudCopy.Region != current.Region {
+		return fmt.Errorf("AWS region differs from recorded EC2 host")
+	}
+	if cloudCopy.AwsProfile != nil && (current.AwsProfile == nil || *cloudCopy.AwsProfile != *current.AwsProfile) {
+		return fmt.Errorf("AWS profile differs from recorded EC2 host")
 	}
 	if current.State != Ec2RecordStateActive {
+		current.DestroyRequested = true
+		if err := current.Save(root); err != nil {
+			return err
+		}
 		directory, err := current.Directory(root)
 		if err != nil {
 			return err
@@ -371,13 +403,6 @@ func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *
 			return Ec2RemoveLocalKeys(directory)
 		}
 		return os.RemoveAll(directory)
-	}
-	cloudCopy := *cloud
-	if cloudCopy.Region != nil && *cloudCopy.Region != current.Region {
-		return fmt.Errorf("AWS region differs from recorded EC2 host")
-	}
-	if cloudCopy.AwsProfile != nil && (current.AwsProfile == nil || *cloudCopy.AwsProfile != *current.AwsProfile) {
-		return fmt.Errorf("AWS profile differs from recorded EC2 host")
 	}
 	cloudCopy.Region = &current.Region
 	cloudCopy.AwsProfile = current.AwsProfile
@@ -393,6 +418,10 @@ func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *
 	}
 	if account != current.Account {
 		return fmt.Errorf("AWS account %s differs from recorded account %s", account, current.Account)
+	}
+	current.DestroyRequested = true
+	if err := current.Save(root); err != nil {
+		return err
 	}
 	return Ec2CleanupReplacedRecordLocked(ctx, root, configPath, cloud, current, current.ReplacementTombstone)
 }

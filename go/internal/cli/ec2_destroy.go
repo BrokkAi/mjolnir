@@ -436,17 +436,11 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 	if saved != nil && saved.Target != location.target {
 		return l10n.Errorf("EC2 selector changed targets while waiting for its lock")
 	}
-	if saved != nil {
-		saved.DestroyRequested = true
-		if err := saved.Save(root); err != nil {
-			return err
-		}
-	}
 	if args.forgetUncertain {
 		if saved == nil {
 			return l10n.Errorf("--forget-uncertain requires a local record")
 		}
-		if !saved.LaunchUncertain && !saved.InstanceMissing {
+		if !saved.LaunchUncertain && !saved.InstanceMissing && !saved.EipAllocationPending {
 			return l10n.Errorf("--forget-uncertain applies only to an uncertain launch or an instance EC2 did not list")
 		}
 		if saved.InstanceMissing && !saved.LaunchUncertain {
@@ -462,6 +456,10 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		} else {
 			fmt.Println(l10n.F("Forgot local operation %s and its keys; AWS resources and configuration were not checked or deleted.", saved.Operation))
 		}
+		saved.DestroyRequested = true
+		if err := saved.Save(root); err != nil {
+			return err
+		}
 		directory, err := saved.Directory(root)
 		if err != nil {
 			return err
@@ -472,6 +470,13 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		return os.RemoveAll(directory)
 	}
 	if saved != nil && saved.State != ec2RecordStateActive {
+		if (args.aws.region != nil && *args.aws.region != saved.Region) || (args.aws.awsProfile != nil && !ec2SameProfile(args.aws.awsProfile, saved.AwsProfile)) {
+			return l10n.Errorf("AWS region/profile differs from the saved host; use the recorded region/profile")
+		}
+		saved.DestroyRequested = true
+		if err := saved.Save(root); err != nil {
+			return err
+		}
 		directory, err := saved.Directory(root)
 		if err != nil {
 			return err
@@ -513,6 +518,10 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 	if saved != nil {
 		if saved.Account != account {
 			return l10n.Errorf("AWS account %s differs from the host's account %s; select its original credentials", account, saved.Account)
+		}
+		saved.DestroyRequested = true
+		if err := saved.Save(root); err != nil {
+			return err
 		}
 		record = *saved
 	} else {

@@ -197,7 +197,11 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			}
 			if core.Ec2ProvisionStepDecision(decisionInput()).Effect == core.Ec2ProvisionFail {
 				lock.Drop()
-				return finish(core.Ec2ReplacementPhaseFailed, l10n.F("Spot capacity exhausted for %s in region %s", row.TargetName, row.Region))
+				msg := l10n.F("Spot capacity exhausted for %s in region %s", row.TargetName, row.Region)
+				if row.LastError != nil && *row.LastError != "" {
+					msg = *row.LastError
+				}
+				return finish(core.Ec2ReplacementPhaseFailed, msg)
 			}
 			job := row.ReplacementID + ":" + strconv.Itoa(row.CurrentAttemptIndex)
 			e = controller.Ec2SweepUnlinkedInertAttemptsLocked(d.recordsRoot, row.TargetName, job, nil)

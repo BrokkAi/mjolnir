@@ -273,3 +273,56 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 		})
 	})
 }
+
+func TestEc2ReplacementClaimsBeforePlacementFailure(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	op := strings.Repeat("a", 32)
+	key := filepath.Join(root, op, "id_ed25519")
+	instance, subnet := "i-1", "subnet-deleted"
+	rec := controller.Ec2Record{Operation: op, Target: "spot", Region: "region", Account: "123", InstanceID: &instance, Spot: true, AutoReplace: true, State: controller.Ec2RecordStateActive, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman", Subnet: &subnet, InstanceTypes: []string{"m5"}}}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	cfg := core.DefaultConfig()
+	ssh := core.SshConnection{Host: "example", IdentityFile: &key}
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "workspaces"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	config := filepath.Join(t.TempDir(), "config.toml")
+	if err := cfg.SaveTo(config); err != nil {
+		t.Fatal(err)
+	}
+	exec := &ec2ClaimEIPTestExecutor{responses: map[string]string{"describe-instances": `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`, "describe-subnets": "ERROR:InvalidSubnetID.NotFound"}}
+	d := ec2ClaimEIPDeps{recordsRoot: root, configPath: config, executorFactory: func(context.Context) core.CommandExecutor { return exec }, newID: func() (string, error) { return strings.Repeat("b", 32), nil }}
+	r := testRuntimeState(t)
+	result, err := claimEc2HostReplacement(t.Context(), r, "spot", true, d)
+	if err != nil || !result.Claimed || result.Row.Phase != core.Ec2ReplacementPhaseFencing || len(result.Row.Placements) != 0 || result.Row.LastError == nil || !strings.Contains(*result.Row.LastError, "InvalidSubnetID.NotFound") {
+		t.Fatalf("claim: %+v %v", result, err)
+	}
+	saved, ok, err := controller.LoadEc2Record(root, op)
+	if err != nil || !ok || !saved.InstanceTerminated || !saved.ReplacementTombstone {
+		t.Fatalf("record: %+v %v", saved, err)
+	}
+	blocked := withOwner(r, func(o *runtimeStateOwner) bool {
+		_, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(key)]
+		return ok
+	})
+	if !blocked {
+		t.Fatal("admission not blocked")
+	}
+	row, changed, err := store.UpdateEc2HostReplacementCAS("spot", result.Row.ReplacementID, result.Row.Phase, func(row *core.Ec2HostReplacementRecord) error {
+		row.Phase = core.Ec2ReplacementPhaseProvisioning
+		return nil
+	})
+	if err != nil || !changed {
+		t.Fatalf("advance: %v", err)
+	}
+	failed, _, err := runEc2ReplacementProvisionPhase(t.Context(), r, row, ec2ProvisionDeps{recordsRoot: root, configPath: config})
+	if err != nil || failed.Phase != core.Ec2ReplacementPhaseFailed || failed.LastError == nil || *failed.LastError != *result.Row.LastError {
+		t.Fatalf("provision: %+v %v", failed, err)
+	}
+}

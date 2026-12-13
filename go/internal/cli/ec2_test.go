@@ -1262,6 +1262,9 @@ func TestAwsCliContractPreservesConfigurationAndKeysUntilTerminationSucceeds(t *
 	if !strings.Contains(wrongAccount.Error(), "differs from the host's account") {
 		t.Fatalf("%v", wrongAccount)
 	}
+	if ec2TestLatest(t, root).DestroyRequested {
+		t.Fatal("account mismatch disarmed replacement")
+	}
 	if !ec2FixtureExists(filepath.Join(directory, "id_ed25519")) {
 		t.Fatal("the key is gone")
 	}
@@ -1900,5 +1903,40 @@ func TestEc2ProvisionPersistsReadySpotHost(t *testing.T) {
 	record := ec2TestLatest(t, root)
 	if !record.HostReady || !record.AutoReplace || !record.LocalNVMe || record.Platform == nil || *record.Platform != "linux/amd64" || record.PublicIP == nil || *record.PublicIP != "192.0.2.7" || record.EipAllocationID == nil || *record.EipAllocationID != "eipalloc-test" || record.LaunchSpec == nil || record.LaunchSpec.CreatedZone != "us-east-1a" {
 		t.Fatalf("incomplete ready record: %+v", record)
+	}
+}
+
+func TestEc2DestroyValidationPreservesAutoReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		aws    ec2AwsArgs
+		forget bool
+	}{
+		{name: "region", aws: ec2AwsArgs{region: pointer("wrong")}}, {name: "profile", aws: ec2AwsArgs{awsProfile: pointer("wrong")}}, {name: "forget", forget: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			rec := ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "region", Account: "123", State: ec2RecordStateActive, Spot: true, AutoReplace: true}
+			check(t, ec2SaveAttempt(&rec, root))
+			err := ec2DestroyLocated(ec2CommandDestroy{host: rec.Operation, aws: tc.aws, forgetUncertain: tc.forget}, root, ec2HostLocation{target: rec.Target})
+			if err == nil {
+				t.Fatal("expected validation error")
+			}
+			saved := ec2TestLatest(t, root)
+			if saved.DestroyRequested {
+				t.Fatal("validation disarmed replacement")
+			}
+		})
+	}
+}
+
+func TestEc2DestroyForgetPendingAllocation(t *testing.T) {
+	root := t.TempDir()
+	rec := ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "region", State: ec2RecordStateActive, EipAllocationPending: true}
+	check(t, ec2SaveAttempt(&rec, root))
+	check(t, ec2DestroyLocated(ec2CommandDestroy{host: rec.Operation, forgetUncertain: true}, root, ec2HostLocation{target: rec.Target}))
+	_, err := os.Stat(filepath.Join(root, rec.Operation))
+	if !os.IsNotExist(err) {
+		t.Fatalf("record remains: %v", err)
 	}
 }

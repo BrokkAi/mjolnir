@@ -195,23 +195,17 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 		case controller.ConfirmedSpot:
 		}
 	}
-	placements, err := controller.Ec2BuildReplacementPlacements(ctx, cloud, rec.LaunchSpec)
-	if err != nil {
-		if code, ok := controller.IsEc2AuthError(err); ok {
-			ec2ClaimEIPAuth(d, rec.Operation, target, rec.Region, rec.AwsProfile, code)
-			return empty, nil
-		}
-		return empty, err
-	}
 	lock, err = controller.Ec2LockTargetContext(ctx, d.recordsRoot, target)
 	if err != nil {
 		return empty, err
 	}
 	current, eligible, err := ec2ClaimEIPActive(d, target)
 	if err == nil && eligible && current.Operation == rec.Operation {
-		current.InstanceTerminated = true
-		current.ReplacementTombstone = true
-		err = current.Save(d.recordsRoot)
+		if !current.InstanceTerminated || !current.ReplacementTombstone {
+			current.InstanceTerminated = true
+			current.ReplacementTombstone = true
+			err = current.Save(d.recordsRoot)
+		}
 	} else {
 		eligible = false
 	}
@@ -219,15 +213,29 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 	if err != nil || !eligible {
 		return empty, err
 	}
+	r.markEc2OperationDead(key, target, rec.Operation, "spot interruption confirmed")
 	if ctx.Err() != nil {
 		return empty, ctx.Err()
 	}
-	r.markEc2OperationDead(key, target, rec.Operation, "spot interruption confirmed")
+	placements, placementErr := controller.Ec2BuildReplacementPlacements(ctx, cloud, rec.LaunchSpec)
+	if ec2ClaimEIPCancelled(ctx, placementErr) {
+		return empty, placementErr
+	}
+	var lastErr *string
+	if placementErr != nil {
+		var message string
+		if code, ok := controller.IsEc2AuthError(placementErr); ok {
+			message = l10n.F("Automatic replacement of %s stopped: AWS authentication failed in %s with profile %s (%s).", target, rec.Region, ec2ClaimEIPProfile(rec.AwsProfile), code)
+		} else {
+			message = l10n.F("EC2 replacement for %s in region %s failed: %s", target, rec.Region, placementErr.Error())
+		}
+		lastErr = &message
+	}
 	id, err := d.newID()
 	if err != nil {
 		return empty, err
 	}
-	row := core.Ec2HostReplacementRecord{TargetName: target, ReplacementID: id, OldOperation: rec.Operation, OldInstanceID: *rec.InstanceID, Region: rec.Region, Account: rec.Account, AwsProfile: rec.AwsProfile, Phase: core.Ec2ReplacementPhaseFencing, Placements: placements, StartedAt: now, UpdatedAt: now}
+	row := core.Ec2HostReplacementRecord{TargetName: target, ReplacementID: id, OldOperation: rec.Operation, OldInstanceID: *rec.InstanceID, Region: rec.Region, Account: rec.Account, AwsProfile: rec.AwsProfile, Phase: core.Ec2ReplacementPhaseFencing, Placements: placements, LastError: lastErr, StartedAt: now, UpdatedAt: now}
 	got, claimed, err := store.ClaimEc2HostReplacement(row)
 	return ec2ClaimResult{Claimed: claimed, Row: got}, err
 }

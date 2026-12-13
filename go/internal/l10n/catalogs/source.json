@@ -7540,6 +7540,7 @@
     },
     "EC2 replacement for %s in region %s failed: %s": {
       "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go",
         "internal/daemon/daemon_ec2_replace_provision.go"
       ]
     },
@@ -7641,7 +7642,8 @@
     },
     "Elastic IP allocation outcome is uncertain for operation %s; inspect AWS before cleanup": {
       "in": [
-        "internal/controller/ec2_address.go"
+        "internal/controller/ec2_address.go",
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "Email:": {
