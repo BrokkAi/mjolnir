@@ -872,6 +872,85 @@ type lifecycleReleases struct {
 	releases []func()
 }
 
+// reserveFenceGroup serializes fencing with lifecycle admission for the whole
+// environment. IDs must be in owner-before-descendant order.
+func (r *RuntimeState) reserveFenceGroup(ids []string) (map[string]*core.ForegroundAdmission, func(), bool) {
+	type reservation struct {
+		gates    map[string]*core.ForegroundAdmission
+		previous map[string]*activeLifecycle
+		entries  map[string]*activeLifecycle
+		senders  []*async.WatchSender[*lifecycleResult]
+	}
+	res := withOwner(r, func(owner *runtimeStateOwner) *reservation {
+		if owner.ensureAvailable() != nil {
+			return nil
+		}
+		for _, id := range ids {
+			active := owner.lifecycle[id]
+			_, closing := owner.inProgressCloseKind(id)
+			if len(owner.lifecycleIntents[id]) != 0 || closing || (active != nil && (active.isRunning() || active.restartIntent != nil)) {
+				return nil
+			}
+		}
+		v := &reservation{gates: make(map[string]*core.ForegroundAdmission), previous: make(map[string]*activeLifecycle), entries: make(map[string]*activeLifecycle)}
+		for _, id := range ids {
+			if _, duplicate := v.gates[id]; duplicate {
+				for _, held := range v.gates {
+					held.Release()
+				}
+				return nil
+			}
+			gate, refusal := owner.sessionGate.TryEnterForeground(id, "ec2 spot host fencing", core.LifecycleOriginAutomatic)
+			if refusal != nil {
+				for _, held := range v.gates {
+					held.Release()
+				}
+				return nil
+			}
+			v.gates[id] = gate
+		}
+		for _, id := range ids {
+			tx, rx := async.NewWatch[*lifecycleResult](nil)
+			control := NewLifecycleControl()
+			control.GrantCommit()
+			entry := &activeLifecycle{kind: lifecycleKindPark, origin: core.LifecycleOriginAutomatic, idleAutoSuspend: true, phase: lifecyclePhaseExecuting{}, control: control, result: rx, upgradeWork: async.NewMutex[*core.UpgradeWork](nil), progress: newLifecycleProgress()}
+			v.previous[id] = owner.lifecycle[id]
+			v.entries[id] = entry
+			v.senders = append(v.senders, tx)
+			owner.lifecycle[id] = entry
+		}
+		return v
+	})
+	if res == nil {
+		return nil, nil, false
+	}
+	return res.gates, func() {
+		withOwner(r, func(owner *runtimeStateOwner) struct{} {
+			for _, id := range ids {
+				if owner.lifecycle[id] == res.entries[id] {
+					if prior := res.previous[id]; prior != nil {
+						owner.lifecycle[id] = prior
+					} else {
+						delete(owner.lifecycle, id)
+					}
+				}
+			}
+			for _, gate := range res.gates {
+				gate.Release()
+			}
+			return struct{}{}
+		})
+		for _, tx := range res.senders {
+			tx.SendReplace(&lifecycleResult{Value: daemonLifecycleResultDone{}})
+			tx.Close()
+		}
+		for _, entry := range res.entries {
+			entry.result.Close()
+		}
+		r.publishRevision()
+	}, true
+}
+
 func (l *lifecycleReleases) add(release func()) {
 	l.releases = append(l.releases, release)
 }

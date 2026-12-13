@@ -7463,6 +7463,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "EC2 host fencing skipped because another operation owns these sessions: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_fence.go"
+      ]
+    },
     "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -16113,6 +16118,16 @@
     "The Apple container check exited with status %d: %s": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "The EC2 host was interrupted.": {
+      "in": [
+        "internal/daemon/daemon_ec2_fence.go"
+      ]
+    },
+    "The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.": {
+      "in": [
+        "internal/daemon/daemon_ec2_fence.go"
       ]
     },
     "The EC2 instance will be created and checked after you confirm Move.": {
