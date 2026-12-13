@@ -73,7 +73,6 @@ func ec2ProvisionRemoveInert(root string, rec *controller.Ec2Record) (bool, erro
 	return true, os.Remove(dir)
 }
 
-//nolint:unused // Wired by the replacement service.
 func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2ProvisionDeps) (core.Ec2HostReplacementRecord, bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

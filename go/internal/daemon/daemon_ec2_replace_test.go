@@ -1,0 +1,386 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func TestEc2ReplacementUnreachableActorAndSpotHintTrigger(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	r := testRuntimeState(t)
+	key := filepath.Join(core.Ec2RecordsDir(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "id_ed25519")
+	withOwner(r, func(o *runtimeStateOwner) struct{} {
+		c := o.controller()
+		ssh := core.SshConnection{IdentityFile: &key}
+		c.Config.Machines["spot"] = core.MachineSsh{SSH: ssh}
+		c.Config.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh}
+		session := runtimeTestSession("session", "workspace", core.SessionStateRunning)
+		session.TargetTemplateID = "spot"
+		rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+		rt.Connection = core.TargetConnectionSsh{SSH: ssh}
+		session.TargetRuntime = &rt
+		c.State.Sessions.Insert(session.ID, session)
+		return struct{}{}
+	})
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{debounce: 80 * time.Millisecond})
+	s.wakes.stop()
+	ch := make(chan bool, 2)
+	s.wakes = newEc2ReplacementWakes(s.ctx, 80*time.Millisecond, func(_ context.Context, _ string, hint bool) { ch <- hint })
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	r.NotifySessionUnreachable("session")
+	time.Sleep(20 * time.Millisecond)
+	r.NotifySessionReconnected("session")
+	select {
+	case <-ch:
+		t.Fatal("reconnected session woke replacement")
+	case <-time.After(120 * time.Millisecond):
+	}
+	r.NotifySessionUnreachable("session")
+	select {
+	case hint := <-ch:
+		if hint {
+			t.Fatal("unexpected hint")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing unreachable wake")
+	}
+	r.NotifySessionUnreachable("session")
+	r.NotifySpotInterruptionHint("spot")
+	select {
+	case hint := <-ch:
+		if !hint {
+			t.Fatal("missing hint")
+		}
+	case <-time.After(60 * time.Millisecond):
+		t.Fatal("hint did not bypass debounce")
+	}
+}
+
+func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	config := core.DefaultConfig()
+	r := testRuntimeState(t)
+	configuredOp := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	attemptOp := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	orphanOp := "cccccccccccccccccccccccccccccccc"
+	cleanOp := "dddddddddddddddddddddddddddddddd"
+	oldOp := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	identity := filepath.Join(root, configuredOp, "id_ed25519")
+	ssh := core.SshConnection{Host: "example", IdentityFile: &identity}
+	config.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	config.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	attentionOp := "ffffffffffffffffffffffffffffffff"
+	attentionKey := filepath.Join(root, attentionOp, "id_ed25519")
+	config.Machines["attention"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &attentionKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	staleKey := filepath.Join(root, "22222222222222222222222222222222", "id_ed25519")
+	config.Machines["stale"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &staleKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := config.SaveTo(configPath); err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []controller.Ec2Record{{Operation: configuredOp, Target: "spot", Region: "region", State: controller.Ec2RecordStateActive, Spot: true, AutoReplace: true, InstanceTerminated: true, ReplacementTombstone: true, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman"}}, {Operation: attemptOp, Target: "other", Region: "region", State: controller.Ec2RecordStateActive}, {Operation: orphanOp, Target: "orphan", Region: "region", State: controller.Ec2RecordStateActive}, {Operation: cleanOp, Target: "clean", Region: "region", State: controller.Ec2RecordStateCleanedUp, ReplacementTombstone: true}} {
+		if err := os.MkdirAll(filepath.Join(root, rec.Operation), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Save(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := core.Ec2HostReplacementRecord{TargetName: "other", ReplacementID: "replacement", OldOperation: oldOp, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, ok, err := store.UpdateEc2HostReplacementCAS("other", "replacement", row.Phase, func(r *core.Ec2HostReplacementRecord) error { r.CurrentAttemptOperation = &attemptOp; return nil }); err != nil || !ok {
+		t.Fatalf("attempt: %v", err)
+	}
+	for _, a := range []struct{ target, op, message string }{{"attention", attentionOp, "visible attention"}, {"stale", "11111111111111111111111111111111", "stale attention"}} {
+		row := core.Ec2HostReplacementRecord{TargetName: a.target, ReplacementID: "r", OldOperation: a.op, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+		if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+			t.Fatalf("attention claim: %v", err)
+		}
+		if _, ok, err := store.UpdateEc2HostReplacementCAS(a.target, "r", row.Phase, func(row *core.Ec2HostReplacementRecord) error {
+			row.Phase = core.Ec2ReplacementPhasePaused
+			row.LastError = &a.message
+			return nil
+		}); err != nil || !ok {
+			t.Fatalf("attention pause: %v", err)
+		}
+	}
+	var notices []string
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{recordsRoot: root, configPath: configPath, notify: func(msg string) { notices = append(notices, msg) }})
+	s.wakes.stop()
+	woken := make(chan string, 4)
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Second, func(_ context.Context, name string, _ bool) { woken <- name })
+	defer s.stop()
+	if err := s.runStartupRecovery(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for range 2 {
+		select {
+		case name := <-woken:
+			got[name] = true
+		case <-time.After(time.Second):
+			t.Fatal("missing startup wake")
+		}
+	}
+	if !got["spot"] || !got["other"] {
+		t.Fatalf("wakes: %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, cleanOp)); !os.IsNotExist(err) {
+		t.Fatalf("tombstone still present: %v", err)
+	}
+	joined := strings.Join(notices, "\n")
+	if len(notices) != 2 || !strings.Contains(joined, "mj ec2 destroy "+orphanOp+" --region region") || !strings.Contains(joined, "visible attention") || strings.Contains(joined, "stale attention") {
+		t.Fatalf("notices: %v", notices)
+	}
+}
+
+type ec2FiveEIPExecutor struct {
+	core.ProcessExecutor
+	mu                                                        sync.Mutex
+	oldOp                                                     string
+	allocated, peak                                           int
+	released, allocatedAfterRelease, deletedGroup, deletedKey bool
+}
+
+func (e *ec2FiveEIPExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	args := strings.Join(cmd.Args, " ")
+	output := func(s string) (core.CommandOutput, error) { return core.CommandOutput{Stdout: []byte(s)}, nil }
+	switch {
+	case strings.Contains(args, "get-caller-identity"):
+		return output(`{"Account":"123"}`)
+	case strings.Contains(args, "describe-instances"):
+		if !e.released {
+			return output(`{"Reservations":[{"Instances":[{"InstanceId":"i-old","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`)
+		}
+		return output(`{"Reservations":[]}`)
+	case strings.Contains(args, "describe-spot-instance-requests"):
+		return output(`{"SpotInstanceRequests":[]}`)
+	case strings.Contains(args, "describe-addresses"):
+		if strings.Contains(args, e.oldOp) && !e.released {
+			return output(`{"Addresses":[{"AllocationId":"eipalloc-old","AssociationId":"eipassoc-old","InstanceId":"i-old"}]}`)
+		}
+		return output(`{"Addresses":[]}`)
+	case strings.Contains(args, "disassociate-address"):
+		return output(`{}`)
+	case strings.Contains(args, "release-address"):
+		e.released = true
+		e.allocated--
+		return output(`{}`)
+	case strings.Contains(args, "allocate-address"):
+		if e.allocated >= 5 {
+			return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (AddressLimitExceeded) when calling AllocateAddress: limit")}, nil
+		}
+		e.allocated++
+		if e.allocated > e.peak {
+			e.peak = e.allocated
+		}
+		e.allocatedAfterRelease = e.released
+		return output(`{"AllocationId":"eipalloc-new","PublicIp":"203.0.113.10"}`)
+	case strings.Contains(args, "describe-security-groups"):
+		return output(`{"SecurityGroups":[{"GroupId":"sg-old"}]}`)
+	case strings.Contains(args, "delete-security-group"):
+		e.deletedGroup = true
+		return output(`{}`)
+	case strings.Contains(args, "describe-key-pairs"):
+		return output(`{"KeyPairs":[{"KeyPairId":"key-old"}]}`)
+	case strings.Contains(args, "delete-key-pair"):
+		e.deletedKey = true
+		return output(`{}`)
+	}
+	return core.CommandOutput{}, fmt.Errorf("unexpected AWS command %v", cmd.Args)
+}
+
+func TestEc2ReplacementEndToEndAndFiveEipLimit(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	oldOp := strings.Repeat("a", 32)
+	newOp := strings.Repeat("b", 32)
+	replacementID := strings.Repeat("c", 32)
+	key := filepath.Join(root, oldOp, "id_ed25519")
+	id := "i-old"
+	ssh := core.SshConnection{Host: "old.example", IdentityFile: &key}
+	cfg := core.DefaultConfig()
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "custom/my-image:v2", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rec := controller.Ec2Record{Operation: oldOp, Target: "spot", Region: "us-east-1", Account: "123", InstanceID: &id, Spot: true, AutoReplace: true, State: controller.Ec2RecordStateActive, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman", CreatedZone: "us-east-1a", Zones: []string{"us-east-1a", "us-east-1b"}, InstanceTypes: []string{"c8id.xlarge"}, CPUs: 2, MemoryGiB: 4, DiskGiB: 40}}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []struct {
+		id     string
+		state  core.SessionState
+		mirror bool
+	}{{"mirrored", core.SessionStateRunning, true}, {"unmirrored", core.SessionStateRunning, false}, {"stopped", core.SessionStateStopped, false}} {
+		session := runtimeTestSession(v.id, core.DefaultWorkspaceID, v.state)
+		session.TargetTemplateID = "spot"
+		session.Target = core.TargetLocatorSshBare{Host: "old.example", Workspace: "/work/" + v.id}
+		rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+		rt.Kind = core.LocatorKindName(session.Target)
+		rt.Connection = core.TargetConnectionSsh{SSH: ssh}
+		session.TargetRuntime = &rt
+		if v.state == core.SessionStateStopped {
+			session.Target = nil
+			session.TargetRuntime = nil
+		}
+		if v.mirror {
+			m := int64(1)
+			session.PublishedMirrorAtMs = &m
+		}
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.PublishGeneration("mirrored", 1, 1, "build", "{}", false); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeStateLoadingTheStore(t)
+	fake := &ec2FiveEIPExecutor{oldOp: oldOp, allocated: 5, peak: 5}
+	limitResult, err := fake.Execute(&core.CommandSpec{Args: []string{"allocate-address"}})
+	if err != nil || limitResult.Status == 0 || !strings.Contains(string(limitResult.Stderr), "AddressLimitExceeded") {
+		t.Fatalf("EIP ceiling not enforced: %+v %v", limitResult, err)
+	}
+	var ids atomic.Int32
+	var resumeCh = make(chan core.Ec2ResumeCandidate, 1)
+	prestage := make(chan struct{}, 1)
+	notices := make(chan string, 10)
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{executorFactory: func(context.Context) core.CommandExecutor { return fake }, isAttached: func(context.Context, string) (bool, error) { return false, nil }, newID: func() (string, error) {
+		if ids.Add(1) == 1 {
+			return replacementID, nil
+		}
+		return newOp, nil
+	}, notify: func(msg string) { notices <- msg }, prestageFunc: func(context.Context, core.Ec2HostReplacementRecord) { prestage <- struct{}{} }, resumeFunc: func(_ context.Context, c core.Ec2ResumeCandidate, target, rep, op string) (ec2HostResumeOutcome, error) {
+		if target != "spot" || rep != replacementID || op != newOp {
+			return "", fmt.Errorf("unexpected resume origin %s %s %s", target, rep, op)
+		}
+		resumeCh <- c
+		return "resumed", nil
+	}, provisionLocked: func(_ context.Context, root string, cloud *controller.Ec2Cloud, _ core.CommandExecutor, opts controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {
+		if opts.Zone != "us-east-1b" || opts.OperationID != newOp {
+			return controller.Ec2Record{}, fmt.Errorf("unexpected placement %+v", opts)
+		}
+		rec, found, err := controller.LoadEc2Record(root, opts.OperationID)
+		if err != nil || !found {
+			return controller.Ec2Record{}, fmt.Errorf("load attempt: %v", err)
+		}
+		if _, _, err = controller.Ec2AllocateAddressLocked(cloud, rec, root); err != nil {
+			return *rec, err
+		}
+		newID, platform := "i-new", "linux/amd64"
+		rec.InstanceID = &newID
+		rec.Platform = &platform
+		rec.HostReady = true
+		rec.State = controller.Ec2RecordStateActive
+		return *rec, rec.Save(root)
+	}})
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	r.NotifySpotInterruptionHint("spot")
+	var row *core.Ec2HostReplacementRecord
+	pollDaemonTest(t, 10*time.Second, "replacement completion", func() bool {
+		var err error
+		row, err = store.LoadEc2HostReplacement("spot")
+		return err == nil && row != nil && row.Phase == core.Ec2ReplacementPhaseCompleted
+	})
+	s.stop()
+	r.setEc2ReplacementService(nil)
+	fake.mu.Lock()
+	if fake.peak != 5 || !fake.allocatedAfterRelease || !fake.deletedGroup || !fake.deletedKey {
+		t.Errorf("AWS state: %+v", fake)
+	}
+	fake.mu.Unlock()
+	updated, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := updated.Machines["spot"].(core.MachineSsh)
+	target := updated.Targets["spot"].(core.TargetTemplateSshPodman)
+	if machine.SSH.IdentityFile == nil || *machine.SSH.IdentityFile != filepath.Join(root, newOp, "id_ed25519") || machine.SSH.Host != "203.0.113.10" || target.ContainerTemplate.Image != "custom/my-image:v2" {
+		t.Fatalf("swap: %+v %+v", machine, target)
+	}
+	withOwner(r, func(o *runtimeStateOwner) struct{} {
+		if _, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(key)]; ok {
+			t.Error("old identity remains blocked")
+		}
+		return struct{}{}
+	})
+	release, err := r.acquireEc2AdmissionGuard(&updated, "spot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	select {
+	case c := <-resumeCh:
+		mirrored, err := store.ReadDurableSessionRecord("mirrored")
+		if err != nil || mirrored == nil || c.SessionID != "mirrored" || c.ExpectedUpdatedAt != mirrored.UpdatedAt || row.ResumedSessions[c.SessionID] != "resumed" {
+			t.Fatalf("candidate %+v row %+v", c, row)
+		}
+	default:
+		t.Fatal("resume missing")
+	}
+	for _, v := range []struct {
+		id    string
+		state core.SessionState
+	}{{"unmirrored", core.SessionStateLost}, {"stopped", core.SessionStateStopped}} {
+		record, err := store.ReadDurableSessionRecord(v.id)
+		if err != nil || record == nil || record.State != v.state || (v.id == "unmirrored" && record.Target != nil) {
+			t.Fatalf("session %s: %+v %v", v.id, record, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, oldOp)); !os.IsNotExist(err) {
+		for _, id := range []string{"mirrored", "unmirrored", "stopped"} {
+			session, _ := store.ReadDurableSessionRecord(id)
+			env, _ := store.SessionEnvironment(id)
+			t.Logf("session %s: %+v env=%+v", id, session, env)
+		}
+		refs, _ := store.HasActionableReferencesToEc2Identity(key)
+		entries, _ := os.ReadDir(filepath.Join(root, oldOp))
+		t.Fatalf("old dir: %v refs=%v entries=%v row=%+v", err, refs, entries, row)
+	}
+	select {
+	case <-prestage:
+	default:
+		t.Fatal("prestage missing")
+	}
+	found := false
+	close(notices)
+	for n := range notices {
+		if strings.Contains(n, "Replaced Spot host") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("summary missing")
+	}
+}

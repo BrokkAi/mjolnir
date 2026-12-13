@@ -116,7 +116,6 @@ func ec2ClaimEIPActive(d ec2ClaimEIPDeps, target string) (*controller.Ec2Record,
 	return rec, ec2ClaimEIPConfig(cfg, target, key) && rec.Spot && rec.AutoReplace && !rec.DestroyRequested && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && rec.State == controller.Ec2RecordStateActive && rec.InstanceID != nil && *rec.InstanceID != "", nil
 }
 
-//nolint:unused // Wired by the replacement service.
 func claimEc2HostReplacement(ctx context.Context, r *RuntimeState, targetName string, spotHint bool, d ec2ClaimEIPDeps) (ec2ClaimResult, error) {
 	d = ec2ClaimEIPDefaults(r, d)
 	ctx, cancel := ec2ClaimEIPDrainContext(ctx)
@@ -233,7 +232,6 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 	return ec2ClaimResult{Claimed: claimed, Row: got}, err
 }
 
-//nolint:unused // Wired by the replacement service.
 func runEc2ReplacementReleaseEIPPhase(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2ClaimEIPDeps) (core.Ec2HostReplacementRecord, bool, error) {
 	d = ec2ClaimEIPDefaults(r, d)
 	ctx, cancel := ec2ClaimEIPDrainContext(ctx)

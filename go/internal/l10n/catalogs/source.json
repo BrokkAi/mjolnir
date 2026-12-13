@@ -4469,6 +4469,26 @@
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
+    "Automatic replacement of %s paused in %s with profile %s: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
+    "Automatic replacement of %s stopped in %s with profile %s: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
+    "Automatic replacement of %s stopped: AWS authentication failed in %s with profile %s (%s).": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
+    "Automatic replacement of %s stopped: instance termination was not a Spot interruption (%s).": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
     "Automatic resume failed: %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace_resume.go"
@@ -5258,6 +5278,11 @@
     "Cleanup failures warn about remaining resources; the session is still removed.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Cleanup of old EC2 operation %s failed: %v; retry with mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_swap_clean.go"
       ]
     },
     "Cleanup of retained container upgrade resources failed during Destroy for session %s. Resources may remain; details are in the daemon logs.": {
@@ -7483,6 +7508,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "EC2 operation %s (%s) in region %s is not configured and requires manual cleanup: mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace.go"
+      ]
+    },
     "EC2 provisioning task failed: %w": {
       "in": [
         "internal/cli/ec2.go"
@@ -7491,6 +7521,31 @@
     "EC2 record has mismatched operation ID": {
       "in": [
         "internal/controller/ec2_record.go"
+      ]
+    },
+    "EC2 replacement attempt %s in account %s, region %s needs attention. Run mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_provision.go"
+      ]
+    },
+    "EC2 replacement for %s in account %s, region %s has an invalid placement index": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_provision.go"
+      ]
+    },
+    "EC2 replacement for %s in region %s failed": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_provision.go"
+      ]
+    },
+    "EC2 replacement for %s in region %s failed: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_provision.go"
+      ]
+    },
+    "EC2 replacement for %s paused: limit of 2 replacements per hour reached; run mj ec2 destroy %s to clean up the old host": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_fencing.go"
       ]
     },
     "EC2 selector changed targets while waiting for its lock": {
@@ -13140,9 +13195,19 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Replaced Spot host %s (%s -> %s) and resumed %d of %d sessions.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_swap_clean.go"
+      ]
+    },
     "Replaced an earlier fence to %s.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Replacement operation %s in account %s, region %s requires manual cleanup: mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_swap_clean.go"
       ]
     },
     "Replay events after this sequence; omit to follow new events only": {
@@ -15250,6 +15315,11 @@
     "Split right": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Spot capacity exhausted for %s in region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_provision.go"
       ]
     },
     "Stable SSH destination that the new host can use to reach this host": {

@@ -13,8 +13,6 @@ import (
 
 // resumeEc2ReplacementSessions settles candidates one at a time. The caller
 // owns the per-target runner; the row remains resumable on cancellation.
-//
-//nolint:unused // Called by the replacement phase driver.
 func (r *RuntimeState) resumeEc2ReplacementSessions(ctx context.Context, row core.Ec2HostReplacementRecord, resume func(context.Context, core.Ec2ResumeCandidate, string, string, string) (ec2HostResumeOutcome, error)) error {
 	if row.CompletedNewOperation == nil {
 		return errors.New("EC2 replacement has no completed operation")

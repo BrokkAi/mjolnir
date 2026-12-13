@@ -284,6 +284,7 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
+	ec2Replacement             atomic.Pointer[ec2ReplacementService]
 	forceDestroyPreemptTimeout time.Duration
 	startupRetryBackoff        time.Duration
 	mailboxWake                mailboxReconcileWake

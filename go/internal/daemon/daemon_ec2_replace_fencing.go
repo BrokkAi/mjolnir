@@ -17,10 +17,14 @@ type ec2FencingDeps struct {
 	notify      func(string)
 }
 
-//nolint:unused // The replacement service wires this phase in the glue slice.
 func runEc2ReplacementFencingPhase(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, deps ec2FencingDeps) (core.Ec2HostReplacementRecord, bool, error) {
-	lock, err := controller.Ec2LockTargetContext(ctx, deps.recordsRoot, row.TargetName)
+	lockCtx, cancel := ec2DrainContext(ctx)
+	defer cancel()
+	lock, err := controller.Ec2LockTargetContext(lockCtx, deps.recordsRoot, row.TargetName)
 	if err != nil {
+		if lockCtx.Err() != nil {
+			return row, false, nil
+		}
 		return row, false, err
 	}
 	record, found, err := controller.LoadEc2Record(deps.recordsRoot, row.OldOperation)

@@ -72,7 +72,6 @@ func ec2SwapPause(r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2SwapC
 	return updated, false, err
 }
 
-//nolint:unused // Wired by the replacement service.
 func runEc2ReplacementSwapPhase(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2SwapCleanDeps) (core.Ec2HostReplacementRecord, bool, error) {
 	if row.CompletedNewOperation == nil {
 		return ec2SwapPause(r, row, d)
@@ -156,7 +155,6 @@ func runEc2ReplacementSwapPhase(ctx context.Context, r *RuntimeState, row core.E
 	return updated, changed, err
 }
 
-//nolint:unused // Wired by the replacement service.
 func runEc2ReplacementCleanOldHostPhase(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2SwapCleanDeps) (core.Ec2HostReplacementRecord, error) {
 	lockCtx, cancel := ec2DrainContext(ctx)
 	defer cancel()
@@ -257,7 +255,6 @@ func runEc2ReplacementCleanOldHostPhase(ctx context.Context, r *RuntimeState, ro
 	return updated, err
 }
 
-//nolint:unused // Wired by startup recovery.
 func sweepUnreferencedEc2ReplacementTombstones(r *RuntimeState, recordsRoot string) error {
 	records, err := controller.Ec2Records(recordsRoot)
 	if err != nil {

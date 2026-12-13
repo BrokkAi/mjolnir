@@ -1148,6 +1148,8 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	var alertOutcome, mailboxOutcome, githubWatchOutcome async.Result[struct{}]
 	alertCollected, mailboxCollected, githubWatchCollected := false, false, false
 
+	managerControl.SetOnSessionUnreachable(state.NotifySessionUnreachable)
+
 	// Everything a client can use is initialized before this atomic
 	// publication. From here on every exit, including an error from the test
 	// hook or the event loop, flows through the same bounded epilogue.
@@ -1160,6 +1162,8 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		return struct{}{}
 	})
 	autoAFK := spawn(state, cancellation)
+	ec2Replacement := spawnEc2ReplacementService(state, cancellation)
+	state.setEc2ReplacementService(ec2Replacement)
 	var autoAFKOutcome async.Result[struct{}]
 	autoAFKCollected := false
 	outcome := async.Result[struct{}]{Err: func() error {
@@ -1177,6 +1181,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			"resumed_close_and_destroy_tasks", len(interruptedCloseTasks))
 		slog.Info("the daemon is serving")
 		startupWork.Release()
+		ec2Replacement.startStartupRecovery()
 
 		// The serving loop's blocking waits each run on a goroutine that
 		// delivers its result to the loop: a connection to accept, and the
@@ -1420,6 +1425,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 					return err
 				}
 				if changedDigest {
+					if digest.connected && !previousDigest.connected {
+						state.NotifySessionReconnected(update.SessionID)
+					}
 					if !digest.connected && !digest.hasSnapshot {
 						delete(mailboxDigests, update.SessionID)
 					} else {
@@ -1514,6 +1522,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		}
 	}
 	epilogue.record(&outcome, "join daemon client tasks", async.Result[struct{}]{})
+	epilogue.record(&outcome, "stop EC2 spot replacement service", errorResult(func() error { ec2Replacement.stop(); state.setEc2ReplacementService(nil); return nil }()))
 	epilogue.record(&outcome, "cancel daemon lifecycle operations", errorResult(state.cancelAndWaitLifecycles(background)))
 	epilogue.record(&outcome, "drain startup prompts", errorResult(state.cancelAndJoinStartupPrompts(background)))
 	if reconciliation != nil {
