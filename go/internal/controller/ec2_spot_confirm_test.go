@@ -148,16 +148,18 @@ func TestConfirmSpotInterruptionFISAndUserTermination(t *testing.T) {
 	const user = `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Client.UserInitiatedShutdown"}}]}]}`
 	const initiated = `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Client.InstanceInitiatedShutdown"}}]}]}`
 	for _, tc := range []struct {
-		name, instance, requestStatus, wantReason string
-		noRequest, wantSpot, noFurther            bool
+		name, instance, requestState, requestStatus, wantReason string
+		noRequest, wantSpot, wantShuttingDown, noFurther        bool
 	}{
-		{name: "manual user", instance: user, requestStatus: "instance-terminated-by-user", wantReason: "instance-terminated-by-user"},
-		{name: "FIS user reason", instance: user, requestStatus: "instance-terminated-by-experiment", wantSpot: true},
-		{name: "FIS missing instance", instance: "ERROR:InvalidInstanceID.NotFound", requestStatus: "instance-terminated-by-experiment", wantSpot: true},
+		{name: "manual user", instance: user, requestState: "closed", requestStatus: "instance-terminated-by-user", wantReason: "instance-terminated-by-user"},
+		{name: "FIS user reason", instance: user, requestState: "closed", requestStatus: "instance-terminated-by-experiment", wantSpot: true},
+		{name: "FIS missing instance", instance: "ERROR:InvalidInstanceID.NotFound", requestState: "closed", requestStatus: "instance-terminated-by-experiment", wantSpot: true},
+		{name: "transitional active fulfilled", instance: user, requestState: "active", requestStatus: "fulfilled", wantShuttingDown: true},
+		{name: "transitional active marked", instance: user, requestState: "active", requestStatus: "marked-for-termination", wantShuttingDown: true},
 		{name: "request gone", instance: user, requestStatus: "ERROR:InvalidSpotInstanceRequestID.NotFound", wantReason: "Client.UserInitiatedShutdown"},
 		{name: "instance initiated", instance: initiated, wantReason: "Client.InstanceInitiatedShutdown", noFurther: true},
 		{name: "user no request", instance: user, noRequest: true, wantReason: "Client.UserInitiatedShutdown", noFurther: true},
-		{name: "no status", instance: user, requestStatus: "empty-status", wantReason: "Client.UserInitiatedShutdown"},
+		{name: "no status", instance: user, requestState: "closed", requestStatus: "empty-status", wantReason: "Client.UserInitiatedShutdown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, request := "i-1", "sir-1"
@@ -170,7 +172,11 @@ func TestConfirmSpotInterruptionFISAndUserTermination(t *testing.T) {
 				if spot == "empty-status" {
 					spot = ""
 				}
-				spot = fmt.Sprintf(`{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":"closed","Status":{"Code":%q}}]}`, spot)
+				state := tc.requestState
+				if state == "" {
+					state = "closed"
+				}
+				spot = fmt.Sprintf(`{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":%q,"Status":{"Code":%q}}]}`, state, spot)
 			}
 			exec := &spotFixtureExecutor{responses: map[string]string{"describe-instances": tc.instance, "get-caller-identity": `{"Account":"123"}`, "describe-spot-instance-requests": spot}}
 			verdict, err := ConfirmSpotInterruption(t.Context(), rec, NewEc2Cloud(nil, nil, exec))
@@ -179,6 +185,10 @@ func TestConfirmSpotInterruptionFISAndUserTermination(t *testing.T) {
 			}
 			if tc.wantSpot {
 				if _, ok := verdict.(ConfirmedSpot); !ok {
+					t.Fatalf("verdict %T %+v", verdict, verdict)
+				}
+			} else if tc.wantShuttingDown {
+				if _, ok := verdict.(ShuttingDown); !ok {
 					t.Fatalf("verdict %T %+v", verdict, verdict)
 				}
 			} else {

@@ -62,6 +62,7 @@ func ConfirmSpotInterruption(ctx context.Context, record *Ec2Record, cloud *Ec2C
 	if err != nil && !Ec2AwsErrorCode(err, "InvalidInstanceID.NotFound") {
 		return nil, err
 	}
+	instanceTerminated := false
 	instanceReasonCode := ""
 	if err == nil {
 		encoded, err := jsonvalue.Marshal(response)
@@ -78,6 +79,7 @@ func ConfirmSpotInterruption(ctx context.Context, record *Ec2Record, cloud *Ec2C
 		case "shutting-down":
 			return ShuttingDown{}, nil
 		case "terminated":
+			instanceTerminated = true
 			code, _ := jsonString(jsonField(jsonField(instance, "StateReason"), "Code"))
 			if code == "Server.SpotInstanceTermination" {
 				return ConfirmedSpot{ReasonCode: code}, nil
@@ -121,8 +123,12 @@ func ConfirmSpotInterruption(ctx context.Context, record *Ec2Record, cloud *Ec2C
 	request := listed[0]
 	code, _ := ValueString(ValueMember(ValueMember(request, "Status"), "Code"))
 	state, _ := ValueString(ValueMember(request, "State"))
-	if ValueIs(ValueMember(request, "SpotInstanceRequestId"), *record.SpotRequestID) && ValueIs(ValueMember(request, "InstanceId"), *record.InstanceID) && (state == "closed" || state == "cancelled") && (code == "instance-terminated-no-capacity" || code == "instance-terminated-by-price" || code == "instance-terminated-by-experiment") {
+	matchesRequest := ValueIs(ValueMember(request, "SpotInstanceRequestId"), *record.SpotRequestID) && ValueIs(ValueMember(request, "InstanceId"), *record.InstanceID)
+	if matchesRequest && (state == "closed" || state == "cancelled") && (code == "instance-terminated-no-capacity" || code == "instance-terminated-by-price" || code == "instance-terminated-by-experiment") {
 		return ConfirmedSpot{ReasonCode: code}, nil
+	}
+	if instanceTerminated && matchesRequest && state == "active" && (code == "fulfilled" || code == "marked-for-termination") {
+		return ShuttingDown{}, nil
 	}
 	if code == "" {
 		code = instanceReasonCode
