@@ -75,6 +75,10 @@ To see it working, run the native interleaving tests in `Validation and Acceptan
   Rationale: the implementing child reproduced, with a real worker and a streamed transfer larger than 64 KiB, that a delayed transfer of a staged file can recreate it after publication has removed it, so a retry could apply stale settings over a committed reload. Every fix that keeps a staged file needs another marker or tombstone serialized with the lock; sending the settings with the command removes the file, the race and the ordering rule for it. Five findings in the cutover and staging pointed at the same cause: more than one file deciding one fact.
   Date/Author: 2026-12-12, parent, after the implementing child's finding.
 
+- Decision: whether a pending reload still has to be applied is decided by its ID, not by whether its marker file exists. The launch record names the committed reload its boot snapshot already includes (the reload's operation ID, which the pending-reload marker already carries). Publication rolls a pending reload forward only when the marker's reload ID differs from the one the current launch record names; it then snapshots, writes the pending launch record naming that reload, and only then removes the marker. A marker whose reload ID the record already names is left over from an earlier step: publication (or acceptance, under the lock) removes it without applying it, and the settings sent apply as usual. A retry of the same publication finds its own pending record and keeps its snapshot.
+  Rationale: the implementing child showed that removing the marker before the launch record exists lets a retry apply the sent settings over a committed reload, and that keeping the marker until after the record leaves a later step unable to tell a left-over marker from a reload a running worker committed after acceptance. A reload ID in the record answers both, in the same way the fence answers "which launch" with a launch ID.
+  Date/Author: 2026-12-12, parent, after the implementing child's finding.
+
 - Decision: the daemon-to-worker control contract (`stop`, `liveness`, `holder`) stays frozen. `liveness` still reports dead when the lock is free; decisions that act on "dead" learn about a pending launch from the launch record, not from a changed `liveness`.
   Rationale: `AGENTS.md`; stopping an older worker must never need the daemon's new build. The compatibility tests in `go/internal/worker/worker_control_contract_windows_test.go` and `go/internal/workerstaging/worker_binary_tests_unix_test.go` keep guarding it.
   Date/Author: 2026-12-12, parent.
@@ -201,6 +205,8 @@ Windows sub-agents (`.agents/plans/target-operations-owner.md`, Milestone 1b) ne
 
 
 Revision note (2026-12-12): first version, written by the parent from the reconnaissance report, the oracle's design review and the owner's choice of a one-time wait for workers started by the previous build.
+
+Revision note (2026-12-12): a pending reload is now applied or skipped by comparing its ID with the reload the launch record already includes, after the implementing child found a crash window between applying a reload and recording the launch.
 
 Revision note (2026-12-12): the staged settings file is removed; the daemon sends its settings on `publish-launch`'s standard input, after the implementing child reproduced a delayed transfer recreating the staged file after publication had removed it.
 
