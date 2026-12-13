@@ -42,7 +42,7 @@ func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer st
 	if err != nil {
 		return fmt.Errorf("read local worker launch configuration: %w", err)
 	}
-	if err := ApplyWorkerLaunchReplacement(nil, &sessiontypes.WorkerLaunchRefreshPlan{LocalPath: filepath.Join(workerRoot, "launch.json"), LocalBody: launchBody}); err != nil {
+	if err := ApplyWorkerLaunchReplacement(nil, &sessiontypes.WorkerLaunchRefreshPlan{LocalPath: filepath.Join(workerRoot, "launch.json"), Settings: launchBody}); err != nil {
 		return fmt.Errorf("install local worker launch configuration: %w", err)
 	}
 	for _, file := range []struct{ source, name, what string }{

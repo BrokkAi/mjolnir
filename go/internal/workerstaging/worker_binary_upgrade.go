@@ -451,7 +451,7 @@ func ReplaceInstalledWorkerLaunchConfig(ctx context.Context, executor core.Comma
 // ApplyWorkerLaunchReplacement writes a launch configuration to an existing root.
 func ApplyWorkerLaunchReplacement(executor core.CommandExecutor, plan *sessiontypes.WorkerLaunchRefreshPlan) error {
 	if plan.LocalPath != "" {
-		return core.AtomicWriteExisting(plan.LocalPath, plan.LocalBody)
+		return core.AtomicWriteExisting(plan.LocalPath, plan.Settings)
 	}
 	if _, err := plan.Replace.Execute(executor); err != nil {
 		return WindowsPrivateWriteError(err)
@@ -893,17 +893,18 @@ func WorkerLaunchRefreshPlan(locator *core.TargetsTargetLocator, sessionID strin
 		return sessiontypes.WorkerLaunchRefreshPlan{}, err
 	}
 	installed := workerRoot + "/launch.json"
-	body, err := upgradeSerdeJSONPretty(launch)
+	body, err := EncodeWorkerLaunchSettings(launch)
 	if err != nil {
 		return sessiontypes.WorkerLaunchRefreshPlan{}, fmt.Errorf("serialize worker launch config: %w", err)
 	}
 	digest := sha256.Sum256(body)
 	if windows, ok := targets.WindowsTargetOf(locator); ok && windows.Local() {
-		return sessiontypes.WorkerLaunchRefreshPlan{ExpectedSHA256: core.LowerHex(digest[:]), LocalPath: filepath.Join(workerRoot, "launch.json"), LocalBody: body}, nil
+		return sessiontypes.WorkerLaunchRefreshPlan{Settings: body, ExpectedSHA256: core.LowerHex(digest[:]), LocalPath: filepath.Join(workerRoot, "launch.json")}, nil
 	}
 	replace := writeLaunchConfigCommand(locator, installed, body).
 		WithPurpose("replace stale Mjolnir worker launch config")
 	return sessiontypes.WorkerLaunchRefreshPlan{
+		Settings:        body,
 		ExpectedSHA256:  core.LowerHex(digest[:]),
 		InstalledDigest: InstalledFileDigestCommand(locator, installed, "identify installed Mjolnir worker launch config"),
 		Replace: core.CommandPlan{
@@ -911,6 +912,11 @@ func WorkerLaunchRefreshPlan(locator *core.TargetsTargetLocator, sessionID strin
 			Commands:    []core.CommandSpec{replace},
 		},
 	}, nil
+}
+
+// EncodeWorkerLaunchSettings produces the exact bytes sent to publication.
+func EncodeWorkerLaunchSettings(launch *core.WorkerLaunchConfig) ([]byte, error) {
+	return upgradeSerdeJSONPretty(launch)
 }
 
 func writeLaunchConfigCommand(locator *core.TargetsTargetLocator, installed string, body []byte) core.CommandSpec {

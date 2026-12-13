@@ -1475,3 +1475,19 @@ func TestFenceCommandUsesPreparedExecutable(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchRefreshPlanRetainsExactSettingsBytes(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(t.TempDir(), "test-session")}
+	launch := &core.WorkerLaunchConfig{SessionID: "test-session", BridgeCommand: "fixture"}
+	plan, err := WorkerLaunchRefreshPlan(locator, "test-session", launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Settings) == 0 {
+		t.Fatal("missing publication settings")
+	}
+	digest := sha256.Sum256(plan.Settings)
+	if plan.ExpectedSHA256 != core.LowerHex(digest[:]) {
+		t.Fatal("settings and refresh digest differ")
+	}
+}
