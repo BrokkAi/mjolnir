@@ -1,0 +1,275 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+type ec2ClaimEIPTestExecutor struct {
+	core.ProcessExecutor
+	responses map[string]string
+	calls     []string
+}
+
+func (e *ec2ClaimEIPTestExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	for _, a := range cmd.Args {
+		if response, ok := e.responses[a]; ok {
+			e.calls = append(e.calls, a)
+			if strings.HasPrefix(response, "ERROR:") {
+				return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (" + strings.TrimPrefix(response, "ERROR:") + ") when calling Test: denied")}, nil
+			}
+			return core.CommandOutput{Stdout: []byte(response)}, nil
+		}
+	}
+	return core.CommandOutput{}, fmt.Errorf("unexpected AWS command %v", cmd.Args)
+}
+func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	op := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	key := filepath.Join(root, op, "id_ed25519")
+	instance := "i-1"
+	profile := "test-profile"
+	rec := controller.Ec2Record{Operation: op, Target: "spot", Region: "region", Account: "123", AwsProfile: &profile, InstanceID: &instance, Spot: true, AutoReplace: true, State: controller.Ec2RecordStateActive, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman", InstanceTypes: []string{"m5"}, Zones: []string{"z1", "z2"}, CreatedZone: "z1"}}
+	if err := os.MkdirAll(filepath.Dir(key), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	cfg := core.DefaultConfig()
+	ssh := core.SshConnection{Host: "example", IdentityFile: &key}
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	config := filepath.Join(t.TempDir(), "config.toml")
+	if err := cfg.SaveTo(config); err != nil {
+		t.Fatal(err)
+	}
+	exec := &ec2ClaimEIPTestExecutor{responses: map[string]string{"describe-instances": `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`}}
+	d := ec2ClaimEIPDeps{recordsRoot: root, configPath: config, executorFactory: func(context.Context) core.CommandExecutor { return exec }, newID: func() (string, error) { return "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", nil }}
+	r := testRuntimeState(t)
+
+	t.Run("persisted confirmation", func(t *testing.T) {
+		op2 := "cccccccccccccccccccccccccccccccc"
+		key2 := filepath.Join(root, op2, "id_ed25519")
+		ssh2 := core.SshConnection{Host: "example2", IdentityFile: &key2}
+		cfg.Machines["persisted"] = core.MachineSsh{SSH: ssh2, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+		cfg.Targets["persisted"] = core.TargetTemplateSshPodman{SSH: ssh2, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+		if err := cfg.SaveTo(config); err != nil {
+			t.Fatal(err)
+		}
+		saved := rec
+		saved.Target = "persisted"
+		saved.Operation = op2
+		saved.InstanceTerminated = true
+		saved.ReplacementTombstone = true
+		saved.DestroyRequested = true
+		if err := os.MkdirAll(filepath.Dir(key2), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := saved.Save(root); err != nil {
+			t.Fatal(err)
+		}
+		got, err := claimEc2HostReplacement(t.Context(), r, "persisted", false, d)
+		if err != nil || got.Claimed {
+			t.Fatalf("destroyed: %+v %v", got, err)
+		}
+		saved.DestroyRequested = false
+		if err := saved.Save(root); err != nil {
+			t.Fatal(err)
+		}
+		exec.calls = nil
+		got, err = claimEc2HostReplacement(t.Context(), r, "persisted", false, d)
+		if err != nil || !got.Claimed || len(exec.calls) != 0 {
+			t.Fatalf("persisted: %+v calls=%v err=%v", got, exec.calls, err)
+		}
+		for _, phase := range []core.Ec2HostReplacementPhase{core.Ec2ReplacementPhaseFailed, core.Ec2ReplacementPhasePaused, core.Ec2ReplacementPhaseCancelled} {
+			previous := got.Row.Phase
+			_, changed, err := store.UpdateEc2HostReplacementCAS("persisted", got.Row.ReplacementID, previous, func(row *core.Ec2HostReplacementRecord) error { row.Phase = phase; return nil })
+			if err != nil || !changed {
+				t.Fatal(err)
+			}
+			blocked, err := claimEc2HostReplacement(t.Context(), r, "persisted", true, d)
+			if err != nil || blocked.Claimed {
+				t.Fatalf("phase %s: %+v %v", phase, blocked, err)
+			}
+			got.Row.Phase = phase
+		}
+	})
+	t.Run("detection verdicts", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, response     string
+			schedule, suppress bool
+			notice             string
+		}{
+			{"shutting down", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"shutting-down"}}]}]}`, true, false, ""},
+			{"user termination", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Client.UserInitiatedShutdown"}}]}]}`, false, true, "Client.UserInitiatedShutdown"},
+			{"expired token", "ERROR:ExpiredToken", false, true, "ExpiredToken"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				exec.responses["describe-instances"] = tc.response
+				local := d
+				var scheduled time.Duration
+				suppressed := false
+				notice := ""
+				local.scheduleRecheck = func(_ string, delay time.Duration) { scheduled = delay }
+				local.suppress = func(string) { suppressed = true }
+				local.notify = func(s string) { notice = s }
+				got, err := claimEc2HostReplacement(t.Context(), r, "spot", true, local)
+				if err != nil || got.Claimed || (scheduled == 15*time.Second) != tc.schedule || suppressed != tc.suppress || !strings.Contains(notice, tc.notice) {
+					t.Fatalf("result=%+v err=%v delay=%v suppressed=%v notice=%s", got, err, scheduled, suppressed, notice)
+				}
+				if tc.name == "expired token" && (!strings.Contains(notice, "spot") || !strings.Contains(notice, "region") || !strings.Contains(notice, profile)) {
+					t.Fatal(notice)
+				}
+			})
+		}
+		exec.responses["describe-instances"] = `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`
+	})
+
+	t.Run("attached session prevents claim", func(t *testing.T) {
+		session := runtimeTestSession("ec2-attached", core.DefaultWorkspaceID, core.SessionStateRunning)
+		session.Target = core.TargetLocatorSshBare{Host: "example", Workspace: "/work/ec2-attached"}
+		runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+		runtime.Kind = core.LocatorKindName(session.Target)
+		runtime.Connection = core.TargetConnectionSsh{SSH: ssh}
+		session.TargetRuntime = &runtime
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+		local := d
+		local.isAttached = func(context.Context, string) (bool, error) { return true, nil }
+		got, err := claimEc2HostReplacement(t.Context(), r, "spot", true, local)
+		if err != nil || got.Claimed {
+			t.Fatalf("%+v %v", got, err)
+		}
+		session.Target = nil
+		session.TargetRuntime = nil
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("fresh confirmation", func(t *testing.T) {
+		got, err := claimEc2HostReplacement(t.Context(), r, "spot", true, d)
+		if err != nil || !got.Claimed {
+			t.Fatalf("claim: %+v %v", got, err)
+		}
+		if got.Row.Phase != core.Ec2ReplacementPhaseFencing || len(got.Row.Placements) != 2 || got.Row.Placements[1].Zone != "z1" {
+			t.Fatalf("placements: %+v", got.Row)
+		}
+		if !withOwner(r, func(o *runtimeStateOwner) bool {
+			_, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(key)]
+			return ok
+		}) {
+			t.Fatal("old operation was not marked dead")
+		}
+		saved, found, err := controller.LoadEc2Record(root, op)
+		if err != nil || !found || !saved.InstanceTerminated || !saved.ReplacementTombstone {
+			t.Fatalf("record: %+v %v", saved, err)
+		}
+	})
+	t.Run("same operation cannot reclaim", func(t *testing.T) {
+		got, err := claimEc2HostReplacement(t.Context(), r, "spot", true, d)
+		if err != nil || got.Claimed {
+			t.Fatalf("claim %+v %v", got, err)
+		}
+	})
+	t.Run("release", func(t *testing.T) {
+		_, changed, err := store.UpdateEc2HostReplacementCAS("spot", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", core.Ec2ReplacementPhaseFencing, func(row *core.Ec2HostReplacementRecord) error {
+			row.Phase = core.Ec2ReplacementPhaseReleasingOldEIP
+			return nil
+		})
+		if err != nil || !changed {
+			t.Fatal(err)
+		}
+		row, err := store.LoadEc2HostReplacement("spot")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Run("destroy requested", func(t *testing.T) {
+			saved, _, err := controller.LoadEc2Record(root, op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved.DestroyRequested = true
+			if err := saved.Save(root); err != nil {
+				t.Fatal(err)
+			}
+			got, changed, err := runEc2ReplacementReleaseEIPPhase(t.Context(), r, *row, d)
+			if err != nil || changed || got.Phase != core.Ec2ReplacementPhaseCancelled {
+				t.Fatalf("%+v %v %v", got, changed, err)
+			}
+			saved.DestroyRequested = false
+			if err := saved.Save(root); err != nil {
+				t.Fatal(err)
+			}
+			_, changed, err = store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, core.Ec2ReplacementPhaseCancelled, func(current *core.Ec2HostReplacementRecord) error {
+				current.Phase = core.Ec2ReplacementPhaseReleasingOldEIP
+				return nil
+			})
+			if err != nil || !changed {
+				t.Fatal(err)
+			}
+		})
+		t.Run("cancel", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			got, changed, err := runEc2ReplacementReleaseEIPPhase(ctx, r, *row, d)
+			if err != nil || changed || got.Phase != core.Ec2ReplacementPhaseReleasingOldEIP {
+				t.Fatalf("%+v %v %v", got, changed, err)
+			}
+		})
+
+		for _, tc := range []struct {
+			name, identity, address string
+			phase                   core.Ec2HostReplacementPhase
+		}{
+			{"expired", "ERROR:ExpiredToken", "", core.Ec2ReplacementPhasePaused},
+			{"account mismatch", `{"Account":"other"}`, "", core.Ec2ReplacementPhasePaused},
+			{"fatal", `{"Account":"123"}`, "ERROR:InternalError", core.Ec2ReplacementPhaseFailed},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				exec.responses["get-caller-identity"] = tc.identity
+				exec.responses["describe-addresses"] = tc.address
+				got, changed, err := runEc2ReplacementReleaseEIPPhase(t.Context(), r, *row, d)
+				if err != nil || changed || got.Phase != tc.phase {
+					t.Fatalf("%+v %v %v", got, changed, err)
+				}
+				_, changed, err = store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, tc.phase, func(current *core.Ec2HostReplacementRecord) error {
+					current.Phase = core.Ec2ReplacementPhaseReleasingOldEIP
+					return nil
+				})
+				if err != nil || !changed {
+					t.Fatal(err)
+				}
+			})
+		}
+		t.Run("success", func(t *testing.T) {
+			exec.calls = nil
+			exec.responses["get-caller-identity"] = `{"Account":"123"}`
+			exec.responses["describe-addresses"] = `{"Addresses":[{"AllocationId":"eipalloc-1"}]}`
+			exec.responses["release-address"] = `{}`
+			got, changed, err := runEc2ReplacementReleaseEIPPhase(t.Context(), r, *row, d)
+			if !strings.Contains(strings.Join(exec.calls, ","), "release-address") {
+				t.Fatalf("address not released: %v", exec.calls)
+			}
+			if err != nil || !changed || got.Phase != core.Ec2ReplacementPhaseProvisioning {
+				t.Fatalf("%+v %v %v", got, changed, err)
+			}
+		})
+	})
+}

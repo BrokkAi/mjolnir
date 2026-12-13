@@ -1,0 +1,316 @@
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync/atomic"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+type ec2ClaimEIPDeps struct {
+	recordsRoot     string
+	configPath      string
+	cloudFactory    func(context.Context, string, *string) *controller.Ec2Cloud
+	executorFactory func(context.Context) core.CommandExecutor
+	isAttached      func(context.Context, string) (bool, error)
+	newID           func() (string, error)
+	nowFunc         func() time.Time
+	notify          func(string)
+	scheduleRecheck func(string, time.Duration)
+	isSuppressed    func(string) bool
+	suppress        func(string)
+}
+type ec2ClaimResult struct {
+	Claimed bool
+	Row     core.Ec2HostReplacementRecord
+}
+
+func ec2ClaimEIPDefaults(r *RuntimeState, d ec2ClaimEIPDeps) ec2ClaimEIPDeps {
+	if d.executorFactory == nil {
+		d.executorFactory = func(ctx context.Context) core.CommandExecutor {
+			return core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx)
+		}
+	}
+	if d.cloudFactory == nil {
+		d.cloudFactory = func(ctx context.Context, region string, profile *string) *controller.Ec2Cloud {
+			return controller.NewEc2Cloud(&region, profile, d.executorFactory(ctx))
+		}
+	}
+	if d.isAttached == nil {
+		d.isAttached = r.lossAffectedWorkerIsAttached
+	}
+	if d.newID == nil {
+		d.newID = func() (string, error) { var b [16]byte; _, err := rand.Read(b[:]); return core.LowerHex(b[:]), err }
+	}
+	if d.nowFunc == nil {
+		d.nowFunc = time.Now
+	}
+	return d
+}
+func ec2ClaimEIPDrainContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		if core.UpgradeGate().WaitUntilDraining(ctx) == nil {
+			cancel()
+		}
+	}()
+	return ctx, cancel
+}
+func ec2ClaimEIPCancelled(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
+}
+func ec2ClaimEIPProfile(p *string) string {
+	if p == nil || *p == "" {
+		return "default"
+	}
+	return *p
+}
+func ec2ClaimEIPNotice(d ec2ClaimEIPDeps, msg string) {
+	if d.notify != nil {
+		d.notify(msg)
+	}
+}
+func ec2ClaimEIPAuth(d ec2ClaimEIPDeps, op, target, region string, profile *string, code string) {
+	if d.suppress != nil {
+		d.suppress(op)
+	}
+	ec2ClaimEIPNotice(d, l10n.F("Automatic replacement of %s stopped: AWS authentication failed in %s with profile %s (%s).", target, region, ec2ClaimEIPProfile(profile), code))
+}
+func ec2ClaimEIPConfig(cfg core.Config, target, key string) bool {
+	if _, disabled := cfg.DisabledTargets[target]; disabled {
+		return false
+	}
+	machine, ok := cfg.Machines[core.MachineID(target)].(core.MachineSsh)
+	if !ok || machine.SSH.IdentityFile == nil || !core.HostPathEqual(*machine.SSH.IdentityFile, key) {
+		return false
+	}
+	template, ok := cfg.Targets[target].(core.TargetTemplateSshPodman)
+	if !ok || template.SSH.IdentityFile == nil || !core.HostPathEqual(*template.SSH.IdentityFile, key) {
+		return false
+	}
+	id, ok := cfg.TemplateMachineID(target)
+	return ok && id == core.MachineID(target)
+}
+func ec2ClaimEIPActive(d ec2ClaimEIPDeps, target string) (*controller.Ec2Record, bool, error) {
+	cfg, err := core.ConfigLoadFrom(d.configPath)
+	if err != nil {
+		return nil, false, err
+	}
+	machine, ok := cfg.Machines[core.MachineID(target)].(core.MachineSsh)
+	if !ok || machine.SSH.IdentityFile == nil {
+		return nil, false, nil
+	}
+	rec, found, err := controller.LoadActiveEc2RecordForTarget(d.recordsRoot, target, *machine.SSH.IdentityFile)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	key := filepath.Join(d.recordsRoot, rec.Operation, "id_ed25519")
+	return rec, ec2ClaimEIPConfig(cfg, target, key) && rec.Spot && rec.AutoReplace && !rec.DestroyRequested && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && rec.State == controller.Ec2RecordStateActive && rec.InstanceID != nil && *rec.InstanceID != "", nil
+}
+
+//nolint:unused // Wired by the replacement service.
+func claimEc2HostReplacement(ctx context.Context, r *RuntimeState, targetName string, spotHint bool, d ec2ClaimEIPDeps) (ec2ClaimResult, error) {
+	d = ec2ClaimEIPDefaults(r, d)
+	ctx, cancel := ec2ClaimEIPDrainContext(ctx)
+	defer cancel()
+	result, err := ec2ClaimEIPClaim(ctx, r, targetName, spotHint, d)
+	if ec2ClaimEIPCancelled(ctx, err) {
+		return ec2ClaimResult{}, nil
+	}
+	return result, err
+}
+func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint bool, d ec2ClaimEIPDeps) (ec2ClaimResult, error) {
+	var empty ec2ClaimResult
+	prev, err := store.LoadEc2HostReplacement(target)
+	if err != nil {
+		return empty, err
+	}
+	lock, err := controller.Ec2LockTargetContext(ctx, d.recordsRoot, target)
+	if err != nil {
+		return empty, err
+	}
+	rec, eligible, err := ec2ClaimEIPActive(d, target)
+	lock.Drop()
+	if err != nil || !eligible {
+		return empty, err
+	}
+	now := d.nowFunc().UTC().Format(time.RFC3339Nano)
+	if !core.Ec2ClaimLineageDecision(prev, rec.Operation, "probe", now).Allowed || (d.isSuppressed != nil && d.isSuppressed(rec.Operation)) {
+		return empty, nil
+	}
+	key := filepath.Join(d.recordsRoot, rec.Operation, "id_ed25519")
+	cloud := d.cloudFactory(ctx, rec.Region, rec.AwsProfile)
+	if !rec.InstanceTerminated || !rec.ReplacementTombstone {
+		state, err := store.LoadState()
+		if err != nil {
+			return empty, err
+		}
+		unreachable := false
+		for session := range state.Sessions.Values() {
+			if !ec2FenceMatches(session, key) {
+				continue
+			}
+			attached, err := d.isAttached(ctx, session.ID)
+			if err != nil {
+				return empty, err
+			}
+			if attached {
+				return empty, nil
+			}
+			if session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected {
+				unreachable = true
+			}
+		}
+		if !unreachable && !hint {
+			return empty, nil
+		}
+		verdict, err := controller.ConfirmSpotInterruption(ctx, rec, cloud)
+		if err != nil {
+			return empty, err
+		}
+		switch v := verdict.(type) {
+		case controller.NotTerminated:
+			return empty, nil
+		case controller.ShuttingDown:
+			if d.scheduleRecheck != nil {
+				d.scheduleRecheck(target, 15*time.Second)
+			}
+			return empty, nil
+		case controller.UserOrOtherTermination:
+			if d.suppress != nil {
+				d.suppress(rec.Operation)
+			}
+			ec2ClaimEIPNotice(d, l10n.F("Automatic replacement of %s stopped: instance termination was not a Spot interruption (%s).", target, v.ReasonCode))
+			return empty, nil
+		case controller.AuthFailed:
+			ec2ClaimEIPAuth(d, rec.Operation, target, rec.Region, rec.AwsProfile, v.Code)
+			return empty, nil
+		case controller.ConfirmedSpot:
+		}
+	}
+	placements, err := controller.Ec2BuildReplacementPlacements(ctx, cloud, rec.LaunchSpec)
+	if err != nil {
+		if code, ok := controller.IsEc2AuthError(err); ok {
+			ec2ClaimEIPAuth(d, rec.Operation, target, rec.Region, rec.AwsProfile, code)
+			return empty, nil
+		}
+		return empty, err
+	}
+	lock, err = controller.Ec2LockTargetContext(ctx, d.recordsRoot, target)
+	if err != nil {
+		return empty, err
+	}
+	current, eligible, err := ec2ClaimEIPActive(d, target)
+	if err == nil && eligible && current.Operation == rec.Operation {
+		current.InstanceTerminated = true
+		current.ReplacementTombstone = true
+		err = current.Save(d.recordsRoot)
+	} else {
+		eligible = false
+	}
+	lock.Drop()
+	if err != nil || !eligible {
+		return empty, err
+	}
+	if ctx.Err() != nil {
+		return empty, ctx.Err()
+	}
+	r.markEc2OperationDead(key, target, rec.Operation, "spot interruption confirmed")
+	id, err := d.newID()
+	if err != nil {
+		return empty, err
+	}
+	row := core.Ec2HostReplacementRecord{TargetName: target, ReplacementID: id, OldOperation: rec.Operation, OldInstanceID: *rec.InstanceID, Region: rec.Region, Account: rec.Account, AwsProfile: rec.AwsProfile, Phase: core.Ec2ReplacementPhaseFencing, Placements: placements, StartedAt: now, UpdatedAt: now}
+	got, claimed, err := store.ClaimEc2HostReplacement(row)
+	return ec2ClaimResult{Claimed: claimed, Row: got}, err
+}
+
+//nolint:unused // Wired by the replacement service.
+func runEc2ReplacementReleaseEIPPhase(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2ClaimEIPDeps) (core.Ec2HostReplacementRecord, bool, error) {
+	d = ec2ClaimEIPDefaults(r, d)
+	ctx, cancel := ec2ClaimEIPDrainContext(ctx)
+	defer cancel()
+	updated, changed, err := ec2ClaimEIPRelease(ctx, r, row, d)
+	if ec2ClaimEIPCancelled(ctx, err) {
+		return row, false, nil
+	}
+	return updated, changed, err
+}
+func ec2ClaimEIPRelease(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2ClaimEIPDeps) (core.Ec2HostReplacementRecord, bool, error) {
+	lock, err := controller.Ec2LockTargetContext(ctx, d.recordsRoot, row.TargetName)
+	if err != nil {
+		return row, false, err
+	}
+	cfg, err := core.ConfigLoadFrom(d.configPath)
+	var rec *controller.Ec2Record
+	var found bool
+	if err == nil {
+		rec, found, err = controller.LoadEc2Record(d.recordsRoot, row.OldOperation)
+	}
+	allowed := err == nil && found && !rec.DestroyRequested && rec.State == controller.Ec2RecordStateActive && ec2ClaimEIPConfig(cfg, row.TargetName, filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"))
+	lock.Drop()
+	if err != nil {
+		return row, false, err
+	}
+	advance := func(phase core.Ec2HostReplacementPhase, msg string) (core.Ec2HostReplacementRecord, bool, error) {
+		updated, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, core.Ec2ReplacementPhaseReleasingOldEIP, func(current *core.Ec2HostReplacementRecord) error {
+			current.Phase = phase
+			current.UpdatedAt = d.nowFunc().UTC().Format(time.RFC3339Nano)
+			if msg != "" {
+				current.LastError = &msg
+			}
+			return nil
+		})
+		if changed && phase != core.Ec2ReplacementPhaseProvisioning {
+			for _, c := range updated.SessionsToResume {
+				r.wakeMailboxChildParent(c.SessionID)
+			}
+			if msg != "" {
+				ec2ClaimEIPNotice(d, msg)
+			}
+		}
+		if phase != core.Ec2ReplacementPhaseProvisioning {
+			return updated, false, err
+		}
+		return updated, changed, err
+	}
+	if !allowed {
+		return advance(core.Ec2ReplacementPhaseCancelled, "")
+	}
+	cloud := d.cloudFactory(ctx, row.Region, row.AwsProfile)
+	identity, err := cloud.Call("sts", []string{"get-caller-identity"}, controller.Ec2Object())
+	if ec2ClaimEIPCancelled(ctx, err) {
+		return row, false, nil
+	}
+	if err == nil {
+		account, _ := controller.ValueString(controller.ValueMember(identity, "Account"))
+		if account != row.Account || account == "" {
+			err = fmt.Errorf("AWS account mismatch: got %s, expected %s", account, row.Account)
+			msg := l10n.F("Automatic replacement of %s paused in %s with profile %s: %s", row.TargetName, row.Region, ec2ClaimEIPProfile(row.AwsProfile), err.Error())
+			return advance(core.Ec2ReplacementPhasePaused, msg)
+		}
+	}
+	if err == nil {
+		err = controller.ReleaseEc2OperationEIPs(ctx, cloud, row.OldOperation, row.OldInstanceID)
+	}
+	if ec2ClaimEIPCancelled(ctx, err) {
+		return row, false, nil
+	}
+	if err != nil {
+		phase := core.Ec2ReplacementPhaseFailed
+		if _, ok := controller.IsEc2AuthError(err); ok {
+			phase = core.Ec2ReplacementPhasePaused
+		}
+		msg := l10n.F("Automatic replacement of %s stopped in %s with profile %s: %s", row.TargetName, row.Region, ec2ClaimEIPProfile(row.AwsProfile), err.Error())
+		return advance(phase, msg)
+	}
+	return advance(core.Ec2ReplacementPhaseProvisioning, "")
+}
