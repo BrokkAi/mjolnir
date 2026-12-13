@@ -191,7 +191,7 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 		return committedReloadFailure{}, false, err
 	}
 	layout := workerstaging.WorkerEvidenceLayout(fenced)
-	if layout.RequireLaunchID && record.State != worker.LaunchAccepted {
+	if layout.RequireLaunchID && (record.State != worker.LaunchAccepted || record.OperationID == "") {
 		return committedReloadFailure{}, false, nil
 	}
 	exit, found, err := readWire[struct {
