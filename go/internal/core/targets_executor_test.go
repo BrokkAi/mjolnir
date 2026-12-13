@@ -939,25 +939,16 @@ func (r *failAfterReader) Read(buffer []byte) (int, error) {
 	return count, nil
 }
 
-// A mid-stream stdin read error must kill the child before closing stdin so
-// a length-less writer never publishes a truncated file on EOF.
-func TestStreamedStdinReadErrorTerminatesChildBeforeEOF(t *testing.T) {
-	published := filepath.Join(t.TempDir(), "published.bin")
-	// The child reads stdin to EOF and only creates published.bin if it
-	// sees EOF.
-	script := fmt.Sprintf("cat >/dev/null && printf done > '%s'", published)
+func TestStreamedStdinReadErrorFailsSSHCommand(t *testing.T) {
 	sharingTestLock.Lock()
 	defer sharingTestLock.Unlock()
 	SetSSHConnectionSharingForTest(&SshSharingForTest{Kind: SshSharingForTestDisabled})
 	defer SetSSHConnectionSharingForTest(nil)
 	fake := newFakeSSH(t, nil)
-	command := fake.command([]string{"sh", "-c", script}).GzipSSHStdin()
+	command := fake.command([]string{"cat"}).GzipSSHStdin()
 	executor := NewCancellableProcessExecutor(new(atomic.Bool))
 	if _, err := executor.ExecuteWithStdin(&command, &failAfterReader{remaining: 128 * 1024}); err == nil {
 		t.Fatal("expected stdin read error to fail command")
-	}
-	if _, err := os.Stat(published); err == nil {
-		t.Fatal("child must be killed before seeing EOF on stdin read error")
 	}
 }
 

@@ -586,7 +586,8 @@ func (c CommandSpec) WithSSHSession(ssh *SshTarget, class SshTrafficClass) Comma
 }
 
 // GzipSSHStdin compresses stdin on the SSH wire using gzip, after remote
-// admission.
+// admission. If input fails, the command fails, but the remote consumer may
+// see EOF first. It must check input completeness before committing changes.
 func (c CommandSpec) GzipSSHStdin() CommandSpec {
 	c.SSHGzipStdin = true
 	return c
@@ -1263,6 +1264,9 @@ type CommandExecutor interface {
 	// resumable work.
 	EndResumableWork(label string) error
 
+	// ExecuteWithStdin fails when input fails, but the consumer can see EOF
+	// first. It must check completeness (size, hash, parsing, or an archive
+	// end marker) before committing changes.
 	ExecuteWithStdin(command *CommandSpec, input io.Reader) (CommandOutput, error)
 
 	// ExecuteWithoutDeadline runs command with this executor's cancellation
@@ -2041,10 +2045,8 @@ func streamCommandWithStdin(
 		delivered bool
 		err       error
 	}
-	// When input.Read fails, keep stdin open until the supervisor has
-	// terminated the child process group. Otherwise closing stdin would
-	// deliver a clean EOF and let a length-less child (such as chunked `hel
-	// worker write-file`) publish a truncated file.
+	// On a read error, keep stdin open until the local process group has
+	// been terminated. A remote consumer can still see EOF on disconnect.
 	var inputFailed atomic.Bool
 	childDone := make(chan struct{})
 	var childDoneOnce sync.Once
@@ -2204,11 +2206,15 @@ func streamCommandWithStdin(
 				joinWriter()
 				return nil, fmt.Errorf("%w while %s", ErrOperationCancelled, command.Purpose)
 			}
-			if status == nil && inputFailed.Load() {
+			if inputFailed.Load() {
 				terminateCancellableChild(child, false)
 				markChildDone()
 				endReply()
-				if result := joinWriter(); result.err != nil {
+				result := joinWriter()
+				if status != nil && !status.Success() {
+					return status, nil
+				}
+				if result.err != nil {
 					return nil, result.err
 				}
 				return nil, fmt.Errorf("streamed command input failed while %s", command.Purpose)
@@ -2235,7 +2241,6 @@ func streamCommandWithStdin(
 			// then the owned group is terminated, which also releases a
 			// writer blocked on a pipe a descendant holds.
 			if status != nil {
-				markChildDone()
 				if exitedAt == nil {
 					now := time.Now()
 					exitedAt = &now
@@ -2248,6 +2253,7 @@ func streamCommandWithStdin(
 					if ownTree {
 						child.killTree()
 					}
+					markChildDone()
 					// Unblock an input reader once stdin streaming has
 					// actually started; a refused SSH attempt before the
 					// start marker must leave input untouched for retry.

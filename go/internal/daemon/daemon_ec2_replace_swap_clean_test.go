@@ -353,10 +353,8 @@ func TestEc2ReplacementUpgradeHandoffDuringCleanAndLock(t *testing.T) {
 
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "started")
-	script := fmt.Sprintf("#!/bin/sh\nprintf started > %q\nexec sleep 60\n", marker)
-	if err := os.WriteFile(filepath.Join(bin, "aws"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	script := fmt.Sprintf("#!/bin/sh\nprintf started > %q\nexec sleep 60\n", filepath.ToSlash(marker))
+	core.InstallFakeCommand(bin, "aws", script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	doneCleanup := make(chan error, 1)
 	go func() {
@@ -366,14 +364,15 @@ func TestEc2ReplacementUpgradeHandoffDuringCleanAndLock(t *testing.T) {
 		}
 		doneCleanup <- err
 	}()
-	deadline := time.After(10 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {
 			break
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
 		}
 		select {
-		case <-deadline:
-			t.Fatal("AWS subprocess did not start")
+		case err := <-doneCleanup:
+			t.Fatalf("cleanup returned before AWS subprocess started: %v", err)
 		case <-time.After(10 * time.Millisecond):
 		}
 	}

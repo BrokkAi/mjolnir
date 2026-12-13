@@ -945,13 +945,18 @@ func absoluteGitPath(repository string, output []byte) (string, error) {
 // worktree.
 func gitDirectories(runner GitCommandRunner, repository string) (gitDir string, commonDir string, err error) {
 	// One Git process prints a line for each.
-	output, err := gitBytes(runner, repository, []string{"rev-parse", "--absolute-git-dir", "--git-common-dir"}, nil,
-		"locate the Git directories")
+	arguments := []string{"rev-parse", "--absolute-git-dir", "--git-common-dir"}
+	output, err := runner.Run(repository, &GitCommand{Arguments: arguments})
 	if err != nil {
 		return "", "", err
 	}
-	lines := bytes.Split(bytes.TrimSuffix(output, []byte("\n")), []byte("\n"))
+	if output.Status != 0 {
+		return "", "", gitFailure("locate the Git directories", &output)
+	}
+	lines := bytes.Split(bytes.TrimSuffix(output.Stdout, []byte("\n")), []byte("\n"))
 	if len(lines) != 2 {
+		slog.Error("git returned unexpected directory output", "repository", repository, "arguments", arguments,
+			"stdout", fmt.Sprintf("%q", output.Stdout), "stderr", fmt.Sprintf("%q", output.Stderr))
 		return "", "", fmt.Errorf("git rev-parse printed %d lines for 2 Git directories; a path holds a line break", len(lines))
 	}
 	if gitDir, err = absoluteGitPath(repository, lines[0]); err != nil {
