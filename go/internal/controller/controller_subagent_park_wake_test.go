@@ -169,6 +169,34 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 		w.launch.With(func(r *worker.LaunchRecord) { data, _ = json.Marshal(r) })
 		return core.CommandOutput{Stdout: data}, nil
 	}
+	if slices.Contains(command.Args, "revoke-launch") {
+		var result worker.LaunchResult
+		w.launch.With(func(record *worker.LaunchRecord) {
+			arg := func(name string) string {
+				i := slices.Index(command.Args, name)
+				if i < 0 || i+1 >= len(command.Args) {
+					return ""
+				}
+				return command.Args[i+1]
+			}
+			if strconv.FormatUint(record.Revision, 10) != arg("--expected-revision") || string(record.State) != arg("--expected-state") || record.OperationID != arg("--operation-id") {
+				result = worker.LaunchUnexpectedRevision
+				return
+			}
+			switch record.State {
+			case worker.LaunchPending:
+				record.State = worker.LaunchRevoked
+				result = worker.LaunchDidRevoke
+			case worker.LaunchAccepted:
+				result = worker.LaunchAlreadyAccepted
+			default:
+				result = worker.LaunchAlreadyRevoked
+			}
+			record.Revision++
+		})
+		return core.CommandOutput{Stdout: []byte(result)}, nil
+	}
+
 	if w.container != nil {
 		if output, answered := w.container.answer(command); answered {
 			return output, nil
