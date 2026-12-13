@@ -96,6 +96,10 @@ To see it working, run the native interleaving tests in `Validation and Acceptan
   Rationale: the implementing child showed that running these commands with a staged control worker could upload under the session permit, which the plan forbids; no downgrade means a root with launch state always has an installed worker that supports the commands.
   Date/Author: 2026-12-13, parent, after the implementing child's finding.
 
+- Decision: a launch ID names one boot, not one worker permit. The first boot under a permit uses the permit's operation ID; each later boot under the same permit uses that ID with a boot sequence suffix (`<operation ID>.2`, `.3`, …) kept by the permit. The permit owns exactly its own boot IDs, and the ownership checks that compare a permit with a durable intent accept those IDs. IDs stay unique and are never reused, because operation IDs are and the sequence only grows within one permit.
+  Rationale: full-suite validation found that one lifecycle operation can boot twice (a failed suspend relaunches after the first launch was accepted and its worker exited); reusing the permit's ID made the second publication fail with "already-accepted", leaving the parent in Closing. An accepted ID must never be relaunched, so the second boot needs a new ID.
+  Date/Author: 2026-12-13, parent, after full-suite validation.
+
 - Decision: the daemon-to-worker control contract (`stop`, `liveness`, `holder`) stays frozen. `liveness` still reports dead when the lock is free; decisions that act on "dead" learn about a pending launch from the launch record, not from a changed `liveness`.
   Rationale: `AGENTS.md`; stopping an older worker must never need the daemon's new build. The compatibility tests in `go/internal/worker/worker_control_contract_windows_test.go` and `go/internal/workerstaging/worker_binary_tests_unix_test.go` keep guarding it.
   Date/Author: 2026-12-12, parent.
