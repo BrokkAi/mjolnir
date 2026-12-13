@@ -23,34 +23,42 @@ import (
 const ec2ReplacementUnreachableDebounce = 30 * time.Second
 
 type ec2ReplacementServiceConfig struct {
-	recordsRoot, configPath           string
-	debounce                          time.Duration
-	retryBaseBackoff, retryMaxBackoff time.Duration
-	cloudFactory                      func(context.Context, string, *string) *controller.Ec2Cloud
-	executorFactory                   func(context.Context) core.CommandExecutor
-	provisionLocked                   func(context.Context, string, *controller.Ec2Cloud, core.CommandExecutor, controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error)
-	cleanupLocked                     func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record, bool) error
-	resumeFunc                        func(context.Context, core.Ec2ResumeCandidate, string, string, string) (ec2HostResumeOutcome, error)
-	prestageFunc                      func(context.Context, core.Ec2HostReplacementRecord)
-	isAttached                        func(context.Context, string) (bool, error)
-	newID                             func() (string, error)
-	nowFunc                           func() time.Time
-	notify                            func(string)
+	recordsRoot, configPath                                  string
+	debounce                                                 time.Duration
+	imdsExecutorFactory                                      func(context.Context) core.CommandExecutor
+	triggerLiveSync                                          func(context.Context, string, string) bool
+	imdsRetryDelay, imdsFlushInterval, imdsFallbackWakeDelay time.Duration
+	retryBaseBackoff, retryMaxBackoff                        time.Duration
+	cloudFactory                                             func(context.Context, string, *string) *controller.Ec2Cloud
+	executorFactory                                          func(context.Context) core.CommandExecutor
+	provisionLocked                                          func(context.Context, string, *controller.Ec2Cloud, core.CommandExecutor, controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error)
+	cleanupLocked                                            func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record, bool) error
+	resumeFunc                                               func(context.Context, core.Ec2ResumeCandidate, string, string, string) (ec2HostResumeOutcome, error)
+	prestageFunc                                             func(context.Context, core.Ec2HostReplacementRecord)
+	isAttached                                               func(context.Context, string) (bool, error)
+	newID                                                    func() (string, error)
+	nowFunc                                                  func() time.Time
+	notify                                                   func(string)
 }
 type ec2ReplacementService struct {
-	state         *RuntimeState
-	cfg           ec2ReplacementServiceConfig
-	ctx           context.Context
-	cancel        context.CancelFunc
-	wakes         *ec2ReplacementWakes
-	wg            sync.WaitGroup
-	mu            sync.Mutex
-	suppressed    map[string]struct{}
-	retryAttempts map[string]int
+	state               *RuntimeState
+	cfg                 ec2ReplacementServiceConfig
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	wakes               *ec2ReplacementWakes
+	wg                  sync.WaitGroup
+	mu                  sync.Mutex
+	suppressed          map[string]struct{}
+	retryAttempts       map[string]int
+	imdsWatchers        map[string]*ec2ImdsWatcher
+	interruptionNoticed map[string]struct{}
+	interruptionAt      map[string]time.Time
 }
 
 func spawnEc2ReplacementService(r *RuntimeState, ctx context.Context) *ec2ReplacementService {
-	return newEc2ReplacementServiceWithConfig(r, ctx, ec2ReplacementServiceConfig{})
+	return newEc2ReplacementServiceWithConfig(r, ctx, ec2ReplacementServiceConfig{imdsExecutorFactory: func(ctx context.Context) core.CommandExecutor {
+		return core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+	}})
 }
 func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context, c ec2ReplacementServiceConfig) *ec2ReplacementService {
 	if c.recordsRoot == "" {
@@ -67,6 +75,18 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 	}
 	if c.retryMaxBackoff == 0 {
 		c.retryMaxBackoff = 5 * time.Minute
+	}
+	if c.imdsRetryDelay == 0 {
+		c.imdsRetryDelay = 5 * time.Second
+	}
+	if c.imdsFlushInterval == 0 {
+		c.imdsFlushInterval = 20 * time.Second
+	}
+	if c.imdsFallbackWakeDelay == 0 {
+		c.imdsFallbackWakeDelay = 125 * time.Second
+	}
+	if c.triggerLiveSync == nil {
+		c.triggerLiveSync = r.sessionManager.TriggerLiveSync
 	}
 	if c.notify == nil {
 		c.notify = func(m string) { r.pushNotice("", m) }
@@ -85,11 +105,17 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 		}
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}}
+	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}, imdsWatchers: map[string]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, interruptionAt: map[string]time.Time{}}
 	s.wakes = newEc2ReplacementWakes(ctx, c.debounce, s.runTarget)
 	return s
 }
-func (s *ec2ReplacementService) stop()                            { s.cancel(); s.wakes.stop(); s.wg.Wait() }
+func (s *ec2ReplacementService) stop() {
+	s.mu.Lock()
+	s.cancel()
+	s.mu.Unlock()
+	s.wakes.stop()
+	s.wg.Wait()
+}
 func (s *ec2ReplacementService) notifyTargetUnreachable(n string) { s.wakes.unreachable(n) }
 func (s *ec2ReplacementService) notifyTargetReconnected(n string) { s.wakes.reconnected(n) }
 func (s *ec2ReplacementService) notifySpotHint(n string)          { s.wakes.wake(n, true) }
@@ -186,6 +212,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		}
 		row = &res.Row
 	}
+	s.stopImdsWatcher(name)
 	defer s.scheduleInFlightRetry(ctx, name)
 	cloud := func(ctx context.Context, r core.Ec2HostReplacementRecord) *controller.Ec2Cloud {
 		return s.cfg.cloudFactory(ctx, r.Region, r.AwsProfile)
@@ -347,6 +374,11 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			return ctx.Err()
 		}
 		name, configuredHere := configured[rec.Operation]
+		if configuredHere && rec.State == controller.Ec2RecordStateActive && rec.Spot && rec.AutoReplace && !rec.DestroyRequested && !rec.InstanceTerminated && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") {
+			if _, busy := owned[rec.Operation]; !busy {
+				s.ensureImdsWatcher(name, rec.Operation)
+			}
+		}
 		if configuredHere && rec.Spot && rec.AutoReplace && !rec.DestroyRequested && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && rec.State == controller.Ec2RecordStateActive && rec.InstanceTerminated && rec.ReplacementTombstone {
 			existing, e := store.LoadEc2HostReplacement(name)
 			if e != nil {
@@ -372,39 +404,61 @@ func (r *RuntimeState) NotifySpotInterruptionHint(n string) {
 		s.notifySpotHint(n)
 	}
 }
-func (r *RuntimeState) ec2ReplacementSessionTarget(id string) string {
-	return withOwner(r, func(o *runtimeStateOwner) string {
+
+type ec2SessionTarget struct{ name, operation string }
+
+func (r *RuntimeState) ec2ReplacementSessionTarget(id string) ec2SessionTarget {
+	return withOwner(r, func(o *runtimeStateOwner) ec2SessionTarget {
 		c := o.controller()
 		session, ok := c.State.Sessions.Get(id)
 		if !ok {
-			return ""
+			return ec2SessionTarget{}
 		}
 		if session.TargetRuntime != nil {
 			if ssh, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh); ok && ssh.SSH.IdentityFile != nil {
 				for name, m := range c.Config.Machines {
 					if machine, ok := m.(core.MachineSsh); ok && machine.SSH.IdentityFile != nil && core.HostPathEqual(*machine.SSH.IdentityFile, *ssh.SSH.IdentityFile) {
-						return string(name)
+						identity := canonicalEc2Identity(*machine.SSH.IdentityFile)
+						if identity != "" {
+							return ec2SessionTarget{string(name), filepath.Base(filepath.Dir(identity))}
+						}
+						return ec2SessionTarget{name: string(name)}
 					}
 				}
 			}
 		}
 		if name, ok := c.Config.TemplateMachineID(session.TargetTemplateID); ok {
-			return string(name)
+			if machine, ok := c.Config.Machines[name].(core.MachineSsh); ok && machine.SSH.IdentityFile != nil {
+				identity := canonicalEc2Identity(*machine.SSH.IdentityFile)
+				if identity != "" {
+					return ec2SessionTarget{string(name), filepath.Base(filepath.Dir(identity))}
+				}
+			}
+			return ec2SessionTarget{name: string(name)}
 		}
-		return ""
+		return ec2SessionTarget{}
 	})
 }
 func (r *RuntimeState) NotifySessionUnreachable(id string) {
 	if s := r.ec2Replacement.Load(); s != nil {
-		if n := r.ec2ReplacementSessionTarget(id); n != "" {
-			s.notifyTargetUnreachable(n)
+		target := r.ec2ReplacementSessionTarget(id)
+		if target.name != "" {
+			if target.operation != "" && s.isInterruptionNoticed(target.operation) {
+				s.wakes.wake(target.name, true)
+			} else {
+				s.notifyTargetUnreachable(target.name)
+			}
 		}
 	}
 }
 func (r *RuntimeState) NotifySessionReconnected(id string) {
 	if s := r.ec2Replacement.Load(); s != nil {
-		if n := r.ec2ReplacementSessionTarget(id); n != "" {
-			s.notifyTargetReconnected(n)
+		target := r.ec2ReplacementSessionTarget(id)
+		if target.name != "" {
+			s.notifyTargetReconnected(target.name)
+			if target.operation != "" {
+				s.ensureImdsWatcher(target.name, target.operation)
+			}
 		}
 	}
 }

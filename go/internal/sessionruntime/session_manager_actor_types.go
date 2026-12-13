@@ -101,6 +101,9 @@ type ActorCommandSync struct {
 	Reply *async.OneshotSender[error]
 }
 
+// ActorCommandTriggerLiveSync requests a non-final live sync.
+type ActorCommandTriggerLiveSync struct{ Trigger string }
+
 // ActorCommandFinalLiveSync runs a final live sync.
 type ActorCommandFinalLiveSync struct {
 	Context      context.Context
@@ -157,6 +160,7 @@ type ActorCommandRelayJob struct {
 
 func (ActorCommandSubmit) isActorCommand()               {}
 func (ActorCommandSync) isActorCommand()                 {}
+func (ActorCommandTriggerLiveSync) isActorCommand()      {}
 func (ActorCommandFinalLiveSync) isActorCommand()        {}
 func (ActorCommandRespondElicitation) isActorCommand()   {}
 func (ActorCommandStopBackgroundTask) isActorCommand()   {}
@@ -256,6 +260,7 @@ func dropActorCommand(command ActorCommand) {
 	switch command := command.(type) {
 	case ActorCommandSync:
 		command.Reply.Drop()
+	case ActorCommandTriggerLiveSync:
 	case ActorCommandFinalLiveSync:
 		command.Reply.Drop()
 	case ActorCommandRespondElicitation:
@@ -337,6 +342,8 @@ func ActorCommandOperationName(command ActorCommand) string {
 		return "submit"
 	case ActorCommandSync:
 		return "sync"
+	case ActorCommandTriggerLiveSync:
+		return "trigger_live_sync"
 	case ActorCommandFinalLiveSync:
 		return "final_live_sync"
 	case ActorCommandRespondElicitation:
@@ -366,6 +373,7 @@ func ActorCommandReject(command ActorCommand, sessionID string, message string) 
 	switch command := command.(type) {
 	case ActorCommandSubmit:
 		rejected(command.Reply.Send(SubmitReply{Failure: failureOf(message)}), "submit", "submit")
+	case ActorCommandTriggerLiveSync:
 	case ActorCommandFinalLiveSync:
 		// The receiver is allowed to be gone: nobody waits on a final sync
 		// that was refused.

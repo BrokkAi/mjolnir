@@ -15326,6 +15326,11 @@
         "internal/daemon/daemon_ec2_replace_provision.go"
       ]
     },
+    "Spot interruption notice received for %s; flushing session mirrors before termination.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_imds.go"
+      ]
+    },
     "Stable SSH destination that the new host can use to reach this host": {
       "in": [
         "internal/cli/migrate.go"

@@ -3382,6 +3382,7 @@
     "Split down": "Dividir para baixo",
     "Split right": "Dividir à direita",
     "Spot capacity exhausted for %s in region %s": "Capacidade Spot esgotada para %s na região %s",
+    "Spot interruption notice received for %s; flushing session mirrors before termination.": "Aviso de interrupção Spot recebido para %s; sincronizando os espelhos das sessões antes do encerramento.",
     "Stable SSH destination that the new host can use to reach this host": "Endereço SSH estável que o novo host pode usar para alcançar este host",
     "Stable producer-chosen identity; repeat it after an ambiguous reply": "Identificador estável escolhido pelo produtor; repita-o após uma resposta ambígua",
     "Stage 2": "Etapa 2",
