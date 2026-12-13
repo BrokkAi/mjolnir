@@ -1,8 +1,10 @@
 package launchfence
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -25,6 +27,58 @@ func TestReadWorkerRootUsesRecordWithoutInstalledWorker(t *testing.T) {
 			record, fenced, err := ReadWorkerRoot(core.ProcessExecutor{}, &locator, root)
 			if err != nil || !fenced || string(record.State) != state {
 				t.Fatalf("record=%+v fenced=%v err=%v", record, fenced, err)
+			}
+		})
+	}
+}
+
+type windowsExecutor struct {
+	core.ProcessExecutor
+	commands []string
+	outputs  []core.CommandOutput
+	err      error
+}
+
+func (e *windowsExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.commands = append(e.commands, strings.Join(command.Args, " "))
+	if len(e.outputs) == 0 {
+		return core.CommandOutput{}, e.err
+	}
+	output := e.outputs[0]
+	e.outputs = e.outputs[1:]
+	return output, nil
+}
+
+func TestReadWorkerRootRemoteWindows(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "win", Os: core.SshHostOsWindows}}
+	transport := errors.New("transport failed")
+	for _, tc := range []struct {
+		name        string
+		outputs     []core.CommandOutput
+		err         error
+		wantInstall bool
+		wantError   bool
+	}{
+		{"record", []core.CommandOutput{{}, {Stdout: []byte(`{"revision":3,"state":"pending"}`)}}, nil, false, false},
+		{"missing", []core.CommandOutput{{}, {Status: 1}, {Status: 1}}, nil, true, true},
+		{"old", []core.CommandOutput{{}, {Status: 2, Stderr: []byte("unrecognized subcommand")}}, nil, true, true},
+		{"transport", []core.CommandOutput{{}}, transport, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &windowsExecutor{outputs: tc.outputs, err: tc.err}
+			record, fenced, err := ReadWorkerRoot(executor, locator, `workers\abc`)
+			if !fenced || (err != nil) != tc.wantError {
+				t.Fatalf("record=%+v fenced=%v err=%v", record, fenced, err)
+			}
+			var install *WorkerInstallRequired
+			if errors.As(err, &install) != tc.wantInstall {
+				t.Fatalf("install error: %v", err)
+			}
+			if len(executor.commands) < 2 || !strings.Contains(executor.commands[0], "where.exe") || !strings.Contains(executor.commands[1], "read-launch") {
+				t.Fatalf("commands: %v", executor.commands)
+			}
+			if err == nil && record.Revision != 3 {
+				t.Fatalf("record: %+v", record)
 			}
 		})
 	}
