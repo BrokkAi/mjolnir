@@ -101,7 +101,7 @@ Some failures do not produce an event:
 - A daemon crash before it owns its store, or after it releases the store while exiting.
 - A worker crash before it owns its root directory.
 - A process killed with `SIGKILL`, a power loss, or another death without a Go crash trace.
-- A worker crash when no later worker runs from the same root, such as when the target is gone or the session is destroyed.
+- A worker crash when no later worker runs from the same root, such as when the target is gone or the session is destroyed, or when only lifecycle operations attach to it.
 - An error still waiting in memory when the daemon stops or dies, before it is written to a file. The error that ends a daemon run is logged after collection has stopped, so it stays in the daemon's log only.
 
 Worker log errors and terminal or command-line client crashes are not collected.

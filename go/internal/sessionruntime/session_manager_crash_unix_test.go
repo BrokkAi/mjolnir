@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -162,6 +163,9 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		t.Fatal(err)
 	}
 	connection.Close()
+	if _, err := os.Stat(path(c)); err != nil {
+		t.Fatalf("standalone attachment acknowledged crash: %v", err)
+	}
 	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +198,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if err := os.Remove(local); err != nil {
 		t.Fatal(err)
 	}
-	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
-		t.Fatal(err)
+	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err == nil {
+		t.Fatal("failed write was not reported")
 	}
 	if _, err := os.Stat(path(retryID)); err != nil {
 		t.Fatalf("failed write acknowledged crash: %v", err)
@@ -243,6 +247,122 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if err != nil || len(events) != 2 {
 		t.Fatalf("unavailable retry events %v: %v", events, err)
 	}
+	// The managed actor probes on its own connection, then uses another
+	// connection for the blocked spool write and acknowledgement.
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := core.NewCommandSpec(executable, []string{"-test.run=^TestWorkerCrashRelayProxy$"}).WithPurpose("crash relay proxy")
+	spec.Env["MJ_CRASH_PROXY_SOCKET"] = filepath.Join(root, "control.sock")
+	managedTarget := sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession, Spec: spec}
+	oldWrite := writeWorkerCrashEvent
+	defer func() { writeWorkerCrashEvent = oldWrite }()
+	runManaged := func(id string, cancel bool) {
+		t.Helper()
+		header.Launch = id
+		body, err := json.Marshal(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path(id), append(append([]byte("mj-crash "), body...), []byte("\npanic: x\n")...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		entered, release := make(chan struct{}), make(chan struct{})
+		writeWorkerCrashEvent = func(event telemetry.Event, dest string) error {
+			close(entered)
+			<-release
+			return telemetry.WriteActive(event, dest)
+		}
+		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
+		managedCtx := context.WithValue(ctx, crashReportOwnerKey{}, owner)
+		var attached *StandaloneSession
+		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &managedTarget, &attached); err != nil {
+			t.Fatal(err)
+		}
+		<-entered
+		if _, err := attached.Client.Status(managedCtx); err != nil {
+			t.Fatalf("connection unusable while spool blocked: %v", err)
+		}
+		var concurrent *StandaloneSession
+		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &managedTarget, &concurrent); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := concurrent.Client.Status(managedCtx); err != nil {
+			t.Fatalf("second connection unusable: %v", err)
+		}
+		concurrent.Close()
+		if cancel {
+			owner.cancel()
+			if _, err := os.Stat(path(id)); err != nil {
+				t.Fatalf("cancelled report already acknowledged: %v", err)
+			}
+		}
+		close(release)
+		if cancel {
+			owner.stop()
+		} else {
+			owner.mu.Lock()
+			task := owner.task
+			owner.mu.Unlock()
+			if task == nil {
+				t.Fatal("missing crash task")
+			}
+			if _, err := task.Join(ctx); err != nil {
+				t.Fatal(err)
+			}
+			owner.stop()
+		}
+		attached.Close()
+		if cancel {
+			if _, err := os.Stat(path(id)); err != nil {
+				t.Fatalf("cancelled report lost: %v", err)
+			}
+		} else if _, err := os.Stat(path(id)); !os.IsNotExist(err) {
+			t.Fatalf("report not acknowledged: %v", err)
+		}
+	}
+	telemetry.SetStartDecision(telemetry.Decision{Collect: true, Destination: telemetry.DestinationLocal})
+	telemetry.SetActiveSpool(spool, telemetry.DestinationLocal)
+	firstManaged := newID()
+	logs.Reset()
+	runManaged(firstManaged, false)
+	events, err = os.ReadDir(local)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("managed crash event missing: %v %v", events, err)
+	}
+	if strings.Count(logs.String(), "session worker crashed") != 1 {
+		t.Fatalf("managed crash logs: %s", logs.String())
+	}
+	cancelledID := newID()
+	runManaged(cancelledID, true)
+	writeWorkerCrashEvent = oldWrite
+	reporter := newCrashReportOwner(ctx, core.LeasedRelaySession)
+	var reopened *StandaloneSession
+	if _, err := SyncActorConnection(context.WithValue(ctx, crashReportOwnerKey{}, reporter), core.NewRecoveryGate(), &managedTarget, &reopened); err != nil {
+		t.Fatal(err)
+	}
+	reporter.mu.Lock()
+	task := reporter.task
+	reporter.mu.Unlock()
+	if task == nil {
+		t.Fatal("missing retry task")
+	}
+	if _, err := task.Join(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reporter.stop()
+	reopened.Close()
+	if _, err := os.Stat(path(cancelledID)); !os.IsNotExist(err) {
+		t.Fatalf("retry not acknowledged: %v", err)
+	}
+	if strings.Count(logs.String(), "session worker crashed") != 2 {
+		t.Fatalf("retry logs: %s", logs.String())
+	}
+	events, err = os.ReadDir(local)
+	if err != nil || len(events) != 4 {
+		t.Fatalf("retry event missing: %v %v", events, err)
+	}
 	telemetry.SetStartDecision(telemetry.Decision{})
 	telemetry.SetActiveSpool(nil, "")
 
@@ -289,6 +409,14 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		t.Fatalf("attach with unrenamable crashes: %v", err)
 	}
 	blocked.Close()
+	if spy.count("crash_reports") != 0 {
+		t.Fatalf("standalone attachment read crash reports: %v", spy.names())
+	}
+	workerClient := connect(spy)
+	if err := reportWorkerCrashes(ctx, workerClient, core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
+	}
+	workerClient.Close()
 	if spy.count("crash_reports") < 5 {
 		t.Fatalf("did not page through failures: %v", spy.names())
 	}
@@ -305,6 +433,11 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		t.Fatal(err)
 	}
 	attached.Close()
+	workerClient = connect(spy)
+	if err := reportWorkerCrashes(ctx, workerClient, core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
+	}
+	workerClient.Close()
 	if spy.count("crash_reports") < 5 {
 		t.Fatalf("did not page through crashes: %v", spy.names())
 	}
@@ -333,4 +466,28 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		t.Fatalf("logged crashes again: %s", logs.String())
 	}
 
+}
+
+// Existing paging assertions exercise the page processor with a test client.
+func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID string) error {
+	first, err := client.CrashReports(ctx, []string{}, "")
+	if err != nil {
+		return err
+	}
+	return reportWorkerCrashPages(ctx, client, sessionID, first)
+}
+
+// TestWorkerCrashRelayProxy is a subprocess that forwards a relay connection.
+func TestWorkerCrashRelayProxy(t *testing.T) {
+	path, ok := os.LookupEnv("MJ_CRASH_PROXY_SOCKET")
+	if !ok {
+		return
+	}
+	connection, err := net.Dial("unix", path)
+	if err != nil {
+		os.Exit(1)
+	}
+	go func() { _, _ = io.Copy(connection, os.Stdin); _ = connection.Close() }()
+	_, _ = io.Copy(os.Stdout, connection)
+	os.Exit(0)
 }

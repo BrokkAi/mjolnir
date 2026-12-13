@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -243,44 +244,40 @@ func ConnectStandaloneSession(ctx context.Context, target *sessiontypes.RelaySes
 	return connectStandaloneInner(ctx, target, nil, nil)
 }
 
-// reportWorkerCrashes logs the crashes of earlier worker attempts on this
-// root once each. It returns an error only when the connection can no longer
-// be used (a call timed out, was cancelled or lost its transport), which
-// fails the attachment as a failed Status would; an error the worker reports
-// is logged and leaves the attachment as it was.
-func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID string) error {
-	if client.ProtocolVersion() < core.RelayCrashReportsProtocol {
-		return nil
-	}
-	err := func() error {
-		cursor := ""
-		for {
-			found, err := client.CrashReports(ctx, []string{}, cursor)
-			if err != nil {
+// writeWorkerCrashEvent is replaced by crash-ingestion tests to control a
+// write that is in progress while the actor is cancelled.
+var writeWorkerCrashEvent = telemetry.WriteActive
+
+// reportWorkerCrashPages processes an already-read page and subsequent pages.
+func reportWorkerCrashPages(ctx context.Context, client *RelayClient, sessionID string, found core.RelayResponsePayloadCrashReports) error {
+	var writeErr error
+	for len(found.Reports) != 0 {
+		attempts := make([]string, 0, len(found.Reports))
+		samples := make(map[string]string, len(found.Reports))
+		for _, report := range found.Reports {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if len(found.Reports) == 0 {
-				return nil
-			}
-			attempts := make([]string, 0, len(found.Reports))
-			samples := make(map[string]string, len(found.Reports))
-			for _, report := range found.Reports {
-				decision := telemetry.StartDecision()
-				if decision.Unavailable {
-					continue
-				}
-				if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", decision); ok {
-					if err := telemetry.WriteActive(event, destination); err != nil {
-						continue
-					}
-				}
-				attempts = append(attempts, report.Attempt)
-				samples[report.Attempt] = report.Sample
-			}
-			cursor = found.Reports[len(found.Reports)-1].Attempt
-			if len(attempts) == 0 {
+			decision := telemetry.StartDecision()
+			if decision.Unavailable {
 				continue
 			}
+			if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", decision); ok {
+				if err := writeWorkerCrashEvent(event, destination); err != nil {
+					if writeErr == nil {
+						writeErr = fmt.Errorf("write crash event: %w", err)
+					}
+					continue
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			attempts = append(attempts, report.Attempt)
+			samples[report.Attempt] = report.Sample
+		}
+		cursor := found.Reports[len(found.Reports)-1].Attempt
+		if len(attempts) != 0 {
 			acknowledged, err := client.CrashReports(ctx, attempts, "")
 			if err != nil {
 				return err
@@ -292,15 +289,13 @@ func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID str
 				}
 			}
 		}
-	}()
-	if err == nil {
-		return nil
+		var err error
+		found, err = client.CrashReports(ctx, []string{}, cursor)
+		if err != nil {
+			return err
+		}
 	}
-	if client.abandoned != nil || RelayTransportDeadMarks(err) || ctx.Err() != nil {
-		return err
-	}
-	slog.Warn("could not report session worker crashes", "session_id", sessionID, "error", err)
-	return nil
+	return writeErr
 }
 
 func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, prepared *RelayClient, baseline *core.LiveSessionBaseline) (*StandaloneSession, error) {
@@ -455,9 +450,6 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 				return nil, err
 			}
 		}
-	}
-	if err := reportWorkerCrashes(ctx, client, sessionID); err != nil {
-		return nil, err
 	}
 	connected = true
 	return connection, nil
@@ -2450,4 +2442,65 @@ func errorChainAny(err error, visit func(error) bool) bool {
 		}
 	}
 	return false
+}
+
+// crashReportOwner belongs to one session actor, across its reconnects.
+// Its mutex makes starting and retiring the single task one decision.
+type crashReportOwner struct {
+	mu        sync.Mutex
+	sessionID string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	task      *core.JoinHandle[struct{}]
+}
+type crashReportOwnerKey struct{}
+
+func newCrashReportOwner(parent context.Context, sessionID string) *crashReportOwner {
+	ctx, cancel := context.WithCancel(parent)
+	return &crashReportOwner{ctx: ctx, cancel: cancel, sessionID: sessionID}
+}
+func (o *crashReportOwner) start(target sessiontypes.RelaySessionTarget, page core.RelayResponsePayloadCrashReports) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.ctx.Err() != nil {
+		return
+	}
+	if o.task != nil {
+		select {
+		case <-o.task.Done():
+			if _, err := o.task.Join(context.Background()); err != nil {
+				slog.Warn("session worker crash reporting failed; reports remain for the next attachment", "session_id", target.SessionID, "error", err)
+			}
+		default:
+			return
+		}
+	}
+	spec := target.Spec.Clone()
+	o.task = core.Spawn(func() struct{} {
+		defer func() {
+			if failure := recover(); failure != nil && o.ctx.Err() == nil {
+				slog.Warn("session worker crash reporting failed; reports remain for the next attachment", "session_id", target.SessionID, "error", fmt.Sprint(failure))
+			}
+		}()
+		client, err := ConnectRelayClient(o.ctx, &spec, target.SessionID)
+		if err == nil {
+			defer client.Close()
+			err = reportWorkerCrashPages(o.ctx, client, target.SessionID, page)
+		}
+		if err != nil && o.ctx.Err() == nil {
+			slog.Warn("session worker crash reporting failed; reports remain for the next attachment", "session_id", target.SessionID, "error", err)
+		}
+		return struct{}{}
+	})
+}
+func (o *crashReportOwner) stop() {
+	o.cancel()
+	o.mu.Lock()
+	task := o.task
+	o.mu.Unlock()
+	if task != nil {
+		if _, err := task.Join(context.Background()); err != nil {
+			slog.Warn("session worker crash reporting failed; reports remain for the next attachment", "session_id", o.sessionID, "error", err)
+		}
+	}
 }
