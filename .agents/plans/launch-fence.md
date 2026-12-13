@@ -114,6 +114,10 @@ To see it working, run the native interleaving tests in `Validation and Acceptan
   Rationale: review round 4 found that recovery on POSIX returned WorkerInstallRequired before reaching its own binary preparation (so it could never recover), that restore ran the legacy cleanup outside the lock on the first restore of a pre-fence root, and that choosing the reset by installed-worker capability let a fenced root take the unlocked path. Preparing the current worker first answers all three with one rule and removes a code path.
   Date/Author: 2026-12-13, parent, after review round 4.
 
+- Decision: a root whose record is in the cutover state is settled before anyone reads it. Every daemon reader obtains the layout through one function that, on finding a cutover record, first runs a `finish-cutover` fence command (under `worker.lock`, repeatable, the same steps publication runs) with the installed or prepared current worker, and only then returns the fenced layout. No reader interprets a half-migrated root.
+  Rationale: review round 5 found that writing the record first (chosen so a crash after the file moves cannot leave a legacy-looking root without its legacy files) leaves the opposite window: a record that says fenced while the committed Move's marker and settings still have legacy names, so Move repair missed a committed Move. No ordering of the steps alone removes both windows; finishing the cutover before reading does.
+  Date/Author: 2026-12-13, parent, after review round 5.
+
 - Decision: the daemon-to-worker control contract (`stop`, `liveness`, `holder`) stays frozen. `liveness` still reports dead when the lock is free; decisions that act on "dead" learn about a pending launch from the launch record, not from a changed `liveness`.
   Rationale: `AGENTS.md`; stopping an older worker must never need the daemon's new build. The compatibility tests in `go/internal/worker/worker_control_contract_windows_test.go` and `go/internal/workerstaging/worker_binary_tests_unix_test.go` keep guarding it.
   Date/Author: 2026-12-12, parent.
