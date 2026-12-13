@@ -87,6 +87,13 @@ func TestPublishLaunchRejectsTruncatedInput(t *testing.T) {
 }
 
 func TestFinishCutoverCommand(t *testing.T) {
+	const rootKey = "MJ_TEST_FINISH_CUTOVER_ROOT"
+	if root, ok := os.LookupEnv(rootKey); ok {
+		if status := workerMain([]string{"hel", "worker", "finish-cutover", "--root", root}); status != 0 {
+			t.Fatalf("finish-cutover: %d", status)
+		}
+		return
+	}
 	root := t.TempDir()
 	settings := []byte(`{"session_id":"legacy"}`)
 	if err := os.WriteFile(filepath.Join(root, "launch.json"), settings, 0600); err != nil {
@@ -95,8 +102,9 @@ func TestFinishCutoverCommand(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "worker-launch-state.json"), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if status := workerMain([]string{"hel", "worker", "finish-cutover", "--root", root}); status != 0 {
-		t.Fatalf("finish-cutover: %d", status)
+	output := runSelf(t, t.Name(), nil, map[string]string{rootKey: root})
+	if output.Status != 0 || !bytes.Contains(output.Stdout, []byte("published")) {
+		t.Fatalf("finish status %d: %s", output.Status, output.Stderr)
 	}
 	got, err := os.ReadFile(filepath.Join(root, "worker-settings.json"))
 	if err != nil || !bytes.Equal(got, settings) {
