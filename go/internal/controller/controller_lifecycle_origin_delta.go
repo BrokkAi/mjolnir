@@ -290,7 +290,11 @@ func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root
 	}
 	name := core.CurrentWorkerSettingsName(fenced)
 	if windows, ok := targets.WindowsTargetOf(backend); ok && !windows.Local() {
-		output, err := workerstaging.RunWindowsWorkerProbeOperation(executor, backend, root, "settings")
+		mode := "settings-legacy"
+		if fenced {
+			mode = "settings-fenced"
+		}
+		output, err := workerstaging.RunWindowsWorkerProbeOperation(executor, backend, root, mode)
 		if err != nil {
 			return core.WorkerLaunchConfig{}, nil, err
 		}

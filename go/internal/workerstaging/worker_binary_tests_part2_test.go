@@ -30,6 +30,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -1469,7 +1470,7 @@ func TestFenceCommandUsesPreparedExecutable(t *testing.T) {
 		{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "container"},
 		{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}},
 	} {
-		command := launchFenceCommand(&locator, "prepared-worker", "revoke-launch", "--root", "root")
+		command := launchfence.Command(&locator, "prepared-worker", "revoke-launch", "--root", "root")
 		text := command.Program + " " + strings.Join(command.Args, " ")
 		if !strings.Contains(text, "prepared-worker") || !strings.Contains(text, "revoke-launch") {
 			t.Fatalf("%v command did not use the prepared worker: %s", locator.Kind, text)

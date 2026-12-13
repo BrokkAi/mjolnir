@@ -20,8 +20,14 @@ type windowsProbeRecords struct {
 }
 
 func runWindowsProbe(command workerCommandWindowsProbe) error {
-	if command.mode == "settings" {
-		path, err := core.CurrentLocalWorkerSettingsPath(command.root)
+	if command.mode == "settings" || command.mode == "settings-legacy" || command.mode == "settings-fenced" {
+		var path string
+		var err error
+		if command.mode == "settings" {
+			path, err = core.CurrentLocalWorkerSettingsPath(command.root)
+		} else {
+			path = filepath.Join(command.root, core.CurrentWorkerSettingsName(command.mode == "settings-fenced"))
+		}
 		if err != nil {
 			return err
 		}

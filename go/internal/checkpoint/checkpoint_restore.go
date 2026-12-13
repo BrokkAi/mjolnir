@@ -25,6 +25,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 )
 
 // QueueRestorePolicy is who dispatches the archived queue and the archived
@@ -381,7 +382,7 @@ func restoreProjectMemory(archive *VerifiedArchive, payloadReader *CheckpointPay
 // to the harness home; nil when the relay has no launch or the launch has no
 // project memory.
 func projectMemoryRoots(spec *CheckpointRestoreSpec) (*[2]string, error) {
-	launchPath, err := core.CurrentLocalWorkerSettingsPath(spec.RelayRoot)
+	launchPath, err := launchfence.LocalSettingsPath(spec.RelayRoot)
 	if err != nil {
 		return nil, err
 	}

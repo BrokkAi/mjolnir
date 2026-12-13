@@ -6,6 +6,7 @@ package checkpoint
 import (
 	"encoding/json"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -58,10 +59,14 @@ func TestCaptureAcceptsLegacyAndScopedSuspendAndRejectsMismatchedScope(t *testin
 }
 
 func TestCaptureCheckpointFromFencedRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in")
+	}
 	t.Parallel()
 	spec, _ := checkpointFixture(t, t.TempDir())
 	checkpointWriteFile(t, filepath.Join(spec.RelayRoot, "launch.json"), []byte(`{invalid`))
-	checkpointWriteFile(t, filepath.Join(spec.RelayRoot, core.WorkerLaunchStateFile), []byte(`{}`))
+	checkpointWriteFile(t, filepath.Join(spec.RelayRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`))
+	core.InstallFakeWorker(spec.RelayRoot, "hel", "#!/bin/sh\nprintf '%s' '{\"revision\":1,\"state\":\"cutover\"}'\n")
 	settings, err := json.Marshal(map[string]any{"harness_home": spec.HarnessHome})
 	checkpointNoError(t, err)
 	checkpointWriteFile(t, filepath.Join(spec.RelayRoot, core.FencedWorkerSettingsFile), settings)

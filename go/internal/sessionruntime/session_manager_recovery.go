@@ -587,12 +587,12 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	if _, ok := targets.WindowsTargetOf(&plan.LaunchLocator); ok {
 		executable = targets.WindowsWorkerBinary(plan.LaunchRoot)
 	}
-	record, _, err := workerstaging.ReadInstalledLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
+	record, fenced, err := workerstaging.ReadWorkerRootFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
 	if err != nil {
 		return nil, err
 	}
-	if record.OperationID == "" {
-		return nil, nil // Legacy intent: the existing recovery path handles it.
+	if !fenced || record.State == worker.LaunchCutover {
+		return nil, nil // No published launch: the recovery path publishes it.
 	}
 	swap, err := core.UpgradeActivityUnlessDraining("worker recovery swap")
 	if err != nil {

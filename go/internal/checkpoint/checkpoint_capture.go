@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 )
 
 // captureCheckpointStageManifest is the stage's manifest file name (Rust
@@ -1124,7 +1125,7 @@ func collectCheckpointRepositories(workspaceRoot string, specifications []Checkp
 }
 
 func verifyOriginDeltaCaptureScope(relayRoot string, workspaceRoot string, sessionID string, repositories []CheckpointRepositorySpec, git GitCommandRunner) error {
-	path, err := core.CurrentLocalWorkerSettingsPath(relayRoot)
+	path, err := launchfence.LocalSettingsPath(relayRoot)
 	if err != nil {
 		return err
 	}
@@ -1548,7 +1549,7 @@ func collectCheckpointRepository(
 // retaining the controller's requirement that the export belongs to the
 // same physical harness home.
 func CheckpointHarnessHome(relayRoot string, requested string) (string, error) {
-	path, err := core.CurrentLocalWorkerSettingsPath(relayRoot)
+	path, err := launchfence.LocalSettingsPath(relayRoot)
 	if err != nil {
 		return "", err
 	}
@@ -1638,7 +1639,7 @@ func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string
 	if err != nil {
 		return nil, CheckpointReportOmissions{}, err
 	}
-	launchPath, err := core.CurrentLocalWorkerSettingsPath(relayRoot)
+	launchPath, err := launchfence.LocalSettingsPath(relayRoot)
 	if err != nil {
 		return nil, CheckpointReportOmissions{}, err
 	}

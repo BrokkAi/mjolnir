@@ -122,6 +122,16 @@ func TestWindowsProbeSettingsSelectsRootState(t *testing.T) {
 			t.Fatalf("got %q stderr=%q err=%v, want %q", out.Stdout, out.Stderr, err, want)
 		}
 	}
+	for _, mode := range []string{"settings-legacy", "settings-fenced"} {
+		cmd := exec.Command(executable, "-test.run=^TestWindowsProbeNativeHelper$")
+		cmd.Env = append(os.Environ(), "MJ_TEST_COHERENT_ROOT="+root, "MJ_TEST_COHERENT_MODE="+mode)
+		out, err := core.RunWithInput(cmd, nil)
+		want := strings.TrimPrefix(mode, "settings-")
+		if err != nil || !out.Status.Success() || string(out.Stdout) != want {
+			t.Fatalf("%s: got %q stderr=%q err=%v, want %q", mode, out.Stdout, out.Stderr, err, want)
+		}
+	}
+
 }
 
 func TestWindowsProbePausedLaunchAndDeniedAccess(t *testing.T) {

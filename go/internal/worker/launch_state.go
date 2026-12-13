@@ -14,27 +14,21 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 )
 
 const WorkerLaunchStateFile = core.WorkerLaunchStateFile
 
-type LaunchState string
+type LaunchState = launchfence.LaunchState
 
 const (
-	LaunchCutover  LaunchState = "cutover"
-	LaunchPending  LaunchState = "pending"
-	LaunchAccepted LaunchState = "accepted"
-	LaunchRevoked  LaunchState = "revoked"
+	LaunchCutover  = launchfence.LaunchCutover
+	LaunchPending  = launchfence.LaunchPending
+	LaunchAccepted = launchfence.LaunchAccepted
+	LaunchRevoked  = launchfence.LaunchRevoked
 )
 
-type LaunchRecord struct {
-	Revision         uint64      `json:"revision"`
-	OperationID      string      `json:"operation_id"`
-	State            LaunchState `json:"state"`
-	BuildID          string      `json:"build_id"`
-	BootInputs       string      `json:"boot_inputs"`
-	IncludedReloadID string      `json:"included_reload_id,omitempty"`
-}
+type LaunchRecord = launchfence.LaunchRecord
 
 // PublishSettingsLaunch validates and applies settings during publication.
 func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState LaunchState, operationID, buildID string, input []byte, expectedDigest string) (LaunchResult, error) {
