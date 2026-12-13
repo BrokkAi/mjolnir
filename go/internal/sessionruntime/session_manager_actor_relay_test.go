@@ -155,6 +155,7 @@ case "$2" in
   printf '{"revision":1,"operation_id":"%%s","state":"pending","build_id":"%%s","boot_inputs":"%%s/boot"}' "$op" %s %s > %s/worker-launch-state.json
   printf published ;;
  revoke-launch) printf already-accepted ;;
+ finish-cutover) printf published ;;
  run) sed 's/"state":"pending"/"state":"accepted"/' %s/worker-launch-state.json > %s/accepted && mv %s/accepted %s/worker-launch-state.json && touch %s ;;
  *) exit 1 ;;
 esac

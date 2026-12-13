@@ -330,6 +330,8 @@ func (e *missingRecoveryExecutor) writeRecord() error {
 func (e *missingRecoveryExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
 	args := strings.Join(cmd.Args, " ")
 	switch {
+	case strings.Contains(args, "finish-cutover"):
+		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
 	case cmd.Program == "probe":
 		return core.CommandOutput{Stdout: []byte("dead")}, nil
 	case strings.Contains(args, "read-launch"):
@@ -436,7 +438,7 @@ func TestRecoveryAwaitingReadinessPreparesMissingPOSIXWorker(t *testing.T) {
 		t.Fatalf("outcome=%+v err=%v commands=%v", outcome, err, fixture.commands)
 	}
 	got := strings.Join(fixture.commands, ",")
-	if !strings.Contains(got, "missing,missing,read,revoke") || !strings.Contains(got, "promote") || !strings.Contains(got, "publish") || !strings.HasSuffix(got, "start") {
+	if !strings.Contains(got, "missing,missing,read,read,revoke") || !strings.Contains(got, "promote") || !strings.Contains(got, "publish") || !strings.HasSuffix(got, "start") {
 		t.Fatalf("commands=%s", got)
 	}
 }
