@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -48,7 +46,7 @@ func (e *wakePreparationExecutor) ExecuteWithoutDeadline(command *core.CommandSp
 	return e.Execute(command)
 }
 
-func TestCancelledWakePreparationClosesCandidateAndReleasesStaging(t *testing.T) {
+func TestWakeCandidateCloseReleasesStaging(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -71,18 +69,7 @@ func TestCancelledWakePreparationClosesCandidateAndReleasesStaging(t *testing.T)
 	if !slices.Contains(executor.live, first) {
 		t.Fatalf("candidate not registered: %v", executor.live)
 	}
-	gate := core.NewRecoveryGate()
-	attempt, refusal := gate.TryStart(id, core.BackgroundWorkWorkerPreparation)
-	if refusal != nil {
-		t.Fatalf("preparation refused: %+v", refusal)
-	}
-	defer attempt.Release()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	owner, err := ownWakePreparation(ctx, attempt, &controller.PreparedWindowsWake{Backend: locator, Candidate: candidate}, nil, nil)
-	if !errors.Is(err, context.Canceled) || owner != nil {
-		t.Fatalf("cancelled handoff = %v, %v", owner, err)
-	}
+	candidate.Close()
 	if executor.cleaned != 1 {
 		t.Fatalf("candidate cleanup calls = %d", executor.cleaned)
 	}

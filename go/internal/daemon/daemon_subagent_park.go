@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // How long a whole park may run: an idle reservation, one stop, one write.
@@ -311,57 +312,90 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	return parked.value, nil
 }
 
-// wakePreparationOwner transfers the staged worker to exactly one lifecycle.
-type wakePreparationOwner struct {
-	mu       sync.Mutex
-	prepared *controller.PreparedWindowsWake
-}
-
-func (o *wakePreparationOwner) take() *controller.PreparedWindowsWake {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	prepared := o.prepared
-	o.prepared = nil
-	return prepared
-}
-
-func (o *wakePreparationOwner) close() { o.take().Close() }
+type wakePreparedContextKey struct{}
 
 func wakePreparationHandoffRefusal() error {
 	return core.RefusalPrecondition("daemon upgrade is in progress; retry the wake after the upgrade").WithCode(core.HandoffRefusalCode)
 }
 
-func wakeHandoffStarted(draining <-chan struct{}) bool {
-	if core.UpgradeIsDraining() {
-		return true
+// prepareUnparkWorker runs on the joinable lifecycle before foreground admission.
+func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context) (*controller.PreparedWindowsWake, error) {
+	type placement struct {
+		windows bool
+		err     error
 	}
-	select {
-	case <-draining:
-		return true
-	default:
-		return false
+	target := withOwner(t.state, func(owner *runtimeStateOwner) placement {
+		loaded := owner.controller()
+		session := loaded.State.Sessions.GetShared(t.sessionID)
+		if session == nil || session.Target == nil {
+			return placement{}
+		}
+		backend, err := targets.BackendLocator(session.Target, session, &loaded.Config)
+		if err != nil {
+			return placement{err: err}
+		}
+		windows, ok := targets.WindowsTargetOf(&backend)
+		return placement{windows: ok && !windows.Local()}
+	})
+	if target.err != nil {
+		return nil, target.err
 	}
-}
-
-// ownWakePreparation keeps the candidate on every path until a lifecycle takes it.
-func ownWakePreparation(ctx context.Context, attempt *core.RecoveryAttempt, prepared *controller.PreparedWindowsWake, preparationErr error, draining <-chan struct{}) (*wakePreparationOwner, error) {
-	owner := &wakePreparationOwner{prepared: prepared}
-	var err error
-	switch {
-	case wakeHandoffStarted(draining):
-		err = wakePreparationHandoffRefusal()
-	case ctx.Err() != nil:
-		err = ctx.Err()
-	case attempt.Cancelled():
-		err = errors.New("parked worker preparation was interrupted by another session operation; retry the wake")
-	default:
-		err = preparationErr
+	if !target.windows {
+		return nil, nil
 	}
+	attempt, refusal := t.state.sessionGate().TryStart(t.sessionID, core.BackgroundWorkWorkerPreparation)
+	if refusal != nil {
+		if refusal.Cause == core.RefusalCauseDaemonDraining || core.UpgradeIsDraining() {
+			return nil, wakePreparationHandoffRefusal()
+		}
+		return nil, fmt.Errorf("cannot prepare parked worker while session is busy: %v", refusal.Holders)
+	}
+	defer attempt.Release()
+	prepCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopShutdown := context.AfterFunc(t.operationControl.shutdown, cancel)
+	defer stopShutdown()
+	draining, stopDraining := watchDraining(prepCtx, true)
+	defer stopDraining()
+	cancelled, stopCancelled := watchCancelled(prepCtx, &t.operationControl)
+	defer stopCancelled()
+	go func() {
+		select {
+		case <-draining:
+			cancel()
+		case <-cancelled:
+			cancel()
+		case <-prepCtx.Done():
+		}
+	}()
+	loaded, err := blocking(prepCtx, controller.ControllerLoad)
 	if err != nil {
-		owner.close()
+		if core.UpgradeIsDraining() {
+			return nil, wakePreparationHandoffRefusal()
+		}
 		return nil, err
 	}
-	return owner, nil
+	executor := core.NewCancellableProcessExecutor(attempt.Cancellation()).WithCancellation(prepCtx).WithShutdownCancellation(t.operationControl.shutdown)
+	prepared, err := loaded.PrepareWindowsWake(prepCtx, t.sessionID, executor)
+	handoff := core.UpgradeIsDraining()
+	select {
+	case <-draining:
+		handoff = true
+	default:
+	}
+	if handoff {
+		prepared.Close()
+		return nil, wakePreparationHandoffRefusal()
+	}
+	if err != nil {
+		prepared.Close()
+		return nil, err
+	}
+	if attempt.Cancelled() || t.cancelled.Load() || prepCtx.Err() != nil {
+		prepared.Close()
+		return nil, core.OperationCancelled("parked worker preparation interrupted")
+	}
+	return prepared, nil
 }
 
 // Accept a durable wake and launch the worker. Its actor observes startup
@@ -376,45 +410,6 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 		return err
 	}
 	if _, life, _, found := r.ChildParkSnapshot(childSessionID); found && life == core.ChildLifeParked {
-		attempt, refusal := r.sessionGate().TryStart(childSessionID, core.BackgroundWorkWorkerPreparation)
-		if refusal != nil {
-			if refusal.Cause == core.RefusalCauseDaemonDraining || core.UpgradeIsDraining() {
-				return wakePreparationHandoffRefusal()
-			}
-			return fmt.Errorf("cannot prepare parked worker while session is busy: %v", refusal.Holders)
-		}
-		defer attempt.Release()
-		prepCtx, cancelPreparation := context.WithCancel(ctx)
-		defer cancelPreparation()
-		draining, stopWatching := watchDraining(prepCtx, true)
-		defer stopWatching()
-		go func() {
-			select {
-			case <-draining:
-				cancelPreparation()
-			case <-prepCtx.Done():
-			}
-		}()
-		loaded, err := blocking(prepCtx, controller.ControllerLoad)
-		if err != nil {
-			if wakeHandoffStarted(draining) {
-				return wakePreparationHandoffRefusal()
-			}
-			return err
-		}
-		executor := core.NewCancellableProcessExecutor(attempt.Cancellation()).WithCancellation(prepCtx)
-		prepared, err := loaded.PrepareWindowsWake(prepCtx, childSessionID, executor)
-		owner, err := ownWakePreparation(ctx, attempt, prepared, err, draining)
-		if err != nil {
-			return err
-		}
-		transferred := false
-		defer func() {
-			if !transferred {
-				owner.close()
-			}
-		}()
-		attempt.Release()
 		watch, err := r.startOrJoinLifecycle(ctx, childSessionID, lifecycleKindUnpark,
 			// A close cancels preparation or readiness observation, then
 			// settles the child through its ordinary lifecycle.
@@ -424,8 +419,7 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 				if err != nil {
 					return nil, err
 				}
-				prepared := owner.take()
-				defer prepared.Close()
+				prepared, _ := ctx.Value(wakePreparedContextKey{}).(*controller.PreparedWindowsWake)
 				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor, prepared); err != nil {
 					return nil, err
 				}
@@ -434,13 +428,6 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 		if err != nil {
 			return err
 		}
-		cleanup := watch.Clone()
-		transferred = true
-		go func() {
-			defer cleanup.Close()
-			defer owner.close()
-			_, _ = runtimeStateWaitLifecycleResult(context.Background(), cleanup)
-		}()
 		defer watch.Close()
 		_, err = runtimeStateWaitLifecycleResult(ctx, watch)
 		r.removeCompletedLifecycle(watch)

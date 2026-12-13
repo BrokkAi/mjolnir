@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -309,7 +310,7 @@ func TestWindowsWakePreparationYieldsToHandoff(t *testing.T) {
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *tar.exe*) trap ': > "$MJ_TEST_WAKE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_WAKE_UPLOAD"; cat >/dev/null; while [ ! -e "$MJ_TEST_WAKE_RELEASE" ]; do sleep 1; done; exit 1;;
+ *tar.exe*) trap ': > "$MJ_TEST_WAKE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; printf x >> "$MJ_TEST_WAKE_UPLOAD"; cat >/dev/null; while [ ! -e "$MJ_TEST_WAKE_RELEASE" ]; do sleep 1; done; exit 1;;
  *--hel-run*) exit 1;;
  *) exit 0;;
 esac
@@ -369,6 +370,34 @@ esac
 	if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
 		t.Fatalf("wake upload held upgrade admission: %v", labels)
 	}
+	waiterCtx, cancelWaiter := context.WithCancel(ctx)
+	waiterDone := make(chan error, 1)
+	go func() { waiterDone <- state.UnparkSubagent(waiterCtx, child.ID) }()
+	select {
+	case err := <-waiterDone:
+		t.Fatalf("second wake did not join preparation: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancelWaiter()
+	select {
+	case err := <-waiterDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled waiter = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelled wake waiter did not return")
+	}
+	upload, err := os.ReadFile(marker)
+	if err != nil || string(upload) != "x" {
+		t.Fatalf("preparation uploads = %q, %v", upload, err)
+	}
+	joinedDone := make(chan error, 1)
+	go func() { joinedDone <- state.UnparkSubagent(ctx, child.ID) }()
+	select {
+	case err := <-joinedDone:
+		t.Fatalf("joined wake returned before preparation ended: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
 	core.UpgradeGate().BeginDraining()
 	defer core.UpgradeGate().ExpireDrainForTest()
 	if err := state.UnparkSubagent(ctx, child.ID); err == nil {
@@ -390,5 +419,517 @@ esac
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("handoff did not cancel wake preparation")
+	}
+	select {
+	case err := <-joinedDone:
+		refusal, ok := core.RefusalOf(err)
+		if !ok {
+			t.Fatalf("joined wake handoff error = %v", err)
+		}
+		if code, _ := refusal.Code(); code != core.HandoffRefusalCode {
+			t.Fatalf("joined wake handoff error = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("joined wake did not finish")
+	}
+}
+
+func TestWindowsChildStartRepreparesChangedMachineSSHOptions(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldMarker, newMarker := filepath.Join(dir, "old"), filepath.Join(dir, "new")
+	oldRelease, newRelease := filepath.Join(dir, "old-release"), filepath.Join(dir, "new-release")
+	oldExit, newExit := filepath.Join(dir, "old-exit"), filepath.Join(dir, "new-exit")
+	oldPID, newPID := filepath.Join(dir, "old-pid"), filepath.Join(dir, "new-pid")
+	reportMarker := filepath.Join(dir, "report")
+	t.Setenv("MJ_ORDER_REPORT", reportMarker)
+	for name, value := range map[string]string{"MJ_ORDER_OLD": oldMarker, "MJ_ORDER_NEW": newMarker, "MJ_ORDER_OLD_RELEASE": oldRelease, "MJ_ORDER_NEW_RELEASE": newRelease, "MJ_ORDER_OLD_EXIT": oldExit, "MJ_ORDER_NEW_EXIT": newExit, "MJ_ORDER_OLD_PID": oldPID, "MJ_ORDER_NEW_PID": newPID} {
+		t.Setenv(name, value)
+	}
+	releaseFakeSSH(t, oldRelease, oldMarker, oldExit, oldPID)
+	releaseFakeSSH(t, newRelease, newMarker, newExit, newPID)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *tar.exe*)
+   case "$*" in
+    *IdentitiesOnly=yes*) trap ': > "$MJ_ORDER_OLD_EXIT"' 0; printf '%s' "$$" > "$MJ_ORDER_OLD_PID"; : > "$MJ_ORDER_OLD"; cat >/dev/null; while [ ! -e "$MJ_ORDER_OLD_RELEASE" ]; do sleep 1; done; exit 1;;
+    *IdentitiesOnly=no*) trap ': > "$MJ_ORDER_NEW_EXIT"' 0; printf '%s' "$$" > "$MJ_ORDER_NEW_PID"; : > "$MJ_ORDER_NEW"; cat >/dev/null; while [ ! -e "$MJ_ORDER_NEW_RELEASE" ]; do sleep 1; done; exit 1;;
+    *) exit 7;;
+   esac;;
+ *ensure-directory*) : > "$MJ_ORDER_REPORT"; exit 8;;
+ *--hel-run*) exit 1;;
+ *) exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	source := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	ssh := core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows, ExtraArgs: []string{"-o", "IdentitiesOnly=yes"}}
+	win := core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = win
+	config.Machines["box"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: `.local\share\hel\workspaces`}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("SSH options change")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	parent.TargetTemplateID = "win"
+	parent.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `workspaces\` + parent.ID}
+	machine := core.MachineID("box")
+	parent.MachineID = &machine
+	runtime := core.TargetRuntimeSettingsFromTemplate(win)
+	parent.TargetRuntime = &runtime
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		if err := os.WriteFile(oldRelease, nil, 0600); err != nil {
+			t.Errorf("release old: %v", err)
+		}
+		if err := os.WriteFile(newRelease, nil, 0600); err != nil {
+			t.Errorf("release new: %v", err)
+		}
+		cancel()
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			t.Error("child start did not finish")
+		}
+	})
+	go func() {
+		defer close(finished)
+		_, err := state.StartSubagentSession(ctx, sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: parent.ID, RequestKey: "change-options", TaskName: "task", ProfileID: "codex", InitialPrompt: "work"})
+		done <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "old SSH preparation", func() bool { _, err := os.Stat(oldMarker); return err == nil })
+	ssh.ExtraArgs = []string{"-o", "IdentitiesOnly=no"}
+	config.Machines["box"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: `.local\share\hel\workspaces`}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldRelease, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, daemonTestWait, "new SSH preparation", func() bool { _, err := os.Stat(newMarker); return err == nil })
+	if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
+		t.Fatalf("preparation held admission: %v", labels)
+	}
+	if _, err := os.Stat(reportMarker); !os.IsNotExist(err) {
+		t.Fatalf("report command reached an unprepared host: %v", err)
+	}
+	cancel()
+	if err := os.WriteFile(newRelease, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled child start succeeded")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("child start did not stop")
+	}
+}
+
+func TestUnfinishedOrchestratorReplayPreparesItsDestination(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker, release, exited, pidPath := filepath.Join(dir, "upload"), filepath.Join(dir, "release"), filepath.Join(dir, "exited"), filepath.Join(dir, "pid")
+	for k, v := range map[string]string{"MJ_REPLAY_UPLOAD": marker, "MJ_REPLAY_RELEASE": release, "MJ_REPLAY_EXITED": exited, "MJ_REPLAY_PID": pidPath} {
+		t.Setenv(k, v)
+	}
+	releaseFakeSSH(t, release, marker, exited, pidPath)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *tar.exe*) trap ': > "$MJ_REPLAY_EXITED"' 0; printf '%s' "$$" > "$MJ_REPLAY_PID"; : > "$MJ_REPLAY_UPLOAD"; cat >/dev/null; while [ ! -e "$MJ_REPLAY_RELEASE" ]; do sleep 1; done; exit 0;;
+ *--hel-run*) exit 1;;
+ *) exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	source := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = win
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("orchestrator replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("1123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateProvisioning)
+	child.TargetTemplateID = "win"
+	child.Target = nil
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	relation.RequestKey = "replay"
+	relation.Orchestrator = true
+	group := relation.StartupGroupID()
+	prompt := relation.InitialPrompt
+	entries := store.APIFollowupSteps(group, store.StartFollowup{Prompt: &prompt})
+	if len(entries) != 1 {
+		t.Fatalf("startup steps: %d", len(entries))
+	}
+	encoded, err := core.SerdeJSON(entries[0].Step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []store.StartupDelivery{{SessionID: child.ID, CommandID: entries[0].CommandID, StepJSON: string(encoded), Phase: "pending", GroupID: &group}}
+	if err := store.RegisterSubagentWithStartup(&child, &relation, rows, nil, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		if err := os.WriteFile(release, nil, 0600); err != nil {
+			t.Errorf("release replay: %v", err)
+		}
+		cancel()
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			t.Error("replay did not finish")
+		}
+	})
+	request := core.SubagentToolRequest{RequestID: "replay", Action: core.SubagentToolActionSpawnOrchestrator{TaskName: "task", Instructions: "work"}}
+	go func() {
+		defer close(finished)
+		_, err := state.startOrchestratorSession(ctx, parent.ID, request, nil)
+		done <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "orchestrator replay preparation", func() bool { _, err := os.Stat(marker); return err == nil })
+	if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
+		t.Fatalf("replay preparation held admission: %v", labels)
+	}
+	children, err := store.ListSubagentIDs(parent.ID)
+	if err != nil || len(children) != 1 || children[0] != child.ID {
+		t.Fatalf("children=%v err=%v", children, err)
+	}
+	delivery, err := store.LoadLatestStartupGroup(child.ID)
+	if err != nil || len(delivery) != 1 || delivery[0].CommandID != entries[0].CommandID {
+		t.Fatalf("delivery=%+v err=%v", delivery, err)
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("replay: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("replay did not finish")
+	}
+	children, err = store.ListSubagentIDs(parent.ID)
+	if err != nil || len(children) != 1 || children[0] != child.ID {
+		t.Fatalf("children after replay=%v err=%v", children, err)
+	}
+	delivery, err = store.LoadLatestStartupGroup(child.ID)
+	if err != nil || len(delivery) != 1 || delivery[0].CommandID != entries[0].CommandID {
+		t.Fatalf("delivery after replay=%+v err=%v", delivery, err)
+	}
+}
+
+func TestWindowsWakeDrainClosesStagedCandidate(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	linked, blocked, cleaned := filepath.Join(dir, "linked"), filepath.Join(dir, "blocked"), filepath.Join(dir, "cleaned")
+	release, exited, pidPath := filepath.Join(dir, "release"), filepath.Join(dir, "exited"), filepath.Join(dir, "pid")
+	for k, v := range map[string]string{"MJ_WAKE_LINKED": linked, "MJ_WAKE_BLOCKED": blocked, "MJ_WAKE_CLEANED": cleaned, "MJ_WAKE_RELEASE": release, "MJ_WAKE_EXITED": exited, "MJ_WAKE_PID": pidPath} {
+		t.Setenv(k, v)
+	}
+	releaseFakeSSH(t, release, blocked, exited, pidPath)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *windows-store*'"--operation" "digest"'*) printf '%064d\n' 0; exit 0;;
+ *windows-store*'"--operation" "link"'*) cat >/dev/null; : > "$MJ_WAKE_LINKED"; exit 0;;
+ *windows-store*'"--operation" "remove-pin"'*) : > "$MJ_WAKE_CLEANED"; exit 0;;
+ *windows-store*'"--operation" "ensure"'*)
+   if [ -e "$MJ_WAKE_LINKED" ]; then trap ': > "$MJ_WAKE_EXITED"' 0; printf '%s' "$$" > "$MJ_WAKE_PID"; : > "$MJ_WAKE_BLOCKED"; while [ ! -e "$MJ_WAKE_RELEASE" ]; do sleep 1; done; exit 1; fi
+   printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+ *tar.exe*) cat >/dev/null; exit 0;;
+ *windows-store*'"--operation" "verify"'*) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+ *) exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	source := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := workerstaging.WorkerBinarySourceSnapshotCapture(filepath.Join(dir, "cache"), func(arch string, requirement workerstaging.WorkerBinaryRequirement) (workerstaging.WorkerBinaryAvailability, error) {
+		if arch == "x86_64" && requirement == workerstaging.WorkerBinaryRequirementWindows {
+			return workerstaging.WorkerBinaryAvailabilityLocal{Path: source}, nil
+		}
+		return nil, errors.New("fixture has only a Windows x86 worker")
+	})
+	workerstaging.PinnedWorkerBinarySources.Set(snapshot)
+	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = win
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("wake candidate handoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("1123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateParked)
+	child.TargetTemplateID = "win"
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `workspaces\` + parent.ID, WorkerID: &child.ID}
+	runtime := core.TargetRuntimeSettingsFromTemplate(win)
+	child.TargetRuntime = &runtime
+	child.NoProjectMemory = false
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		if err := os.WriteFile(release, nil, 0600); err != nil {
+			t.Errorf("release seed probe: %v", err)
+		}
+		cancel()
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			t.Error("wake did not finish")
+		}
+	})
+	go func() { defer close(finished); done <- state.UnparkSubagent(ctx, child.ID) }()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+waiting:
+	for {
+		select {
+		case err := <-done:
+			t.Fatalf("wake ended before staging completed: %v", err)
+		case <-deadline.C:
+			t.Fatal("staged worker seed probe did not start")
+		case <-tick.C:
+			if _, err := os.Stat(blocked); err == nil {
+				break waiting
+			}
+		}
+	}
+	if _, err := os.Stat(linked); err != nil {
+		t.Fatalf("candidate was not staged: %v", err)
+	}
+	core.UpgradeGate().BeginDraining()
+	defer core.UpgradeGate().ExpireDrainForTest()
+	select {
+	case err := <-done:
+		if _, ok := core.RefusalOf(err); !ok {
+			t.Fatalf("handoff error=%v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("handoff did not cancel wake")
+	}
+	if _, err := os.Stat(cleaned); err != nil {
+		t.Fatalf("staged candidate was not removed: %v", err)
+	}
+}
+
+func TestConcurrentWindowsWakesSharePreparationAndLaunch(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker, release, exited, pidPath := filepath.Join(dir, "upload"), filepath.Join(dir, "release"), filepath.Join(dir, "exited"), filepath.Join(dir, "pid")
+	published := filepath.Join(dir, "published")
+	for k, v := range map[string]string{"MJ_JOIN_UPLOAD": marker, "MJ_JOIN_RELEASE": release, "MJ_JOIN_EXITED": exited, "MJ_JOIN_PID": pidPath, "MJ_JOIN_PUBLISHED": published} {
+		t.Setenv(k, v)
+	}
+	releaseFakeSSH(t, release, marker, exited, pidPath)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *tar.exe*) trap ': > "$MJ_JOIN_EXITED"' 0; printf '%s' "$$" > "$MJ_JOIN_PID"; printf x >> "$MJ_JOIN_UPLOAD"; cat >/dev/null; while [ ! -e "$MJ_JOIN_RELEASE" ]; do sleep 1; done; : > "$MJ_JOIN_PUBLISHED"; exit 0;;
+ *windows-store*'"--operation" "digest"'*) printf '%s\n' "$MJ_JOIN_DIGEST"; exit 0;;
+ *windows-store*'"--operation" "ensure"'*) if [ ! -e "$MJ_JOIN_PUBLISHED" ]; then exit 1; fi; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+ *) exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	source := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_JOIN_DIGEST", digest)
+	snapshot := workerstaging.WorkerBinarySourceSnapshotCapture(filepath.Join(dir, "cache"), func(arch string, requirement workerstaging.WorkerBinaryRequirement) (workerstaging.WorkerBinaryAvailability, error) {
+		if arch == "x86_64" && requirement == workerstaging.WorkerBinaryRequirementWindows {
+			return workerstaging.WorkerBinaryAvailabilityLocal{Path: source}, nil
+		}
+		return nil, errors.New("fixture has only a Windows x86 worker")
+	})
+	workerstaging.PinnedWorkerBinarySources.Set(snapshot)
+	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = win
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("joined Windows wake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("1123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateParked)
+	child.TargetTemplateID = "win"
+	child.NoProjectMemory = true
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `workspaces\` + parent.ID, WorkerID: &child.ID}
+	runtime := core.TargetRuntimeSettingsFromTemplate(win)
+	child.TargetRuntime = &runtime
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var launches atomic.Int32
+	watch, err := state.startOrJoinLifecycle(ctx, child.ID, lifecycleKindUnpark, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+		launches.Add(1)
+		return daemonLifecycleResultDone{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	cleanupWatch := watch.Clone()
+	t.Cleanup(func() {
+		defer cleanupWatch.Close()
+		if err := os.WriteFile(release, nil, 0600); err != nil {
+			t.Errorf("release joined wake: %v", err)
+		}
+		cancel()
+		cleanupCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if _, err := runtimeStateWaitLifecycleResult(cleanupCtx, cleanupWatch); errors.Is(err, context.DeadlineExceeded) {
+			t.Error("joined wake did not stop")
+		}
+	})
+	pollDaemonTest(t, daemonTestWait, "joined Windows preparation", func() bool { _, err := os.Stat(marker); return err == nil })
+	firstCtx, cancelFirst := context.WithCancel(ctx)
+	defer cancelFirst()
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- state.UnparkSubagent(firstCtx, child.ID) }()
+	go func() { second <- state.UnparkSubagent(ctx, child.ID) }()
+	select {
+	case err := <-second:
+		t.Fatalf("joined wake returned early: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancelFirst()
+	select {
+	case err := <-first:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled waiter: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelled waiter did not return")
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatalf("joined wake: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("joined wake did not finish")
+	}
+	if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(marker)
+	if err != nil || string(contents) != "x" || launches.Load() != 1 {
+		t.Fatalf("uploads=%q launches=%d error=%v", contents, launches.Load(), err)
 	}
 }

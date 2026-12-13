@@ -11,6 +11,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -527,4 +528,85 @@ func stalledUnparkReleasesAdmission(t *testing.T, inputEnds bool) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestConcurrentPOSIXWakesJoinOneLifecycle(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("joined parked wake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	parkedChild(t, t.TempDir(), parkTestChild, parkTestParent, workspace.ID)
+	state := testRuntimeStateLoadingTheStore(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	var launches atomic.Int32
+	watch, err := state.startOrJoinLifecycle(t.Context(), parkTestChild, lifecycleKindUnpark, func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		launches.Add(1)
+		close(started)
+		select {
+		case <-release:
+			return daemonLifecycleResultDone{}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	cleanupWatch := watch.Clone()
+	t.Cleanup(func() {
+		defer cleanupWatch.Close()
+		once.Do(func() { close(release) })
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := runtimeStateWaitLifecycleResult(cleanupCtx, cleanupWatch); errors.Is(err, context.DeadlineExceeded) {
+			t.Error("blocked wake did not finish")
+		}
+	})
+	parkTestWait(t, started, "the blocked wake")
+	firstCtx, cancelFirst := context.WithCancel(t.Context())
+	defer cancelFirst()
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- state.UnparkSubagent(firstCtx, parkTestChild) }()
+	go func() { second <- state.UnparkSubagent(t.Context(), parkTestChild) }()
+	select {
+	case err := <-second:
+		t.Fatalf("second wake returned before release: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancelFirst()
+	select {
+	case err := <-first:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled waiter: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelled waiter did not return")
+	}
+	once.Do(func() { close(release) })
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatalf("joined wake: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("joined wake did not finish")
+	}
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), watch); err != nil {
+		t.Fatal(err)
+	}
+	if got := launches.Load(); got != 1 {
+		t.Fatalf("unpark lifecycle ran %d times", got)
+	}
 }

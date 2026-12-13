@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -1029,6 +1030,8 @@ func (t *lifecycleTask) run() {
 	// publishes the result; the daemon's `blocking` helper is not used
 	// because it would add an admission hold of its own.
 	executor := newDaemonStageReportingExecutor(t.operationControl.executor(), state, sessionID)
+	var preparedWake *controller.PreparedWindowsWake
+	defer func() { preparedWake.Close() }()
 	var admission *core.ForegroundAdmission
 	var foregroundErr error
 	if t.parkAdmission != nil {
@@ -1036,6 +1039,9 @@ func (t *lifecycleTask) run() {
 	} else {
 		if kind == lifecycleKindUnpark {
 			foregroundErr = executor.BeginResumableWork()
+			if foregroundErr == nil {
+				preparedWake, foregroundErr = t.prepareUnparkWorker(ctx)
+			}
 		}
 		if foregroundErr == nil {
 			label := kind.label()
@@ -1067,6 +1073,9 @@ func (t *lifecycleTask) run() {
 		}
 		foregroundHold = admission
 		sessionAdmission := admission.Admission()
+		if kind == lifecycleKindUnpark {
+			ctx = context.WithValue(ctx, wakePreparedContextKey{}, preparedWake)
+		}
 		result = t.execute(ctx, sessionAdmission)
 	}
 	if kind == lifecycleKindRestart || kind == lifecycleKindUpgradeContainer {
