@@ -40,6 +40,10 @@ func TestLegacyRecoveryWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Join(t.TempDir(), id)
+	// This test calls recovery directly, so it has no session manager to stop.
+	// Wait for its cancelled connection attempts and proxy reapers before the
+	// temporary worker root is removed.
+	smRemoveTempDirsAfterRelayProxies(t)
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -150,9 +154,13 @@ esac
 			return runCommand(cmd)
 		}
 		executor := &legacyPublicationExecutor{fencedRestartExecutor: base, published: make(chan struct{})}
+		recoveryCtx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
+		finished := make(chan struct{})
+		t.Cleanup(func() { cancel(); <-finished })
 		go func() {
-			outcome, err := RecoverWorkerControlled(context.Background(), recovery, false, &id, executor)
+			defer close(finished)
+			outcome, err := RecoverWorkerControlled(recoveryCtx, recovery, false, &id, executor)
 			if err == nil && outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
 				err = errors.New("recovery did not restart dead worker")
 			}
@@ -208,9 +216,11 @@ esac
 			_ = os.Remove(filepath.Join(root, "ready"))
 			intent := begin("")
 			waitCtx, cancel := context.WithCancel(context.Background())
-			defer cancel()
 			done := make(chan error, 1)
+			finished := make(chan struct{})
+			t.Cleanup(func() { cancel(); <-finished })
 			go func() {
+				defer close(finished)
 				_, err := store.WorkerTestRunBlocking(context.Background(), id, "legacy wait", core.ProcessExecutor{}, func(ctx context.Context) (struct{}, error) {
 					ctx = context.WithValue(ctx, legacyRecoveryContextKey{}, waitCtx)
 					waited, ready, err := waitForLegacyRecoveryLaunch(ctx, &plan, id, core.ProcessExecutor{})
