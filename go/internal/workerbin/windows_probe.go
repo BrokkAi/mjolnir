@@ -23,7 +23,9 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 	if command.mode == "settings" || command.mode == "settings-legacy" || command.mode == "settings-fenced" {
 		var path string
 		var err error
-		if command.mode == "settings" {
+		if command.settingsName != "" {
+			path = filepath.Join(command.root, command.settingsName)
+		} else if command.mode == "settings" {
 			path, err = core.CurrentLocalWorkerSettingsPath(command.root)
 		} else {
 			path = filepath.Join(command.root, core.CurrentWorkerSettingsName(command.mode == "settings-fenced"))
@@ -52,6 +54,9 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 	}
 	if command.mode == "exit" || command.mode == "fenced-exit" {
 		name := core.WorkerRootLayouts(command.mode == "fenced-exit").ExitEvidence
+		if command.exitName != "" {
+			name = command.exitName
+		}
 		data, err := os.ReadFile(filepath.Join(command.root, name))
 		if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
 			data, err = []byte("null"), nil
@@ -87,6 +92,12 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 	}
 	layout := core.WorkerRootLayouts(command.mode == "fenced-probe")
 	startupName, exitName := layout.StartupEvidence, layout.ExitEvidence
+	if command.startupName != "" {
+		startupName = command.startupName
+	}
+	if command.exitName != "" {
+		exitName = command.exitName
+	}
 	observed, err := worker.WorkerRootOwnerProbeUnlocked(command.root, func() result {
 		startup, err := read(startupName)
 		if err != nil {

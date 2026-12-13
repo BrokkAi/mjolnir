@@ -678,6 +678,9 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			func(flags *pflag.FlagSet) {
 				path(flags, &windowsProbe.root, "root", "")
 				text(flags, &windowsProbe.mode, "mode", "")
+				optionalString(flags, &windowsProbe.settingsName, "settings_name", "")
+				optionalString(flags, &windowsProbe.startupName, "startup_name", "")
+				optionalString(flags, &windowsProbe.exitName, "exit_name", "")
 			},
 			func() workerCommand { return windowsProbe }),
 		leaf("holder", "Print the pid of the worker holding a root's lock, or nothing", true,
