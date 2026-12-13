@@ -88,6 +88,10 @@ To see it working, run the live scenario in `Validation and Acceptance` in an is
   Rationale: no upload under admission or a session permit (`AGENTS.md`). Both paths were missing from the first version.
   Date/Author: 2026-12-12, parent, on advice of the oracle.
 
+- Decision: after the launch fence, a wake prepares the current worker build and the pinned helper before `store.RunAdmitted`, as before, and under the permit settles an earlier dead launch through the same code recovery uses (`FenceDeadWorker`, then `FenceDeadWorkerWithPrepared` with the prepared candidate's executable when it returns `launchfence.WorkerInstallRequired`), and only then promotes the prepared candidate. Nothing uploads under the permit. When nothing was prepared (the installed build is current) and settlement still reports `WorkerInstallRequired`, the wake reports that error; it does not repair a hand-deleted or replaced installed worker.
+  Rationale: the fence made settlement under the permit run before the install, and settlement itself can need the newer build when the installed one cannot read the fence. Reusing recovery's settlement keeps one path for that, and the report-not-repair rule is the owner's `scope_out_deletion` decision for the fence.
+  Date/Author: 2026-12-13, parent, from the step-4 implementer's map of `master` after 09564fc26.
+
 - Decision: the launch fence (#1981) gates only the lifting of the #2051 refusal (Milestone 1b), not the owner work (Milestone 1a).
   Rationale: a failed wake uses the exit record to mark a child Error or return it to Parked (`controller_subagent_park.go`, the failed-wake handling after `StartWorkerDurably`), so that evidence must belong to this launch before Windows wakes are allowed. The report and cleanup steps do not read launch evidence and can be built and reviewed behind the refusal while the fence is in progress. This keeps the owner's order for what users see.
   Date/Author: 2026-12-12, parent, on advice of the oracle.
