@@ -38,7 +38,14 @@ func TestOperationsPOSIXDirectoryAndNotice(t *testing.T) {
 	ops := OperationsFor(locator, nil)
 	directory := filepath.Join(root, "report with spaces")
 	resolved, err := ops.EnsurePrivateDirectory(executor, id, directory, nil)
-	if err != nil || resolved != directory {
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedDirectory, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != expectedDirectory {
 		t.Fatalf("directory %q: %v", resolved, err)
 	}
 	expected, err := core.CommandOnLocator(core.SshTrafficClassControl, locator, id, []string{"sh", "-c", prepareReportDirScript, "sh", directory, "", core.ProjectReportRootDir}, "create the sub-agent report directory")
