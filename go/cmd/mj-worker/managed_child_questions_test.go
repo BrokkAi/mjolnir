@@ -222,9 +222,7 @@ for line in sys.stdin:
 	// Stage both the running worker and this build's lifecycle control
 	// worker.
 	stageWorkers(t, root)
-	command := core.NewCommandSpec(workerExecutable, []string{
-		"worker", "run", "--root", root, "--config", config,
-	})
+	command := core.NewCommandSpec(workerExecutable, publishTestLaunch(t, root, config))
 	command.Env = map[string]string{"MJ_INSTANCE": "wrong-launcher-instance"}
 	running := executeInBackground(command, ioTimeout*2)
 
