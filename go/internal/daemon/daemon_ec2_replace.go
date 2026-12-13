@@ -212,7 +212,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		}
 		row = &res.Row
 	}
-	s.stopImdsWatcher(name)
+	s.stopImdsWatcherForOperation(name, row.OldOperation)
 	defer s.scheduleInFlightRetry(ctx, name)
 	cloud := func(ctx context.Context, r core.Ec2HostReplacementRecord) *controller.Ec2Cloud {
 		return s.cfg.cloudFactory(ctx, r.Region, r.AwsProfile)
@@ -251,8 +251,12 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 			s.logError(ctx, name, err)
 			return
 		case core.Ec2ReplacementPhaseCleaningOldHost:
-			_, err = runEc2ReplacementCleanOldHostPhase(ctx, s.state, *row, sd)
+			var updated core.Ec2HostReplacementRecord
+			updated, err = runEc2ReplacementCleanOldHostPhase(ctx, s.state, *row, sd)
 			s.logError(ctx, name, err)
+			if err == nil && updated.Phase == core.Ec2ReplacementPhaseCompleted && updated.CompletedNewOperation != nil {
+				s.ensureImdsWatcher(name, *updated.CompletedNewOperation)
+			}
 			return
 		default:
 			return
@@ -290,10 +294,12 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		return err
 	}
 	owned := map[string]struct{}{}
+	replacingOldOps := map[string]struct{}{}
 	toWake := map[string]struct{}{}
 	for _, r := range rows {
 		toWake[r.TargetName] = struct{}{}
 		owned[r.OldOperation] = struct{}{}
+		replacingOldOps[r.OldOperation] = struct{}{}
 		if r.CurrentAttemptOperation != nil {
 			owned[*r.CurrentAttemptOperation] = struct{}{}
 		}
@@ -375,7 +381,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		}
 		name, configuredHere := configured[rec.Operation]
 		if configuredHere && rec.State == controller.Ec2RecordStateActive && rec.Spot && rec.AutoReplace && !rec.DestroyRequested && !rec.InstanceTerminated && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") {
-			if _, busy := owned[rec.Operation]; !busy {
+			if _, replacing := replacingOldOps[rec.Operation]; !replacing {
 				s.ensureImdsWatcher(name, rec.Operation)
 			}
 		}

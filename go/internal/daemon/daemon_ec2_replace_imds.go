@@ -37,6 +37,7 @@ exit 75`
 type ec2ImdsWatcher struct {
 	operation string
 	cancel    context.CancelFunc
+	recheck   bool
 }
 
 func (s *ec2ReplacementService) ensureImdsWatcher(name, operation string) {
@@ -47,6 +48,7 @@ func (s *ec2ReplacementService) ensureImdsWatcher(name, operation string) {
 	}
 	if current := s.imdsWatchers[name]; current != nil {
 		if current.operation == operation {
+			current.recheck = true
 			return
 		}
 		current.cancel()
@@ -61,6 +63,14 @@ func (s *ec2ReplacementService) stopImdsWatcher(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if watcher := s.imdsWatchers[name]; watcher != nil {
+		watcher.cancel()
+		delete(s.imdsWatchers, name)
+	}
+}
+func (s *ec2ReplacementService) stopImdsWatcherForOperation(name, op string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if watcher := s.imdsWatchers[name]; watcher != nil && watcher.operation == op {
 		watcher.cancel()
 		delete(s.imdsWatchers, name)
 	}
@@ -109,7 +119,7 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 	if err != nil {
 		return empty, nil, false, fmt.Errorf("load replacement row: %w", err)
 	}
-	if row != nil && (row.Phase.IsInFlight() || row.OldOperation == op) {
+	if row != nil && row.OldOperation == op {
 		return empty, nil, false, nil
 	}
 	state, err := store.LoadState()
@@ -186,9 +196,27 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		s.mu.Unlock()
 	}()
 	op := watcher.operation
+	clearRecheck := func() {
+		s.mu.Lock()
+		watcher.recheck = false
+		s.mu.Unlock()
+	}
+	shouldRecheck := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if ctx.Err() == nil && s.imdsWatchers[name] == watcher && watcher.recheck {
+			watcher.recheck = false
+			return true
+		}
+		if s.imdsWatchers[name] == watcher {
+			delete(s.imdsWatchers, name)
+		}
+		return false
+	}
 	var lastErr, reportedErr string
 	errAttempts := 0
 	for {
+		clearRecheck()
 		ssh, runningSessions, ok, eligErr := s.imdsEligible(ctx, name, op)
 		if eligErr != nil {
 			errAttempts++
@@ -203,6 +231,14 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			continue
 		}
 		if !ok {
+			if core.TestHooksEnabled() {
+				if err := core.ReachTestHook("ec2_imds_ineligible"); err != nil {
+					slog.Warn("EC2 interruption watcher test hook failed", "error", err)
+				}
+			}
+			if shouldRecheck() {
+				continue
+			}
 			return
 		}
 		command := core.SSHProbeCommand(&ssh, []string{"sh", "-c", ec2ImdsWatchScript}, "watch EC2 Spot interruption notice")
@@ -239,12 +275,22 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			}
 			continue
 		}
-		_, sessions, ok, eligErr := s.imdsEligible(ctx, name, op)
-		if eligErr != nil {
-			slog.Warn("EC2 Spot interruption watcher could not refresh sessions after notice", "target_id", name, "operation", op, "error", eligErr)
-			sessions = runningSessions
-		} else if !ok {
-			return
+		var sessions []string
+		for {
+			clearRecheck()
+			var eligOK bool
+			_, sessions, eligOK, eligErr = s.imdsEligible(ctx, name, op)
+			if eligErr != nil {
+				slog.Warn("EC2 Spot interruption watcher could not refresh sessions after notice", "target_id", name, "operation", op, "error", eligErr)
+				sessions = runningSessions
+				break
+			}
+			if eligOK {
+				break
+			}
+			if !shouldRecheck() {
+				return
+			}
 		}
 		s.mu.Lock()
 		if ctx.Err() != nil || s.imdsWatchers[name] != watcher {
@@ -263,13 +309,22 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			s.emitNotice(l10n.F("Spot interruption notice received for %s; flushing session mirrors before termination.", name))
 		}
 		lastFlushErr := ""
+		flushFailed := map[string]bool{}
 		fallbackAttempts := 0
 		for {
 			if ctx.Err() != nil {
 				return
 			}
 			for _, id := range sessions {
-				s.cfg.triggerLiveSync(ctx, id, "ec2_spot_interruption")
+				if !s.cfg.triggerLiveSync(ctx, id, "ec2_spot_interruption") {
+					if !flushFailed[id] {
+						flushFailed[id] = true
+						slog.Warn("EC2 Spot interruption mirror flush could not be queued", "target_id", name, "operation", op, "session_id", id)
+						s.emitNotice(l10n.F("Could not queue pre-termination mirror flush for session %s on %s; retrying.", id, name))
+					}
+				} else {
+					delete(flushFailed, id)
+				}
 			}
 			wait := s.cfg.imdsFlushInterval
 			if time.Since(started) >= s.cfg.imdsFallbackWakeDelay {
@@ -280,19 +335,28 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			if !ec2ImdsWait(ctx, wait) {
 				return
 			}
-			_, nextSessions, ok, eligErr := s.imdsEligible(ctx, name, op)
-			if eligErr != nil {
-				if detail := eligErr.Error(); detail != lastFlushErr {
-					slog.Warn("EC2 Spot interruption watcher flush check failed", "target_id", name, "operation", op, "error", detail)
-					lastFlushErr = detail
+			for {
+				clearRecheck()
+				nextSessions, eligOK, eligErr := func() ([]string, bool, error) {
+					_, sList, ok, err := s.imdsEligible(ctx, name, op)
+					return sList, ok, err
+				}()
+				if eligErr != nil {
+					if detail := eligErr.Error(); detail != lastFlushErr {
+						slog.Warn("EC2 Spot interruption watcher flush check failed", "target_id", name, "operation", op, "error", detail)
+						lastFlushErr = detail
+					}
+					break
 				}
-				continue
+				lastFlushErr = ""
+				if eligOK {
+					sessions = nextSessions
+					break
+				}
+				if !shouldRecheck() {
+					return
+				}
 			}
-			lastFlushErr = ""
-			if !ok {
-				return
-			}
-			sessions = nextSessions
 		}
 	}
 }

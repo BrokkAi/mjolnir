@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -298,12 +299,16 @@ func TestEc2ImdsWatcherEligibilityAndStop(t *testing.T) {
 	if err := rec.Save(root); err != nil {
 		t.Fatal(err)
 	}
-	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: strings.Repeat("f", 32), Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: op, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
 	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
 		t.Fatalf("claim %v", err)
 	}
 	runAndExit()
-	if _, ok, err := store.UpdateEc2HostReplacementCAS("spot", "r", row.Phase, func(r *core.Ec2HostReplacementRecord) error { r.Phase = core.Ec2ReplacementPhaseCompleted; return nil }); err != nil || !ok {
+	if _, ok, err := store.UpdateEc2HostReplacementCAS("spot", "r", row.Phase, func(r *core.Ec2HostReplacementRecord) error {
+		r.Phase = core.Ec2ReplacementPhaseCompleted
+		r.OldOperation = strings.Repeat("f", 32)
+		return nil
+	}); err != nil || !ok {
 		t.Fatalf("complete %v", err)
 	}
 	s.ensureImdsWatcher("spot", op)
@@ -396,5 +401,202 @@ func TestEc2ImdsFallbackRetriesAfterDisconnectUntilClaimOrSuppression(t *testing
 			}
 			pollDaemonTest(t, 3*time.Second, "fallback watcher stop", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.imdsWatchers["spot"] == nil })
 		})
+	}
+}
+
+type imdsRound2Fixture struct {
+	root, oldOp, newOp string
+	session            core.SessionRecord
+	runtime            *RuntimeState
+	calls              chan string
+	responses          chan int
+}
+
+func newImdsRound2Fixture(t *testing.T) imdsRound2Fixture {
+	t.Helper()
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	oldOp, newOp := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	id := "i-new"
+	key := filepath.Join(root, newOp, "id_ed25519")
+	ssh := core.SshConnection{Host: "example", IdentityFile: &key}
+	cfg := core.DefaultConfig()
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rec := controller.Ec2Record{Operation: newOp, Target: "spot", Region: "region", Account: "123", InstanceID: &id, State: controller.Ec2RecordStateActive, Spot: true, AutoReplace: true, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman"}}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("session", core.DefaultWorkspaceID, core.SessionStateRunning)
+	session.Target = core.TargetLocatorSshBare{Host: "example", Workspace: "/work/session"}
+	session.TargetTemplateID = "spot"
+	rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	rt.Connection = core.TargetConnectionSsh{SSH: ssh}
+	session.TargetRuntime = &rt
+	return imdsRound2Fixture{root: root, oldOp: oldOp, newOp: newOp, session: session, runtime: testRuntimeState(t), calls: make(chan string, 10), responses: make(chan int, 10)}
+}
+func (f imdsRound2Fixture) config() ec2ReplacementServiceConfig {
+	return ec2ReplacementServiceConfig{imdsRetryDelay: 10 * time.Millisecond, imdsFlushInterval: 20 * time.Millisecond, imdsFallbackWakeDelay: time.Hour, imdsExecutorFactory: func(ctx context.Context) core.CommandExecutor {
+		return &imdsFixtureExecutor{ctx: ctx, calls: f.calls, responses: f.responses}
+	}}
+}
+func (f imdsRound2Fixture) waitProbe(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.calls:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing IMDS probe")
+	}
+}
+func TestEc2ImdsNewOperationDuringReplacementAndAfterCleanup(t *testing.T) {
+	for _, phase := range []core.Ec2HostReplacementPhase{core.Ec2ReplacementPhaseResumingSessions, core.Ec2ReplacementPhaseCleaningOldHost} {
+		t.Run(string(phase), func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			f := newImdsRound2Fixture(t)
+			if err := store.SaveSession(&f.session); err != nil {
+				t.Fatal(err)
+			}
+			row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: f.oldOp, CompletedNewOperation: &f.newOp, Phase: phase, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+			if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+				t.Fatalf("claim: %v", err)
+			}
+			s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), f.config())
+			defer s.stop()
+			s.wakes.stop()
+			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(context.Context, string, bool) {})
+			if err := s.runStartupRecovery(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			f.waitProbe(t)
+			s.stopImdsWatcherForOperation("spot", f.oldOp)
+			s.mu.Lock()
+			watcher := s.imdsWatchers["spot"]
+			s.mu.Unlock()
+			if watcher == nil || watcher.operation != f.newOp {
+				t.Fatal("old operation cancelled new watcher")
+			}
+			f.responses <- 75
+			f.waitProbe(t)
+		})
+	}
+	t.Run("cleanup rearms", func(t *testing.T) {
+		if !inIsolatedParkedTest(t) {
+			return
+		}
+		f := newImdsRound2Fixture(t)
+		if err := store.SaveSession(&f.session); err != nil {
+			t.Fatal(err)
+		}
+		row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: f.oldOp, CompletedNewOperation: &f.newOp, Phase: core.Ec2ReplacementPhaseCleaningOldHost, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+		if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+			t.Fatalf("claim %v", err)
+		}
+		c := f.config()
+		c.notify = func(string) {}
+		s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), c)
+		defer s.stop()
+		s.runTarget(t.Context(), "spot", false)
+		saved, err := store.LoadEc2HostReplacement("spot")
+		if err != nil || saved == nil || saved.Phase != core.Ec2ReplacementPhaseCompleted {
+			t.Fatalf("row %+v %v", saved, err)
+		}
+		f.waitProbe(t)
+	})
+}
+
+func TestEc2ImdsFlushFailureNoticeAndRetry(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	var attempts atomic.Int32
+	notices := make(chan string, 10)
+	succeeded := make(chan struct{}, 1)
+	c := f.config()
+	c.notify = func(msg string) { notices <- msg }
+	c.triggerLiveSync = func(context.Context, string, string) bool {
+		if attempts.Add(1) <= 2 {
+			return false
+		}
+		select {
+		case succeeded <- struct{}{}:
+		default:
+		}
+		return true
+	}
+	s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), c)
+	defer s.stop()
+	s.ensureImdsWatcher("spot", f.newOp)
+	f.waitProbe(t)
+	f.responses <- 0
+	select {
+	case <-succeeded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("flush did not recover")
+	}
+	s.stopImdsWatcher("spot")
+	count := 0
+	for len(notices) > 0 {
+		notice := <-notices
+		if strings.Contains(notice, "Could not queue pre-termination mirror flush") {
+			count++
+			if !strings.Contains(notice, "session") || !strings.Contains(notice, "spot") {
+				t.Fatalf("notice %s", notice)
+			}
+		}
+	}
+	if count != 1 || attempts.Load() < 3 {
+		t.Fatalf("notices=%d attempts=%d", count, attempts.Load())
+	}
+}
+
+func TestEc2ImdsReconnectDuringIneligibleExitRechecks(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	hookDir := t.TempDir()
+	t.Setenv("MJ_TEST_HOOK", "ec2_imds_ineligible")
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK_DIR", hookDir)
+	core.EnableTestHooks()
+	c := f.config()
+	s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), c)
+	defer s.stop()
+	continuePath := filepath.Join(hookDir, "ec2_imds_ineligible.continue")
+	defer func() { _ = os.WriteFile(continuePath, []byte("continue"), 0600) }()
+	s.ensureImdsWatcher("spot", f.newOp)
+	pollDaemonTest(t, 5*time.Second, "ineligible watcher hook", func() bool {
+		_, err := os.Stat(filepath.Join(hookDir, "ec2_imds_ineligible.reached"))
+		return err == nil
+	})
+	s.mu.Lock()
+	original := s.imdsWatchers["spot"]
+	s.mu.Unlock()
+	if original == nil {
+		t.Fatal("watcher absent")
+	}
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	s.ensureImdsWatcher("spot", f.newOp)
+	if err := os.WriteFile(continuePath, []byte("continue"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.waitProbe(t)
+	s.mu.Lock()
+	current := s.imdsWatchers["spot"]
+	s.mu.Unlock()
+	if current != original {
+		t.Fatal("original watcher did not recheck")
 	}
 }

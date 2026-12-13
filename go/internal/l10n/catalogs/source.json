@@ -6275,6 +6275,11 @@
         "internal/daemon/daemon_process_run.go"
       ]
     },
+    "Could not queue pre-termination mirror flush for session %s on %s; retrying.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_imds.go"
+      ]
+    },
     "Could not queue the prompt for session %s: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
