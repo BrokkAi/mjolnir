@@ -72,11 +72,10 @@ func workerLaunchLeaf(
 
 // launchDetachedWorker starts `worker run` detached and prints its pid.
 func launchDetachedWorker(launch workerCommandLaunch) error {
-	sessionID, err := core.NewSessionID()
-	if err != nil {
-		return err
+	if !worker.ValidLaunchID(launch.launchID) {
+		return fmt.Errorf("valid launch ID is required")
 	}
-	log := filepath.Join(launch.root, fmt.Sprintf("worker-launch-%s.log", sessionID))
+	log := filepath.Join(launch.root, core.WorkerLaunchLogName(launch.launchID))
 	executable, err := os.Executable()
 	if err != nil {
 		return err

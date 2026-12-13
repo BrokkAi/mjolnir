@@ -904,7 +904,7 @@ func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.
 		if commands[0].Purpose != "install configured session GitHub token" {
 			t.Fatal(commands[0].Purpose)
 		}
-		if !slices.ContainsFunc(commands[1].Args, func(arg string) bool { return strings.Contains(arg, "worker-launch.XXXXXXXX") }) {
+		if !slices.ContainsFunc(commands[1].Args, func(arg string) bool { return strings.Contains(arg, "worker-launch-test-id.log") }) {
 			t.Fatalf("%q", commands[1].Args)
 		}
 		if strings.Contains(fmt.Sprintf("%#v", commands), "github_pat_at_start") {
@@ -913,7 +913,7 @@ func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.
 		var script string
 		for _, command := range commands {
 			for _, argument := range command.Args {
-				if script == "" && strings.Contains(argument, "worker-launch.XXXXXXXX") {
+				if script == "" && strings.Contains(argument, "worker-launch-test-id.log") {
 					script = argument
 				}
 			}
