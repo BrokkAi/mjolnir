@@ -577,7 +577,7 @@ func TestConfiguredLaunchRetryAfterReloadBeforeRecord(t *testing.T) {
 	}
 }
 
-func TestAcceptanceFinishesIncludedReloadMarker(t *testing.T) {
+func TestAcceptancePreservesIncludedReloadMarker(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows workers do not roll forward reloads at startup")
 	}
@@ -611,8 +611,8 @@ func TestAcceptanceFinishesIncludedReloadMarker(t *testing.T) {
 	if err != nil || result != LaunchDidAccept {
 		t.Fatalf("accept = %s, %v", result, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, core.FencedPendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("included marker remains: %v", err)
+	if got, err := os.ReadFile(filepath.Join(root, core.FencedPendingReloadFile)); err != nil || !bytes.Equal(got, marker) {
+		t.Fatalf("included marker changed: %q, %v", got, err)
 	}
 	accepted, err := ReadLaunchRecord(root)
 	if err != nil || accepted.State != LaunchAccepted || accepted.IncludedReloadID != record.IncludedReloadID {
@@ -659,7 +659,7 @@ func TestPublicationIgnoresIncludedReloadMarkerAfterAcceptance(t *testing.T) {
 	}
 }
 
-func TestAcceptanceFinishesMarkerAfterCandidateRetired(t *testing.T) {
+func TestAcceptancePreservesMarkerAfterCandidateRetired(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows workers do not roll forward reloads at startup")
 	}
@@ -684,8 +684,8 @@ func TestAcceptanceFinishesMarkerAfterCandidateRetired(t *testing.T) {
 	if err != nil || result != LaunchDidAccept {
 		t.Fatalf("accept = %s, %v", result, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, core.FencedPendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("included marker remains: %v", err)
+	if got, err := os.ReadFile(filepath.Join(root, core.FencedPendingReloadFile)); err != nil || !bytes.Equal(got, marker) {
+		t.Fatalf("included marker changed: %q, %v", got, err)
 	}
 }
 
