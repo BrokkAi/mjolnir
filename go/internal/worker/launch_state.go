@@ -32,7 +32,7 @@ type LaunchRecord = launchfence.LaunchRecord
 
 // PublishSettingsLaunch validates and applies settings during publication.
 func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState LaunchState, operationID, buildID string, input []byte, expectedDigest string) (LaunchResult, error) {
-	if !validLaunchID(operationID) || buildID == "" {
+	if !ValidLaunchID(operationID) || buildID == "" {
 		return "", errors.New("valid launch ID and build ID are required")
 	}
 	digest := sha256.Sum256(input)
@@ -131,6 +131,9 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 				return "", fmt.Errorf("remove prior worker boot inputs: %w", err)
 			}
 		}
+		if err := sweepLaunchLogs(o.root, operationID); err != nil {
+			return "", err
+		}
 		record.OperationID, record.State, record.BuildID, record.BootInputs = operationID, LaunchPending, buildID, bootInputs
 		if err := o.writeLaunchRecord(record); err != nil {
 			return "", err
@@ -142,7 +145,8 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 	})
 }
 
-func validLaunchID(id string) bool {
+// ValidLaunchID reports whether id is a safe published launch identity.
+func ValidLaunchID(id string) bool {
 	if core.ValidCommandID(id) {
 		return true
 	}

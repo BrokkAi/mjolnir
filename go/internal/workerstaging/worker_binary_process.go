@@ -727,16 +727,16 @@ func StartFencedWorkerCommand(locator *core.TargetsTargetLocator, workerRoot, bo
 	binary := workerRoot + "/hel"
 	// A launch attempt cannot touch the incumbent's diagnostics or socket.
 	// The worker installs worker.log only after claiming worker.lock.
-	attemptLog := "hel_launch_log=$(mktemp " + core.PosixQuote(workerRoot) + "/worker-launch.XXXXXXXX) || exit $?; "
+	attemptLog := "umask 077; hel_launch_log=" + core.PosixQuote(workerRoot+"/"+core.WorkerLaunchLogName(operationID)) + "; "
 	worker := core.JoinRemoteCommand(append([]string{binary, "worker", "run", "--root", workerRoot, "--config", config}, identity...))
 	var command core.CommandSpec
 	if endpoint, ok := locator.ContainerEndpoint(); ok {
 		// Even a loader failure is retained in the attempt-specific log.
-		script := attemptLog + "exec " + worker + " >\"$hel_launch_log\" 2>&1"
+		script := attemptLog + "exec " + worker + " >>\"$hel_launch_log\" 2>&1"
 		command = endpoint.HostCommand(core.SshTrafficClassControl, core.EngineCommand(endpoint.Engine,
 			[]string{"exec", "--detach", endpoint.ContainerID, "sh", "-c", script}))
 	} else {
-		script := attemptLog + "nohup " + worker + " >\"$hel_launch_log\" 2>&1 </dev/null &"
+		script := attemptLog + "nohup " + worker + " >>\"$hel_launch_log\" 2>&1 </dev/null &"
 		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script})
 		// A local worker outlives the launch shell and inherits its process
 		// group.

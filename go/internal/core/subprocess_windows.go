@@ -478,7 +478,7 @@ func SpawnDetachedWorkerWindows(command *exec.Cmd, logPath string, acceptEnclosi
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return 0, false, err
 	}
-	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, false, err
 	}
