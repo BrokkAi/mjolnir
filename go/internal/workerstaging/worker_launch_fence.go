@@ -71,9 +71,19 @@ func ReadWorkerRootFence(executor core.CommandExecutor, locator *core.TargetsTar
 	return launchfence.ReadWorkerRoot(executor, locator, root)
 }
 
-// WorkerEvidenceLayout chooses evidence from the root's launch state.
-func WorkerEvidenceLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (worker.LaunchRecord, bool, error) {
-	return ReadWorkerRootFence(executor, locator, root)
+// WorkerEvidence describes the records written by the root's worker.
+type WorkerEvidence struct {
+	StartupFile, ExitFile             string
+	WindowsProbeMode, WindowsExitMode string
+	RequireLaunchID                   bool
+}
+
+// WorkerEvidenceLayout maps the root fence predicate to its evidence contract.
+func WorkerEvidenceLayout(fenced bool) WorkerEvidence {
+	if fenced {
+		return WorkerEvidence{core.FencedWorkerStartupFile, core.FencedWorkerExitFile, "fenced-probe", "fenced-exit", true}
+	}
+	return WorkerEvidence{core.WorkerStartupFile, core.WorkerExitFile, "probe", "exit", false}
 }
 
 // FenceDeadWorker prevents an observed-dead launch from starting after its

@@ -78,7 +78,7 @@ func waitForLegacyRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerR
 }
 
 func legacyDeadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, id string, executor core.CommandExecutor) (*core.WorkerHarnessStartupFailure, error) {
-	probe, err := workerstaging.ProbeLegacyWorker(executor, &plan.LaunchLocator, id, plan.LaunchRoot)
+	probe, err := workerstaging.DiagnoseWorkerEvidence(executor, &plan.LaunchLocator, plan.LaunchRoot, id)
 	if err != nil {
 		return nil, err
 	}

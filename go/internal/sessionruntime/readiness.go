@@ -594,11 +594,12 @@ func (c *startingWorkerConnection[Relay]) inspect(ctx context.Context, cancelled
 	// its own node routing and no lifecycle stage, so only the daemon's
 	// per-command log line is lost.
 	executor := core.NewCancellableProcessExecutor(cancelled)
-	_, fenced, err := workerstaging.WorkerEvidenceLayout(executor, c.locator, c.workerRoot)
+	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, c.locator, c.workerRoot)
 	if err != nil {
 		return workerstaging.WorkerProbe{}, err
 	}
-	if !fenced {
+	layout := workerstaging.WorkerEvidenceLayout(fenced)
+	if !layout.RequireLaunchID {
 		probe, err := workerstaging.ProbeLegacyWorker(executor, c.locator, c.sessionID, c.workerRoot)
 		if err != nil {
 			return workerstaging.WorkerProbe{}, err

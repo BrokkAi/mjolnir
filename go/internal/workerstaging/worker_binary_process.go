@@ -1104,11 +1104,12 @@ func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocat
 
 // ProbeLegacyWorker reads the evidence of a pre-fence launch during cutover.
 func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
+	layout := WorkerEvidenceLayout(false)
 	if localWindows(locator) {
-		return localWindowsWorkerProbeRecords(workerRoot, core.WorkerStartupFile, core.WorkerExitFile)
+		return localWindowsWorkerProbeRecords(workerRoot, layout.StartupFile, layout.ExitFile)
 	}
 	if WindowsHost(locator) != nil {
-		output, err := RunWindowsWorkerProbeOperation(executor, locator, workerRoot, "probe")
+		output, err := RunWindowsWorkerProbeOperation(executor, locator, workerRoot, layout.WindowsProbeMode)
 		if err != nil {
 			return nil, err
 		}
@@ -1117,7 +1118,7 @@ func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTarge
 		}
 		return parseWindowsProbe(output.Stdout)
 	}
-	command := workerProbeScriptWithRecords(workerRoot, core.WorkerStartupFile, core.WorkerExitFile).IntoCommand(func(script string) core.CommandSpec {
+	command := workerProbeScriptWithRecords(workerRoot, layout.StartupFile, layout.ExitFile).IntoCommand(func(script string) core.CommandSpec {
 		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose("probe worker state")
 	})
 	spec := command.UnstagedCommand()
@@ -1130,11 +1131,12 @@ func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTarge
 
 // DiagnoseWorkerEvidence selects evidence from the root and filters fenced records.
 func DiagnoseWorkerEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, sessionID string) (*WorkerProbe, error) {
-	_, fenced, err := WorkerEvidenceLayout(executor, locator, root)
+	_, fenced, err := ReadWorkerRootFence(executor, locator, root)
 	if err != nil {
 		return nil, err
 	}
-	if !fenced {
+	layout := WorkerEvidenceLayout(fenced)
+	if !layout.RequireLaunchID {
 		return ProbeLegacyWorker(executor, locator, sessionID, root)
 	}
 	probe, err := DiagnoseWorkerReadOnly(executor, locator, root)

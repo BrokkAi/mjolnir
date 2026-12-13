@@ -93,27 +93,24 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	paths := core.SessionStoragePathsOf(plan.SourceTarget, id, workspace)
 	host := paths.Host
 
-	_, fenced, err := workerstaging.WorkerEvidenceLayout(executor, &plan.LaunchLocator, plan.LaunchRoot)
+	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
 	if err != nil {
 		return nil, fmt.Errorf("read worker evidence layout: %w", err)
 	}
+	layout := workerstaging.WorkerEvidenceLayout(fenced)
 	var data []byte
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
-		mode := "exit"
-		if fenced {
-			mode = "fenced-exit"
-		}
-		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, mode)
+		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, layout.WindowsExitMode)
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
 		}
 		data = output.Stdout
-	} else if !fenced {
+	} else if !layout.RequireLaunchID {
 		reader := workerstaging.LegacyWorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot)
 		data, err = reader.Read(executor)
 	} else if exitRecord.LocalRoot != "" {
-		data, err = targets.LocalWorkerRecord(exitRecord.LocalRoot, core.FencedWorkerExitFile)
+		data, err = targets.LocalWorkerRecord(exitRecord.LocalRoot, layout.ExitFile)
 	} else {
 		data, err = exitRecord.Read(executor)
 	}
@@ -130,7 +127,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	if record == nil {
 		return nil, nil
 	}
-	if !fenced {
+	if !layout.RequireLaunchID {
 		return reportDeadWorkerStartupFailure(record, host, paths), nil
 	}
 	if sessionID == nil {
