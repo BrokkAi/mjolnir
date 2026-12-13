@@ -91,7 +91,7 @@ func TestWindowsProbeNativeHelper(t *testing.T) {
 		owner.Release()
 		os.Exit(0)
 	}
-	if err := runWindowsProbe(workerCommandWindowsProbe{root: root, mode: mode}); err != nil {
+	if err := runWindowsProbe(workerCommandWindowsProbe{root: root, mode: mode, settingsName: os.Getenv("MJ_TEST_SETTINGS_NAME"), startupName: os.Getenv("MJ_TEST_STARTUP_NAME"), exitName: os.Getenv("MJ_TEST_EXIT_NAME")}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -314,6 +314,27 @@ func TestWindowsTwoLaunchesHaveOneRootOwner(t *testing.T) {
 	for _, cmd := range children {
 		if err := cmd.Wait(); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestWindowsProbeExplicitNames(t *testing.T) {
+	root := t.TempDir()
+	for name, value := range map[string]string{"worker.lock": "", "chosen-settings": "settings", "chosen-startup": `{"step":"chosen"}`, "chosen-exit": `{"reason":"chosen"}`} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ mode, want string }{{"settings", "settings"}, {"exit", `{"reason":"chosen"}`}, {"probe", `"step":"chosen"`}} {
+		cmd := exec.Command(executable, "-test.run=^TestWindowsProbeNativeHelper$")
+		cmd.Env = append(os.Environ(), "MJ_TEST_COHERENT_ROOT="+root, "MJ_TEST_COHERENT_MODE="+tc.mode, "MJ_TEST_SETTINGS_NAME=chosen-settings", "MJ_TEST_STARTUP_NAME=chosen-startup", "MJ_TEST_EXIT_NAME=chosen-exit")
+		out, err := core.RunWithInput(cmd, nil)
+		if err != nil || !out.Status.Success() || !strings.Contains(string(out.Stdout), tc.want) {
+			t.Fatalf("%s: stdout=%q stderr=%q err=%v", tc.mode, out.Stdout, out.Stderr, err)
 		}
 	}
 }

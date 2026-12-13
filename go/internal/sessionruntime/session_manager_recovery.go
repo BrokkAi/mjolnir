@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -105,7 +106,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	var data []byte
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
-		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, layout.WindowsExitMode)
+		output, err = workerstaging.RunWindowsWorkerProbeWithLayout(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit", core.WorkerRootLayout{ExitEvidence: layout.ExitFile}, true)
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
 		}
@@ -819,9 +820,19 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 		return err
 	}
 	defer swap.Release()
+	installed := false
 	if owner != nil {
 		if provedDead {
-			if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot); err != nil {
+			err := workerstaging.FenceDeadWorker(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot)
+			var needsInstall *launchfence.WorkerInstallRequired
+			if errors.As(err, &needsInstall) && staged != nil {
+				if err := staged.InstallWithExecutor(owner, executor); err != nil {
+					return err
+				}
+				installed = true
+				err = workerstaging.FenceDeadWorker(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot)
+			}
+			if err != nil {
 				return err
 			}
 			if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
@@ -839,8 +850,10 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 		if owner == nil {
 			return errors.New("prepared recovery has no worker owner")
 		}
-		if err := staged.InstallWithExecutor(owner, executor); err != nil {
-			return err
+		if !installed {
+			if err := staged.InstallWithExecutor(owner, executor); err != nil {
+				return err
+			}
 		}
 	} else if deferred == nil {
 		if err := RefreshWorkerBinaryIfStale(executor, plan.BinaryRefresh); err != nil {

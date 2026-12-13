@@ -606,6 +606,10 @@ func TestFencedLiveReloadAdvancesRevisionAndIncludesReload(t *testing.T) {
 	if result, err := owner.AcceptLaunch(1, "worker-owner-live", "build", "inputs"); err != nil || result != LaunchDidAccept {
 		t.Fatalf("accept: %s %v", result, err)
 	}
+	if err := SetWorkerRootLayout(root); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { workerRootLayout = core.WorkerRootLayouts(false) }()
 	SetEvidenceLaunchID("worker-owner-live")
 	defer SetEvidenceLaunchID("")
 	before, err := ReadLaunchRecord(root)

@@ -39,7 +39,7 @@ func TestWorkerRootLayoutNames(t *testing.T) {
 		}
 		fs := token.NewFileSet()
 		var allowed [][2]int
-		if strings.HasSuffix(slash, "/core/worker_launch.go") || strings.HasSuffix(slash, "/core/relay.go") {
+		if strings.HasSuffix(slash, "/core/worker_launch.go") || strings.HasSuffix(slash, "/core/relay.go") || strings.HasSuffix(slash, "/worker/worker_runtime_root_owner.go") {
 			parsed, parseErr := parser.ParseFile(token.NewFileSet(), path, data, 0)
 			if parseErr != nil {
 				return parseErr
@@ -47,7 +47,8 @@ func TestWorkerRootLayoutNames(t *testing.T) {
 			for _, decl := range parsed.Decls {
 				switch d := decl.(type) {
 				case *ast.FuncDecl:
-					if strings.HasSuffix(slash, "/core/worker_launch.go") && d.Name.Name == "WorkerRootLayouts" {
+					// Frozen holder/stop/liveness controls read the legacy identity record.
+					if (strings.HasSuffix(slash, "/core/worker_launch.go") && d.Name.Name == "WorkerRootLayouts") || (strings.HasSuffix(slash, "/worker/worker_runtime_root_owner.go") && d.Name.Name == "WriteControlIdentity") {
 						allowed = append(allowed, [2]int{int(d.Pos()) - 1, int(d.End()) - 1})
 					}
 				case *ast.GenDecl:

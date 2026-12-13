@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -1234,7 +1235,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 	commands := []core.CommandSpec{
 		containerExec("mkdir", "-p", workerRoot, profileHome).
 			WithPurpose("create target worker directories"),
-		copyInto(stagedFile(launchConfig, "launch.json"), launchInstalled).
+		copyInto(stagedFile(launchConfig, "settings.json"), launchInstalled).
 			WithPurpose("upload worker launch configuration"),
 		copyInto(stagedFile(ownership, "ownership.json"), ownershipInstalled).
 			WithPurpose("upload worker ownership marker"),
@@ -1252,7 +1253,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		// command of their own and stay out of argv. The first step unpacks
 		// them into the staging the profile upload created.
 		workerFiles, err := workerFilesArchive([]workerFile{
-			{"launch.json", launchConfig},
+			{"settings.json", launchConfig},
 			{"ownership.json", ownership},
 			{"peer.json", peer},
 		})
@@ -1426,15 +1427,11 @@ func InstallReloadCandidate(executor core.CommandExecutor, locator *core.Targets
 	if err := core.ValidateCandidateID(candidateID); err != nil {
 		return err
 	}
-	_, fenced, err := ReadWorkerRootFence(executor, locator, workerRoot)
+	layout, err := launchfence.ReadLayout(executor, locator, workerRoot)
 	if err != nil {
 		return err
 	}
-	dir, settings := core.ReloadCandidatesDir, "launch.json"
-	if fenced {
-		dir, settings = core.FencedReloadCandidatesDir, core.FencedWorkerSettingsFile
-	}
-	root := workerRoot + "/" + dir + "/" + candidateID
+	root := workerRoot + "/" + layout.ReloadCandidates + "/" + candidateID
 	// Reuse the exact transfer paths, with no login links in the private overlay.
 	if err := installWorkerProfileFiles(executor, locator, sessionID, root, root+"/profile", StagedWorkerProfile{
 		Launch:      staged.Launch,
@@ -1442,7 +1439,7 @@ func InstallReloadCandidate(executor core.CommandExecutor, locator *core.Targets
 		Profile:     staged.Profile,
 		SharedLogin: nil,
 		SharedPaths: staged.SharedPaths,
-	}, settings); err != nil {
+	}, layout.Settings); err != nil {
 		return err
 	}
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
@@ -1487,10 +1484,13 @@ func RemoveReloadCandidate(executor core.CommandExecutor, locator *core.TargetsT
 	if err := core.ValidateCandidateID(candidateID); err != nil {
 		return err
 	}
-	legacy := workerRoot + "/" + core.ReloadCandidatesDir + "/" + candidateID
-	path := workerRoot + "/" + core.FencedReloadCandidatesDir + "/" + candidateID
-	_, err := targets.ExecuteChecked(executor, core.LocatorCommand(core.SshTrafficClassControl, locator,
-		[]string{"rm", "-rf", "--", legacy, path}).WithPurpose("remove reload candidate"))
+	layout, err := launchfence.ReadLayout(executor, locator, workerRoot)
+	if err != nil {
+		return err
+	}
+	path := workerRoot + "/" + layout.ReloadCandidates + "/" + candidateID
+	_, err = targets.ExecuteChecked(executor, core.LocatorCommand(core.SshTrafficClassControl, locator,
+		[]string{"rm", "-rf", "--", path}).WithPurpose("remove reload candidate"))
 	return err
 }
 

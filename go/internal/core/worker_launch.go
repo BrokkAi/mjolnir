@@ -1205,7 +1205,7 @@ func WorkerLaunchConfigRead(path string) (WorkerLaunchConfig, error) {
 	if err != nil {
 		wrapped := fmt.Errorf("parse worker launch config %s with worker build %s: %w", path, WorkerBuildID(), err)
 		if strings.Contains(err.Error(), "unknown field") {
-			return WorkerLaunchConfig{}, fmt.Errorf("the worker may be older than the daemon that wrote launch.json; install the worker built with the running mj: %w", wrapped)
+			return WorkerLaunchConfig{}, fmt.Errorf("the worker may be older than the daemon that wrote the settings; install the worker built with the running mj: %w", wrapped)
 		}
 		return WorkerLaunchConfig{}, wrapped
 	}

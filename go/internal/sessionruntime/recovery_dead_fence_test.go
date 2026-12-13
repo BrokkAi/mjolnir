@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,6 +36,16 @@ func TestRecoveryRevokesBeforeSettlingDeadIntent(t *testing.T) {
 	}
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: session.Target, LaunchRoot: root, LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}}
 	record := worker.LaunchRecord{Revision: 4, State: worker.LaunchPending, OperationID: "worker-owner-original"}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), body, 0600); err != nil {
+		t.Fatal(err)
+	}
 	var revoked bool
 	executor := &ctExecutor{}
 	executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {

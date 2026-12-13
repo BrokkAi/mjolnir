@@ -150,7 +150,7 @@ type workerCommandLiveness struct {
 
 // workerCommandHolder prints the pid of the worker holding a root's lock, or
 // nothing (hidden).
-type workerCommandWindowsProbe struct{ root, mode string }
+type workerCommandWindowsProbe struct{ root, mode, settingsName, startupName, exitName string }
 type workerCommandWindowsGit struct{ request string }
 
 // workerCommandWindowsMemorySeed installs one ordered project memory seed.
@@ -747,6 +747,10 @@ func workerMain(argv []string) int {
 				owner.Release()
 				return launchRejectedExitCode
 			}
+		}
+		if err := worker.SetWorkerRootLayout(run.root); err != nil {
+			owner.Release()
+			return reportMainError(err)
 		}
 		worker.SetEvidenceLaunchID(run.launchID)
 		if err := prepareRootOwner(owner, parsed.loginEnvironmentReady); err != nil {
