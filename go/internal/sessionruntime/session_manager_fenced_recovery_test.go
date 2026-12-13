@@ -30,6 +30,9 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Join(t.TempDir(), id)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
 	if err := store.SaveSession(session); err != nil {
 		t.Fatal(err)
@@ -93,6 +96,17 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				return store.AdvanceWorkerRestart(ctx, id, intent.OperationID, store.WorkerRestartPhaseAwaitingReadiness)
 			})
 			record := worker.LaunchRecord{Revision: 4, OperationID: intent.OperationID, State: tc.state, BuildID: core.WorkerBuildID(), BootInputs: root + "/boot"}
+			writeRecord := func() {
+				t.Helper()
+				body, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), body, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeRecord()
 			starts := 0
 			installed := false
 			executor := &ctExecutor{}
@@ -118,6 +132,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 					}
 					starts++
 					record.State = worker.LaunchAccepted
+					writeRecord()
 					return core.CommandOutput{}, nil
 				case cmd.Purpose == "install configured session GitHub token":
 					installed = true

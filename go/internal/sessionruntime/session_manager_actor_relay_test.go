@@ -147,15 +147,15 @@ func smWriteFenceWorker(t *testing.T, root, restarted string) {
 	script := fmt.Sprintf(`#!/bin/sh
 case "$2" in
  build-id) printf '%%s\n' %s ;;
- read-launch) if [ -f %s/record ]; then cat %s/record; else printf '{}'; fi ;;
+ read-launch) if [ -f %s/worker-launch-state.json ]; then cat %s/worker-launch-state.json; else printf '{}'; fi ;;
  publish-launch)
   while [ "$#" -gt 0 ]; do case "$1" in --operation-id) op="$2"; shift ;; --settings-digest) digest="$2"; shift ;; esac; shift; done
   cat > %s/settings
   [ "$(shasum -a 256 %s/settings | cut -d' ' -f1)" = "$digest" ] || exit 1
-  printf '{"revision":1,"operation_id":"%%s","state":"pending","build_id":"%%s","boot_inputs":"%%s/boot"}' "$op" %s %s > %s/record
+  printf '{"revision":1,"operation_id":"%%s","state":"pending","build_id":"%%s","boot_inputs":"%%s/boot"}' "$op" %s %s > %s/worker-launch-state.json
   printf published ;;
  revoke-launch) printf already-accepted ;;
- run) sed 's/"state":"pending"/"state":"accepted"/' %s/record > %s/accepted && mv %s/accepted %s/record && touch %s ;;
+ run) sed 's/"state":"pending"/"state":"accepted"/' %s/worker-launch-state.json > %s/accepted && mv %s/accepted %s/worker-launch-state.json && touch %s ;;
  *) exit 1 ;;
 esac
 `, core.PosixQuote(core.WorkerBuildID()), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(core.WorkerBuildID()), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(restarted))

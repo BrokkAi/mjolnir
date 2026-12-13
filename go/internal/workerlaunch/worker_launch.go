@@ -300,7 +300,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		}
 		return workerstaging.InstallMemorySeed(executor, backend, sessionID, seedStage, destination)
 	}
-	launchPath := filepath.Join(staging, "launch.json")
+	launchPath := filepath.Join(staging, "settings.json")
 	if err := launch.Write(launchPath); err != nil {
 		return fail(err)
 	}

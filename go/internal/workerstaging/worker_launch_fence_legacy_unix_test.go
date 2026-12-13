@@ -3,12 +3,35 @@
 package workerstaging
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 )
+
+func TestFenceDeadWorkerRequiresInstalledFenceWorker(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"pending"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+	for _, old := range []bool{false, true} {
+		if old {
+			if err := os.WriteFile(filepath.Join(root, "hel"), []byte("#!/bin/sh\necho 'unrecognized subcommand' >&2\nexit 2\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := FenceDeadWorker(context.Background(), nil, core.ProcessExecutor{}, locator, root)
+		var install *launchfence.WorkerInstallRequired
+		if !errors.As(err, &install) {
+			t.Fatalf("old=%v: %v", old, err)
+		}
+	}
+}
 
 func TestInstalledFenceDetectsOldWorkerAndMissingExecutable(t *testing.T) {
 	root := t.TempDir()
@@ -54,6 +77,11 @@ func TestWorkerRootFenceUsesInstalledRecord(t *testing.T) {
 		}
 		if err := os.WriteFile(filepath.Join(root, "hel"), []byte(script), 0700); err != nil {
 			t.Fatal(err)
+		}
+		if tc.fenced {
+			if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
 		_, fenced, err := ReadWorkerRootFence(core.ProcessExecutor{}, locator, root)
 		if err != nil || fenced != tc.fenced {

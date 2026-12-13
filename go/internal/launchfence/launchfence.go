@@ -31,6 +31,13 @@ type LaunchRecord struct {
 	IncludedReloadID string      `json:"included_reload_id,omitempty"`
 }
 
+// WorkerInstallRequired means a fenced root needs a current installed worker.
+type WorkerInstallRequired struct{ Root string }
+
+func (e *WorkerInstallRequired) Error() string {
+	return fmt.Sprintf("install the daemon's worker build in %s before reading its launch fence", e.Root)
+}
+
 func Command(locator *core.TargetsTargetLocator, executable string, args ...string) core.CommandSpec {
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
 		if windows.Local() {
@@ -118,21 +125,35 @@ func ReadLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocato
 // ReadWorkerRoot reads the record after selecting the layout independently of
 // the installed worker's capabilities.
 func ReadWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (LaunchRecord, bool, error) {
-	var record LaunchRecord
 	layout, err := ReadLayout(executor, locator, root)
-	if err != nil || !layout.RequireLaunchID {
-		return record, false, err
+	if err != nil {
+		return LaunchRecord{}, false, err
+	}
+	return ReadWorkerRootWithLayout(executor, locator, root, layout)
+}
+
+// ReadWorkerRootWithLayout reads a root using the layout selected by its caller.
+func ReadWorkerRootWithLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string, layout core.WorkerRootLayout) (LaunchRecord, bool, error) {
+	var record LaunchRecord
+	if !layout.RequireLaunchID {
+		return record, false, nil
+	}
+	var err error
+	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
+		record, capable, err := ReadInstalled(executor, locator, root)
+		if err != nil {
+			return record, true, err
+		}
+		if !capable {
+			return record, true, &WorkerInstallRequired{Root: root}
+		}
+		return record, true, nil
 	}
 	var data []byte
 	if locator.Kind == core.TargetsTargetLocatorLocalBare {
 		data, err = os.ReadFile(filepath.Join(root, core.WorkerLaunchStateFile))
 	} else {
-		var command core.CommandSpec
-		if windows, ok := targets.WindowsTargetOf(locator); ok {
-			command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, []string{"more.com", targets.WindowsWorkerFile(root, core.WorkerLaunchStateFile)})
-		} else {
-			command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"cat", root + "/" + core.WorkerLaunchStateFile})
-		}
+		command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"cat", root + "/" + core.WorkerLaunchStateFile})
 		command.Purpose = "read worker launch state"
 		var output core.CommandOutput
 		output, err = executor.Execute(&command)
