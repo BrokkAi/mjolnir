@@ -262,8 +262,25 @@ func reportWorkerCrashPages(ctx context.Context, client *RelayClient, sessionID 
 				continue
 			}
 			if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", decision); ok {
-				if err := writeWorkerCrashEvent(event, destination); err != nil {
-					continue
+				result := make(chan error, 1)
+				go func() {
+					defer func() {
+						if failure := recover(); failure != nil {
+							slog.Error("session worker crash reporting task panicked", "session_id", sessionID, "error", fmt.Sprint(failure))
+							result <- errors.New("telemetry spool write panicked")
+						}
+					}()
+					result <- writeWorkerCrashEvent(event, destination)
+				}()
+				// An abandoned write can finish: the spool warns on failure and
+				// deduplicates a successful event when the next attachment retries.
+				select {
+				case err := <-result:
+					if err != nil {
+						continue
+					}
+				case <-ctx.Done():
+					return ctx.Err()
 				}
 			}
 			if err := ctx.Err(); err != nil {
@@ -274,7 +291,12 @@ func reportWorkerCrashPages(ctx context.Context, client *RelayClient, sessionID 
 		}
 		cursor := found.Reports[len(found.Reports)-1].Attempt
 		if len(attempts) != 0 {
-			acknowledged, err := client.CrashReports(ctx, attempts, "")
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			// Sending the acknowledgement commits retirement; finish its bounded reply
+			// even if this task is superseded, so every acknowledged crash is logged.
+			acknowledged, err := client.CrashReports(context.WithoutCancel(ctx), attempts, "")
 			if err != nil {
 				return err
 			}

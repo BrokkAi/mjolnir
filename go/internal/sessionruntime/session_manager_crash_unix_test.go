@@ -3,6 +3,7 @@
 package sessionruntime
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -273,9 +275,12 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			t.Fatal(err)
 		}
 		entered, release := make(chan struct{}), make(chan struct{})
+		writeDone := make(chan struct{})
+		enteredWrite := false
 		var releaseOnce sync.Once
 		releaseWriter := func() { releaseOnce.Do(func() { close(release) }) }
 		writeWorkerCrashEvent = func(event telemetry.Event, dest string) error {
+			defer close(writeDone)
 			close(entered)
 			<-release
 			return telemetry.WriteActive(event, dest)
@@ -290,6 +295,9 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			if task != nil {
 				_, _ = task.Join(context.Background())
 			}
+			if enteredWrite {
+				<-writeDone
+			}
 			if attached != nil {
 				attached.Close()
 			}
@@ -298,6 +306,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			t.Fatal(err)
 		}
 		<-entered
+		enteredWrite = true
 		owner.mu.Lock()
 		task = owner.task
 		owner.mu.Unlock()
@@ -319,6 +328,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		if _, err := task.Join(ctx); err != nil {
 			t.Fatal(err)
 		}
+		<-writeDone
+		enteredWrite = false
 		if cancel {
 			if _, err := os.Stat(path(id)); err != nil {
 				t.Fatalf("cancelled report lost: %v", err)
@@ -386,12 +397,27 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			}
 		}
 		create(firstID)
+		exitPath := filepath.Join(spoolRoot, "proxy-exits")
+		if err := syscall.Mkfifo(exitPath, 0600); err != nil {
+			t.Fatal(err)
+		}
+		exits, err := os.OpenFile(exitPath, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer exits.Close()
+		supersedeTarget := managedTarget
+		supersedeTarget.Spec = managedTarget.Spec.Clone()
+		supersedeTarget.Spec.Env["MJ_CRASH_PROXY_EXIT"] = exitPath
 		entered, release := make(chan struct{}), make(chan struct{})
+		writeDone := make(chan struct{})
+		enteredWrite := false
 		var releases sync.Once
 		releaseWriter := func() { releases.Do(func() { close(release) }) }
 		var calls atomic.Int32
 		writeWorkerCrashEvent = func(event telemetry.Event, dest string) error {
 			if calls.Add(1) == 1 {
+				defer close(writeDone)
 				close(entered)
 				<-release
 			}
@@ -410,6 +436,9 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			if secondTask != nil {
 				_, _ = secondTask.Join(context.Background())
 			}
+			if enteredWrite {
+				<-writeDone
+			}
 			if first != nil {
 				first.Close()
 			}
@@ -417,10 +446,11 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 				second.Close()
 			}
 		}()
-		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &managedTarget, &first); err != nil {
+		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &supersedeTarget, &first); err != nil {
 			t.Fatal(err)
 		}
 		<-entered
+		enteredWrite = true
 		owner.mu.Lock()
 		firstTask = owner.task
 		owner.mu.Unlock()
@@ -436,7 +466,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			t.Fatal(err)
 		}
 		create(secondID)
-		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &managedTarget, &second); err != nil {
+		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &supersedeTarget, &second); err != nil {
 			t.Fatal(err)
 		}
 		owner.mu.Lock()
@@ -445,12 +475,19 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		if secondTask == nil || secondTask == firstTask {
 			t.Fatal("new attachment did not supersede reporter")
 		}
-		oldProxy, err := os.FindProcess(pid)
-		if err != nil {
+		// The superseded task returns and its proxy exits before the write is released.
+		if _, err := firstTask.Join(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := oldProxy.Kill(); err != nil {
-			t.Fatal(err)
+		reader := bufio.NewReader(exits)
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(line) == strconv.Itoa(pid) {
+				break
+			}
 		}
 		if _, err := secondTask.Join(ctx); err != nil {
 			t.Fatal(err)
@@ -459,14 +496,97 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			t.Fatalf("new crash not acknowledged: %v", err)
 		}
 		releaseWriter()
-		if _, err := firstTask.Join(ctx); err != nil {
-			t.Fatal(err)
-		}
+		<-writeDone
+		enteredWrite = false
 		if _, err := os.Stat(path(firstID)); !os.IsNotExist(err) {
 			t.Fatalf("old crash not acknowledged: %v", err)
 		}
 		if count := strings.Count(logs.String(), "session worker crashed"); count != 2 {
 			t.Fatalf("overlapping crash logs: %d %s", count, logs.String())
+		}
+	}()
+	// Hold a committed acknowledgement reply in the existing test proxy.
+	// Cancellation after the worker's rename must not suppress its log line.
+	func() {
+		logs.Reset()
+		ackID := newID()
+		header.Launch = ackID
+		data, err := json.Marshal(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path(ackID), append(append([]byte("mj-crash "), data...), []byte("\npanic: x\n")...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		noticePath, releasePath := filepath.Join(spoolRoot, "ack-notice"), filepath.Join(spoolRoot, "ack-release")
+		if err := syscall.Mkfifo(noticePath, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(releasePath, 0600); err != nil {
+			t.Fatal(err)
+		}
+		notice, err := os.OpenFile(noticePath, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer notice.Close()
+		release, err := os.OpenFile(releasePath, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release.Close()
+		ackTarget := managedTarget
+		ackTarget.Spec = managedTarget.Spec.Clone()
+		ackTarget.Spec.Env["MJ_CRASH_ACK_NOTICE"] = noticePath
+		ackTarget.Spec.Env["MJ_CRASH_ACK_RELEASE"] = releasePath
+		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
+		var connection *StandaloneSession
+		var task *core.JoinHandle[struct{}]
+		var releaseOnce sync.Once
+		releaseReply := func() { releaseOnce.Do(func() { _, _ = release.Write([]byte{1}) }) }
+		defer func() {
+			owner.stop()
+			releaseReply()
+			if task != nil {
+				_, _ = task.Join(context.Background())
+			}
+			if connection != nil {
+				connection.Close()
+			}
+		}()
+		if _, err := SyncActorConnection(context.WithValue(ctx, crashReportOwnerKey{}, owner), core.NewRecoveryGate(), &ackTarget, &connection); err != nil {
+			t.Fatal(err)
+		}
+		owner.mu.Lock()
+		task = owner.task
+		owner.mu.Unlock()
+		if task == nil {
+			t.Fatal("missing acknowledgement task")
+		}
+		noticed := make(chan error, 1)
+		go func() { var b [1]byte; _, err := io.ReadFull(notice, b[:]); noticed <- err }()
+		select {
+		case err := <-noticed:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-task.Done():
+			_, _ = notice.Write([]byte{1})
+			if err := <-noticed; err != nil {
+				t.Fatal(err)
+			}
+			t.Fatal("reporter ended before acknowledgement barrier")
+		}
+		if _, err := os.Stat(path(ackID)); !os.IsNotExist(err) {
+			t.Fatalf("worker did not retire crash: %v", err)
+		}
+		owner.stop()
+		releaseReply()
+		if _, err := task.Join(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if count := strings.Count(logs.String(), "session worker crashed"); count != 1 {
+			t.Fatalf("acknowledged crash logged %d times: %s", count, logs.String())
 		}
 	}()
 	// A task panic is reported even though production never joins the task.
@@ -644,6 +764,42 @@ func TestWorkerCrashRelayProxy(t *testing.T) {
 		os.Exit(1)
 	}
 	go func() { _, _ = io.Copy(connection, os.Stdin); _ = connection.Close() }()
-	_, _ = io.Copy(os.Stdout, connection)
+	if noticePath := os.Getenv("MJ_CRASH_ACK_NOTICE"); noticePath != "" {
+		reader := bufio.NewReader(connection)
+		for {
+			line, err := reader.ReadBytes('\n')
+			if bytes.Contains(line, []byte(`"acknowledged":["`)) {
+				notice, openErr := os.OpenFile(noticePath, os.O_WRONLY, 0)
+				if openErr != nil {
+					os.Exit(1)
+				}
+				_, _ = notice.Write([]byte{1})
+				_ = notice.Close()
+				release, openErr := os.Open(os.Getenv("MJ_CRASH_ACK_RELEASE"))
+				if openErr != nil {
+					os.Exit(1)
+				}
+				var b [1]byte
+				_, _ = io.ReadFull(release, b[:])
+				_ = release.Close()
+			}
+			if len(line) != 0 {
+				_, _ = os.Stdout.Write(line)
+			}
+			if err != nil {
+				break
+			}
+		}
+	} else {
+		_, _ = io.Copy(os.Stdout, connection)
+	}
+	if exitPath := os.Getenv("MJ_CRASH_PROXY_EXIT"); exitPath != "" {
+		exit, err := os.OpenFile(exitPath, os.O_WRONLY, 0)
+		if err != nil {
+			os.Exit(1)
+		}
+		_, _ = fmt.Fprintln(exit, os.Getpid())
+		_ = exit.Close()
+	}
 	os.Exit(0)
 }
