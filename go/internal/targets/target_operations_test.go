@@ -90,3 +90,47 @@ func TestOperationsWindowsNoticeUsesPinnedStore(t *testing.T) {
 		t.Fatalf("args = %#v, want %#v", fixture.args, want)
 	}
 }
+
+func TestOperationsPOSIXReportRemoval(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX target fixture")
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	temp := t.TempDir()
+	root := filepath.Join(temp, ".mj", "agents")
+	for _, child := range []string{"aa", "bb"} {
+		if err := os.MkdirAll(filepath.Join(root, child), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(temp, id)}
+	executor := &recordingOperationsExecutor{}
+	ops := OperationsFor(locator, nil)
+	if err := ops.RemoveSubagentReports(executor, id, root, []string{"aa"}); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := core.CommandOnLocator(core.SshTrafficClassControl, locator, id, []string{"sh", "-c", removeReportDirsScript, "mj-remove-reports", root, "aa"}, "remove sub-agent report directories")
+	if err != nil || !reflect.DeepEqual(executor.command, expected) {
+		t.Fatalf("command = %#v, want %#v: %v", executor.command, expected, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "aa")); !os.IsNotExist(err) {
+		t.Fatalf("removed child: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "bb")); err != nil {
+		t.Fatalf("sibling: %v", err)
+	}
+	outside := filepath.Join(temp, "outside")
+	if err := os.Mkdir(outside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(temp, "linked", ".mj-agents")
+	if err := os.Mkdir(filepath.Dir(link), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.RemoveSubagentReports(executor, id, link, []string{"aa"}); err == nil {
+		t.Fatal("accepted symbolic-link root")
+	}
+}

@@ -36,3 +36,23 @@ func TestPrepareSubagentReportDirectoryKeepsGitStatusClean(t *testing.T) {
 		t.Fatalf("git status: %s", status)
 	}
 }
+
+func TestSubagentReportRootUsesTargetPathComponents(t *testing.T) {
+	for _, row := range []struct {
+		os    SshHostOs
+		path  string
+		valid bool
+	}{
+		{SshHostOsWindows, `C:\repo\.mj\agents`, true},
+		{SshHostOsWindows, `C:/repo/.mj-agents`, true},
+		{SshHostOsWindows, `C:\repo\..\.mj\agents`, false},
+		{SshHostOsWindows, `C:\repo\.\.mj\agents`, false},
+		{SshHostOsWindows, `C:\repo\not.mj\agents`, false},
+		{SshHostOsPosix, `/repo/.mj/agents`, true},
+		{SshHostOsPosix, `/repo/.mj\agents`, false},
+	} {
+		if err := ValidateSubagentReportRoot(row.os, row.path); (err == nil) != row.valid {
+			t.Errorf("%s %q: %v", row.os, row.path, err)
+		}
+	}
+}

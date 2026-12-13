@@ -303,6 +303,11 @@ type workerCommandWindowsCleanup struct {
 	paths []string
 }
 
+type workerCommandRemoveSubagentReports struct {
+	root     string
+	children []string
+}
+
 type workerCommandRemoveWorkerRootFile struct{ root, name string }
 
 type workerCommandRemoveRawLaunchRecord struct{ checkout, sessionID string }
@@ -527,6 +532,7 @@ func (workerCommandCaptureCheckpoint) isWorkerCommand()      {}
 func (workerCommandPackCheckpoint) isWorkerCommand()         {}
 func (workerCommandRestoreCheckpoint) isWorkerCommand()      {}
 func (workerCommandWindowsCleanup) isWorkerCommand()         {}
+func (workerCommandRemoveSubagentReports) isWorkerCommand()  {}
 func (workerCommandRemoveWorkerRootFile) isWorkerCommand()   {}
 func (workerCommandRemoveRawLaunchRecord) isWorkerCommand()  {}
 func (workerCommandDiscardQueuedPrompts) isWorkerCommand()   {}
@@ -978,6 +984,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return worker.PrepareManagedHarness(ctx, launch)
 	case workerCommandClearWindowsProfile:
 		return core.ClearWindowsProfile(command.home, command.clear, command.protected)
+	case workerCommandRemoveSubagentReports:
+		return core.RemoveSubagentReports(command.root, command.children)
 	case workerCommandRemoveWorkerRootFile:
 		return core.RemoveWorkerRootFile(command.root, command.name)
 	case workerCommandEnsureDirectory:

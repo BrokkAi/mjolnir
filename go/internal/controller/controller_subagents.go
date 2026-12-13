@@ -30,33 +30,6 @@ func prepareReportDir(executor core.CommandExecutor, backend *core.TargetsTarget
 	return targets.OperationsFor(backend, workerstaging.ControlWorker{}).EnsurePrivateDirectory(executor, sessionID, directory, excludeIn)
 }
 
-const removeReportDirsScript = `set -eu
-cd
-root=$1
-shift
-case "$root" in /*) ;; *) root="$(pwd -P)/$root" ;; esac
-if [ -L "$root" ]; then echo 'refusing a symlinked report root' >&2; exit 1; fi
-case "$root" in
-*/.mj/agents)
-    if [ -L "${root%/agents}" ]; then echo 'refusing a symlinked report root' >&2; exit 1; fi ;;
-esac
-[ -e "$root" ] || exit 0
-cd -- "$root"
-status=0
-for child do
-    case "$child" in ''|*[!0123456789abcdefABCDEF]*) echo 'invalid report child id' >&2; exit 1;; esac
-    rm -rf -- "$child" || status=1
-done
-# A shared bare-project root survives while anyone else's reports remain.
-name=${root##*/}
-cd ..
-remaining=$(ls -A -- "$name")
-if [ -z "$remaining" ]; then
-    rmdir -- "$name"
-fi
-exit "$status"
-`
-
 // A pre-close snapshot survives the cascade deleting the children's rows.
 type subagentReportCleanup struct {
 	backend   core.TargetsTargetLocator
@@ -66,45 +39,7 @@ type subagentReportCleanup struct {
 }
 
 func (s *subagentReportCleanup) execute(executor core.CommandExecutor) error {
-	if err := validateReportRoot(s.root); err != nil {
-		return err
-	}
-	for _, child := range s.childIDs {
-		if child == "" || !isASCIIHexDigits(child) {
-			return fmt.Errorf("invalid sub-agent report child id %s", core.RustDebugString(child))
-		}
-	}
-	argv := []string{
-		"sh",
-		"-c",
-		removeReportDirsScript,
-		"mj-remove-reports",
-		s.root,
-	}
-	argv = append(argv, s.childIDs...)
-	command, err := core.CommandOnLocator(
-		core.SshTrafficClassControl,
-		&s.backend,
-		s.sessionID,
-		argv,
-		"remove sub-agent report directories",
-	)
-	if err != nil {
-		return err
-	}
-	_, err = targets.ExecuteChecked(executor, command)
-	return err
-}
-
-// Rust: `byte.is_ascii_hexdigit()` for every byte.
-func isASCIIHexDigits(text string) bool {
-	for i := 0; i < len(text); i++ {
-		byteValue := text[i]
-		if !(byteValue >= '0' && byteValue <= '9' || byteValue >= 'a' && byteValue <= 'f' || byteValue >= 'A' && byteValue <= 'F') {
-			return false
-		}
-	}
-	return true
+	return targets.OperationsFor(&s.backend, workerstaging.ControlWorker{}).RemoveSubagentReports(executor, s.sessionID, s.root, s.childIDs)
 }
 
 // Rust: `Path::ends_with`, which compares whole components.
@@ -119,11 +54,12 @@ func cleanupOwnedReports(authority *reclamation, backend *core.TargetsTargetLoca
 }, executor core.CommandExecutor) error {
 	for _, report := range reports {
 		childID, directory := report.V0, report.V1
-		if name, ok := core.HostPathFileName(directory); !ok || name != childID {
+		parts := core.ComponentsForSSH(backend.HostOS(), directory)
+		if len(parts) == 0 || parts[len(parts)-1] != childID {
 			return errors.New("environment report path does not name its child")
 		}
-		root, ok := core.HostPathParent(directory)
-		if !ok {
+		root := core.ParentForSSH(backend.HostOS(), directory)
+		if root == "." {
 			return errors.New("environment report root is unavailable")
 		}
 		cleanup := subagentReportCleanup{
@@ -134,18 +70,6 @@ func cleanupOwnedReports(authority *reclamation, backend *core.TargetsTargetLoca
 		}
 		if err := cleanup.execute(executor); err != nil {
 			return err
-		}
-	}
-	return nil
-}
-
-func validateReportRoot(root string) error {
-	if !pathEndsWith(root, core.ReportRootDir) && !pathEndsWith(root, core.ProjectReportRootDir) {
-		return fmt.Errorf("invalid sub-agent report root %s", core.RustDebugString(root))
-	}
-	for _, component := range core.PathComponents(root) {
-		if component == ".." || component == "." {
-			return fmt.Errorf("sub-agent report root contains traversal: %s", core.RustDebugString(root))
 		}
 	}
 	return nil

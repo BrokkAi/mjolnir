@@ -148,3 +148,65 @@ func (o Operations) RemoveWorkerRootFile(executor core.CommandExecutor, workerRo
 	_, err = CheckOutput(&command, output)
 	return err
 }
+
+const removeReportDirsScript = `set -eu
+cd
+root=$1
+shift
+case "$root" in /*) ;; *) root="$(pwd -P)/$root" ;; esac
+if [ -L "$root" ]; then echo 'refusing a symlinked report root' >&2; exit 1; fi
+case "$root" in
+*/.mj/agents)
+    if [ -L "${root%/agents}" ]; then echo 'refusing a symlinked report root' >&2; exit 1; fi ;;
+esac
+[ -e "$root" ] || exit 0
+cd -- "$root"
+status=0
+for child do
+    case "$child" in ''|*[!0123456789abcdefABCDEF]*) echo 'invalid report child id' >&2; exit 1;; esac
+    rm -rf -- "$child" || status=1
+done
+# A shared bare-project root survives while anyone else's reports remain.
+name=${root##*/}
+cd ..
+remaining=$(ls -A -- "$name")
+if [ -z "$remaining" ]; then
+    rmdir -- "$name"
+fi
+exit "$status"
+`
+
+// RemoveSubagentReports reclaims only the specified child report directories.
+func (o Operations) RemoveSubagentReports(executor core.CommandExecutor, sessionID, reportRoot string, childIDs []string) error {
+	if err := core.ValidateSubagentReportRoot(o.locator.HostOS(), reportRoot); err != nil {
+		return err
+	}
+	if err := core.ValidateSubagentReportIDs(childIDs); err != nil {
+		return err
+	}
+	if windows, ok := WindowsTargetOf(o.locator); ok {
+		if windows.Local() {
+			return core.RemoveSubagentReports(reportRoot, childIDs)
+		}
+		args := []string{"remove-subagent-reports", "--root", core.TextForSSH(core.SshHostOsWindows, reportRoot)}
+		for _, id := range childIDs {
+			args = append(args, "--child", id)
+		}
+		output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, args)
+		if err != nil {
+			return fmt.Errorf("remove sub-agent reports on %s: %w", windows.SSH.Destination, err)
+		}
+		if output.Status != 0 {
+			return fmt.Errorf("remove sub-agent report directories: %s", strings.TrimSpace(string(output.Stderr)))
+		}
+		return nil
+	}
+	argv := []string{"sh", "-c", removeReportDirsScript, "mj-remove-reports", reportRoot}
+	argv = append(argv, childIDs...)
+	command, err := core.CommandOnLocator(core.SshTrafficClassControl, o.locator, sessionID, argv, "remove sub-agent report directories")
+	if err != nil {
+		return err
+	}
+	_, err = ExecuteChecked(executor, command)
+	return err
+}

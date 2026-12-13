@@ -232,6 +232,19 @@ func TextForSSH(os SshHostOs, path string) string {
 	panic("unclassified SSH host os " + string(os))
 }
 
+// ComponentsForSSH splits a target path without discarding dot components.
+// Empty components from roots and repeated separators are omitted.
+func ComponentsForSSH(os SshHostOs, path string) []string {
+	switch os {
+	case SshHostOsPosix:
+		return strings.FieldsFunc(path, func(r rune) bool { return r == '/' })
+	case SshHostOsWindows:
+		return strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
+	default:
+		panic("unclassified SSH host os " + string(os))
+	}
+}
+
 // ParentForSSH returns the target-side parent using the target's separators.
 func ParentForSSH(os SshHostOs, target string) string {
 	if os == SshHostOsPosix {
