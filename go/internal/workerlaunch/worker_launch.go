@@ -133,12 +133,13 @@ func WorkerPlacement(ctx context.Context, config *core.Config, state *core.State
 	return backend, workerRoot, nil
 }
 
-// StagedWorkerProfile is the AWS profile and login identity staged for a
-// worker. Login is nil unless a profile refresh copied a login; AwsProfile
-// is nil when no AWS credentials were staged.
+// StagedWorkerProfile carries the settings and credential identities staged
+// together for a worker. Login is nil unless a profile refresh copied a
+// login; AwsProfile is nil when no AWS credentials were staged.
 type StagedWorkerProfile struct {
 	Login      core.LoginFingerprint
 	AwsProfile *string
+	Settings   []byte
 }
 
 // PrepareWorkerFiles installs a new worker's files and returns the AWS
@@ -303,6 +304,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err := launch.Write(launchPath); err != nil {
 		return fail(err)
 	}
+	settings, err := os.ReadFile(launchPath)
+	if err != nil {
+		return fail(err)
+	}
 	ownershipPath := filepath.Join(staging, "ownership.json")
 	instanceID, err := store.OwnershipIdentity()
 	if err != nil {
@@ -374,7 +379,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			executor.NotifyNotice(l10n.F("Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s", len(removed), strings.Join(removed, ", ")))
 		}
 	}
-	var stagedProfile StagedWorkerProfile
+	stagedProfile := StagedWorkerProfile{Settings: settings}
 	if awsSource != nil {
 		credentials, err := targets.Obtain(sessionID, awsSource, executor)
 		if err != nil {

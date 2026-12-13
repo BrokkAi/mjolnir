@@ -224,7 +224,7 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 	stageCandidate := func(candidateID string, protocol uint32) {
 		t.Helper()
 		store.WorkerTestScope(ctx, id, func(ctx context.Context) struct{} {
-			_, err := PrepareWorkerFilesFor(
+			staged, err := PrepareWorkerFilesFor(
 				ctx,
 				&config,
 				&state,
@@ -242,6 +242,10 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 				workerstaging.LaunchHistoryStored{},
 			)
 			workerLaunchMust(t, err)
+			candidateSettings := workerLaunchReadFile(t, filepath.Join(root, "reload-candidates", candidateID, "launch.json"))
+			if !bytes.Equal(staged.Settings, candidateSettings) {
+				t.Fatal("returned settings differ from the staged candidate")
+			}
 			return struct{}{}
 		})
 	}
