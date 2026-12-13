@@ -13,8 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -117,12 +117,13 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 
 	restarted := filepath.Join(directory, "worker-restarted")
 	cause := "ACP runtime failed: fixture transient load failure"
-	plan := sessiontypes.WorkerRecoveryPlan{
-		SourceTarget:  smRecoverySourceTarget(),
-		ExitRecord:    &exitRecord,
-		LivenessProbe: smControlPlan(core.NewCommandSpec("printf", []string{"dead"})),
-		Restart:       recoveryRestartPlan("restart test worker", core.NewCommandSpec("touch", []string{restarted})),
-	}
+	target := smMissingWorkspaceTarget(t, "", restarted)
+	plan := *target.WorkerRecovery
+	plan.Workspace = nil
+	plan.ExitRecord = &exitRecord
+	plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"dead"}))
+	record.Target = plan.SourceTarget
+
 	recoverControlled := func() (WorkerRecoveryOutcome, error) {
 		return RecoverWorkerControlled(context.Background(), plan, false, &id, executor)
 	}
@@ -163,6 +164,7 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 			if intent, err := store.LoadWorkerRestart(id); err != nil || intent == nil {
 				t.Fatalf("no restart intent was recorded: %v, %v", intent, err)
 			}
+			smEventually(t, 5*time.Second, "fenced worker did not start", func() bool { _, err := os.Stat(restarted); return err == nil })
 			if err := os.Remove(restarted); err != nil {
 				t.Fatal(err)
 			}
@@ -216,42 +218,6 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 	}
 }
 
-// recordingProbeExecutor answers every command with a liveness line and
-// records the programs it was asked to run.
-type recordingProbeExecutor struct {
-	ctExecutor
-	live     bool
-	mu       sync.Mutex
-	programs []string
-}
-
-func newRecordingProbeExecutor(live bool) *recordingProbeExecutor {
-	executor := &recordingProbeExecutor{live: live}
-	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
-		executor.mu.Lock()
-		executor.programs = append(executor.programs, command.Program)
-		executor.mu.Unlock()
-		stdout := []byte("dead\n")
-		if executor.live {
-			stdout = []byte("alive\n")
-		}
-		return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, nil
-	}
-	return executor
-}
-
-func (e *recordingProbeExecutor) commands() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return append([]string{}, e.programs...)
-}
-
-func (e *recordingProbeExecutor) forget() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.programs = nil
-}
-
 func probeAndRestartPlan() sessiontypes.WorkerRecoveryPlan {
 	return sessiontypes.WorkerRecoveryPlan{
 		SourceTarget:  smRecoverySourceTarget(),
@@ -279,7 +245,11 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 	record := *stored
 	record.Target = smRecoverySourceTarget()
 	plan := probeAndRestartPlan()
-	executor := newRecordingProbeExecutor(false)
+	root := smRecoverySourceTarget().(core.TargetLocatorLocalBare).WorkerRoot
+	plan.LaunchRoot = root
+	plan.LaunchLocator = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	plan.LaunchRefresh = &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte("{}")}
+	executor := newFencedRestartExecutor(false)
 	expect := func(sessionID string, kind WorkerRecoveryOutcomeKind) {
 		t.Helper()
 		outcome, err := RecoverWorkerControlled(ctx, plan, true, &sessionID, executor)
@@ -323,7 +293,7 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 		expect(record.ID, WorkerRecoveryOutcomeKindSuppressed)
 	}
 	expect("removed-session", WorkerRecoveryOutcomeKindSuppressed)
-	if commands := executor.commands(); len(commands) != 0 {
+	if commands := executor.commands; len(commands) != 0 {
 		t.Fatalf("commands ran: %v", commands)
 	}
 
@@ -336,9 +306,10 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 	} {
 		record.State = sessionState
 		save(&record)
+		executor = newFencedRestartExecutor(false)
 		expect(record.ID, WorkerRecoveryOutcomeKindRestartedDead)
 	}
-	executor.forget()
+	executor = newFencedRestartExecutor(false)
 
 	// A plan queued while Closing must read Destroying only after cleanup
 	// releases ownership, rather than use the actor's old observation.
@@ -352,7 +323,7 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 	save(&destroying)
 	guard.Release()
 	expect(record.ID, WorkerRecoveryOutcomeKindSuppressed)
-	if commands := executor.commands(); len(commands) != 0 {
+	if commands := executor.commands; len(commands) != 0 {
 		t.Fatalf("commands ran: %v", commands)
 	}
 
@@ -372,7 +343,7 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "read durable session before worker recovery") {
 		t.Fatalf("error = %v", err)
 	}
-	if commands := executor.commands(); len(commands) != 0 {
+	if commands := executor.commands; len(commands) != 0 {
 		t.Fatalf("commands ran: %v", commands)
 	}
 }
