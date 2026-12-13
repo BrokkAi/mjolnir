@@ -112,7 +112,11 @@ func linkProfileHome(workerRoot string) (profileHome string, ok bool, err error)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", false, rustIOError(err)
 	}
-	installedHome, ok, err := core.InstalledHarnessHome(core.PathPush(workerRoot, "launch.json"))
+	settings, err := core.CurrentLocalWorkerSettingsPath(workerRoot)
+	if err != nil {
+		return "", false, err
+	}
+	installedHome, ok, err := core.InstalledHarnessHome(settings)
 	if err != nil || !ok {
 		return "", false, err
 	}

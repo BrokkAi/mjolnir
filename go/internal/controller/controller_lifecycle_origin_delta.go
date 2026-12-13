@@ -289,9 +289,9 @@ func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root
 	if err != nil {
 		return core.WorkerLaunchConfig{}, nil, err
 	}
-	name, index := "launch.json", 2
+	name, index := core.CurrentWorkerSettingsName(answers[0] != nil), 2
 	if answers[0] != nil {
-		name, index = core.FencedWorkerSettingsFile, 1
+		index = 1
 	}
 	launch, present, err := decodeWire[core.WorkerLaunchConfig](root, name, answers[index])
 	if err != nil {

@@ -27,6 +27,26 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
+// WorkerLaunchStateFile records the fenced launch layout of a worker root.
+const WorkerLaunchStateFile = "worker-launch-state.json"
+
+// CurrentWorkerSettingsName selects the settings layout from the launch record.
+func CurrentWorkerSettingsName(fenced bool) string {
+	if fenced {
+		return FencedWorkerSettingsFile
+	}
+	return "launch.json"
+}
+
+// CurrentLocalWorkerSettingsPath selects settings on the machine hosting the root.
+func CurrentLocalWorkerSettingsPath(root string) (string, error) {
+	_, err := os.Stat(filepath.Join(root, WorkerLaunchStateFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	return filepath.Join(root, CurrentWorkerSettingsName(err == nil)), nil
+}
+
 // InstalledHarnessHome is the harness home an installed launch configuration
 // names; ok is false when there is no installed configuration.
 //

@@ -55,6 +55,26 @@ func localProfileHomesInstallLaunch(t *testing.T, workerRoot string, launch map[
 	}
 }
 
+func TestLinkProfileHomeUsesFencedSettings(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "worker")
+	home := t.TempDir()
+	localProfileHomesInstallLaunch(t, root, map[string]any{"harness_home": "stale"})
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	body, err := core.SerdeJSON(map[string]any{"harness_home": home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.FencedWorkerSettingsFile), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := linkProfileHome(root)
+	if err != nil || !ok || got != home {
+		t.Fatalf("linkProfileHome = %q, %v, %v", got, ok, err)
+	}
+}
+
 // A Codex session an earlier release started from `~/.codex` keeps running
 // from it: its staged home links there, so a relaunch and a checkpoint find
 // its login and its native transcript.
