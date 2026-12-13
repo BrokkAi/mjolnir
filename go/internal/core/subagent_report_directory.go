@@ -23,9 +23,12 @@ func PrepareSubagentReportDirectory(directory string, excludeIn *string) (string
 	return Canonicalize(directory)
 }
 
-// ValidateWorkerRootFileName rejects names outside a worker root.
+// ValidateWorkerRootFileName rejects names outside a worker root, and names
+// that Windows would resolve to another file: it drops a trailing period or
+// space, and a colon names an alternate data stream.
 func ValidateWorkerRootFileName(name string) error {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\:`) ||
+		strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
 		return fmt.Errorf("invalid worker root file name %q", name)
 	}
 	return nil

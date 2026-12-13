@@ -70,7 +70,7 @@ func TestOperationsPOSIXDirectoryAndNotice(t *testing.T) {
 	if err := ops.RemoveWorkerRootFile(executor, root, name); err != nil {
 		t.Fatalf("missing notice: %v", err)
 	}
-	for _, invalid := range []string{"", ".", "..", "a/b", `a\b`} {
+	for _, invalid := range []string{"", ".", "..", "a/b", `a\b`, "notice.", "notice ", "notice:stream"} {
 		if err := ops.RemoveWorkerRootFile(executor, root, invalid); err == nil {
 			t.Fatalf("accepted %q", invalid)
 		}
