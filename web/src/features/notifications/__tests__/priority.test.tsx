@@ -32,6 +32,7 @@ const elicitationRow = (id: string, overrides: Partial<ViewerSession> = {}): Vie
       entries: [],
       dismissal: null,
       holder: null,
+      has_decision_form: true,
       form: { source: 'elicitation', request_id: 'e1', message: 'Which colour?' },
     },
     pending_elicitations: [
@@ -102,7 +103,7 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
 // Muted summary rows must not inflate the Priority badge.
 it('counts review check-ins but not ordinary decisions on muted summary rows', () => {
   const row = { ...summaryRow('s1'), notifications_ignored: true } as SessionRow;
-  const ordinary = decision('ordinary', 's1', NOW);
+  const ordinary = decision('ordinary', 's1', NOW, { hidden_in_priority: true });
   hydrate([row], [ordinary]);
   expect(useSessionStore.getState().attentionCount).toBe(0);
   const checkin = decision('checkin', 's1', NOW, { kind: 'review_checkin' });
@@ -215,7 +216,7 @@ describe('Priority feed', () => {
       notifications_ignored: true,
       notification_card: notification(),
     });
-    const cards = [decision('plain', 's1', NOW - 1_000), decision('ck', 's1', NOW - 2_000, { kind: 'review_checkin' })];
+    const cards = [decision('plain', 's1', NOW - 1_000, { hidden_in_priority: true }), decision('ck', 's1', NOW - 2_000, { kind: 'review_checkin' })];
     expect(attentionCount([muted], undefined, [cards[0]])).toBe(0);
     expect(attentionCount([muted], undefined, cards)).toBe(1);
     hydrate([muted], cards);
@@ -439,6 +440,7 @@ describe('Decisions tab', () => {
     } as unknown as SessionRow;
     const formOnly = liveRow('f', {
       notification_card: notification({
+        has_decision_form: true,
         form: { source: 'elicitation', request_id: 'e1', message: 'Q?', raised_at_ms: NOW },
       }),
     });
@@ -490,7 +492,7 @@ describe('Decisions tab', () => {
     const muted = liveRow('s2', { title: 'Muted', notifications_ignored: true });
     hydrate(
       [liveRow('s1', { title: 'Alpha session' }), muted],
-      [decision('one', 's1', NOW - 1_000), decision('two', 's1', NOW - 2_000), decision('hidden', 's2', NOW), decision('ck', 's2', NOW - 3_000, { kind: 'review_checkin' })],
+      [decision('one', 's1', NOW - 1_000), decision('two', 's1', NOW - 2_000), decision('hidden', 's2', NOW, { hidden_in_priority: true }), decision('ck', 's2', NOW - 3_000, { kind: 'review_checkin' })],
     );
     render(<NotificationsView />);
     expect(screen.getAllByRole('article')).toHaveLength(3); // Activity: full cards, no grouping
@@ -513,6 +515,7 @@ describe('Decisions tab', () => {
       ...liveRow(id, {
         title: 'Asker',
         notification_card: notification({
+          has_decision_form: true,
           form: { source: 'elicitation', request_id: 'e1', message: 'Summary question?', raised_at_ms: NOW - 1_000 },
         }),
         last_message_at_ms: NOW - 1_000,
@@ -528,6 +531,7 @@ describe('Decisions tab', () => {
       title: 'Asker',
       last_message_at_ms: NOW - 1_000,
       notification_card: notification({
+        has_decision_form: true,
         form: { source: 'elicitation', request_id: 'e1', message: 'Summary question?', raised_at_ms: NOW - 1_000 },
       }),
     });
@@ -625,6 +629,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 'child-1',
+        has_decision_form: true,
         form: { source: 'elicitation', request_id: 'e1', message: 'Child question?', raised_at_ms: NOW - 1_000 },
       },
       last_message_at_ms: NOW - 1_000,
@@ -763,6 +768,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 'child-1',
+        has_decision_form: true,
         form: { source: 'elicitation', request_id: 'e1', message: 'Child question?', raised_at_ms: NOW - 1_000 },
       },
       last_message_at_ms: NOW - 1_000,
@@ -799,6 +805,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 's1',
+        has_decision_form: true,
         form: { source: 'elicitation', request_id: 'e2', message: 'Fresh question?', raised_at_ms: NOW - 500 },
       },
       last_message_at_ms: NOW - 500,
@@ -827,6 +834,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 's1',
+        has_decision_form: true,
         form: { source: 'elicitation', request_id: 'e2', message: 'Fresh question?', raised_at_ms: NOW - 500 },
       },
       last_message_at_ms: NOW - 500,
@@ -898,6 +906,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 'child-1',
+        has_decision_form: true,
         form: { source: 'elicitation', request_id: 'person-req', message: 'Approve deploy?', raised_at_ms: NOW - 1_000 },
       },
       // Parent-routed request appears FIRST in pending_elicitations; the human
@@ -966,6 +975,7 @@ describe('Decisions tab', () => {
           entries: [],
           dismissal: null,
           holder: 's2',
+          has_decision_form: true,
           form: { source: 'elicitation', request_id: 'e-alt', message: 'Pick or write custom', raised_at_ms: NOW - 500 },
         },
         pending_elicitations: [
@@ -1030,6 +1040,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 'child-1',
+        has_decision_form: true,
         form: { source: 'elicitation', request_id: 'e1', message: 'Child question?', raised_at_ms: NOW - 1_000 },
       },
       last_message_at_ms: NOW - 1_000,
@@ -1083,6 +1094,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 's2',
+        has_decision_form: true,
         form: { source: 'elicitation', request_id: 'e-zero', message: 'Zero ts?', raised_at_ms: 0 },
       },
       pending_elicitations: [
@@ -1111,6 +1123,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 'reviewer-child',
+        has_decision_form: true,
         form: {
           source: 'elicitation',
           request_id: 'review.reviewer-child.perm-1',
@@ -1162,6 +1175,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 'reviewer-child',
+        has_decision_form: true,
         form: {
           source: 'elicitation',
           request_id: 'review.reviewer-child.perm-2',
@@ -1416,6 +1430,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 'child-1',
+        has_decision_form: true,
         form: { source: 'elicitation', request_id: 'perm-1', message: 'Allow tool call?', raised_at_ms: NOW - 1_000 },
       },
       last_message_at_ms: NOW - 1_000,
@@ -1457,7 +1472,7 @@ describe('Decisions tab', () => {
 
   it('requires an explicit permission choice before confirming and disables unavailable decline', async () => {
     useUiStore.setState({ priorityTab: 'decisions' });
-    const row = elicitationRow('s1', { pending_elicitations: [{ id: 'p1', message: 'Run command?', tool_permission: { skip: false }, fields: [{ id: 'choice', title: 'Permission', kind: 'single_select', required: true, default: 'allow', options: [{ value: 'allow', title: 'Allow' }] }] }], notification_card: notification({ form: { source: 'elicitation', request_id: 'p1', message: 'Run command?', raised_at_ms: NOW - 1000 } }) });
+    const row = elicitationRow('s1', { pending_elicitations: [{ id: 'p1', message: 'Run command?', tool_permission: { skip: false }, fields: [{ id: 'choice', title: 'Permission', kind: 'single_select', required: true, default: 'allow', options: [{ value: 'allow', title: 'Allow' }] }] }], notification_card: notification({ has_decision_form: true, form: { source: 'elicitation', request_id: 'p1', message: 'Run command?', raised_at_ms: NOW - 1000 } }) });
     hydrate([row], []);
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     render(<NotificationsView />);
@@ -1496,6 +1511,7 @@ describe('Decisions tab', () => {
         },
       ],
       notification_card: notification({
+        has_decision_form: true,
         form: { source: 'elicitation', request_id: 'perm-1', message: 'Run git push?', raised_at_ms: NOW - 1_000 },
       }),
     });
@@ -1554,6 +1570,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 'reviewer-1',
+        has_decision_form: true,
         form: {
           source: 'elicitation',
           request_id: 'review.reviewer-1.perm-9',
@@ -1650,6 +1667,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 'reviewer-nested',
+        has_decision_form: true,
         form: {
           source: 'elicitation',
           request_id: 'review.reviewer-nested.perm-nested',
@@ -1866,6 +1884,7 @@ describe('Decisions tab', () => {
         entries: [],
         dismissal: null,
         holder: 'reviewer-1',
+        has_decision_form: true,
         form: {
           source: 'elicitation',
           request_id: 'review.reviewer-1.perm-draft',

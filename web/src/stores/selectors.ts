@@ -28,9 +28,9 @@ export function attentionSessions(rows: Iterable<SessionRow>): SessionRow[] {
   return result;
 }
 
-/** Open decisions count when their session is present and not muted, except review check-ins. */
+/** Count the daemon's visible open decisions whose session is in view. */
 export function countsDecisionCard(card: DecisionCard, row: SessionRow | undefined): row is SessionRow {
-  return card.status === 'open' && row !== undefined && (card.kind === 'review_checkin' || row.notifications_ignored !== true);
+  return row !== undefined && card.status === 'open' && card.hidden_in_priority !== true;
 }
 
 export function attentionCount(
