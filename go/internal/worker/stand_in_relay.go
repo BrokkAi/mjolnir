@@ -462,7 +462,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 						sweepRetiredCandidate(workerRoot, *restart.CandidateID)
 						return nil
 					}
-					return restart.LaunchConfig.Write(filepath.Join(workerRoot, "launch.json"))
+					return restart.LaunchConfig.Write(filepath.Join(workerRoot, workerRootLayout.Settings))
 				}()
 				if promoted != nil {
 					panic(fmt.Sprintf("stand-in candidate promotion failed: %v", promoted))
@@ -480,7 +480,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 						Message string `json:"message"`
 					}{message}})
 					standInMust(err, "encode the worker exit")
-					standInMust(os.WriteFile(filepath.Join(workerRoot, core.WorkerExitFile), exit, 0o666), "write the worker exit")
+					standInMust(os.WriteFile(filepath.Join(workerRoot, workerRootLayout.ExitEvidence), exit, 0o666), "write the worker exit")
 					body = core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInternal, message, false,
 						core.RelayErrorDetailReloadFailedAfterCommit{OperationID: restart.OperationID})}
 				} else if err := relay.markInPlaceHarnessRestarted(restart.OperationID, restart.ExpectedStoreID); err != nil {
@@ -691,6 +691,11 @@ func ServeLatchRelay() {
 	if !ok {
 		return
 	}
+	layoutRoot := root
+	if staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root")); err == nil {
+		layoutRoot = string(staged)
+	}
+	standInMust(SetWorkerRootLayout(layoutRoot), "select stand-in worker layout")
 	if os.Getenv("MJ_TEST_FENCED_RELAY") == "1" {
 		SetEvidenceLaunchID("stand-in-launch")
 	}
@@ -728,10 +733,9 @@ func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUn
 		// A launch that names no native session has nothing to load, so the
 		// worker opens a new one and has nothing to report.
 		launchNamesNative := func() bool {
-			settings := "launch.json"
-			if os.Getenv("MJ_TEST_FENCE_WORKER") != "" {
-				settings = core.FencedWorkerSettingsFile
-			}
+			layout, err := core.LocalWorkerRootLayout(root)
+			standInMust(err, "select stand-in layout")
+			settings := layout.Settings
 			launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, settings))
 			standInMust(err, "read the stand-in worker's launch configuration")
 			return launch.NativeSessionID != nil
@@ -1618,7 +1622,9 @@ func SeedContextClear(root, old, new string) {
 // SeedSourceRelay is the source relay journal an in-place move starts from.
 func SeedSourceRelay(workerRoot string) string {
 	if os.Getenv("MJ_TEST_FENCED_RELAY") == "1" {
-		settings, err := os.ReadFile(filepath.Join(workerRoot, "launch.json"))
+		layout, err := core.LocalWorkerRootLayout(workerRoot)
+		standInMust(err, "select fixture layout")
+		settings, err := os.ReadFile(filepath.Join(workerRoot, layout.Settings))
 		standInMust(err, "read fixture launch settings")
 		digest := sha256.Sum256(settings)
 		result, err := PublishSettingsLaunch(workerRoot, 0, "", "stand-in-launch", "stand-in-build", settings, hex.EncodeToString(digest[:]))

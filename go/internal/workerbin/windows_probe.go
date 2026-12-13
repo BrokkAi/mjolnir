@@ -51,10 +51,7 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		return data, nil
 	}
 	if command.mode == "exit" || command.mode == "fenced-exit" {
-		name := core.WorkerExitFile
-		if command.mode == "fenced-exit" {
-			name = core.FencedWorkerExitFile
-		}
+		name := core.WorkerRootLayouts(command.mode == "fenced-exit").ExitEvidence
 		data, err := os.ReadFile(filepath.Join(command.root, name))
 		if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
 			data, err = []byte("null"), nil
@@ -88,10 +85,8 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		records windowsProbeRecords
 		err     error
 	}
-	startupName, exitName := core.WorkerStartupFile, core.WorkerExitFile
-	if command.mode == "fenced-probe" {
-		startupName, exitName = core.FencedWorkerStartupFile, core.FencedWorkerExitFile
-	}
+	layout := core.WorkerRootLayouts(command.mode == "fenced-probe")
+	startupName, exitName := layout.StartupEvidence, layout.ExitEvidence
 	observed, err := worker.WorkerRootOwnerProbeUnlocked(command.root, func() result {
 		startup, err := read(startupName)
 		if err != nil {

@@ -748,6 +748,10 @@ func workerMain(argv []string) int {
 				return launchRejectedExitCode
 			}
 		}
+		if err := worker.SetWorkerRootLayout(run.root); err != nil {
+			owner.Release()
+			return reportMainError(err)
+		}
 		worker.SetEvidenceLaunchID(run.launchID)
 		if err := prepareRootOwner(owner, parsed.loginEnvironmentReady); err != nil {
 			owner.Release()
