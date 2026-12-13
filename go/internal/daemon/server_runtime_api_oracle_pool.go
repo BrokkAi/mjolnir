@@ -46,9 +46,12 @@ func (a *ApiBackend) askOraclePool(ctx context.Context, owner, profile string, r
 				if dispatchErr == nil || errors.As(dispatchErr, &alreadySettled) {
 					return
 				}
+				// A retryable failure, including a daemon handoff refusing the
+				// send before recording it, keeps the request queued so a later
+				// attempt (or the next daemon) sends this member's question.
 				var retryable *retryableDelegationError
-				if errors.As(dispatchErr, &retryable) {
-					results[index].err = dispatchErr
+				if errors.As(dispatchErr, &retryable) || isUpgradeHandoffRefusal(dispatchErr) {
+					results[index].err = oraclePoolError(dispatchErr)
 					return
 				}
 				_, results[index].err = oraclePoolStore(ctx, "settle failed oracle pool member", func() (struct{}, error) {

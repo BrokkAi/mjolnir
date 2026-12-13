@@ -735,3 +735,109 @@ func TestOraclePoolBindingStoreFailureRetriesRegisteredChild(t *testing.T) {
 		t.Fatalf("bound replay = %+v, %v", round, err)
 	}
 }
+
+func TestOraclePoolFollowupHandoffRefusalRetriesDelivery(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	exports.config = &config
+	backend := oracleTestBackend(t, exports)
+	firstRequest := askOracleRequest("pool-first", "First?")
+	first, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, firstRequest, core.PeerEvidenceFromMailbox(false), nil)
+	if err != nil || first.result.IsError {
+		t.Fatalf("first question = %+v, %v", first, err)
+	}
+	firstRound, found, err := store.LoadOraclePoolRound(parent.ID, firstRequest.RequestID)
+	if err != nil || !found || len(firstRound.Members) != 1 {
+		t.Fatalf("first round = %+v, %v", firstRound, err)
+	}
+	if err := store.SettleOraclePoolMember(firstRound.Members[0].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "first answer"}); err != nil {
+		t.Fatal(err)
+	}
+	firstRound, found, err = store.LoadOraclePoolRound(parent.ID, firstRequest.RequestID)
+	if err != nil || !found || firstRound.DeliveredEventKey == nil {
+		t.Fatalf("settled first round = %+v, %v", firstRound, err)
+	}
+	request := askOracleRequest("pool-handoff", "Follow-up?")
+	gate := core.UpgradeGate()
+	gate.BeginDraining()
+	defer gate.ExpireDrainForTest()
+	_, err = backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+	var retryable *retryableDelegationError
+	var delivery *inputDeliveryFailure
+	if !errors.As(err, &retryable) || !errors.As(err, &delivery) || delivery.Via != "mailbox" || !isUpgradeHandoffRefusal(err) {
+		t.Fatalf("expected wrapped retryable mailbox handoff refusal, got %v", err)
+	}
+	round, found, err := store.LoadOraclePoolRound(parent.ID, request.RequestID)
+	if err != nil || !found || len(round.Members) != 1 || round.Members[0].OutcomeJSON != nil || round.DeliveredEventKey != nil {
+		t.Fatalf("round after refusal = %+v, %v", round, err)
+	}
+	prepared, stored, err := store.LoadDelegation(parent.ID, request.RequestID)
+	if err != nil || prepared == nil || stored != nil {
+		t.Fatalf("request after refusal = %+v, %+v, %v", prepared, stored, err)
+	}
+	messageKey := core.ParentMessageEventKey(round.Members[0].DispatchKey)
+	pending, err := store.PendingMailboxEvents(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range pending {
+		if event.EventKey == messageKey || (event.TargetSessionID == parent.ID && event.EventKey != *firstRound.DeliveredEventKey) {
+			t.Fatalf("handoff sent a question or combined answer: %+v", pending)
+		}
+	}
+	gate.ExpireDrainForTest()
+	replayed, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+	if err != nil || replayed.result.IsError {
+		t.Fatalf("replayed question = %+v, %v", replayed, err)
+	}
+	pending, err = store.PendingMailboxEvents(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveries := 0
+	for _, event := range pending {
+		if event.TargetSessionID == "oracle-1" {
+			if event.EventKey != messageKey {
+				t.Fatalf("unexpected oracle delivery: %+v", event)
+			}
+			deliveries++
+		}
+	}
+	if deliveries != 1 {
+		t.Fatalf("follow-up deliveries = %d, events=%+v", deliveries, pending)
+	}
+	output := "follow-up answer"
+	identity := core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTurn, State: "completed", StartPosition: 1, CompletedOrdinal: 2}
+	report := core.SubagentFinishedReport{Oracle: true, ChildSessionID: "oracle-1", State: "completed", Finished: true, Output: &output}
+	if err := store.EnqueueSubagentReports(parent.ID, []store.SubagentFinishReport{{Identity: identity, Report: report}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	round, found, err = store.LoadOraclePoolRound(parent.ID, request.RequestID)
+	if err != nil || !found || round.DeliveredEventKey == nil {
+		t.Fatalf("round after answer = %+v, %v", round, err)
+	}
+	pending, err = store.PendingMailboxEvents(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	combined, parentEvents := 0, 0
+	for _, event := range pending {
+		if event.TargetSessionID == parent.ID {
+			parentEvents++
+		}
+		if event.EventKey == *round.DeliveredEventKey && event.TargetSessionID == parent.ID && strings.Contains(event.EventJSON, output) {
+			combined++
+		}
+	}
+	if combined != 1 || parentEvents != 2 {
+		t.Fatalf("follow-up combined answers = %d, parent events = %d, events=%+v", combined, parentEvents, pending)
+	}
+}
