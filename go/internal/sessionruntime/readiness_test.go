@@ -1666,3 +1666,38 @@ func TestWindowsDelayedLaunchStillConnects(t *testing.T) {
 		}
 	})
 }
+
+func TestLegacyWindowsFreeRootEvidenceIsDiagnostic(t *testing.T) {
+	probe := workerstaging.WorkerProbe{Holder: "free", Startup: &workerstaging.WorkerStartupRecord{Step: "old"}, Exit: &workerstaging.WorkerExitRecord{Reason: "old exit"}}
+	if got := verdict(&probe); got.Hopeless {
+		t.Fatalf("legacy records ended wait: %+v", got)
+	}
+	probe.Startup.LaunchID = "current"
+	probe.Exit.LaunchID = "current"
+	if got := verdict(&probe); !got.Hopeless {
+		t.Fatalf("fenced exit ignored: %+v", got)
+	}
+}
+
+type legacyWindowsDelayedStart struct{ inspected atomic.Bool }
+
+func (w *legacyWindowsDelayedStart) connectAttempt(context.Context) (string, error) {
+	if w.inspected.Load() {
+		return "connected", nil
+	}
+	return "", errors.New("launch has not locked yet")
+}
+func (w *legacyWindowsDelayedStart) inspect(context.Context, *atomic.Bool) (workerstaging.WorkerProbe, error) {
+	w.inspected.Store(true)
+	return workerstaging.WorkerProbe{Holder: "free", Startup: &workerstaging.WorkerStartupRecord{Step: "old"}, Exit: &workerstaging.WorkerExitRecord{Reason: "old exit"}}, nil
+}
+func TestLegacyWindowsDelayedLaunchStillConnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer settleBubble()
+		w := &legacyWindowsDelayedStart{}
+		result, err := connectToStartingWorker[string](context.Background(), w, idleExecutor(), workerStartupConnectTimeout)
+		if err != nil || result != "connected" {
+			t.Fatalf("result=%q err=%v", result, err)
+		}
+	})
+}

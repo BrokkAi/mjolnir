@@ -289,6 +289,14 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				defer stop()
 				executor = wrap(core.NewCancellableProcessExecutor(attempt.Cancellation()))
 			}
+			if windowsLocator == nil {
+				if refresh, ok := plan.BinaryRefresh.(sessiontypes.WorkerBinaryRefreshDeferred); ok {
+					var err error
+					staged, err = workerstaging.PrepareRecoveryWorkerBinary(executor, &refresh.Refresh)
+					return WorkerRecoveryOutcome{}, false, err
+				}
+				return WorkerRecoveryOutcome{}, false, nil
+			}
 			source, err := workerstaging.WindowsRecoveryWorkerSource(windowsLocator, executor)
 			if err == nil && !localWindows {
 				err = workerstaging.EnsureWindowsRecoverySource(executor, windowsLocator, source)
@@ -306,6 +314,15 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				}
 			}
 			return WorkerRecoveryOutcome{}, false, err
+		}
+		if windowsLocator == nil {
+			cancelled := new(atomic.Bool)
+			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
+			outcome, blocked, err := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)), false)
+			stop()
+			if blocked || err != nil {
+				return outcome, err
+			}
 		}
 		var preparationError error
 		if windowsLocator != nil && !localWindows {
@@ -832,15 +849,6 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 			}
 		default:
 			return errors.New("invalid Windows recovery preparation state")
-		}
-	} else if deferred != nil {
-		prepared, err := workerstaging.PrepareRecoveryWorkerBinary(executor, deferred)
-		if err != nil {
-			return err
-		}
-		staged = prepared
-		if staged != nil {
-			defer staged.Close()
 		}
 	}
 	swap, err := core.UpgradeActivityUnlessDraining("worker recovery swap")
