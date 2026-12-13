@@ -916,16 +916,5 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 }
 
 func RecoverWorkerControlled(ctx context.Context, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, executor core.CommandExecutor) (WorkerRecoveryOutcome, error) {
-	var admission *core.SessionAdmission
-	if sessionID != nil {
-		attempt, refusal := store.WorkerTestGate().TryStart(*sessionID, core.BackgroundWorkRelayRecovery)
-		if refusal != nil {
-			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
-		}
-		held := attempt.Admission()
-		attempt.Release()
-		defer held.Release()
-		admission = &held
-	}
-	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, sessionID, admission, executor, windowsRecoveryBinaryNotPrepared, nil)
+	return recoverWorkerForSession(ctx, store.WorkerTestGate(), plan, restartUnresponsive, sessionID, func(core.CancellableProcessExecutor) core.CommandExecutor { return executor })
 }
