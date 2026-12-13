@@ -90,19 +90,67 @@ func ReadInstalled(executor core.CommandExecutor, locator *core.TargetsTargetLoc
 	return record, true, nil
 }
 
-// ReadWorkerRootFence selects the root layout from the installed worker's
-// launch record; an older or absent installed worker is a legacy root.
+// ReadLayout selects the root layout solely from the persisted launch record.
+func ReadLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (core.WorkerRootLayout, error) {
+	if locator.Kind == core.TargetsTargetLocatorLocalBare {
+		return core.LocalWorkerRootLayout(root)
+	}
+	var command core.CommandSpec
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, []string{"where.exe", "/Q", root + ":" + core.WorkerLaunchStateFile})
+	} else {
+		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"test", "-e", root + "/" + core.WorkerLaunchStateFile})
+	}
+	command.Purpose = "inspect worker launch state"
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return core.WorkerRootLayout{}, err
+	}
+	if output.Status == 1 {
+		return core.WorkerRootLayouts(false), nil
+	}
+	if _, err := targets.CheckOutput(&command, output); err != nil {
+		return core.WorkerRootLayout{}, err
+	}
+	return core.WorkerRootLayouts(true), nil
+}
+
+// ReadWorkerRoot reads the record after selecting the layout independently of
+// the installed worker's capabilities.
 func ReadWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (LaunchRecord, bool, error) {
-	record, supported, err := ReadInstalled(executor, locator, root)
-	return record, supported && record.Revision != 0, err
+	var record LaunchRecord
+	layout, err := ReadLayout(executor, locator, root)
+	if err != nil || !layout.RequireLaunchID {
+		return record, false, err
+	}
+	var data []byte
+	if locator.Kind == core.TargetsTargetLocatorLocalBare {
+		data, err = os.ReadFile(filepath.Join(root, core.WorkerLaunchStateFile))
+	} else {
+		var command core.CommandSpec
+		if windows, ok := targets.WindowsTargetOf(locator); ok {
+			command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, []string{"more.com", targets.WindowsWorkerFile(root, core.WorkerLaunchStateFile)})
+		} else {
+			command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"cat", root + "/" + core.WorkerLaunchStateFile})
+		}
+		command.Purpose = "read worker launch state"
+		var output core.CommandOutput
+		output, err = executor.Execute(&command)
+		if err == nil {
+			_, err = targets.CheckOutput(&command, output)
+			data = output.Stdout
+		}
+	}
+	if err != nil {
+		return record, true, err
+	}
+	if err = json.Unmarshal(data, &record); err != nil {
+		return record, true, fmt.Errorf("decode target launch state: %w", err)
+	}
+	return record, true, nil
 }
 
 // LocalSettingsPath selects the layout on the machine hosting the root.
 func LocalSettingsPath(root string) (string, error) {
-	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
-	_, fenced, err := ReadWorkerRoot(core.ProcessExecutor{}, &locator, root)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(root, core.CurrentWorkerSettingsName(fenced)), nil
+	return core.CurrentLocalWorkerSettingsPath(root)
 }
