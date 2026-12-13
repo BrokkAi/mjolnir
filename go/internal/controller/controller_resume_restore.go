@@ -590,7 +590,11 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 			return nil, err
 		}
 	}
-	fresh.spec.Settings = stagedProfile.Settings
+	destinationMemory, err := checkpoint.DestinationMemoryFromSettings(stagedProfile.Settings)
+	if err != nil {
+		return nil, err
+	}
+	fresh.spec.DestinationMemory = destinationMemory
 	if err := c.runRestoreCommand(sessionID, backend, fresh, resumeNotices, executor); err != nil {
 		return nil, err
 	}

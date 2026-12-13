@@ -1720,8 +1720,8 @@ func collectProjectMemoryTree(home, root string, artifacts *[]core.NativeArtifac
 // needed for collection. Fully parsing the current worker config would
 // reject launch files written by older versions.
 type projectMemoryCheckpointLaunch struct {
-	HandbackTool  bool                             `json:"handback_tool" serde:"default"`
-	ProjectMemory *projectMemoryCheckpointEndpoint `json:"project_memory" serde:"default"`
+	HandbackTool  bool                          `json:"handback_tool" serde:"default"`
+	ProjectMemory *ProjectMemoryRestoreEndpoint `json:"project_memory" serde:"default"`
 }
 
 // UnmarshalJSON accepts unknown fields, as serde does for this struct.
@@ -1730,15 +1730,15 @@ func (l *projectMemoryCheckpointLaunch) UnmarshalJSON(data []byte) error {
 	return checkpointStrictDecode(data, (*plain)(l), false)
 }
 
-type projectMemoryCheckpointEndpoint struct {
+type ProjectMemoryRestoreEndpoint struct {
 	Root         string  `json:"root"`
 	BaselineRoot *string `json:"baseline_root" serde:"default"`
 }
 
 // UnmarshalJSON requires root and accepts unknown fields, as serde does for
 // this struct.
-func (e *projectMemoryCheckpointEndpoint) UnmarshalJSON(data []byte) error {
-	type plain projectMemoryCheckpointEndpoint
+func (e *ProjectMemoryRestoreEndpoint) UnmarshalJSON(data []byte) error {
+	type plain ProjectMemoryRestoreEndpoint
 	return checkpointStrictDecode(data, (*plain)(e), false)
 }
 

@@ -190,11 +190,11 @@ type CheckpointRestoreSpec struct {
 	// restore beside repositories.
 	ReportRoot *string `json:"report_root,omitempty"`
 	RelayRoot  string  `json:"relay_root"`
-	// Settings are the destination launch settings, before publication.
-	Settings            json.RawMessage `json:"settings,omitempty"`
-	HarnessHome         string          `json:"harness_home"`
-	RestoreRepositories bool            `json:"restore_repositories"`
-	RestoreNative       bool            `json:"restore_native"`
+	// DestinationMemory distinguishes an explicitly disabled destination from a legacy spec.
+	DestinationMemory   *DestinationProjectMemory `json:"destination_memory,omitempty"`
+	HarnessHome         string                    `json:"harness_home"`
+	RestoreRepositories bool                      `json:"restore_repositories"`
+	RestoreNative       bool                      `json:"restore_native"`
 	// QueuePolicy is also read from the legacy alias
 	// "discard_queued_prompts", as a policy or a boolean.
 	QueuePolicy QueueRestorePolicy `json:"queue_policy"`
@@ -380,15 +380,27 @@ func restoreProjectMemory(archive *VerifiedArchive, payloadReader *CheckpointPay
 	return nil
 }
 
+// DestinationProjectMemory carries only the destination paths needed by restore.
+type DestinationProjectMemory struct {
+	ProjectMemory *ProjectMemoryRestoreEndpoint `json:"project_memory"`
+}
+
+// DestinationMemoryFromSettings extracts the restore paths without retaining secrets.
+func DestinationMemoryFromSettings(settings []byte) (*DestinationProjectMemory, error) {
+	var launch projectMemoryCheckpointLaunch
+	if err := json.Unmarshal(settings, &launch); err != nil {
+		return nil, fmt.Errorf("parse destination worker settings: %w", err)
+	}
+	return &DestinationProjectMemory{ProjectMemory: launch.ProjectMemory}, nil
+}
+
 // projectMemoryRoots is the replica and baseline the launch names, relative
 // to the harness home; nil when the relay has no launch or the launch has no
 // project memory.
 func projectMemoryRoots(spec *CheckpointRestoreSpec) (*[2]string, error) {
 	var launch projectMemoryCheckpointLaunch
-	if len(spec.Settings) != 0 {
-		if err := json.Unmarshal(spec.Settings, &launch); err != nil {
-			return nil, fmt.Errorf("parse destination worker settings: %w", err)
-		}
+	if spec.DestinationMemory != nil {
+		launch.ProjectMemory = spec.DestinationMemory.ProjectMemory
 	} else {
 		// Older restore specifications name only a relay root.
 		launchPath, err := launchfence.LocalSettingsPath(spec.RelayRoot)
