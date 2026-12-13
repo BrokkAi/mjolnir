@@ -549,6 +549,9 @@ func admitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, 
 	return nil
 }
 
+// ErrWorkerLaunchOccupied means a worker holds the launch root.
+var ErrWorkerLaunchOccupied = errors.New("worker launch root is occupied")
+
 // StartWorkerDurably: every accepted boot is protected by the durable
 // replacement state machine. This includes provisioning and resume, not
 // just automatic upgrades. ctx is the context the owner's restart records
@@ -675,6 +678,8 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 			if err != nil || record.OperationID != owner.OperationID() || record.State != worker.LaunchPending || record.BuildID != core.WorkerBuildID() {
 				return publishErr
 			}
+		} else if result == worker.LaunchOccupied {
+			return ErrWorkerLaunchOccupied
 		} else if result != worker.LaunchPublished {
 			return fmt.Errorf("worker launch publication: %s", result)
 		} else {

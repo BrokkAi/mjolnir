@@ -502,6 +502,9 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			return *missing, nil
 		}
 		if err := restartOwnedWorkerWithPrepared(ctx, &plan, sessionID, executor, false, state, staged); err != nil {
+			if errors.Is(err, workerstaging.ErrWorkerLaunchOccupied) {
+				return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+			}
 			return WorkerRecoveryOutcome{}, err
 		}
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedUnresponsive}, nil
@@ -538,6 +541,9 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			return *missing, nil
 		}
 		if err := restartOwnedWorkerWithPrepared(ctx, &plan, sessionID, executor, true, state, staged); err != nil {
+			if errors.Is(err, workerstaging.ErrWorkerLaunchOccupied) {
+				return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+			}
 			return WorkerRecoveryOutcome{}, err
 		}
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead}, nil
@@ -681,48 +687,21 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 			return err
 		}
 	}
-	if err := RefreshWorkerLaunchIfStale(executor, plan.LaunchRefresh); err != nil {
+	if owner == nil || plan.LaunchRefresh == nil || plan.LaunchRefresh.Settings == nil {
+		return errors.New("worker recovery requires an owner and launch settings")
+	}
+	config, err := core.ConfigLoad()
+	if err != nil {
 		return err
 	}
-	if sessionID != nil {
-		id := *sessionID
-		config, err := core.ConfigLoad()
-		if err != nil {
-			return err
-		}
-		if config.Github.SessionTokenPath != nil {
-			session, err := store.ReadDurableSessionRecord(id)
-			if err != nil {
-				return err
-			}
-			if session == nil {
-				return errors.New("session disappeared before installing its GitHub token")
-			}
-			if !session.NoGithubCredentials {
-				backend, err := targets.BackendLocator(plan.SourceTarget, session, &config)
-				if err != nil {
-					return err
-				}
-				root, err := core.WorkerRoot(&backend, id)
-				if err != nil {
-					return err
-				}
-				if err := workerstaging.InstallConfiguredSessionGithubToken(&config.Github, executor, &backend, root); err != nil {
-					return err
-				}
-			}
+	err = workerstaging.StartWorkerDurably(ctx, owner, plan.SourceTarget, executor, &plan.LaunchLocator, plan.LaunchRoot, &config.Github, plan.LaunchRefresh.Settings)
+	if errors.Is(err, workerstaging.ErrWorkerLaunchOccupied) {
+		// Publication did not create this intent's launch. Release it so the
+		// incumbent can reconnect and go through the normal idle swap.
+		if settleErr := store.FinishWorkerRestart(ctx, owner.SessionID(), owner.OperationID()); settleErr != nil {
+			return settleErr
 		}
 	}
-	if owner != nil {
-		effect := core.WorkerRestartMachineBeforeStartWorker()
-		if effect.Kind != core.WorkerRestartMachineEffectKindAdvancePhase {
-			panic("worker launch returned an unrelated effect")
-		}
-		if err := store.AdvanceWorkerRestart(ctx, owner.SessionID(), owner.OperationID(), effect.Phase); err != nil {
-			return err
-		}
-	}
-	_, err = plan.Restart.Execute(executor, workerstaging.ControlWorker{})
 	return err
 }
 
