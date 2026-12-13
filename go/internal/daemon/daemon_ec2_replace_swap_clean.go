@@ -124,19 +124,20 @@ func runEc2ReplacementSwapPhase(ctx context.Context, r *RuntimeState, row core.E
 	case core.Ec2SwapEffectPauseForManualCleanup:
 		return ec2SwapPause(r, row, d)
 	case core.Ec2SwapEffectProceed:
-		work, e := core.UpgradeActivityUnlessDraining("ec2 spot target swap")
-		if e != nil {
+		e := controller.Ec2SwapTargetConfigLockedWithAdmission(lockCtx, d.recordsRoot, d.configPath, row.TargetName, oldKey, newRecord, func() (func(), error) {
+			work, err := core.UpgradeActivityUnlessDraining("ec2 spot target swap")
+			if err != nil {
+				return nil, err
+			}
+			return work.Release, nil
+		})
+		if isUpgradeHandoffRefusal(e) || lockCtx.Err() != nil {
 			return row, false, nil
 		}
-		e = controller.Ec2SwapTargetConfigLocked(ctx, d.recordsRoot, d.configPath, row.TargetName, oldKey, newRecord)
-		work.Release()
 		if errors.Is(e, controller.ErrEc2SwapTargetChanged) {
 			return ec2SwapPause(r, row, d)
 		}
 		if e != nil {
-			if lockCtx.Err() != nil {
-				return row, false, nil
-			}
 			return row, false, e
 		}
 	case core.Ec2SwapEffectAlreadySwappedRollForward:

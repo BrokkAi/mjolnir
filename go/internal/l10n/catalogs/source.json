@@ -7493,6 +7493,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "EC2 host %s record %s could not be read: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_admission.go"
+      ]
+    },
     "EC2 host fencing skipped because another operation owns these sessions: %s": {
       "in": [
         "internal/daemon/daemon_ec2_fence.go"

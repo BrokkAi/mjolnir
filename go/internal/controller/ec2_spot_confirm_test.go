@@ -88,7 +88,7 @@ func (e *eipReleaseExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput,
 			if e.unrelated || e.describes > 1 {
 				instance = "i-other"
 			}
-			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-1","AssociationId":"assoc-1","InstanceId":%q}]}`, instance))}, nil
+			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-1","AssociationId":"assoc-1","InstanceId":%q,"Tags":[{"Key":"mj:managed-by","Value":"mj-ec2"},{"Key":"mj:operation","Value":"op"}]}]}`, instance))}, nil
 		case "disassociate-address":
 			e.calls = append(e.calls, arg)
 			return core.CommandOutput{}, nil

@@ -3,6 +3,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -177,5 +178,55 @@ func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
 				t.Fatalf("create intent remains: %v %v", present, err)
 			}
 		})
+	}
+}
+
+func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T) {
+	isolateTestStore(t)
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	cfg := core.DefaultConfig()
+	brokenOp := strings.Repeat("a", 32)
+	healthyOp := strings.Repeat("b", 32)
+	for name, op := range map[string]string{"broken": brokenOp, "healthy": healthyOp} {
+		identity := filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519")
+		ssh := core.SshConnection{IdentityFile: &identity}
+		cfg.Machines[core.MachineID(name)] = core.MachineSsh{SSH: ssh}
+		cfg.Targets[name] = core.TargetTemplateSshBare{SSH: ssh}
+	}
+	dir := filepath.Join(core.Ec2RecordsDir(), brokenOp)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "resources.json"), []byte("invalid json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	healthy := controller.Ec2Record{Operation: healthyOp, Target: "healthy", Region: "region", State: controller.Ec2RecordStateActive}
+	if err := healthy.Save(core.Ec2RecordsDir()); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeState(t)
+	withOwner(r, func(o *runtimeStateOwner) struct{} { o.controllerField.Config = cfg; return struct{}{} })
+	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.acquireEc2AdmissionGuard(&cfg, "broken"); err == nil {
+		t.Fatal("broken target admitted")
+	}
+	release, err := r.acquireEc2AdmissionGuard(&cfg, "healthy")
+	if err != nil {
+		t.Fatalf("healthy target blocked: %v", err)
+	}
+	release()
+	notices := r.notices.Lock()
+	found := false
+	for _, n := range *notices {
+		if strings.Contains(n.notice.Text, "broken") && strings.Contains(n.notice.Text, brokenOp) {
+			found = true
+		}
+	}
+	r.notices.Unlock()
+	if !found {
+		t.Fatal("missing broken-target notice")
 	}
 }

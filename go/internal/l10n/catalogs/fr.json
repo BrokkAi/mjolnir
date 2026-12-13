@@ -1797,6 +1797,7 @@
     "EC2 Nitro sandbox": "bac à sable EC2 Nitro",
     "EC2 destination cleanup will retry automatically: %s": "Le nettoyage de la destination EC2 sera retenté automatiquement : %s",
     "EC2 directories stream as tar.gz through one SSH connection into the destination.": "Les répertoires EC2 sont transférés en tar.gz par une seule connexion SSH vers la destination.",
+    "EC2 host %s record %s could not be read: %s": "Impossible de lire le registre %[2]s de l’hôte EC2 %[1]s : %[3]s",
     "EC2 host fencing skipped because another operation owns these sessions: %s": "Cloisonnement de l'hôte EC2 ignoré car une autre opération détient ces sessions : %s",
     "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": "EC2 attend la propagation du profil d'instance IAM %s. Nouvelle tentative dans %s.",
     "EC2 launch template": "Modèle de lancement EC2",

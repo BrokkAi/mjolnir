@@ -219,7 +219,7 @@ func (e *ec2FiveEIPExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput,
 		return output(`{"SpotInstanceRequests":[]}`)
 	case strings.Contains(args, "describe-addresses"):
 		if strings.Contains(args, e.oldOp) && !e.released {
-			return output(`{"Addresses":[{"AllocationId":"eipalloc-old","AssociationId":"eipassoc-old","InstanceId":"i-old"}]}`)
+			return output(fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-old","AssociationId":"eipassoc-old","InstanceId":"i-old","Tags":[{"Key":"mj:managed-by","Value":"mj-ec2"},{"Key":"mj:operation","Value":%q}]}]}`, e.oldOp))
 		}
 		return output(`{"Addresses":[]}`)
 	case strings.Contains(args, "disassociate-address"):

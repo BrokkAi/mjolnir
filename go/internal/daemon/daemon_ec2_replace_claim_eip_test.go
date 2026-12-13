@@ -261,7 +261,7 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 		t.Run("success", func(t *testing.T) {
 			exec.calls = nil
 			exec.responses["get-caller-identity"] = `{"Account":"123"}`
-			exec.responses["describe-addresses"] = `{"Addresses":[{"AllocationId":"eipalloc-1"}]}`
+			exec.responses["describe-addresses"] = fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-1","Tags":[{"Key":"mj:managed-by","Value":"mj-ec2"},{"Key":"mj:operation","Value":%q}]}]}`, row.OldOperation)
 			exec.responses["release-address"] = `{}`
 			got, changed, err := runEc2ReplacementReleaseEIPPhase(t.Context(), r, *row, d)
 			if !strings.Contains(strings.Join(exec.calls, ","), "release-address") {

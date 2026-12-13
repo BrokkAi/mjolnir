@@ -96,7 +96,7 @@ func TestEc2AddressAllocationReconcilesPendingAndSavedID(t *testing.T) {
 	if _, _, err := Ec2AllocateAddressLocked(cloud, &record, root); err == nil || *record.EipAllocationID != id {
 		t.Fatalf("accepted a different allocation: %+v %v", record, err)
 	}
-	executor.inventory = `{"Addresses":[{"AllocationId":"eipalloc-1","PublicIp":"192.0.2.1"}]}`
+	executor.inventory = `{"Addresses":[{"AllocationId":"eipalloc-1","PublicIp":"192.0.2.1","Tags":[{"Key":"mj:managed-by","Value":"mj-ec2"},{"Key":"mj:operation","Value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}`
 	executor.calls = nil
 	if _, _, err := Ec2AllocateAddressLocked(cloud, &record, root); err != nil || slices.Contains(executor.calls, "allocate-address") || record.EipAllocationPending {
 		t.Fatalf("saved allocation not recovered: %v %v", executor.calls, err)
@@ -120,6 +120,41 @@ func TestEc2AddressAllocationFailureClassification(t *testing.T) {
 			_, auth := IsEc2AuthError(err)
 			if err == nil || loadErr != nil || saved.EipAllocationPending != tc.pending || errors.Is(err, ErrEc2ProvisionPostLaunch) != tc.postLaunch || auth != tc.auth {
 				t.Fatalf("record=%+v err=%v load=%v auth=%v", saved, err, loadErr, auth)
+			}
+		})
+	}
+}
+
+func TestEc2AddressSavedIdentityOwnershipAndAssociation(t *testing.T) {
+	for _, tc := range []struct {
+		name, manager, operation, association, instance string
+		expected                                        *string
+		accepted                                        bool
+	}{
+		{name: "missing manager", operation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, {name: "wrong operation", manager: "mj-ec2", operation: "other"},
+		{name: "foreign instance", manager: "mj-ec2", operation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", association: "assoc", instance: "i-other", expected: ptrEc2Test("i-1")},
+		{name: "no instance", manager: "mj-ec2", operation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", association: "assoc", instance: "i-other"},
+		{name: "matching instance", manager: "mj-ec2", operation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", association: "assoc", instance: "i-1", expected: ptrEc2Test("i-1"), accepted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			id, oldIP := "eipalloc-1", "192.0.2.2"
+			rec := Ec2Record{Operation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Target: "box", Region: "region", State: Ec2RecordStateActive, EipAllocationID: &id, PublicIP: &oldIP, InstanceID: tc.expected}
+			if err := Ec2SaveAttempt(&rec, root); err != nil {
+				t.Fatal(err)
+			}
+			inventory := fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-1","PublicIp":"192.0.2.1","AssociationId":%q,"InstanceId":%q,"Tags":[{"Key":"mj:managed-by","Value":%q},{"Key":"mj:operation","Value":%q}]}]}`, tc.association, tc.instance, tc.manager, tc.operation)
+			e := &ec2AddressExecutor{t: t, root: root, operation: rec.Operation, inventory: inventory}
+			_, _, err := Ec2AllocateAddressLocked(NewEc2Cloud(nil, nil, e), &rec, root)
+			if (err == nil) != tc.accepted || slices.Contains(e.calls, "allocate-address") {
+				t.Fatalf("error %v calls %v", err, e.calls)
+			}
+			saved, _, err := LoadEc2Record(root, rec.Operation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.accepted && (saved.PublicIP == nil || *saved.PublicIP != oldIP) {
+				t.Fatalf("adopted address: %+v", saved)
 			}
 		})
 	}

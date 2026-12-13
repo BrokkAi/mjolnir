@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -135,7 +137,10 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 		}
 		record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), operation)
 		if err != nil {
-			return err
+			slog.Warn("could not read EC2 host record during startup hydration; blocking target", "target_id", string(name), "operation", operation, "error", err)
+			r.pushNotice("", l10n.F("EC2 host %s record %s could not be read: %s", string(name), operation, err.Error()))
+			r.markEc2OperationDead(identity, string(name), operation, "unreadable EC2 record")
+			continue
 		}
 		if found && record.InstanceTerminated && record.ReplacementTombstone {
 			r.markEc2OperationDead(identity, string(name), operation, "confirmed terminated")

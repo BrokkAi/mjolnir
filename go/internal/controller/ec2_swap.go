@@ -14,6 +14,16 @@ var ErrEc2SwapTargetChanged = errors.New("EC2 target changed before swap")
 // Ec2SwapTargetConfigLocked swaps only the managed parts of the named host.
 // The caller holds the EC2 target lock.
 func Ec2SwapTargetConfigLocked(ctx context.Context, root, configPath, targetName, expectedOldIdentity string, newRecord *Ec2Record) error {
+	return Ec2SwapTargetConfigLockedWithAdmission(ctx, root, configPath, targetName, expectedOldIdentity, newRecord, nil)
+}
+
+func Ec2SwapTargetConfigLockedWithAdmission(ctx context.Context, root, configPath, targetName, expectedOldIdentity string, newRecord *Ec2Record, admit func() (func(), error)) error {
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	if newRecord == nil || newRecord.PublicIP == nil || newRecord.Platform == nil {
 		return errors.New("replacement host is missing its address or platform")
 	}
@@ -25,7 +35,7 @@ func Ec2SwapTargetConfigLocked(ctx context.Context, root, configPath, targetName
 	oldKnown := filepath.Join(filepath.Dir(expectedOldIdentity), "known_hosts")
 	newKnown := filepath.Join(dir, "known_hosts")
 	machineID := core.MachineID(targetName)
-	_, _, err = core.ConfigUpdateToCancellable(configPath, func() bool { return ctx.Err() != nil }, func(config *core.Config) (struct{}, error) {
+	_, _, err = core.ConfigUpdateToCancellable(configPath, func() bool { return release == nil && ctx.Err() != nil }, func(config *core.Config) (struct{}, error) {
 		machine, ok := config.Machines[machineID].(core.MachineSsh)
 		target, targetOK := config.Targets[targetName].(core.TargetTemplateSshPodman)
 		_, disabled := config.DisabledTargets[targetName]
@@ -38,6 +48,13 @@ func Ec2SwapTargetConfigLocked(ctx context.Context, root, configPath, targetName
 		}
 		if !core.HostPathEqual(*machine.SSH.IdentityFile, expectedOldIdentity) || !core.HostPathEqual(*target.SSH.IdentityFile, expectedOldIdentity) {
 			return struct{}{}, ErrEc2SwapTargetChanged
+		}
+		if admit != nil {
+			var admitErr error
+			release, admitErr = admit()
+			if admitErr != nil {
+				return struct{}{}, admitErr
+			}
 		}
 		runtimes := make(map[string]core.TargetTemplate)
 		for id, runtime := range config.MachineRuntimes(machineID) {

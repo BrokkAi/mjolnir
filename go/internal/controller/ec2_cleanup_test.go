@@ -64,7 +64,7 @@ func TestEc2CleanupPendingAllocation(t *testing.T) {
 			}
 			addresses := `{"Addresses":[]}`
 			if found {
-				addresses = `{"Addresses":[{"AllocationId":"eipalloc-1"}]}`
+				addresses = fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-1","Tags":[{"Key":"mj:managed-by","Value":"mj-ec2"},{"Key":"mj:operation","Value":%q}]}]}`, rec.Operation)
 			}
 			exec := &spotFixtureExecutor{responses: map[string]string{"describe-instances": `{"Reservations":[]}`, "describe-addresses": addresses, "release-address": `{}`, "describe-security-groups": `{"SecurityGroups":[]}`, "describe-key-pairs": `{"KeyPairs":[]}`}}
 			cfg := filepath.Join(t.TempDir(), "config.toml")

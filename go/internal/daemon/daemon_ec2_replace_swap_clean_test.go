@@ -405,3 +405,78 @@ func TestEc2ReplacementUpgradeHandoffDuringCleanAndLock(t *testing.T) {
 		t.Fatal("lock wait did not cancel on drain")
 	}
 }
+
+func TestEc2ReplacementUpgradeHandoffDuringConfigLock(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	defer core.UpgradeGate().ExpireDrainForTest()
+	r := testRuntimeState(t)
+	root := t.TempDir()
+	config := filepath.Join(root, "config.toml")
+	oldOp, newOp := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	oldKey := filepath.Join(root, oldOp, "id_ed25519")
+	ssh := core.SshConnection{Host: "old", IdentityFile: &oldKey}
+	_, _, err := core.ConfigUpdateTo(config, func(c *core.Config) (struct{}, error) {
+		c.Machines["box"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+		c.Targets["box"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+		return struct{}{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := controller.Ec2Record{Operation: oldOp, Target: "box", State: controller.Ec2RecordStateActive}
+	if err := old.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	ip, platform := "203.0.113.1", "linux/amd64"
+	next := controller.Ec2Record{Operation: newOp, Target: "box", State: controller.Ec2RecordStateActive, HostReady: true, PublicIP: &ip, Platform: &platform}
+	if err := next.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	row := core.Ec2HostReplacementRecord{TargetName: "box", ReplacementID: "rep", OldOperation: oldOp, CompletedNewOperation: &newOp, Phase: core.Ec2ReplacementPhaseSwappingTarget, Account: "123", Region: "region", StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v", err)
+	}
+	lock, err := core.AcquireFileLockBlocking(config + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Drop()
+	done := make(chan error, 1)
+	go func() {
+		got, cont, err := runEc2ReplacementSwapPhase(context.Background(), r, row, ec2SwapCleanDeps{recordsRoot: root, configPath: config})
+		if err == nil && (cont || got.Phase != row.Phase) {
+			err = fmt.Errorf("unexpected result %+v cont=%v", got, cont)
+		}
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	for _, label := range core.UpgradeGate().ActiveLabels() {
+		if strings.Contains(label, "ec2 spot target swap") {
+			t.Fatalf("config lock wait held admission: %v", label)
+		}
+	}
+	core.UpgradeGate().BeginDraining()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("config lock blocked handoff")
+	}
+	after, err := os.ReadFile(config)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("config changed: %v", err)
+	}
+	saved, err := store.LoadEc2HostReplacement("box")
+	if err != nil || saved == nil || saved.Phase != row.Phase {
+		t.Fatalf("row %+v %v", saved, err)
+	}
+}
