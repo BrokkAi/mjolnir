@@ -5,8 +5,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-type ec2AwsFailure = controller.Ec2AwsFailure
-type ec2PlacementUnavailable = controller.Ec2PlacementUnavailable
 type ec2Refusal = controller.Ec2Refusal
 
 const (
@@ -18,20 +16,15 @@ const (
 var (
 	ec2Object                    = controller.Ec2Object
 	valueMember                  = controller.ValueMember
-	valueElement                 = controller.ValueElement
 	valueString                  = controller.ValueString
 	valueArray                   = controller.ValueArray
 	valueIs                      = controller.ValueIs
-	valueUnsigned                = controller.ValueUnsigned
 	requiredString               = controller.RequiredString
 	requiredArray                = controller.RequiredArray
 	ec2DefinitiveLaunchRejection = controller.Ec2DefinitiveLaunchRejection
 	ec2RefusalOf                 = controller.Ec2RefusalOf
 	ec2Checked                   = controller.Ec2Checked
 	ec2Tag                       = controller.Ec2Tag
-	ec2Tags                      = controller.Ec2Tags
-	ec2AwsErrorCode              = controller.Ec2AwsErrorCode
-	ec2AwsPermissionDenied       = controller.Ec2AwsPermissionDenied
 )
 
 type ec2Cloud struct{ options ec2AwsArgs }

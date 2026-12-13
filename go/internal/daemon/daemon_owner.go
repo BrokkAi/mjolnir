@@ -251,8 +251,10 @@ func (p *pollableWorkerInputs) prepare() []sessiontypes.RelaySessionTarget {
 // Records, control ownership and eligibility change under one lock. External
 // work receives copied inputs and reports its result back to this owner.
 type runtimeStateOwner struct {
-	controllerField controller.Controller
-	roleSync        *async.Unbounded[roleSyncRequest]
+	deadConfiguredEc2Operations map[string]deadEc2OperationInfo
+	preSwapAdmissions           map[string]int
+	controllerField             controller.Controller
+	roleSync                    *async.Unbounded[roleSyncRequest]
 	// The snapshot last handed to the persistence task. `None` after a write
 	// failed, so the next install retries the transition it swallowed.
 	lastRoleSnapshot *core.RoleAssignmentSnapshot

@@ -266,6 +266,17 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		published := generation.Generation
 		pinnedGeneration = &published
 	}
+	if options.RequireVerifiedMirror {
+		mirror, err := store.LoadPublishedGeneration(sessionID)
+		if err != nil {
+			return none, err
+		}
+		if mirror == nil {
+			return none, errors.New("verified mirror is required for host replacement resume")
+		}
+		generation := mirror.Generation
+		pinnedGeneration = &generation
+	}
 	scope := restoreScopeFullRestore
 	if _, checkoutMissing := condition.(resumeEnvironmentCheckoutMissing); checkoutMissing {
 		scope = restoreScopeGitOnly

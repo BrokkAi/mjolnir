@@ -593,6 +593,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// are shut down before the process-level writer can be closed.
 	bootstrapping := time.Now()
 	ownership, bootstrapErr := func() (startupOwnership, error) {
+		if err := state.hydrateDeadConfiguredEc2Operations(ctx); err != nil {
+			return startupOwnership{}, err
+		}
 		type moveRecovery struct {
 			operations []core.MoveOperation
 			closes     map[string]struct{}

@@ -9,6 +9,4 @@ var (
 	ec2SysctlScript    = controller.Ec2SysctlScript
 	ec2ZFSScript       = controller.Ec2ZFSScript
 	ec2ZpoolScript     = controller.Ec2ZpoolScript
-	ec2Bootstrap       = controller.Ec2Bootstrap
-	ec2NitroBootstrap  = controller.Ec2NitroBootstrap
 )

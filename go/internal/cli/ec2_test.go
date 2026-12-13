@@ -1885,3 +1885,20 @@ func TestImageDownloadFailureWarnsAndRegistersTheUsableHost(t *testing.T) {
 	}
 	ec2TestExpectInstanceState(t, bin, "terminated")
 }
+
+func TestEc2ProvisionPersistsReadySpotHost(t *testing.T) {
+	if ec2FixtureChild(t, "") {
+		return
+	}
+	fixture := ec2FixtureDirectory(t)
+	ec2FixtureWrite(t, filepath.Join(fixture, "bin", "nvme"), "")
+	root := core.Ec2RecordsDir()
+	args := ec2TestCreateArgs()
+	args.spot = true
+	args.autoReplace = true
+	check(t, ec2Create(args, root))
+	record := ec2TestLatest(t, root)
+	if !record.HostReady || !record.AutoReplace || !record.LocalNVMe || record.Platform == nil || *record.Platform != "linux/amd64" || record.PublicIP == nil || *record.PublicIP != "192.0.2.7" || record.EipAllocationID == nil || *record.EipAllocationID != "eipalloc-test" || record.LaunchSpec == nil || record.LaunchSpec.CreatedZone != "us-east-1a" {
+		t.Fatalf("incomplete ready record: %+v", record)
+	}
+}

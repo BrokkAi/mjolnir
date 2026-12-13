@@ -336,3 +336,63 @@ func ec2RemoveConfiguration(ctx context.Context, record *Ec2Record, root, path s
 	})
 	return err
 }
+
+// Ec2Destroy disarms and cleans a recorded operation while holding its target lock.
+func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *Ec2Cloud) error {
+	record, found, err := LoadEc2Record(root, operation)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("EC2 operation %s does not exist", operation)
+	}
+	lock, err := Ec2LockTargetContext(ctx, root, record.Target)
+	if err != nil {
+		return err
+	}
+	defer lock.Drop()
+	current, found, err := LoadEc2Record(root, operation)
+	if err != nil {
+		return err
+	}
+	if !found || current.Target != record.Target {
+		return fmt.Errorf("EC2 operation %s changed while waiting for its lock", operation)
+	}
+	current.DestroyRequested = true
+	if err := current.Save(root); err != nil {
+		return err
+	}
+	if current.State != Ec2RecordStateActive {
+		directory, err := current.Directory(root)
+		if err != nil {
+			return err
+		}
+		if current.ReplacementTombstone {
+			return Ec2RemoveLocalKeys(directory)
+		}
+		return os.RemoveAll(directory)
+	}
+	cloudCopy := *cloud
+	if cloudCopy.Region != nil && *cloudCopy.Region != current.Region {
+		return fmt.Errorf("AWS region differs from recorded EC2 host")
+	}
+	if cloudCopy.AwsProfile != nil && (current.AwsProfile == nil || *cloudCopy.AwsProfile != *current.AwsProfile) {
+		return fmt.Errorf("AWS profile differs from recorded EC2 host")
+	}
+	cloudCopy.Region = &current.Region
+	cloudCopy.AwsProfile = current.AwsProfile
+	cloud = &cloudCopy
+	cloud = cloud.withContext(ctx)
+	identity, err := cloud.Call("sts", []string{"get-caller-identity"}, Ec2Object())
+	if err != nil {
+		return err
+	}
+	account, err := RequiredString(ValueMember(identity, "Account"), "AWS identity has no account ID")
+	if err != nil {
+		return err
+	}
+	if account != current.Account {
+		return fmt.Errorf("AWS account %s differs from recorded account %s", account, current.Account)
+	}
+	return Ec2CleanupReplacedRecordLocked(ctx, root, configPath, cloud, current, current.ReplacementTombstone)
+}

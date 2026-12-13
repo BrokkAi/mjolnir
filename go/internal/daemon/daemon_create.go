@@ -741,6 +741,11 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		return client.RegisteredSession{}, nil, nil, err
 	}
 	config, kind, providerKey, remembered := inputs.config, inputs.kind, inputs.providerKey, inputs.remembered
+	validationRelease, err := r.acquireEc2AdmissionGuard(&config, request.TargetTemplateID)
+	if err != nil {
+		return client.RegisteredSession{}, nil, nil, err
+	}
+	validationRelease()
 	explicitPolicy := request.Subagents != nil
 	var policy core.SubagentPolicy
 	switch {
@@ -853,6 +858,7 @@ prepareDestination:
 		subagentPreference = store.SubagentPreferenceWriteIfAbsent
 	}
 	var retryConfig core.Config
+	var releaseEc2Admission func()
 	registration, err := blocking(ctx, func() (createRegistration, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -863,6 +869,10 @@ prepareDestination:
 		} else if template, ok := loaded.Config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
 			retryConfig = loaded.Config
 			return createRegistration{}, unpreparedWindows
+		}
+		releaseEc2Admission, err = r.acquireEc2AdmissionGuard(&loaded.Config, request.TargetTemplateID)
+		if err != nil {
+			return createRegistration{}, err
 		}
 		pathExecutor := control.executor().WithDeadline(30 * time.Second)
 		var projectDirectory *string
@@ -939,6 +949,9 @@ prepareDestination:
 		}, nil
 	})
 	if err != nil {
+		if releaseEc2Admission != nil {
+			releaseEc2Admission()
+		}
 		upgradeWork.Release()
 		containerAdmission.Drop()
 		if errors.Is(err, unpreparedWindows) {
@@ -952,6 +965,7 @@ prepareDestination:
 
 		return client.RegisteredSession{}, nil, nil, err
 	}
+	defer releaseEc2Admission()
 	defer containerAdmission.Drop()
 	defer upgradeWork.Release()
 	registered := registration.registered
@@ -1002,6 +1016,18 @@ prepareDestination:
 // starting a second one.
 func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID string, control LifecycleControl, inputs createInputs, recoveryOperation *string) error {
 	if recoveryOperation != nil {
+		snapshot, err := controller.ControllerLoad()
+		if err != nil {
+			return err
+		}
+		record := snapshot.State.Sessions.GetShared(sessionID)
+		if record != nil {
+			release, err := r.acquireEc2AdmissionGuard(&snapshot.Config, record.TargetTemplateID)
+			if err != nil {
+				return err
+			}
+			release()
+		}
 		var hosts windowsCreateHostInventory
 		if inputs.preparedWindowsHosts != nil {
 			hosts = *inputs.preparedWindowsHosts
@@ -1263,6 +1289,16 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 		return nil, loaded.err
 	}
 	loadedState := loaded.controller
+	if record := loadedState.State.Sessions.GetShared(sessionID); record != nil {
+		release, admissionErr := r.acquireEc2AdmissionGuard(&loadedState.Config, record.TargetTemplateID)
+		if admissionErr != nil {
+			if err := loadedState.FailInterruptedCreate(ctx, sessionID, admissionErr); err != nil {
+				return nil, err
+			}
+			return daemonLifecycleResultDone{}, nil
+		}
+		defer release()
+	}
 	// Recovery may already have settled this registration before
 	// admission; replay never provisions a finished session. A
 	// recovering create is checked by its reset instead.
@@ -1529,7 +1565,8 @@ func (r *RuntimeState) recoverCreatesUsing(ctx, shutdown context.Context, intent
 			continue
 		}
 		if err := start(ctx, id, NewLifecycleControl(), inputs, &operationID); err != nil {
-			if errors.Is(err, errWindowsCreateDestinationChanged) {
+			var ec2Refusal *ec2AdmissionError
+			if errors.Is(err, errWindowsCreateDestinationChanged) || errors.As(err, &ec2Refusal) {
 				// This session's replay failed before admission; settle it
 				// after startup instead of failing the whole daemon bootstrap.
 				r.recoverWindowsCreate(ctx, shutdown, id, operationID, inputs,

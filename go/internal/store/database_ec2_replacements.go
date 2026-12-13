@@ -17,6 +17,54 @@ import (
 
 const ec2ReplacementColumns = `target_name, replacement_id, old_operation, old_instance_id, region, account, aws_profile, completed_new_operation, current_attempt_index, current_attempt_operation, current_attempt_disposition, phase, started_at, updated_at, placements_json, sessions_to_resume_json, resumed_sessions_json, reap_timestamps_json, last_error`
 
+// RecordEc2ReplacementResumeFailureIfUnchanged records a failure only while the
+// fenced session still belongs to the replacement attempt.
+func RecordEc2ReplacementResumeFailureIfUnchanged(sessionID, expectedUpdatedAt, failureText string, failureWords *l10n.Message) (bool, error) {
+	return submitDatabaseWrite("record EC2 replacement resume failure", func(c *Connection) (bool, error) {
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		current, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
+		if err != nil {
+			return false, err
+		}
+		if current == nil || current.State != core.SessionStateError || current.UpdatedAt != expectedUpdatedAt || current.Target != nil {
+			return false, nil
+		}
+		var targetCount int
+		if err := tx.QueryRow("SELECT count(*) FROM session_targets WHERE session_id=?", sessionID).Scan(&targetCount); err != nil {
+			return false, err
+		}
+		if targetCount != 0 {
+			return false, nil
+		}
+		previous, err := previousSessionError(tx, sessionID)
+		if err != nil {
+			return false, err
+		}
+		if failureWords != nil {
+			current.SetLastFailureWords("", *failureWords)
+		} else {
+			current.SetLastFailure("", failureText)
+		}
+		if _, err := tx.Exec("UPDATE sessions SET last_error=? WHERE session_id=?", current.LastError, sessionID); err != nil {
+			return false, err
+		}
+		if err := saveFailureFact(tx, current); err != nil {
+			return false, err
+		}
+		if err := recordSessionFaultTransition(tx, current, previous); err != nil {
+			return false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
 func scanEc2Replacement(row interface{ Scan(...any) error }) (core.Ec2HostReplacementRecord, error) {
 	var r core.Ec2HostReplacementRecord
 	var placements, candidates, resumed, reaps string

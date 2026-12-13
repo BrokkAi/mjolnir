@@ -1010,6 +1010,7 @@
     "API events endpoint did not return an event stream": "el endpoint de eventos de la API no devolvió un flujo de eventos",
     "AWS CLI credential profile (independent of an mj harness profile)": "Perfil de credenciales de AWS CLI (independiente de un perfil de harness de mj)",
     "AWS CLI default profile": "Perfil predeterminado de AWS CLI",
+    "AWS account %s differs from expected account %s": "La cuenta de AWS %s no coincide con la cuenta esperada %s",
     "AWS account %s differs from the host's account %s; select its original credentials": "La cuenta de AWS %s difiere de la cuenta del host %s; selecciona sus credenciales originales",
     "AWS account profile": "Perfil de cuenta de AWS",
     "AWS caller account does not match EC2 host record": "La cuenta de AWS no coincide con el registro del host EC2",

@@ -2616,7 +2616,7 @@
     },
     "%s does not support Nitro Enclaves": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "%s exited with %s: %s%s": {
@@ -2661,12 +2661,12 @@
     },
     "%s has no default subnet; trying the next placement": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "%s has no local NVMe instance storage for --zfs-cache": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "%s has no sub-agents of its own, so Native delegation does nothing for it; choose Mjolnir or None": {
@@ -2771,7 +2771,7 @@
     },
     "%s is not offered in %s": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "%s is not one of %s": {
@@ -3471,7 +3471,7 @@
     },
     "--subnet is outside --zone": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "--subnet requires exactly one --zone in one region": {
@@ -3672,6 +3672,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "AWS account %s differs from expected account %s": {
+      "in": [
+        "internal/controller/ec2_create.go"
+      ]
+    },
     "AWS account %s differs from the host's account %s; select its original credentials": {
       "in": [
         "internal/cli/ec2_destroy.go"
@@ -3684,7 +3689,7 @@
     },
     "AWS caller account does not match EC2 host record": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "AWS credentials for profile %s": {
@@ -3699,12 +3704,12 @@
     },
     "AWS identity has no ARN partition": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "AWS launch response omitted the Spot request ID; retain the operation for recovery": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "AWS region": {
@@ -3729,7 +3734,7 @@
     },
     "AWS returned no instance type": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": {
@@ -7460,7 +7465,7 @@
     },
     "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "EC2 launch template": {
@@ -8628,12 +8633,12 @@
     },
     "IAM instance profile %s has an unexpected role": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "IAM role %s already exists for a different purpose": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "ID": {
@@ -9053,7 +9058,7 @@
     },
     "Installing mj's pinned mbx on the new host.": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Instance types in preference order (comma-separated). Also accepts --type": {
@@ -9287,7 +9292,7 @@
     },
     "Launched %s; waiting for EC2 running state and cloud-init.": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Launching %s…": {
@@ -11729,7 +11734,7 @@
     },
     "Podman did not report rootless overlay operation": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Podman image for target %s": {
@@ -12653,7 +12658,7 @@
     },
     "Rebooting %s to reserve the Nitro Enclaves memory pool.": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Receive activity on watched GitHub issues and pull requests. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.": {
@@ -12868,12 +12873,12 @@
     },
     "Remote cache is off for this host. AWS denied IAM profile setup (%s). Grant iam:%s to the EC2 provisioning identity.": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Remote cache is off for this host. AWS denied launch with IAM instance profile %s. Grant iam:PassRole on the role %s to the EC2 provisioning identity: %s": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Remote rootless Podman %s is available via %s, but %s": {
@@ -19588,7 +19593,7 @@
     },
     "discover controller public IPv4; alternatively pass --ssh-cidr: %w": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "disk full": {
@@ -19998,7 +20003,7 @@
     },
     "image is not published by Canonical": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "image mime type must start with image/": {
@@ -20150,7 +20155,7 @@
     },
     "instance type does not support Ubuntu amd64 or arm64": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "instruction": {
@@ -20327,7 +20332,7 @@
     },
     "launch with IAM instance profile %s was denied: %s: %w": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "leading ! is reserved for shell commands": {
@@ -21131,7 +21136,7 @@
     },
     "no unique default subnet in %s; pass --subnet": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "no usage history is recorded for that session": {
@@ -23321,7 +23326,7 @@
     },
     "the host did not report its boot ID": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "the image attachment is unavailable": {
