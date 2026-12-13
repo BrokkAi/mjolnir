@@ -754,6 +754,14 @@ func workerMain(argv []string) int {
 				owner.Release()
 				return launchRejectedExitCode
 			}
+			// Legacy startup did this cleanup only on Unix. The accepted
+			// owner does it once, before the login-environment re-exec.
+			if runtime.GOOS != "windows" {
+				if err := worker.CleanFencedReloadCandidates(run.root); err != nil {
+					owner.Release()
+					return reportMainError(err)
+				}
+			}
 		}
 		if err := worker.SetWorkerRootLayout(run.root); err != nil {
 			owner.Release()

@@ -35,6 +35,7 @@ func TestFenceRejectedProcess(t *testing.T) {
 	if err != nil || result != worker.LaunchPublished {
 		t.Fatalf("publish: %s %v", result, err)
 	}
+	candidates := makeCandidateCleanupFixture(t, root)
 	before, err := os.ReadFile(filepath.Join(root, worker.WorkerLaunchStateFile))
 	if err != nil {
 		t.Fatal(err)
@@ -49,11 +50,36 @@ func TestFenceRejectedProcess(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("launch record changed: %v", err)
 	}
+	for _, path := range candidates {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("rejected launch changed candidate %s: %v", path, err)
+		}
+	}
 	for _, name := range []string{core.FencedWorkerStartupFile, core.FencedWorkerExitFile, core.WorkerStartupFile, core.WorkerExitFile, "worker.log"} {
 		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
 			t.Fatalf("rejected worker touched %s: %v", name, err)
 		}
 	}
+}
+
+func makeCandidateCleanupFixture(t *testing.T, root string) []string {
+	t.Helper()
+	layout := core.WorkerRootLayouts(true)
+	paths := []string{
+		filepath.Join(root, layout.ReloadCandidates, "uncommitted"),
+		filepath.Join(root, layout.ReloadCandidates, ".retired-old"),
+		filepath.Join(root, layout.ReloadCandidates, "pending"),
+		filepath.Join(root, layout.AbandonedCandidates, "previous"),
+	}
+	for _, path := range paths {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, layout.PendingReload), []byte(`{"operation_id":"move","expected_store_id":"store","candidate_id":"pending"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return paths
 }
 
 func TestFenceAcceptedProcessKeepsRoot(t *testing.T) {
@@ -69,6 +95,7 @@ func TestFenceAcceptedProcessKeepsRoot(t *testing.T) {
 	if err != nil || result != worker.LaunchPublished {
 		t.Fatalf("publish: %s %v", result, err)
 	}
+	candidates := makeCandidateCleanupFixture(t, root)
 	record, err := worker.ReadLaunchRecord(root)
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +117,23 @@ func TestFenceAcceptedProcessKeepsRoot(t *testing.T) {
 		}
 		startup, _ := os.ReadFile(filepath.Join(root, core.FencedWorkerStartupFile))
 		if held && current.State == worker.LaunchAccepted && bytes.Contains(startup, []byte(`"step": "runtime"`)) {
+			if runtime.GOOS != "windows" {
+				for _, index := range []int{0, 1, 3} {
+					for {
+						_, err := os.Stat(candidates[index])
+						if os.IsNotExist(err) {
+							break
+						}
+						if err != nil || time.Now().After(deadline) {
+							t.Fatalf("candidate not removed: %s: %v", candidates[index], err)
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+				}
+			}
+			if _, err := os.Stat(candidates[2]); err != nil {
+				t.Fatalf("pending candidate lost: %v", err)
+			}
 			if !bytes.Contains(startup, []byte(`"launch_id": "worker-owner-live"`)) {
 				t.Fatalf("startup missing launch identity: %s", startup)
 			}
