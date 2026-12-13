@@ -779,7 +779,7 @@ func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *t
 		record := store.CheckpointTestSession(sessionID)
 		record.Target = plan.SourceTarget
 		requireNoError(t, store.SaveSession(&record))
-		_, err = sessionruntime.RecoverWorkerControlled(ctx, plan, false, &sessionID, core.ProcessExecutor{})
+		_, err = sessionruntime.RecoverWorkerControlledPrepared(ctx, plan, false, &sessionID, core.ProcessExecutor{})
 		if err == nil || !strings.Contains(err.Error(), "MJ_WORKER_BINARY is not a file") {
 			t.Fatalf("%v", err)
 		}
@@ -790,7 +790,7 @@ func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *t
 		}
 
 		requireNoError(t, os.WriteFile(os.Getenv("MJ_WORKER_BINARY"), []byte("legacy worker"), 0o666))
-		_, err = sessionruntime.RecoverWorkerControlled(ctx, plan, false, &sessionID, core.ProcessExecutor{})
+		_, err = sessionruntime.RecoverWorkerControlledPrepared(ctx, plan, false, &sessionID, core.ProcessExecutor{})
 		if err == nil || !strings.Contains(err.Error(), "missing worker build stamp") {
 			t.Fatalf("%v", err)
 		}
@@ -807,7 +807,7 @@ func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *t
 		requireNoError(t, os.WriteFile(os.Getenv("MJ_WORKER_BINARY"), fake, 0o755))
 		requireNoError(t, os.WriteFile(filepath.Join(root, "hel.script"), []byte("[ \"$1 $2\" = \"worker run\" ] && touch "+core.PosixQuote(restarted)+"\n"), 0o755))
 		executor := newFenceFixtureExecutor(t, core.ProcessExecutor{})
-		_, err = sessionruntime.RecoverWorkerControlled(ctx, plan, false, &sessionID, executor)
+		_, err = sessionruntime.RecoverWorkerControlledPrepared(ctx, plan, false, &sessionID, executor)
 		requireNoError(t, err)
 		requireFileText(t, binary, string(fake))
 		if !bytes.Equal(executor.settings, settings) {
