@@ -139,6 +139,7 @@ func teLaunchJSON(t *testing.T, id string) []byte {
 	return encoded
 }
 
+// Hard-won: #1977: the fixture's relay process outlived its test and wrote during TempDir cleanup.
 func TestRecoverMoveSourceStopFencesPendingWorkerQuiescence(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
 	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_MOVE_STOP_RECOVERY_CHILD"
@@ -222,6 +223,14 @@ func teRecoverMoveSourceStopMode(t *testing.T, mode string) {
 		relay.Shutdown()
 	}
 	controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateClosing, false)
+	defer func() {
+		if err := channels.Shutdown.Shutdown(ctx); err != nil {
+			t.Errorf("shut down session manager: %v", err)
+		}
+		if err := sessionruntime.RelayProxiesEndedForTest(ctx); err != nil {
+			t.Errorf("wait for relay processes: %v", err)
+		}
+	}()
 	id := core.LatchRelaySession
 	root := os.Getenv("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT")
 	checkout := filepath.Join(root, "origin", ".mj/clones", id)
