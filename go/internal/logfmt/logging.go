@@ -540,6 +540,7 @@ var goPackageCrates = map[string]string{
 	"internal/logfmt":           "mj_worker",
 	"internal/microvm":          "mj_microvm",
 	"internal/mjimport":         "mj_import",
+	"internal/modelcheck":       "mj_modelcheck",
 	"internal/profilecatalog":   "mj_profile_catalog",
 	"internal/review":           "mj_review",
 	"internal/reviewhost":       "mj_review_host",

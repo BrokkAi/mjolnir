@@ -3615,6 +3615,21 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			return struct{}{}, nil
 		}
 		cleanup := func() error {
+			loss, err := recordedPlacementLoss(&previous, &c.Config, executor)
+			if err != nil {
+				return err
+			}
+			if loss != nil {
+				environment, err := store.SessionEnvironment(sessionID)
+				if err != nil {
+					return err
+				}
+				if environment == nil || environment.OwnerSessionID != sessionID {
+					return errors.New("session has no owned environment to reclaim")
+				}
+				_, _, err = retireOwnedEnvironmentWithLoss(ctx, *environment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove, cloneRetirementPrerequisiteNone, loss)
+				return err
+			}
 			backend, err := targets.BackendLocator(previous.Target, &previous, &c.Config)
 			if err != nil {
 				return err

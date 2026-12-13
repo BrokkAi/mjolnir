@@ -185,7 +185,7 @@ func exited(command *exec.Cmd) bool {
 	return err == nil && pid == command.Process.Pid
 }
 
-func startRealWorker(t *testing.T, root, scratch string) *exec.Cmd {
+func startRealWorker(t *testing.T, root, scratch string, telemetrySettings ...map[string]any) *exec.Cmd {
 	t.Helper()
 	relay, err := worker.DurableRelayOpen(root, stopTestSession, "test")
 	if err != nil {
@@ -193,6 +193,12 @@ func startRealWorker(t *testing.T, root, scratch string) *exec.Cmd {
 	}
 	relay.Shutdown() // drop(DurableRelay::open(..)): the real worker takes the root's lock.
 	config := filepath.Join(scratch, "launch.json")
+	targetEnvironment := map[string]any{"MJ_INSTANCE": "qa-worker-stop"}
+	if len(telemetrySettings) != 0 {
+		for key, value := range telemetrySettings[0] {
+			targetEnvironment[key] = value
+		}
+	}
 	writeJSON(t, config, map[string]any{
 		"run_mode":           "checkpoint_only",
 		"session_id":         stopTestSession,
@@ -200,7 +206,7 @@ func startRealWorker(t *testing.T, root, scratch string) *exec.Cmd {
 		"bridge_command":     "/missing-harness",
 		"bridge_args":        []string{},
 		"environment":        map[string]any{"CODEX_HOME": filepath.Join(scratch, "profile")},
-		"target_environment": map[string]any{"MJ_INSTANCE": "qa-worker-stop"},
+		"target_environment": targetEnvironment,
 		"cwd":                scratch,
 		"execution_policy":   "configured_approvals",
 	})

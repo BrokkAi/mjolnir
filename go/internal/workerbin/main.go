@@ -621,7 +621,14 @@ func bootstrapLoginEnvironment(parsed *cli, owner *worker.WorkerRootOwner) error
 	case workerCommandRun:
 		launch, err := core.WorkerLaunchConfigRead(command.config)
 		if err != nil {
+			if owner != nil {
+				owner.PrepareCrashOutput("", "")
+			}
 			return err
+		}
+		capture, consent := worker.ConsumeWorkerTelemetry(&launch)
+		if owner != nil {
+			owner.PrepareCrashOutput(capture, consent)
 		}
 		needsLogin = launch.RunMode != core.WorkerRunModeCheckpointOnly
 	case workerCommandPrepareHarness, workerCommandDiscoverConfig, workerCommandDiff, workerCommandBundle, workerCommandPushBranch:
@@ -952,8 +959,11 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		}
 		launch, err := core.WorkerLaunchConfigRead(command.config)
 		if err != nil {
+			owner.PrepareCrashOutput("", "")
 			return err
 		}
+		capture, consent := worker.ConsumeWorkerTelemetry(&launch)
+		owner.PrepareCrashOutput(capture, consent)
 		return worker.RunDaemonOwned(ctx, owner, launch)
 	case workerCommandPrepareHarness:
 		launch, err := core.WorkerLaunchConfigRead(command.config)

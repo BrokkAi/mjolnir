@@ -34,6 +34,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -1105,6 +1106,16 @@ func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.S
 		core.RemoveEnvironmentForTarget(launch.Environment, core.SessionRawLaunchRecordEnv, backend.HostOS())
 	}
 	workerstaging.ApplyJevSettingsForTarget(&launch, &config.Jev, backend.HostOS())
+	decision := telemetry.StartDecision()
+	for _, environment := range []map[string]string{launch.TargetEnvironment, launch.Environment} {
+		core.RemoveEnvironmentForTarget(environment, core.WorkerTelemetryCapture, backend.HostOS())
+		core.RemoveEnvironmentForTarget(environment, core.WorkerTelemetryConsent, backend.HostOS())
+	}
+	// Older workers decode this existing map but pass the directives to their
+	// harness; these values are not secrets and new workers consume them.
+	core.SetEnvironmentForTarget(launch.TargetEnvironment, core.WorkerTelemetryCapture, decision.Capture(), backend.HostOS())
+	core.SetEnvironmentForTarget(launch.TargetEnvironment, core.WorkerTelemetryConsent, decision.Consent, backend.HostOS())
+
 	launch.AgentMailboxesEnabled = true
 	var subagentView *core.SubagentRecord
 	if subagent != nil {

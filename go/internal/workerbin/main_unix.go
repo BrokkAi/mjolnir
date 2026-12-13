@@ -75,6 +75,7 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 		if err != nil {
 			return err
 		}
+		worker.ConsumeWorkerTelemetry(&launch)
 		// On a container target the worker's own environment is the image's
 		// declared `ENV`, which a minimal-seed login shell cannot reproduce.
 		// Restore it before the deliberate target settings, which win. This
@@ -130,6 +131,8 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 	// The worker consumes this setting from its launch map. It never enters
 	// the process environment where subprocesses could inherit it.
 	delete(environment, core.FastinoKeyEnvironment)
+	delete(environment, core.WorkerTelemetryCapture)
+	delete(environment, core.WorkerTelemetryConsent)
 	delete(environment, core.SessionGitConfigIncludePath)
 	// The reliability lab's crash hooks run inside the worker after this
 	// environment-isolating re-exec. Carry only those feature-gated test

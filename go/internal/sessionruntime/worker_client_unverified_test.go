@@ -1017,3 +1017,43 @@ func TestLeaseUnverifiedRequesterGoneDuringStatusSkipsReserve(t *testing.T) {
 	}
 	lease.Close()
 }
+
+func TestSessionActorUnreachableCallback(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_TEST_UNREACHABLE_CALLBACK_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() { _ = writer.Shutdown() }()
+	RegisterLeasedRelaySession()
+	for _, tc := range []struct {
+		name   string
+		err    error
+		kind   wiretypes.ViewErrorKind
+		notify bool
+	}{
+		{"transport", errors.New("connection refused"), wiretypes.ViewErrorKindUnreachable, true},
+		{"integrity", core.ProjectionIntegrityError("bad projection"), wiretypes.ViewErrorKindProjectionIntegrity, false},
+		{"verification", &RelayEventVerificationError{Err: errors.New("bad event")}, wiretypes.ViewErrorKindUnverifiedEvents, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			actor, view, _ := unverifiedTestActor(t, LeasedRelayTarget(t.TempDir()))
+			called := make(chan string, 1)
+			actor.updates.SessionUnreachable.Set(func(id string) { called <- id })
+			actor.failures = unreachableFailureThreshold - 1
+			actor.tickFailed(tc.err)
+			if got := view.Borrow().Error; got == nil || got.Kind != tc.kind {
+				t.Fatalf("view error = %+v, want %v", got, tc.kind)
+			}
+			select {
+			case id := <-called:
+				if !tc.notify || id != core.LeasedRelaySession {
+					t.Fatalf("unexpected notification %q", id)
+				}
+			case <-time.After(100 * time.Millisecond):
+				if tc.notify {
+					t.Fatal("missing notification")
+				}
+			}
+		})
+	}
+}

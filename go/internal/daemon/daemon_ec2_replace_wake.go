@@ -1,0 +1,179 @@
+package daemon
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+// ec2ReplacementWakes serializes replacement work for each target. A wake
+// during a run is retained and delivered after that run exits.
+type ec2ReplacementWakes struct {
+	mu       sync.Mutex
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	closed   bool
+	targets  map[string]*ec2ReplacementWakeTarget
+	run      func(context.Context, string, bool)
+	debounce time.Duration
+}
+
+type ec2ReplacementWakeTarget struct {
+	running         bool
+	pending         bool
+	hint            bool
+	timer           *time.Timer
+	generation      uint64
+	retryTimer      *time.Timer
+	retryGeneration uint64
+}
+
+func newEc2ReplacementWakes(ctx context.Context, debounce time.Duration, run func(context.Context, string, bool)) *ec2ReplacementWakes {
+	ctx, cancel := context.WithCancel(ctx)
+	return &ec2ReplacementWakes{ctx: ctx, cancel: cancel, targets: make(map[string]*ec2ReplacementWakeTarget), run: run, debounce: debounce}
+}
+
+func (w *ec2ReplacementWakes) targetLocked(name string) *ec2ReplacementWakeTarget {
+	t := w.targets[name]
+	if t == nil {
+		t = &ec2ReplacementWakeTarget{}
+		w.targets[name] = t
+	}
+	return t
+}
+
+func (w *ec2ReplacementWakes) unreachable(name string) {
+	w.schedule(name, w.debounce)
+}
+
+// schedule arranges a single delayed recheck. A reconnect cancels it.
+func (w *ec2ReplacementWakes) schedule(name string, delay time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.ctx.Err() != nil {
+		return
+	}
+	t := w.targetLocked(name)
+	// Repeated unreachable notifications do not extend the debounce.
+	if t.timer != nil {
+		return
+	}
+	t.generation++
+	generation := t.generation
+	t.timer = time.AfterFunc(delay, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.closed || w.ctx.Err() != nil || t.generation != generation {
+			return
+		}
+		t.timer = nil
+		w.wakeLocked(name, t, false)
+	})
+}
+
+func (w *ec2ReplacementWakes) clearRetryLocked(t *ec2ReplacementWakeTarget) {
+	t.retryGeneration++
+	if t.retryTimer != nil {
+		t.retryTimer.Stop()
+		t.retryTimer = nil
+	}
+}
+func (w *ec2ReplacementWakes) clearRetry(name string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if t := w.targets[name]; t != nil {
+		w.clearRetryLocked(t)
+	}
+}
+func (w *ec2ReplacementWakes) scheduleRetry(name string, delay time.Duration, hint bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.ctx.Err() != nil {
+		return
+	}
+	t := w.targetLocked(name)
+	if t.pending {
+		t.hint = t.hint || hint
+		return
+	}
+	w.clearRetryLocked(t)
+	generation := t.retryGeneration
+	t.retryTimer = time.AfterFunc(delay, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.closed || w.ctx.Err() != nil || t.retryGeneration != generation {
+			return
+		}
+		t.retryTimer = nil
+		w.wakeLocked(name, t, hint)
+	})
+}
+
+func (w *ec2ReplacementWakes) reconnected(name string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if t := w.targets[name]; t != nil {
+		t.generation++
+		if t.timer != nil {
+			t.timer.Stop()
+			t.timer = nil
+		}
+	}
+}
+
+func (w *ec2ReplacementWakes) wake(name string, hint bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.ctx.Err() != nil {
+		return
+	}
+	t := w.targetLocked(name)
+	if hint && t.timer != nil {
+		t.generation++
+		t.timer.Stop()
+		t.timer = nil
+	}
+	w.wakeLocked(name, t, hint)
+}
+
+func (w *ec2ReplacementWakes) wakeLocked(name string, t *ec2ReplacementWakeTarget, hint bool) {
+	w.clearRetryLocked(t)
+	t.pending = true
+	t.hint = t.hint || hint
+	if t.running {
+		return
+	}
+	t.running = true
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		for {
+			w.mu.Lock()
+			if w.closed || w.ctx.Err() != nil || !t.pending {
+				t.running = false
+				w.mu.Unlock()
+				return
+			}
+			hint := t.hint
+			t.pending, t.hint = false, false
+			w.mu.Unlock()
+			w.run(w.ctx, name, hint)
+		}
+	}()
+}
+
+func (w *ec2ReplacementWakes) stop() {
+	w.mu.Lock()
+	w.closed = true
+	w.cancel()
+	for _, t := range w.targets {
+		w.clearRetryLocked(t)
+		if t.timer != nil {
+			t.timer.Stop()
+			t.timer = nil
+		}
+	}
+	w.mu.Unlock()
+	w.wg.Wait()
+}

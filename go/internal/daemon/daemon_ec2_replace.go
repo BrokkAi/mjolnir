@@ -1,0 +1,410 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+const ec2ReplacementUnreachableDebounce = 30 * time.Second
+
+type ec2ReplacementServiceConfig struct {
+	recordsRoot, configPath           string
+	debounce                          time.Duration
+	retryBaseBackoff, retryMaxBackoff time.Duration
+	cloudFactory                      func(context.Context, string, *string) *controller.Ec2Cloud
+	executorFactory                   func(context.Context) core.CommandExecutor
+	provisionLocked                   func(context.Context, string, *controller.Ec2Cloud, core.CommandExecutor, controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error)
+	cleanupLocked                     func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record, bool) error
+	resumeFunc                        func(context.Context, core.Ec2ResumeCandidate, string, string, string) (ec2HostResumeOutcome, error)
+	prestageFunc                      func(context.Context, core.Ec2HostReplacementRecord)
+	isAttached                        func(context.Context, string) (bool, error)
+	newID                             func() (string, error)
+	nowFunc                           func() time.Time
+	notify                            func(string)
+}
+type ec2ReplacementService struct {
+	state         *RuntimeState
+	cfg           ec2ReplacementServiceConfig
+	ctx           context.Context
+	cancel        context.CancelFunc
+	wakes         *ec2ReplacementWakes
+	wg            sync.WaitGroup
+	mu            sync.Mutex
+	suppressed    map[string]struct{}
+	retryAttempts map[string]int
+}
+
+func spawnEc2ReplacementService(r *RuntimeState, ctx context.Context) *ec2ReplacementService {
+	return newEc2ReplacementServiceWithConfig(r, ctx, ec2ReplacementServiceConfig{})
+}
+func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context, c ec2ReplacementServiceConfig) *ec2ReplacementService {
+	if c.recordsRoot == "" {
+		c.recordsRoot = core.Ec2RecordsDir()
+	}
+	if c.configPath == "" {
+		c.configPath = core.ConfigPath()
+	}
+	if c.debounce == 0 {
+		c.debounce = ec2ReplacementUnreachableDebounce
+	}
+	if c.retryBaseBackoff == 0 {
+		c.retryBaseBackoff = 5 * time.Second
+	}
+	if c.retryMaxBackoff == 0 {
+		c.retryMaxBackoff = 5 * time.Minute
+	}
+	if c.notify == nil {
+		c.notify = func(m string) { r.pushNotice("", m) }
+	}
+	if c.resumeFunc == nil {
+		c.resumeFunc = r.resumeSessionForHostReplacement
+	}
+	if c.executorFactory == nil {
+		c.executorFactory = func(ctx context.Context) core.CommandExecutor {
+			return core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+		}
+	}
+	if c.cloudFactory == nil {
+		c.cloudFactory = func(ctx context.Context, region string, p *string) *controller.Ec2Cloud {
+			return controller.NewEc2Cloud(&region, p, c.executorFactory(ctx))
+		}
+	}
+	ctx, cancel := context.WithCancel(parent)
+	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}}
+	s.wakes = newEc2ReplacementWakes(ctx, c.debounce, s.runTarget)
+	return s
+}
+func (s *ec2ReplacementService) stop()                            { s.cancel(); s.wakes.stop(); s.wg.Wait() }
+func (s *ec2ReplacementService) notifyTargetUnreachable(n string) { s.wakes.unreachable(n) }
+func (s *ec2ReplacementService) notifyTargetReconnected(n string) { s.wakes.reconnected(n) }
+func (s *ec2ReplacementService) notifySpotHint(n string)          { s.wakes.wake(n, true) }
+func (s *ec2ReplacementService) emitNotice(m string)              { s.cfg.notify(m) }
+func (s *ec2ReplacementService) claimEIPDeps() ec2ClaimEIPDeps {
+	return ec2ClaimEIPDeps{recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
+}
+func (s *ec2ReplacementService) prestage(ctx context.Context, row core.Ec2HostReplacementRecord) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if s.cfg.prestageFunc != nil {
+			s.cfg.prestageFunc(ctx, row)
+			return
+		}
+		if row.CompletedNewOperation == nil {
+			return
+		}
+		rec, ok, err := controller.LoadEc2Record(s.cfg.recordsRoot, *row.CompletedNewOperation)
+		if err != nil || !ok || rec.Platform == nil {
+			return
+		}
+		cfg := WithConfigOf(s.state, func(c *core.Config) core.Config { return *c })
+		m, ok := cfg.Machines[core.MachineID(row.TargetName)].(core.MachineSsh)
+		if !ok {
+			return
+		}
+		ssh := core.SshTargetFromSshConnection(&m.SSH)
+		arch := "aarch64"
+		if *rec.Platform == "linux/amd64" {
+			arch = "x86_64"
+		}
+		if err := workerstaging.PrestageHostContainerWorker(s.cfg.executorFactory(ctx), &ssh, targets.TargetPlatform{Os: targets.TargetOsLinux, Architecture: arch}); err != nil && ctx.Err() == nil {
+			slog.Warn("EC2 replacement worker prestage failed", "target_id", row.TargetName, "error", err)
+		}
+	}()
+}
+func (s *ec2ReplacementService) resetRetry(name string) {
+	s.mu.Lock()
+	delete(s.retryAttempts, name)
+	s.mu.Unlock()
+	s.wakes.clearRetry(name)
+}
+func (s *ec2ReplacementService) scheduleInFlightRetry(ctx context.Context, name string) {
+	if ctx.Err() != nil || core.UpgradeIsDraining() {
+		return
+	}
+	current, err := store.LoadEc2HostReplacement(name)
+	if err == nil && (current == nil || !current.Phase.IsInFlight()) {
+		s.resetRetry(name)
+		return
+	}
+	s.scheduleRetry(ctx, name, false)
+}
+func (s *ec2ReplacementService) scheduleRetry(ctx context.Context, name string, hint bool) {
+	if ctx.Err() != nil || core.UpgradeIsDraining() {
+		return
+	}
+	s.mu.Lock()
+	s.retryAttempts[name]++
+	attempt := s.retryAttempts[name]
+	s.mu.Unlock()
+	delay := s.cfg.retryBaseBackoff
+	for i := 1; i < attempt && i <= 10 && delay < s.cfg.retryMaxBackoff; i++ {
+		if delay > s.cfg.retryMaxBackoff/2 {
+			delay = s.cfg.retryMaxBackoff
+			break
+		}
+		delay *= 2
+	}
+	if delay > s.cfg.retryMaxBackoff {
+		delay = s.cfg.retryMaxBackoff
+	}
+	slog.Info("EC2 replacement retry scheduled", "target_id", name, "attempt", attempt, "delay_ms", delay.Milliseconds())
+	s.wakes.scheduleRetry(name, delay, hint)
+}
+func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint bool) {
+	row, err := store.LoadEc2HostReplacement(name)
+	if err != nil {
+		s.logError(ctx, name, err)
+		s.scheduleRetry(ctx, name, hint)
+		return
+	}
+	if row == nil || !row.Phase.IsInFlight() {
+		res, e := claimEc2HostReplacement(ctx, s.state, name, hint, s.claimEIPDeps())
+		if e != nil {
+			s.logError(ctx, name, e)
+			s.scheduleRetry(ctx, name, hint)
+			return
+		}
+		s.resetRetry(name)
+		if !res.Claimed {
+			return
+		}
+		row = &res.Row
+	}
+	defer s.scheduleInFlightRetry(ctx, name)
+	cloud := func(ctx context.Context, r core.Ec2HostReplacementRecord) *controller.Ec2Cloud {
+		return s.cfg.cloudFactory(ctx, r.Region, r.AwsProfile)
+	}
+	pd := ec2ProvisionDeps{recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: cloud, executorFactory: s.cfg.executorFactory, provisionLocked: s.cfg.provisionLocked, cleanupLocked: s.cfg.cleanupLocked, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice}
+	sd := ec2SwapCleanDeps{recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: cloud, executorFactory: s.cfg.executorFactory, prestageFunc: s.prestage, nowFunc: s.cfg.nowFunc, notify: s.emitNotice}
+	for row != nil && row.Phase.IsInFlight() {
+		if ctx.Err() != nil || core.UpgradeIsDraining() {
+			return
+		}
+		prevPhase, prevUpdatedAt := row.Phase, row.UpdatedAt
+		var next core.Ec2HostReplacementRecord
+		var cont bool
+		switch row.Phase {
+		case core.Ec2ReplacementPhaseFencing:
+			next, cont, err = runEc2ReplacementFencingPhase(ctx, s.state, *row, ec2FencingDeps{recordsRoot: s.cfg.recordsRoot, nowFunc: s.cfg.nowFunc, notify: s.emitNotice})
+		case core.Ec2ReplacementPhaseReleasingOldEIP:
+			next, cont, err = runEc2ReplacementReleaseEIPPhase(ctx, s.state, *row, s.claimEIPDeps())
+		case core.Ec2ReplacementPhaseProvisioning:
+			next, cont, err = runEc2ReplacementProvisionPhase(ctx, s.state, *row, pd)
+		case core.Ec2ReplacementPhaseSwappingTarget:
+			next, cont, err = runEc2ReplacementSwapPhase(ctx, s.state, *row, sd)
+		case core.Ec2ReplacementPhaseResumingSessions:
+			err = s.state.resumeEc2ReplacementSessions(ctx, *row, s.cfg.resumeFunc)
+			if err == nil {
+				var reloaded *core.Ec2HostReplacementRecord
+				reloaded, err = store.LoadEc2HostReplacement(name)
+				if err == nil && reloaded != nil && reloaded.ReplacementID == row.ReplacementID {
+					if reloaded.Phase != prevPhase || reloaded.UpdatedAt != prevUpdatedAt {
+						s.resetRetry(name)
+					}
+					row = reloaded
+					continue
+				}
+			}
+			s.logError(ctx, name, err)
+			return
+		case core.Ec2ReplacementPhaseCleaningOldHost:
+			_, err = runEc2ReplacementCleanOldHostPhase(ctx, s.state, *row, sd)
+			s.logError(ctx, name, err)
+			return
+		default:
+			return
+		}
+		if next.ReplacementID != "" && (next.Phase != prevPhase || next.UpdatedAt != prevUpdatedAt) {
+			s.resetRetry(name)
+		}
+		if err != nil || !cont {
+			s.logError(ctx, name, err)
+			return
+		}
+		row = &next
+	}
+}
+func (s *ec2ReplacementService) logError(ctx context.Context, n string, err error) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrOperationCancelled) && !isUpgradeHandoffRefusal(err) && !core.IsRuntimeShuttingDown(err) && !core.UpgradeIsDraining() {
+		slog.Warn("EC2 replacement failed", "target_id", n, "error", err)
+	}
+}
+func (s *ec2ReplacementService) startStartupRecovery() {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if err := s.runStartupRecovery(s.ctx); err != nil && s.ctx.Err() == nil {
+			slog.Warn("EC2 replacement startup recovery failed", "error", err)
+		}
+	}()
+}
+
+var ec2OperationPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
+	rows, err := store.ListInFlightEc2HostReplacements()
+	if err != nil {
+		return err
+	}
+	owned := map[string]struct{}{}
+	toWake := map[string]struct{}{}
+	for _, r := range rows {
+		toWake[r.TargetName] = struct{}{}
+		owned[r.OldOperation] = struct{}{}
+		if r.CurrentAttemptOperation != nil {
+			owned[*r.CurrentAttemptOperation] = struct{}{}
+		}
+		if r.CompletedNewOperation != nil {
+			owned[*r.CompletedNewOperation] = struct{}{}
+		}
+	}
+	defer func() {
+		if ctx.Err() == nil {
+			for name := range toWake {
+				s.wakes.wake(name, false)
+			}
+		}
+	}()
+	cfg, err := core.ConfigLoadFrom(s.cfg.configPath)
+	if err != nil {
+		return err
+	}
+	if _, err = os.Stat(s.cfg.configPath); errors.Is(err, os.ErrNotExist) {
+		cfg = WithConfigOf(s.state, func(c *core.Config) core.Config { return *c })
+	} else if err != nil {
+		return err
+	}
+	configured := map[string]string{}
+	for name, m := range cfg.Machines {
+		ssh, ok := m.(core.MachineSsh)
+		if !ok || ssh.SSH.IdentityFile == nil {
+			continue
+		}
+		p := filepath.Clean(*ssh.SSH.IdentityFile)
+		op := filepath.Base(filepath.Dir(p))
+		if ec2OperationPattern.MatchString(op) && core.HostPathEqual(p, filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")) {
+			configured[op] = string(name)
+		}
+	}
+	if err := sweepUnreferencedEc2ReplacementTombstones(s.state, s.cfg.recordsRoot); err != nil {
+		slog.Warn("EC2 replacement tombstone sweep failed", "error", err)
+	}
+	records, failures, err := controller.Ec2RecordsTolerant(s.cfg.recordsRoot)
+	if err != nil {
+		return err
+	}
+	for _, failure := range failures {
+		slog.Warn("could not scan EC2 record", "operation", failure.Operation, "path", failure.Path, "error", failure.Err)
+	}
+	activeRecords := map[string]struct{}{}
+	for _, rec := range records {
+		if rec.State != controller.Ec2RecordStateCleanedUp {
+			activeRecords[rec.Operation] = struct{}{}
+		}
+	}
+	surfacedOps := map[string]struct{}{}
+	attention, err := store.ListAttentionEc2HostReplacements()
+	if err != nil {
+		return err
+	}
+	for _, row := range attention {
+		if row.LastError == nil || *row.LastError == "" {
+			continue
+		}
+		if configured[row.OldOperation] == row.TargetName {
+			s.emitNotice(*row.LastError)
+			if row.CurrentAttemptOperation != nil && strings.Contains(*row.LastError, *row.CurrentAttemptOperation) {
+				surfacedOps[*row.CurrentAttemptOperation] = struct{}{}
+			}
+			if row.CompletedNewOperation != nil && strings.Contains(*row.LastError, *row.CompletedNewOperation) {
+				surfacedOps[*row.CompletedNewOperation] = struct{}{}
+			}
+		} else if row.Phase == core.Ec2ReplacementPhaseCompleted && row.CompletedNewOperation != nil && configured[*row.CompletedNewOperation] == row.TargetName {
+			if _, active := activeRecords[row.OldOperation]; active {
+				s.emitNotice(*row.LastError)
+				surfacedOps[row.OldOperation] = struct{}{}
+			}
+		}
+	}
+	for _, rec := range records {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		name, configuredHere := configured[rec.Operation]
+		if configuredHere && rec.Spot && rec.AutoReplace && !rec.DestroyRequested && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && rec.State == controller.Ec2RecordStateActive && rec.InstanceTerminated && rec.ReplacementTombstone {
+			existing, e := store.LoadEc2HostReplacement(name)
+			if e != nil {
+				return e
+			}
+			if existing == nil || existing.OldOperation != rec.Operation {
+				toWake[name] = struct{}{}
+			}
+		}
+		if rec.State != controller.Ec2RecordStateCleanedUp && !configuredHere {
+			_, isOwned := owned[rec.Operation]
+			_, surfaced := surfacedOps[rec.Operation]
+			if !isOwned && !surfaced {
+				s.emitNotice(l10n.F("EC2 operation %s (%s) in region %s is not configured and requires manual cleanup: mj ec2 destroy %s --region %s", rec.Operation, rec.Target, rec.Region, rec.Operation, rec.Region))
+			}
+		}
+	}
+	return nil
+}
+func (r *RuntimeState) setEc2ReplacementService(s *ec2ReplacementService) { r.ec2Replacement.Store(s) }
+func (r *RuntimeState) NotifySpotInterruptionHint(n string) {
+	if s := r.ec2Replacement.Load(); s != nil {
+		s.notifySpotHint(n)
+	}
+}
+func (r *RuntimeState) ec2ReplacementSessionTarget(id string) string {
+	return withOwner(r, func(o *runtimeStateOwner) string {
+		c := o.controller()
+		session, ok := c.State.Sessions.Get(id)
+		if !ok {
+			return ""
+		}
+		if session.TargetRuntime != nil {
+			if ssh, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh); ok && ssh.SSH.IdentityFile != nil {
+				for name, m := range c.Config.Machines {
+					if machine, ok := m.(core.MachineSsh); ok && machine.SSH.IdentityFile != nil && core.HostPathEqual(*machine.SSH.IdentityFile, *ssh.SSH.IdentityFile) {
+						return string(name)
+					}
+				}
+			}
+		}
+		if name, ok := c.Config.TemplateMachineID(session.TargetTemplateID); ok {
+			return string(name)
+		}
+		return ""
+	})
+}
+func (r *RuntimeState) NotifySessionUnreachable(id string) {
+	if s := r.ec2Replacement.Load(); s != nil {
+		if n := r.ec2ReplacementSessionTarget(id); n != "" {
+			s.notifyTargetUnreachable(n)
+		}
+	}
+}
+func (r *RuntimeState) NotifySessionReconnected(id string) {
+	if s := r.ec2Replacement.Load(); s != nil {
+		if n := r.ec2ReplacementSessionTarget(id); n != "" {
+			s.notifyTargetReconnected(n)
+		}
+	}
+}

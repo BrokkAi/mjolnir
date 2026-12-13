@@ -254,9 +254,57 @@ func (c *Controller) CleanupRetainedMoveSource(ctx context.Context, sessionID st
 			return struct{}{}, errors.New("retained Move source is missing")
 		}
 		source := &retained.Source
+		environment, err := store.RetainedMoveEnvironment(operationID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if environment == nil {
+			return struct{}{}, errors.New("retained Move source has no recorded environment owner")
+		}
+		var loss *ConfirmedTargetLoss
+		distinctHost := func(other *core.SessionRecord) (bool, error) {
+			oldIdentity, oldOK := recordedSSHIdentity(source)
+			newIdentity, newOK := recordedSSHIdentity(other)
+			if !oldOK || !newOK || core.HostPathEqual(oldIdentity, newIdentity) {
+				return false, nil
+			}
+			if loss == nil {
+				instance, found := RecordedEc2HostForSession(source, core.Ec2RecordsDir())
+				if !found {
+					return false, nil
+				}
+				gone := instance.ConfirmedTerminated
+				if !gone {
+					var err error
+					gone, err = ec2InstanceGone(&instance, executor)
+					if err != nil {
+						return false, err
+					}
+				}
+				if !gone {
+					return false, nil
+				}
+				placement := environment.Placement
+				placementSession := &core.SessionRecord{TargetRuntime: placement.Runtime}
+				placementIdentity, ok := recordedSSHIdentity(placementSession)
+				if !ok || !core.HostPathEqual(placementIdentity, oldIdentity) ||
+					!reflect.DeepEqual(placement.Target, source.Target) ||
+					source.MachineID != nil && !optionalMachineIDEqual(placement.MachineID, source.MachineID) || placement.TargetTemplateID != source.TargetTemplateID {
+					return false, errors.New("retained source no longer matches its environment placement")
+				}
+				loss = &ConfirmedTargetLoss{target: source.Target, machineID: placement.MachineID, targetTemplateID: source.TargetTemplateID, ec2: &instance}
+			}
+			return true, nil
+		}
 		for session := range c.State.Sessions.Values() {
 			if session.Target != nil && source.Target != nil && reflect.DeepEqual(session.Target, source.Target) {
-				return struct{}{}, errors.New("retained source is still referenced by an active session")
+				distinct, err := distinctHost(session)
+				if err != nil {
+					return struct{}{}, err
+				}
+				if !distinct {
+					return struct{}{}, errors.New("retained source is still referenced by an active session")
+				}
 			}
 		}
 		if checkout, ok := source.RecordCheckout().(core.CheckoutManagedWorktree); ok {
@@ -265,20 +313,18 @@ func (c *Controller) CleanupRetainedMoveSource(ctx context.Context, sessionID st
 				if err != nil {
 					continue
 				}
-				if managed, ok := other.(core.CheckoutManagedWorktree); ok &&
-					reflect.DeepEqual(managed.Worktree, checkout.Worktree) {
-					return struct{}{}, errors.New("retained checkout is still referenced by a session")
+				if managed, ok := other.(core.CheckoutManagedWorktree); ok && reflect.DeepEqual(managed.Worktree, checkout.Worktree) {
+					distinct, err := distinctHost(c.State.Sessions.GetShared(otherID))
+					if err != nil {
+						return struct{}{}, err
+					}
+					if !distinct {
+						return struct{}{}, errors.New("retained checkout is still referenced by a session")
+					}
 				}
 			}
 		}
-		environment, err := store.RetainedMoveEnvironment(operationID)
-		if err != nil {
-			return struct{}{}, err
-		}
-		if environment == nil {
-			return struct{}{}, errors.New("retained Move source has no recorded environment owner")
-		}
-		if _, _, err := retireOwnedEnvironment(ctx, *environment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {
+		if _, _, err := retireOwnedEnvironmentWithLoss(ctx, *environment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove, cloneRetirementPrerequisiteNone, loss); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, store.ForgetRetainedMoveSource(operationID)

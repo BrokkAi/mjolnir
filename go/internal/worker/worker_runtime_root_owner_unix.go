@@ -119,7 +119,6 @@ func WorkerRootOwnerFromReexec(root string, fd int) (*WorkerRootOwner, error) {
 // current run's. Only the owner may replace the shared diagnostic log or
 // startup records.
 func (o *WorkerRootOwner) PrepareStartup(reexec bool) error {
-	o.PrepareCrashOutput()
 	keepExisting := reexec
 	if !reexec {
 		o.ClearStartupRecords()

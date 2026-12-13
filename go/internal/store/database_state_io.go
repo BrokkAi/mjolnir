@@ -2544,7 +2544,7 @@ func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, err
 		return nil, err
 	}
 	if kind != nil && record.LastError != nil {
-		record.SetLastFailure(core.SessionFailureKind(*kind), *record.LastError)
+		record.LastFailure = &core.KindedSessionFailure{Kind: core.SessionFailureKind(*kind), Text: *record.LastError}
 		if record.LastFailure.Words, err = decodeOptionalColumnJSON[l10n.Message](row, 43); err != nil {
 			return nil, err
 		}

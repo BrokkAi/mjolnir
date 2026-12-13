@@ -2949,7 +2949,9 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 	targetEnvironment := make(map[string]string, len(config.TargetEnvironment))
 	applyEnvOverrides(targetEnvironment, config.TargetEnvironment)
 	config.TargetEnvironment = targetEnvironment
-	environment := maps.Clone(targetEnvironment)
+	config.Environment = maps.Clone(config.Environment)
+	ConsumeWorkerTelemetry(config)
+	environment := maps.Clone(config.TargetEnvironment)
 	applyEnvOverrides(environment, config.Environment)
 	for _, directive := range []string{core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath, core.FastinoKeyEnvironment} {
 		removeEnvKey(environment, directive)
