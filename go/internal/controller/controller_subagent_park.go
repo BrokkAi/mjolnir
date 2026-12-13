@@ -892,7 +892,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	// A wake can only use the evidence written by its own launch.
 	_, fenced, layoutErr := workerstaging.ReadWorkerRootFence(executor, backend, workerRoot)
 	if layoutErr != nil {
-		return fmt.Errorf("read worker evidence layout: %w", layoutErr)
+		return fmt.Errorf("read the worker launch fence for evidence: %w", layoutErr)
 	}
 	layout := workerstaging.WorkerEvidenceLayout(fenced)
 	var exit workerstaging.WorkerExitRecord

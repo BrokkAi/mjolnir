@@ -120,6 +120,12 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 	target := smMissingWorkspaceTarget(t, "", restarted)
 	plan := *target.WorkerRecovery
 	plan.Workspace = nil
+	// The exit and launch records belong to the same fenced worker root.
+	exitPath = filepath.Join(plan.LaunchRoot, core.FencedWorkerExitFile)
+	exitRecord = workerstaging.WorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot)
+	if err := os.WriteFile(filepath.Join(plan.LaunchRoot, "record"), []byte(`{"revision":1,"operation_id":"old","state":"accepted"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	plan.ExitRecord = &exitRecord
 	plan.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"dead"}))
 	record.Target = plan.SourceTarget
