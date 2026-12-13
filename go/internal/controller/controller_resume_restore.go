@@ -359,6 +359,13 @@ func restoreTargetPath(backend *core.TargetsTargetLocator, path string) string {
 
 // Prepare the worker root before the worker binary is installed.
 func resetWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, workerRoot string, reset workerRootReset, executor core.CommandExecutor) error {
+	_, supported, err := workerstaging.ReadInstalledLaunchFence(executor, backend, workerRoot)
+	if err != nil {
+		return err
+	}
+	if !supported {
+		return resetLegacyWorkerRoot(backend, sessionID, workerRoot, reset, executor)
+	}
 	syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	defer syncing.End()
 	plan, err := targets.StopWorkerPlan(backend, sessionID, "stop worker before root reset")
@@ -380,7 +387,59 @@ func resetWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, worke
 	default:
 		panic("unknown workerRootReset")
 	}
-	return workerstaging.ResetWorkerRoot(&syncing, backend, sessionID, workerRoot, mode, profile)
+	return workerstaging.ResetWorkerRoot(&syncing, backend, workerRoot, mode, profile)
+}
+
+func resetLegacyWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, workerRoot string, reset workerRootReset, executor core.CommandExecutor) error {
+	syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
+	defer syncing.End()
+	switch reset := reset.(type) {
+	// A bare target keeps the closed session's worker root on
+	// the host. Stop anything still writing there and clear the
+	// leftover relay state, or the restore's seed loses to a
+	// stale snapshot whose frontier no journal can support.
+	case workerRootResetFreshTarget:
+		plan, err := targets.ClearRelayStatePlan(backend, sessionID)
+		if err != nil {
+			return err
+		}
+		if plan != nil {
+			if _, err := plan.Execute(&syncing, workerstaging.ControlWorker{}); err != nil {
+				return err
+			}
+		}
+		// Both lanes below write into the worker root, so it
+		// exists first.
+		command, err := core.CommandOnLocator(
+			core.SshTrafficClassControl,
+			backend,
+			sessionID,
+			[]string{"mkdir", "-p", workerRoot},
+			"create the session worker root",
+		)
+		if err != nil {
+			return err
+		}
+		_, err = targets.ExecuteChecked(&syncing, command)
+		return err
+	// Stop the owning process before changing its files. A
+	// native continuation needs only a fresh relay; a new
+	// harness also replaces its executable and native home.
+	case workerRootResetInPlace:
+		var plan targets.WorkerControlPlan
+		var err error
+		if reset.retainNative {
+			plan, err = targets.RetainedNativeWorkerResetPlan(backend, sessionID)
+		} else {
+			plan, err = targets.InPlaceWorkerResetPlan(backend, sessionID, reset.previousProfileRoot)
+		}
+		if err != nil {
+			return err
+		}
+		_, err = plan.Execute(&syncing, workerstaging.ControlWorker{})
+		return err
+	}
+	panic("unknown workerRootReset")
 }
 
 // A compatible native Move keeps its executable and native home: only the

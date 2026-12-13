@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
@@ -70,48 +71,54 @@ func RevokeLaunchFence(ctx context.Context, owner *store.WorkerPermit, executor 
 	}
 }
 
+// ReadInstalledLaunchFence distinguishes an older worker from a fenced root.
+// The old CLI exits 2 and reports an unrecognized subcommand; a missing
+// executable is ENOENT locally or command-not-found on the target.
+func ReadInstalledLaunchFence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (worker.LaunchRecord, bool, error) {
+	var record worker.LaunchRecord
+	executable := root + "/hel"
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		executable = targets.WindowsWorkerBinary(root)
+	}
+	command := launchFenceCommand(locator, executable, "read-launch", "--root", root)
+	output, err := executor.Execute(&command)
+	if errors.Is(err, os.ErrNotExist) {
+		return record, false, nil
+	}
+	if err != nil {
+		return record, false, err
+	}
+	diagnostic := strings.ToLower(string(output.Stderr))
+	if output.Status == 2 && (strings.Contains(diagnostic, "unrecognized subcommand") || strings.Contains(diagnostic, "unknown command")) {
+		return record, false, nil
+	}
+	if output.Status == 127 && strings.Contains(diagnostic, "not found") {
+		return record, false, nil
+	}
+	if _, err := targets.CheckOutput(&command, output); err != nil {
+		return record, false, err
+	}
+	if err := json.Unmarshal(output.Stdout, &record); err != nil {
+		return record, false, fmt.Errorf("decode target launch state: %w", err)
+	}
+	return record, true, nil
+}
+
 // FenceDeadWorker prevents an observed-dead launch from starting after its
 // durable intent is settled. Occupied or changed state must be observed again.
 func FenceDeadWorker(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) error {
-	executable, runner, err := fenceControlWorker(executor, locator, owner.SessionID(), root)
-	if err != nil {
+	record, supported, err := ReadInstalledLaunchFence(executor, locator, root)
+	if err != nil || !supported {
 		return err
 	}
-	var record worker.LaunchRecord
-	if runner == nil {
-		record, err = ReadLaunchFence(executor, locator, root, executable)
-	} else {
-		var output core.CommandOutput
-		output, err = runner.Run([]string{"read-launch", "--root", root})
-		if err == nil && output.Status != 0 {
-			err = fmt.Errorf("read target launch state: %s", output.Stderr)
-		}
-		if err == nil {
-			err = json.Unmarshal(output.Stdout, &record)
-		}
-	}
-	if err != nil {
-		return err
-	}
-	// Before the first fenced publication there is no pending fenced worker.
-	// Recovery of an older build's unfinished boot is handled separately.
 	if record.State == "" && record.Revision == 0 {
 		return nil
 	}
-	var result worker.LaunchResult
-	if runner == nil {
-		result, err = RevokeLaunchFence(ctx, owner, executor, locator, root, executable, record)
-	} else {
-		if err = verifyLaunchPlacement(ctx, owner, locator, root); err != nil {
-			return err
-		}
-		var output core.CommandOutput
-		output, err = runner.Run([]string{"revoke-launch", "--root", root, "--expected-revision", strconv.FormatUint(record.Revision, 10), "--expected-state", string(record.State), "--operation-id", record.OperationID})
-		if err == nil && output.Status != 0 {
-			err = fmt.Errorf("revoke target launch: %s", output.Stderr)
-		}
-		result = worker.LaunchResult(strings.TrimSpace(string(output.Stdout)))
+	executable := root + "/hel"
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		executable = targets.WindowsWorkerBinary(root)
 	}
+	result, err := RevokeLaunchFence(ctx, owner, executor, locator, root, executable, record)
 	if err != nil {
 		return err
 	}
@@ -123,49 +130,19 @@ func FenceDeadWorker(ctx context.Context, owner *store.WorkerPermit, executor co
 	}
 }
 
-func fenceControlWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, root string) (string, *WindowsStoreRunner, error) {
-	executable := root + "/hel"
-	windows, isWindows := targets.WindowsTargetOf(locator)
-	if isWindows {
-		executable = targets.WindowsWorkerBinary(root)
-	}
-	build, err := InstalledWorkerBuildID(executor, locator, executable)
-	var runner *WindowsStoreRunner
-	if err != nil || build != core.WorkerBuildID() {
-		if isWindows && !windows.Local() {
-			runner, err = NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
-		} else {
-			err = (ControlWorker{}).StageControlWorker(executor, locator, sessionID, root)
-			executable = targets.ControlWorkerPath(root)
-		}
-		if err != nil {
-			return "", nil, err
-		}
-	}
-	return executable, runner, nil
-}
-
 // ResetWorkerRoot runs the reset as one operation under the target's root lock.
-func ResetWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, root, mode, profile string) error {
-	executable, runner, err := fenceControlWorker(executor, locator, sessionID, root)
-	if err != nil {
-		return err
+func ResetWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode, profile string) error {
+	executable := root + "/hel"
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		executable = targets.WindowsWorkerBinary(root)
 	}
 	args := []string{"reset-root", "--root", root, "--mode", mode}
 	if profile != "" {
 		args = append(args, "--profile", profile)
 	}
-	var output core.CommandOutput
-	if runner != nil {
-		output, err = runner.Run(args)
-	} else {
-		output, err = targets.ExecuteChecked(executor, launchFenceCommand(locator, executable, args...))
-	}
+	output, err := targets.ExecuteChecked(executor, launchFenceCommand(locator, executable, args...))
 	if err != nil {
 		return err
-	}
-	if output.Status != 0 {
-		return fmt.Errorf("reset worker root: %s", output.Stderr)
 	}
 	if worker.LaunchResult(strings.TrimSpace(string(output.Stdout))) != worker.LaunchDidRevoke {
 		return fmt.Errorf("reset worker root: %s", strings.TrimSpace(string(output.Stdout)))
