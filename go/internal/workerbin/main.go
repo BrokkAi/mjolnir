@@ -722,8 +722,33 @@ func workerMain(argv []string) int {
 	}
 	var owner *worker.WorkerRootOwner
 	if run, ok := args.command.(workerCommandRun); ok {
+		// Exit 75 identifies a launch rejected before startup preparation.
+		const launchRejectedExitCode = 75
+		revision, revisionErr := strconv.ParseUint(run.launchRevision, 10, 64)
+		if run.launchID == "" || revisionErr != nil {
+			return launchRejectedExitCode
+		}
 		owner, err = acquireRootOwner(run.root, parsed.workerRootLockFD, parsed.loginEnvironmentReady)
+		if errors.Is(err, os.ErrNotExist) {
+			return launchRejectedExitCode
+		}
 		if err != nil {
+			return reportMainError(err)
+		}
+		if parsed.workerRootLockFD == nil {
+			result, acceptErr := owner.AcceptLaunch(revision, run.launchID, core.WorkerBuildID(), run.config)
+			if acceptErr != nil {
+				owner.Release()
+				return reportMainError(acceptErr)
+			}
+			if result != worker.LaunchDidAccept {
+				owner.Release()
+				return launchRejectedExitCode
+			}
+		}
+		worker.SetEvidenceLaunchID(run.launchID)
+		if err := prepareRootOwner(owner, parsed.loginEnvironmentReady); err != nil {
+			owner.Release()
 			return reportMainError(err)
 		}
 	}
@@ -742,6 +767,9 @@ func workerMain(argv []string) int {
 			// The job comes before the startup record, so a failure to
 			// create it leaves no stale record of a started worker.
 			if err := setupWorkerJob(); err != nil {
+				return err
+			}
+			if err := owner.WriteControlIdentity(); err != nil {
 				return err
 			}
 			worker.RecordStartupStep(exitRoot, "start")
@@ -889,13 +917,6 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 	// Rust records this step and recovers a committed reload only on Unix.
 	if exitRoot != "" && runtime.GOOS != "windows" {
 		worker.RecordStartupStep(exitRoot, core.WorkerStartupStepLoginEnvironment)
-	}
-	if run, ok := parsed.command.(commandWorker).command.(workerCommandRun); ok && runtime.GOOS != "windows" {
-		// A reload that committed before the previous worker stopped is
-		// finished before anything reads launch.json.
-		if _, err := worker.RollForwardPendingReloadIfAny(run.root); err != nil {
-			return core.WorkerHarnessStartupFailure{Message: "recover committed harness reload: " + err.Error()}
-		}
 	}
 	if err := bootstrapLoginEnvironment(parsed, owner); err != nil {
 		return fmt.Errorf("initialize worker environment: %w", err)

@@ -52,8 +52,15 @@ type reloadLayout struct {
 var legacyReloadLayout = reloadLayout{core.ReloadCandidatesDir, core.PendingReloadFile, "launch.json", "abandoned-reload-candidates"}
 var fencedReloadLayout = reloadLayout{core.FencedReloadCandidatesDir, core.FencedPendingReloadFile, core.FencedWorkerSettingsFile, "fenced-abandoned-reload-candidates"}
 
+func runtimeReloadLayout() reloadLayout {
+	if evidenceLaunchID != "" {
+		return fencedReloadLayout
+	}
+	return legacyReloadLayout
+}
+
 func validateReloadCandidate(root, candidateID, operationID, expectedStoreID string) (core.ReloadCandidateManifest, error) {
-	return validateReloadCandidateIn(root, candidateID, operationID, expectedStoreID, legacyReloadLayout)
+	return validateReloadCandidateIn(root, candidateID, operationID, expectedStoreID, runtimeReloadLayout())
 }
 
 func validateReloadCandidateIn(root, candidateID, operationID, expectedStoreID string, layout reloadLayout) (core.ReloadCandidateManifest, error) {
@@ -227,10 +234,10 @@ func commitPendingReload(root string, pending *core.PendingInPlaceReload) error 
 			return err
 		}
 	}
-	if err := syncReloadTree(filepath.Join(root, core.ReloadCandidatesDir, pending.CandidateID)); err != nil {
+	if err := syncReloadTree(filepath.Join(root, runtimeReloadLayout().candidates, pending.CandidateID)); err != nil {
 		return err
 	}
-	if err := core.SyncDirectory(filepath.Join(root, core.ReloadCandidatesDir)); err != nil {
+	if err := core.SyncDirectory(filepath.Join(root, runtimeReloadLayout().candidates)); err != nil {
 		return err
 	}
 	if name := pending.GitSetupName; name != nil {
@@ -250,7 +257,7 @@ func commitPendingReload(root string, pending *core.PendingInPlaceReload) error 
 	if err := captureRetiredLogin(root, pending); err != nil {
 		return err
 	}
-	return atomicPrivateWrite(filepath.Join(root, core.PendingReloadFile), data)
+	return atomicPrivateWrite(filepath.Join(root, runtimeReloadLayout().pending), data)
 }
 
 // syncPendingReloadDir makes the write-ahead record's rename durable.
@@ -355,7 +362,7 @@ func copyReloadFile(source, target string, mode fs.FileMode) error {
 // part-way rolls the same reload forward again; the write-ahead record goes
 // before the candidate.
 func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core.ReloadCandidateManifest, error) {
-	return applyCommittedReloadWith(root, pending, retireAppliedCandidate)
+	return applyCommittedReloadIn(root, pending, retireAppliedCandidate, runtimeReloadLayout(), true)
 }
 
 // applyCommittedReloadWith applies an already-committed reload, then retires
@@ -586,7 +593,7 @@ func sweepRetiredCandidate(root, candidateID string) {
 		slog.Warn("refusing to sweep an invalid retired reload candidate id", "candidate_id", candidateID, "error", err.Error())
 		return
 	}
-	candidates := filepath.Join(root, core.ReloadCandidatesDir)
+	candidates := filepath.Join(root, runtimeReloadLayout().candidates)
 	directory, err := core.OpenDirNoFollow(candidates)
 	if err != nil {
 		slog.Warn("could not open the reload candidates directory for retired cleanup", "path", candidates, "error", err.Error())
@@ -875,7 +882,7 @@ func captureRetiredLogin(root string, pending *core.PendingInPlaceReload) error 
 		if err := json.Unmarshal(ownershipData, &ownership); err != nil {
 			return err
 		}
-		launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, runtimeReloadLayout().settings))
 		if err != nil {
 			return err
 		}
@@ -963,7 +970,7 @@ func readRetiredLogins(root string) ([]core.RetiredLoginSnapshot, error) {
 // retiredLoginsDeferred reports whether a reload WAL defers retired-login
 // reads and acknowledgements until replay.
 func retiredLoginsDeferred(root string) (bool, error) {
-	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); err == nil {
+	if _, err := os.Lstat(filepath.Join(root, runtimeReloadLayout().pending)); err == nil {
 		return true, nil
 	} else if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -976,7 +983,7 @@ func retiredLoginsDeferred(root string) (bool, error) {
 // order, as many as fit maxRawBytes (at least one), and whether more remain.
 func readRetiredLoginsPage(root string, after *string, maxRawBytes int) ([]core.RetiredLoginSnapshot, bool, error) {
 	logins := []core.RetiredLoginSnapshot{}
-	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); err == nil {
+	if _, err := os.Lstat(filepath.Join(root, runtimeReloadLayout().pending)); err == nil {
 		return logins, false, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, false, err
@@ -1052,7 +1059,7 @@ func readRetiredLoginsPage(root string, after *string, maxRawBytes int) ([]core.
 // adopted. (Rust compiles it for Unix and tests.)
 func ackRetiredLogin(root, id, expectedFingerprint string) error {
 	walPending := true
-	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(root, runtimeReloadLayout().pending)); errors.Is(err, fs.ErrNotExist) {
 		walPending = false
 	} else if err != nil {
 		return err

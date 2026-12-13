@@ -66,7 +66,7 @@ func RecordWorkerError(root string, err error) {
 func Reserve(root string) error {
 	body := append([]byte("null"), bytes.Repeat([]byte{' '}, ReservedExitRecordBytes-len("null"))...)
 	body[ReservedExitRecordBytes-1] = '\n'
-	path := filepath.Join(root, core.WorkerExitFile)
+	path := filepath.Join(root, exitEvidenceFile())
 	if err := core.AtomicWrite(path, body); err != nil {
 		return fmt.Errorf("reserve the worker exit record %s: %w", path, err)
 	}
@@ -88,7 +88,7 @@ func WriteWithRecentLog(
 	startupFailure *core.WorkerHarnessStartupFailure,
 	recentLog []string,
 ) error {
-	path := filepath.Join(root, core.WorkerExitFile)
+	path := filepath.Join(root, exitEvidenceFile())
 	reserved := 0
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
 		reserved = int(info.Size())
@@ -141,6 +141,9 @@ func WriteWithRecentLog(
 			{Key: "at", Value: at},
 			{Key: "version", Value: core.PackageVersion},
 			{Key: "recent_log", Value: logValues},
+		}
+		if evidenceLaunchID != "" {
+			record = append(record, jsonvalue.Member{Key: "launch_id", Value: evidenceLaunchID})
 		}
 		if failure != nil {
 			record = append(record, jsonvalue.Member{Key: "harness_startup_failure", Value: *failure})

@@ -28,16 +28,17 @@ func acquireRootOwner(root string, lockFD *int32, loginEnvironmentReady bool) (*
 	if lockFD != nil {
 		owner, err = worker.WorkerRootOwnerFromReexec(root, int(*lockFD))
 	} else {
-		owner, err = worker.WorkerRootOwnerAcquire(root)
+		owner, err = worker.WorkerRootOwnerAcquirePublished(root)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := owner.PrepareStartup(loginEnvironmentReady); err != nil {
-		owner.Release()
-		return nil, err
-	}
+
 	return owner, nil
+}
+
+func prepareRootOwner(owner *worker.WorkerRootOwner, reexec bool) error {
+	return owner.PrepareStartup(reexec)
 }
 
 // bootstrapLoginEnvironmentReexec discovers the target's login environment
@@ -113,7 +114,7 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 		}
 	}
 	if push, ok := command.(workerCommandPushBranch); ok {
-		launch, err := core.WorkerLaunchConfigRead(filepath.Join(push.root, "launch.json"))
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(push.root, core.FencedWorkerSettingsFile))
 		if err != nil {
 			return fmt.Errorf("load branch export target settings; %s: %w", worker.SessionSetupGuidance, err)
 		}
