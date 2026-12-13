@@ -36,6 +36,9 @@ type observedRecoveryExecutor struct {
 }
 
 func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "read worker launch state" {
+		return core.CommandOutput{Status: 2, Stderr: []byte("unrecognized subcommand")}, nil
+	}
 	if command.Purpose == "probe Mjolnir worker daemon liveness" {
 		if e.probes >= len(e.answers) {
 			return core.CommandOutput{}, errors.New("too many liveness probes")
