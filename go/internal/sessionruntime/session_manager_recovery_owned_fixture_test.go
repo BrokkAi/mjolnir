@@ -127,6 +127,14 @@ type ownedRecoveryExecutor struct {
 func (e *ownedRecoveryExecutor) Execute(c *core.CommandSpec) (core.CommandOutput, error) {
 	args := strings.Join(c.Args, " ")
 	switch {
+	case c.Purpose == "inspect worker launch state":
+		if e.f.record.State == "" {
+			return core.CommandOutput{Status: 1}, nil
+		}
+		return core.CommandOutput{}, nil
+	case c.Purpose == "read worker launch state" && !strings.Contains(args, "read-launch"):
+		b, err := json.Marshal(e.f.record)
+		return core.CommandOutput{Stdout: b}, err
 	case strings.Contains(args, "read-launch"):
 		b, err := json.Marshal(e.f.record)
 		return core.CommandOutput{Stdout: b}, err
