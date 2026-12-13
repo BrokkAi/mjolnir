@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"strings"
 	"sync/atomic"
@@ -123,7 +124,7 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 // without waiting out a backoff.
 //
 // Hard-won: 540c9202: The actor must wait for measured space before resuming worker recovery.
-// Hard-won: #2118: Keep recovery diagnostics when the full-disk view never arrives in CI.
+// Hard-won: #2118: The fake SSH must answer shared-connection checks, not execute the hostname.
 func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	const child = "MJ_TEST_FULL_DISK_RECOVERY_CHILD"
 	if !smIsChild(child) {
@@ -134,6 +135,8 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDirectory, Directory: core.ShortTempDir(t)})
+	defer core.SetSSHConnectionSharingForTest(nil)
 	smFailIfTheActorStalls(t, "full-disk relay actor never recovered")
 	const host = "precision-3260"
 	sourceTarget := core.TargetLocatorSshBare{Host: host, Workspace: "work/" + core.LeasedRelaySession}
@@ -143,10 +146,10 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 		t.Fatalf("record: %v %v", record, err)
 	}
 	record.Target = sourceTarget
-	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
-	runtime.Kind = "ssh-bare"
-	runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: host}}
-	record.TargetRuntime = &runtime
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	settings.Kind = "ssh-bare"
+	settings.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: host}}
+	record.TargetRuntime = &settings
 	if err := store.SaveSession(record); err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +165,7 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	sshTrace := filepath.Join(sshDir, "trace")
 	remoteRoot := ".local/share/hel/workers/" + core.LeasedRelaySession
 	sshScript := fmt.Sprintf(`#!/bin/sh
+ case " $* " in *" -O check "*) printf 'master check\n' >> %s; exit 0 ;; esac
  for arg do command="$arg"; done
  command=$(printf '%%s' "$command" | sed 's|%s|%s|g')
  printf 'command: %%s\n' "$command" >> %s
@@ -169,7 +173,7 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
  status=$?
  printf 'status: %%s\n' "$status" >> %s
  exit "$status"
-`, remoteRoot, workerRoot, core.PosixQuote(sshTrace), core.PosixQuote(sshTrace))
+`, core.PosixQuote(sshTrace), remoteRoot, workerRoot, core.PosixQuote(sshTrace), core.PosixQuote(sshTrace))
 	if err := os.WriteFile(filepath.Join(sshDir, "ssh"), []byte(sshScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +239,12 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 			t.Fatalf("detail %q does not mention %q", detail, want)
 		}
 	}
+	if runtime.GOOS == "linux" {
+		trace, err := os.ReadFile(sshTrace)
+		if err != nil || !strings.Contains(string(trace), "master check\n") {
+			t.Fatalf("shared SSH was not checked: %s (%v)", trace, err)
+		}
+	}
 
 	// Reconnects go on, but nothing is restarted on the full disk. The actor
 	// evaluates each failed connection synchronously before starting the next,
@@ -254,7 +264,15 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(host, 40<<30, 40<<30)}, uint64(time.Now().Unix()))
 	for {
 		if err := actor.view.Changed(waiting); err != nil {
-			t.Fatalf("relay stayed disconnected: %+v: %v", actor.view.Borrow().Error, err)
+			trace, _ := os.ReadFile(sshTrace)
+			files, _ := os.ReadDir(workerRoot)
+			for _, file := range files {
+				if strings.HasSuffix(file.Name(), ".log") {
+					data, _ := os.ReadFile(filepath.Join(workerRoot, file.Name()))
+					t.Logf("%s: %s", file.Name(), data)
+				}
+			}
+			t.Fatalf("relay stayed disconnected: %+v: %v\nSSH trace: %s", actor.view.Borrow().Error, err, trace)
 		}
 		if view := actor.view.BorrowAndUpdate(); view.Connected {
 			if _, err := os.Stat(restarted); err != nil {
