@@ -96,6 +96,10 @@ To see it working, run the live scenario in `Validation and Acceptance` in an is
   Rationale: preparing at the top of `UnparkSubagentWorker` would still upload under the already-held permit; found by the step-4 implementer.
   Date/Author: 2026-12-13, parent.
 
+- Decision: the wake, not the park, removes a parked child's daemon-return notice. Under the wake's permit, after settling the earlier launch and before starting the worker, the wake removes the notice through `Operations.RemoveWorkerRootFile` and fails if it cannot (a missing file is success); park's best-effort removal is deleted.
+  Rationale: a parked child has no running worker, so nothing writes a new notice while it is parked, and any notice present at wake is stale. Park cannot always remove it on a Windows computer: across a daemon upgrade the new daemon's pinned helper may not be published there yet, and park only logs a WARN. The wake already prepares the helper before its permit, so removing it there holds for every way park can miss it (an upgrade, an unreachable computer, a crash between stop and removal). Review finding on Milestone 1a's first commit.
+  Date/Author: 2026-12-13, parent.
+
 - Decision: the launch fence (#1981) gates only the lifting of the #2051 refusal (Milestone 1b), not the owner work (Milestone 1a).
   Rationale: a failed wake uses the exit record to mark a child Error or return it to Parked (`controller_subagent_park.go`, the failed-wake handling after `StartWorkerDurably`), so that evidence must belong to this launch before Windows wakes are allowed. The report and cleanup steps do not read launch evidence and can be built and reviewed behind the refusal while the fence is in progress. This keeps the owner's order for what users see.
   Date/Author: 2026-12-12, parent, on advice of the oracle.
