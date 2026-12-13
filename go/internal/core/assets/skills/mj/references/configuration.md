@@ -532,7 +532,7 @@ choice is Native, so a Mjolnir or None session has no second delegation tree. Mj
 straightforward choice, configured in Settings → Sub-agents or config.toml, or a
 session override. The subtle choice is optional, but cannot be configured
 without straightforward. Each category holds one or more equal-peer `(model, effort)`
-pairs (at most one model per provider):
+pairs (at most one model per provider, except for the oracle):
 
 ```toml
 [subagents]
