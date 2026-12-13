@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -223,18 +222,13 @@ func teRestartScript(liveness string, run string, proxy string) string {
 func teRestartGate(t *testing.T, root, proxy string, cancel bool) (string, string) {
 	t.Helper()
 	gate := filepath.Join(root, "restart-gate")
-	status, err := core.RunInherited(exec.Command("mkfifo", gate))
-	requireNoError(t, err)
-	if !status.Success() {
-		t.Fatalf("mkfifo: %v", status)
-	}
 	marker := core.PosixQuote(filepath.Join(root, "source-restarted"))
-	pipe := core.PosixQuote(gate)
+	gatePath := core.PosixQuote(gate)
 	run := "touch " + marker
 	if !cancel {
-		run += "; echo ready > " + pipe
+		run += "; touch " + gatePath
 	}
-	return run, "read -r ready < " + pipe + "; " + proxy
+	return run, "until [ -e " + gatePath + " ]; do sleep 0.01; done; " + proxy
 }
 
 func teRecoverMoveSourceStopMode(t *testing.T, mode string) {
