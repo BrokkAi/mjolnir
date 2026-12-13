@@ -11,6 +11,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -46,8 +47,11 @@ func testFailedWakeFencedExit(t *testing.T, matching bool) {
 		return
 	}
 	installIsolatedWriter(t)
+	t.Setenv(subagentParkPlacementKey, string(parkOnLocalBare))
 	root := t.TempDir()
 	controller := wakingController(t, root, 0)
+	backend, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
 	owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "fenced wake evidence")
 	requireNoError(t, err)
 	defer owner.Release()
@@ -60,9 +64,12 @@ func testFailedWakeFencedExit(t *testing.T, matching bool) {
 	}
 	data, err := json.Marshal(map[string]any{"launch_id": launchID, "reason": "startup failed", "harness_startup_failure": map[string]string{"message": "workspace disappeared", "kind": "working_directory_unavailable"}})
 	requireNoError(t, err)
-	requireNoError(t, os.WriteFile(filepath.Join(root, core.FencedWorkerExitFile), data, 0600))
-	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
-	_ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, fencedWakeExecutor{}, backend, root)
+	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.FencedWorkerExitFile), data, 0600))
+	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})
+	executor.fence.launch.With(func(record *worker.LaunchRecord) {
+		*record = worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchPending}
+	})
+	_ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, &backend, workerRoot)
 	state, known, err := store.LoadSessionState(core.LatchRelaySession)
 	requireNoError(t, err)
 	want := core.SessionStateParked
@@ -71,5 +78,38 @@ func testFailedWakeFencedExit(t *testing.T, matching bool) {
 	}
 	if !known || state != want {
 		t.Fatalf("state = %v (known %v), want %v", state, known, want)
+	}
+	executor.fence.launch.With(func(record *worker.LaunchRecord) {
+		if record.State != worker.LaunchRevoked {
+			t.Fatalf("launch state = %q, want revoked", record.State)
+		}
+	})
+}
+
+func TestFailedWakeAcceptedHeldRemainsRunning(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv(subagentParkPlacementKey, string(parkOnLocalBare))
+	controller := wakingController(t, t.TempDir(), 0)
+	backend, root, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "held wake")
+	requireNoError(t, err)
+	defer owner.Release()
+	ctx := owner.ScopeBlocking(context.Background())
+	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
+	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
+	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})
+	executor.occupied = true
+	executor.fence.launch.With(func(record *worker.LaunchRecord) {
+		*record = worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchAccepted}
+	})
+	_ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, &backend, root)
+	state, known, err := store.LoadSessionState(core.LatchRelaySession)
+	requireNoError(t, err)
+	if !known || state != core.SessionStateRunning {
+		t.Fatalf("state = %v (known %v), want running", state, known)
 	}
 }

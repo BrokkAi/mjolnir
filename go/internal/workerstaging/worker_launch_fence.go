@@ -74,14 +74,58 @@ func RevokeLaunchFence(ctx context.Context, owner *store.WorkerPermit, executor 
 // durable intent is settled. Occupied or changed state must be observed again.
 func FenceDeadWorker(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) error {
 	executable := root + "/hel"
-	if _, ok := targets.WindowsTargetOf(locator); ok {
+	windows, isWindows := targets.WindowsTargetOf(locator)
+	if isWindows {
 		executable = targets.WindowsWorkerBinary(root)
 	}
-	record, err := ReadLaunchFence(executor, locator, root, executable)
+	build, err := InstalledWorkerBuildID(executor, locator, executable)
+	var runner *WindowsStoreRunner
+	if err != nil || build != core.WorkerBuildID() {
+		if isWindows && !windows.Local() {
+			runner, err = NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
+		} else {
+			err = (ControlWorker{}).StageControlWorker(executor, locator, owner.SessionID(), root)
+			executable = targets.ControlWorkerPath(root)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	var record worker.LaunchRecord
+	if runner == nil {
+		record, err = ReadLaunchFence(executor, locator, root, executable)
+	} else {
+		var output core.CommandOutput
+		output, err = runner.Run([]string{"read-launch", "--root", root})
+		if err == nil && output.Status != 0 {
+			err = fmt.Errorf("read target launch state: %s", output.Stderr)
+		}
+		if err == nil {
+			err = json.Unmarshal(output.Stdout, &record)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	result, err := RevokeLaunchFence(ctx, owner, executor, locator, root, executable, record)
+	// Before the first fenced publication there is no pending fenced worker.
+	// Recovery of an older build's unfinished boot is handled separately.
+	if record.State == "" && record.Revision == 0 {
+		return nil
+	}
+	var result worker.LaunchResult
+	if runner == nil {
+		result, err = RevokeLaunchFence(ctx, owner, executor, locator, root, executable, record)
+	} else {
+		if err = verifyLaunchPlacement(ctx, owner, locator, root); err != nil {
+			return err
+		}
+		var output core.CommandOutput
+		output, err = runner.Run([]string{"revoke-launch", "--root", root, "--expected-revision", strconv.FormatUint(record.Revision, 10), "--expected-state", string(record.State), "--operation-id", record.OperationID})
+		if err == nil && output.Status != 0 {
+			err = fmt.Errorf("revoke target launch: %s", output.Stderr)
+		}
+		result = worker.LaunchResult(strings.TrimSpace(string(output.Stdout)))
+	}
 	if err != nil {
 		return err
 	}

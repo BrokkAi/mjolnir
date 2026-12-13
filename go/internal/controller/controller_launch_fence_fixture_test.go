@@ -18,6 +18,7 @@ type fenceFixtureExecutor struct {
 	core.CommandExecutor
 	fence    *wakeTarget
 	settings []byte
+	occupied bool
 }
 
 func newFenceFixtureExecutor(t *testing.T, executor core.CommandExecutor) *fenceFixtureExecutor {
@@ -27,6 +28,36 @@ func newFenceFixtureExecutor(t *testing.T, executor core.CommandExecutor) *fence
 func (e *fenceFixtureExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if slices.Contains(command.Args, "build-id") || slices.Contains(command.Args, "read-launch") {
 		return e.fence.Execute(command)
+	}
+	if slices.Contains(command.Args, "revoke-launch") {
+		if e.occupied {
+			return core.CommandOutput{Stdout: []byte(worker.LaunchOccupied)}, nil
+		}
+		var result worker.LaunchResult
+		e.fence.launch.With(func(record *worker.LaunchRecord) {
+			arg := func(name string) string {
+				i := slices.Index(command.Args, name)
+				if i < 0 || i+1 >= len(command.Args) {
+					return ""
+				}
+				return command.Args[i+1]
+			}
+			if strconv.FormatUint(record.Revision, 10) != arg("--expected-revision") || string(record.State) != arg("--expected-state") || record.OperationID != arg("--operation-id") {
+				result = worker.LaunchUnexpectedRevision
+				return
+			}
+			switch record.State {
+			case worker.LaunchPending:
+				record.State = worker.LaunchRevoked
+				result = worker.LaunchDidRevoke
+			case worker.LaunchAccepted:
+				result = worker.LaunchAlreadyAccepted
+			default:
+				result = worker.LaunchAlreadyRevoked
+			}
+			record.Revision++
+		})
+		return core.CommandOutput{Stdout: []byte(result)}, nil
 	}
 	if command.Purpose == "start detached Mjolnir worker" {
 		e.fence.launch.With(func(record *worker.LaunchRecord) {
