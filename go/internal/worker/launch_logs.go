@@ -31,3 +31,27 @@ func sweepLaunchLogs(root, current string) error {
 	}
 	return nil
 }
+
+// sweepBootInputs removes snapshots from publications interrupted before their record.
+func sweepBootInputs(root, previous, current string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return fmt.Errorf("read worker boot inputs: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		id, ok := strings.CutPrefix(name, "worker-boot-")
+		if !ok {
+			continue
+		}
+		id, ok = strings.CutSuffix(id, ".json")
+		path := filepath.Join(root, name)
+		if !ok || !ValidLaunchID(id) || entry.IsDir() || path == previous || path == current {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove abandoned worker boot inputs: %w", err)
+		}
+	}
+	return nil
+}

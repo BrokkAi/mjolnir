@@ -110,6 +110,9 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 		if err := atomicPrivateWrite(bootInputs, body); err != nil {
 			return "", fmt.Errorf("snapshot worker settings: %w", err)
 		}
+		if err := sweepBootInputs(o.root, record.BootInputs, bootInputs); err != nil {
+			return "", err
+		}
 		previousInputs := record.BootInputs
 		// A predecessor is already accepted or revoked here, so it cannot
 		// consume its snapshot again. Remove it before replacing the record

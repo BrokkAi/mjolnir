@@ -733,3 +733,25 @@ func TestFinishCutoverSettlesIncludedReload(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicationSweepsInterruptedBootSnapshot(t *testing.T) {
+	root := t.TempDir()
+	orphan := filepath.Join(root, "worker-boot-worker-owner-abandoned.json")
+	if err := os.WriteFile(orphan, []byte("credentials"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := publishFixture(root, 0, "", "worker-owner-next", "build", launchTestSettings("next"))
+	if err != nil || result != LaunchPublished {
+		t.Fatalf("publish = %s, %v", result, err)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("abandoned snapshot remains: %v", err)
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(record.BootInputs); err != nil {
+		t.Fatal(err)
+	}
+}
