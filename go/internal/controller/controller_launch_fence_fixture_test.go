@@ -30,6 +30,10 @@ func newFenceFixtureExecutor(t *testing.T, executor core.CommandExecutor) *fence
 }
 
 func (e *fenceFixtureExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "read worker launch state" {
+		synthetic := core.NewCommandSpec("hel", []string{"read-launch"})
+		return e.fence.Execute(&synthetic)
+	}
 	if slices.Contains(command.Args, "build-id") || slices.Contains(command.Args, "read-launch") {
 		return e.fence.Execute(command)
 	}
