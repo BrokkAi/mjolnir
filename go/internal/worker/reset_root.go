@@ -90,6 +90,19 @@ func (o *WorkerRootOwner) finishRootReset() error {
 	if err := cutoverLegacyLaunch(o.root); err != nil {
 		return err
 	}
+	if reset.Mode == "replace" {
+		// The replacement harness supersedes a reload the previous worker
+		// committed but never applied: publication must write the settings
+		// the restore sends, not roll that reload forward. The marker goes
+		// first, so a crash cannot leave it pointing at a retired candidate.
+		if err := os.Remove(filepath.Join(o.root, fencedReloadLayout.pending)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := core.SyncDirectory(o.root); err != nil {
+			return err
+		}
+		retireAbandonedCandidatesIn(o.root, fencedReloadLayout)
+	}
 	artifacts := core.RelayRootArtifacts
 	if reset.Mode == "replace" {
 		artifacts = core.RelayRootDurableArtifacts

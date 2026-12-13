@@ -78,9 +78,21 @@ func TestResetRootRetiresLegacyInputs(t *testing.T) {
 						t.Fatalf("legacy reload: %v, %v", operation, err)
 					}
 				}
-				for path, want := range map[string][]byte{filepath.Join(root, core.FencedWorkerSettingsFile): legacy, filepath.Join(root, core.FencedPendingReloadFile): marker, filepath.Join(newDir, core.FencedWorkerSettingsFile): candidate} {
+				want := map[string][]byte{filepath.Join(root, core.FencedWorkerSettingsFile): legacy}
+				if mode == "replace" {
+					// The replacement supersedes the unapplied reload.
+					for _, path := range []string{filepath.Join(root, core.FencedPendingReloadFile), newDir} {
+						if _, err := os.Stat(path); !os.IsNotExist(err) {
+							t.Fatalf("superseded reload %s remains: %v", path, err)
+						}
+					}
+				} else {
+					want[filepath.Join(root, core.FencedPendingReloadFile)] = marker
+					want[filepath.Join(newDir, core.FencedWorkerSettingsFile)] = candidate
+				}
+				for path, data := range want {
 					got, err := os.ReadFile(path)
-					if err != nil || !bytes.Equal(got, want) {
+					if err != nil || !bytes.Equal(got, data) {
 						t.Fatalf("%s = %q, %v", path, got, err)
 					}
 				}
