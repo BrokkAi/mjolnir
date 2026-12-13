@@ -410,3 +410,43 @@ func TestASessionWhoseMasterDiedIsRetriedOnAReopenedMaster(t *testing.T) {
 		}
 	}
 }
+
+type delayedFailedStdin struct {
+	failAfterReader
+	ready string
+}
+
+func (r *delayedFailedStdin) Read(p []byte) (int, error) {
+	if r.remaining > 0 {
+		return r.failAfterReader.Read(p)
+	}
+	for {
+		if _, err := os.Stat(r.ready); err == nil {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Let the supervisor observe the leader's exit while the descendant holds
+	// the output pipes open; the input failure then releases the writer.
+	time.Sleep(50 * time.Millisecond)
+	return 0, errors.New("simulated upstream disconnect")
+}
+
+// Hard-won: #2106: a reaped leader released stdin before its descendants were killed.
+func TestStreamedStdinReadErrorKillsLocalDescendantBeforeEOF(t *testing.T) {
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "ready")
+	published := filepath.Join(dir, "published")
+	script := `exec 3<&0; (printf ready > "$1"; cat <&3 >/dev/null; printf done > "$2") & while [ ! -f "$1" ]; do :; done`
+	command := NewCommandSpec("sh", []string{"-c", script, "test", ready, published})
+	executor := NewCancellableProcessExecutor(new(atomic.Bool))
+	_, err := executor.ExecuteWithStdin(&command, &delayedFailedStdin{failAfterReader: failAfterReader{remaining: 128 * 1024}, ready: ready})
+	if err == nil {
+		t.Fatal("expected stdin read error")
+	}
+	if _, err := os.Stat(published); err == nil {
+		t.Fatal("descendant acted on EOF before its process group was killed")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
