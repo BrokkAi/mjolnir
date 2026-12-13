@@ -30,21 +30,40 @@ import (
 // WorkerLaunchStateFile records the fenced launch layout of a worker root.
 const WorkerLaunchStateFile = "worker-launch-state.json"
 
-// CurrentWorkerSettingsName selects the settings layout from the launch record.
-func CurrentWorkerSettingsName(fenced bool) string {
+// WorkerRootLayout names the files whose ownership changes at launch cutover.
+type WorkerRootLayout struct {
+	Settings, PendingReload, ReloadCandidates, AbandonedCandidates string
+	StartupEvidence, ExitEvidence                                  string
+	RequireLaunchID                                                bool
+}
+
+// WorkerRootLayouts returns the legacy or fenced layout for record presence.
+func WorkerRootLayouts(fenced bool) WorkerRootLayout {
 	if fenced {
-		return FencedWorkerSettingsFile
+		return WorkerRootLayout{FencedWorkerSettingsFile, FencedPendingReloadFile, FencedReloadCandidatesDir, "fenced-abandoned-reload-candidates", FencedWorkerStartupFile, FencedWorkerExitFile, true}
 	}
-	return "launch.json"
+	return WorkerRootLayout{"launch.json", PendingReloadFile, ReloadCandidatesDir, "abandoned-reload-candidates", WorkerStartupFile, WorkerExitFile, false}
+}
+
+// CurrentWorkerSettingsName selects the settings layout from the launch record.
+func CurrentWorkerSettingsName(fenced bool) string { return WorkerRootLayouts(fenced).Settings }
+
+// LocalWorkerRootLayout reads the persisted cutover marker on this machine.
+func LocalWorkerRootLayout(root string) (WorkerRootLayout, error) {
+	_, err := os.Stat(filepath.Join(root, WorkerLaunchStateFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return WorkerRootLayout{}, err
+	}
+	return WorkerRootLayouts(err == nil), nil
 }
 
 // CurrentLocalWorkerSettingsPath selects settings on the machine hosting the root.
 func CurrentLocalWorkerSettingsPath(root string) (string, error) {
-	_, err := os.Stat(filepath.Join(root, WorkerLaunchStateFile))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	layout, err := LocalWorkerRootLayout(root)
+	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, CurrentWorkerSettingsName(err == nil)), nil
+	return filepath.Join(root, layout.Settings), nil
 }
 
 // InstalledHarnessHome is the harness home an installed launch configuration
