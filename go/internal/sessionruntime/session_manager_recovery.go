@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -451,6 +452,15 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	if recovered == core.TargetRecoveryOutcomeMissing {
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing}, nil
 	}
+	if sessionID != nil {
+		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, executor)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		if outcome != nil {
+			return *outcome, nil
+		}
+	}
 	// The probe plan stages the current worker, then runs it.
 	var outputs []core.CommandOutput
 	if plan.WindowsProbeLocator != nil {
@@ -551,6 +561,71 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
 	}
 	panic(fmt.Sprintf("unclassified worker restart recovery %d", core.WorkerRestartMachineRecoveryOf(liveness, restartPending, restartUnresponsive)))
+}
+
+// resumeRecoveryLaunch continues a dispatch whose acknowledgement was lost
+// with the daemon. The target record, not the new permit's ID, owns the boot.
+func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor) (*WorkerRecoveryOutcome, error) {
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil || intent == nil || !reflect.DeepEqual(intent.Target, plan.SourceTarget) {
+		return nil, err
+	}
+	phase, err := store.WorkerRestartPhaseOf(sessionID)
+	if err != nil || phase == nil || *phase != store.WorkerRestartPhaseAwaitingReadiness {
+		return nil, err
+	}
+	owner, err := store.Require(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	executable := plan.LaunchRoot + "/hel"
+	if _, ok := targets.WindowsTargetOf(&plan.LaunchLocator); ok {
+		executable = targets.WindowsWorkerBinary(plan.LaunchRoot)
+	}
+	record, err := workerstaging.ReadLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
+	if err != nil {
+		return nil, err
+	}
+	if record.OperationID == "" {
+		return nil, nil // Legacy intent: the existing recovery path handles it.
+	}
+	swap, err := core.UpgradeActivityUnlessDraining("worker recovery swap")
+	if err != nil {
+		return nil, err
+	}
+	defer swap.Release()
+	if record.OperationID == intent.OperationID {
+		switch record.State {
+		case worker.LaunchPending:
+			if record.BuildID != core.WorkerBuildID() || record.BootInputs == "" {
+				return nil, errors.New("pending recovery launch does not match the current worker build")
+			}
+			command := workerstaging.StartFencedWorkerCommand(&plan.LaunchLocator, plan.LaunchRoot, record.BootInputs, record.OperationID, record.Revision)
+			if _, err := targets.ExecuteChecked(executor, command); err != nil {
+				return nil, err
+			}
+			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+		case worker.LaunchAccepted:
+			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+		case worker.LaunchRevoked:
+			return nil, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+		}
+	}
+	if record.State == worker.LaunchPending {
+		result, err := workerstaging.RevokeLaunchFence(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, executable, record)
+		if err != nil {
+			return nil, err
+		}
+		switch result {
+		case worker.LaunchOccupied, worker.LaunchAlreadyAccepted:
+			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+		case worker.LaunchDidRevoke, worker.LaunchAlreadyRevoked:
+			return nil, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+		default:
+			return nil, fmt.Errorf("worker launch revocation: %s", result)
+		}
+	}
+	return nil, fmt.Errorf("worker launch %s does not match recovery intent %s", record.OperationID, intent.OperationID)
 }
 
 // workspaceMissing is the WorkspaceMissing outcome when the plan's workspace
