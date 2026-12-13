@@ -62,6 +62,19 @@ func TestRestoreResetCutsOverLegacyAndMissingWorker(t *testing.T) {
 			if body, err := os.ReadFile(review); err != nil || string(body) != "original review record" {
 				t.Fatalf("review record: %q %v", body, err)
 			}
+			profile := filepath.Join(dir, "previous-profile")
+			if err := os.MkdirAll(profile, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := resetWorkerRoot(locator, session, root, workerRootResetInPlace{previousProfileRoot: profile}, core.ProcessExecutor{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(profile); !os.IsNotExist(err) {
+				t.Fatalf("previous profile survives: %v", err)
+			}
+			if body, err := os.ReadFile(review); err != nil || string(body) != "original review record" {
+				t.Fatalf("review record after replacement: %q %v", body, err)
+			}
 			record, err := worker.ReadLaunchRecord(root)
 			if err != nil || record.State != worker.LaunchCutover {
 				t.Fatalf("record: %+v %v", record, err)
