@@ -101,7 +101,7 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 	directory := t.TempDir()
 	workerRoot := filepath.Join(directory, "worker root")
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
-	exitRecord := workerstaging.WorkerExitRecordReadOf(backend, workerRoot)
+	exitRecord := workerstaging.WorkerExitRecordReadOf(backend, workerRoot, core.WorkerRootLayouts(true))
 	executor := core.ProcessExecutor{}
 	absent, err := exitRecord.Read(executor)
 	if err != nil {
@@ -121,7 +121,7 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 	plan.Workspace = nil
 	// The exit and launch records belong to the same fenced worker root.
 	exitPath := filepath.Join(plan.LaunchRoot, core.FencedWorkerExitFile)
-	exitRecord = workerstaging.WorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot)
+	exitRecord = workerstaging.WorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot, core.WorkerRootLayouts(true))
 	if err := os.WriteFile(filepath.Join(plan.LaunchRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"old","state":"accepted"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

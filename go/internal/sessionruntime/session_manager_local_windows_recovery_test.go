@@ -111,7 +111,7 @@ func TestLocalWindowsRecoveryPreparesOutsidePermit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exit := workerstaging.WorkerExitRecordReadOf(locator, root)
+	exit := workerstaging.WorkerExitRecordReadOf(locator, root, core.WorkerRootLayouts(true))
 	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: *locator, SessionID: id, InstalledDigest: core.NewCommandSpec("unused", nil).WithPurpose("test local installed digest")}
 	storeRoot, err := workerstaging.StoreRoot(locator, id)
 	if err != nil {

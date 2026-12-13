@@ -30,6 +30,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -588,6 +589,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		); err != nil {
 			return fail(err)
 		}
+		layout, err := launchfence.ReadLayout(executor, backend, workerRoot)
+		if err != nil {
+			return fail(err)
+		}
 		if err := workerstaging.InstallWorkerProfileFiles(
 			executor,
 			backend,
@@ -601,6 +606,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 				SharedLogin: sharedLogin,
 				SharedPaths: sharedPaths,
 			},
+			layout,
 		); err != nil {
 			return fail(err)
 		}
@@ -882,12 +888,6 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 		return fail(err)
 	}
 
-	var exitRecord *targets.WorkerExitRecordRead
-	if workerstaging.WindowsHost(&backend) == nil {
-		record := workerstaging.WorkerExitRecordReadOf(&backend, workerRoot)
-		exitRecord = &record
-	}
-
 	binaryRefresh, err := workerstaging.WorkerBinaryRefreshPlan(&backend, sessionID)
 	if err != nil {
 		return fail(err)
@@ -897,11 +897,11 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 		return fail(err)
 	}
 	return sessiontypes.WorkerRecoveryPlan{
-		SourceTarget:  sourceTarget,
-		Target:        target,
-		Workspace:     workspace,
-		LivenessProbe: livenessProbe,
-		ExitRecord:    exitRecord,
+		SourceTarget:     sourceTarget,
+		Target:           target,
+		Workspace:        workspace,
+		LivenessProbe:    livenessProbe,
+		ReadExitFromRoot: workerstaging.WindowsHost(&backend) == nil,
 		WindowsProbeLocator: func() *core.TargetsTargetLocator {
 			if workerstaging.WindowsHost(&backend) != nil {
 				return &backend

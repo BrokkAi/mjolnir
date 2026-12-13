@@ -136,6 +136,8 @@ type WorkerExitRecordRead struct {
 	// LocalRoot is the worker root on this machine whose record is read
 	// here, when Command is nil.
 	LocalRoot string
+	// Name is the selected exit evidence file for a local root.
+	Name string
 }
 
 // Read is the exit record as the worker wrote it, or JSON `null`.
@@ -144,7 +146,7 @@ func (r *WorkerExitRecordRead) Read(executor core.CommandExecutor) ([]byte, erro
 		if r.LocalRoot == "" {
 			return nil, errors.New("worker exit record reader is unavailable")
 		}
-		return LocalWorkerRecord(r.LocalRoot, core.WorkerExitFile)
+		return LocalWorkerRecord(r.LocalRoot, r.Name)
 	}
 	output, err := executor.Execute(r.Command)
 	if err != nil {

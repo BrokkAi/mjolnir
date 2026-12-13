@@ -79,7 +79,7 @@ type WorkerRecoveryOutcome struct {
 func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (*core.WorkerHarnessStartupFailure, error) {
 
 	exitRecord := plan.ExitRecord
-	if exitRecord == nil && plan.WindowsProbeLocator == nil {
+	if exitRecord == nil && !plan.ReadExitFromRoot && plan.WindowsProbeLocator == nil {
 
 		return nil, nil
 	}
@@ -111,8 +111,8 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
 		}
 		data = output.Stdout
-	} else if !layout.RequireLaunchID {
-		reader := workerstaging.WorkerExitRecordReadForLayout(&plan.LaunchLocator, plan.LaunchRoot, layout)
+	} else if plan.ReadExitFromRoot {
+		reader := workerstaging.WorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot, rootLayout)
 		data, err = reader.Read(executor)
 	} else if exitRecord.LocalRoot != "" {
 		data, err = targets.LocalWorkerRecord(exitRecord.LocalRoot, layout.ExitFile)

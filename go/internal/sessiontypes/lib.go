@@ -87,7 +87,9 @@ type WorkerRecoveryPlan struct {
 	LivenessProbe targets.WorkerControlPlan
 
 	// ExitRecord reads the previous exit record; remote Windows uses its probe.
-	ExitRecord          *targets.WorkerExitRecordRead
+	ExitRecord *targets.WorkerExitRecordRead
+	// ReadExitFromRoot builds the reader after selecting the root layout.
+	ReadExitFromRoot    bool
 	WindowsProbeLocator *core.TargetsTargetLocator
 	WindowsProbeRoot    string
 

@@ -443,15 +443,14 @@ func WorkerRecoveryOf(executor core.CommandExecutor, locator *core.TargetsTarget
 
 // WorkerExitRecordReadOf reads the worker's exit record, or JSON null when
 // it left none. Reads only, so it works on a target whose disk is full.
-func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot string) targets.WorkerExitRecordRead {
+func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot string, layout core.WorkerRootLayout) targets.WorkerExitRecordRead {
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
 		if windows.Local() {
-			return targets.WorkerExitRecordRead{LocalRoot: workerRoot}
+			return targets.WorkerExitRecordRead{LocalRoot: workerRoot, Name: layout.ExitEvidence}
 		}
-		// Remote Windows uses its coherent store probe instead.
 		return targets.WorkerExitRecordRead{}
 	}
-	command := workerExitRecordCommand(locator, workerRoot, core.FencedWorkerExitFile)
+	command := workerExitRecordCommand(locator, workerRoot, layout.ExitEvidence)
 	return targets.WorkerExitRecordRead{Command: &command}
 }
 
@@ -465,15 +464,6 @@ func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, nam
 		missing + " exit 1"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 		WithPurpose("read the Mjolnir worker's exit record")
-}
-
-// WorkerExitRecordReadForLayout reads the selected exit record.
-func WorkerExitRecordReadForLayout(locator *core.TargetsTargetLocator, root string, layout WorkerEvidence) targets.WorkerExitRecordRead {
-	if windows, ok := targets.WindowsTargetOf(locator); ok && windows.Local() {
-		return targets.WorkerExitRecordRead{LocalRoot: root}
-	}
-	command := workerExitRecordCommand(locator, root, layout.ExitFile)
-	return targets.WorkerExitRecordRead{Command: &command}
 }
 
 // RecordedExitReason is the reason a worker recorded for its exit, and when
@@ -1065,18 +1055,18 @@ func (p *WorkerProbe) String() string {
 // independent evidence. POSIX probes may stage a control worker.
 func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
 
+	layout, err := launchfence.ReadLayout(executor, locator, workerRoot)
+	if err != nil {
+		return nil, err
+	}
 	if localWindows(locator) {
-		return localWindowsWorkerProbe(executor, workerRoot)
+		return localWindowsWorkerProbeRecords(workerRoot, layout.StartupEvidence, layout.ExitEvidence)
 	}
 	if WindowsHost(locator) != nil {
-		layout, err := launchfence.ReadLayout(executor, locator, workerRoot)
-		if err != nil {
-			return nil, err
-		}
 		return windowsProbeEvidence(executor, locator, workerRoot, layout)
 	}
 	plan, err := targets.NewWorkerControlPlan("probe worker state",
-		[]targets.ControlCommand{workerProbeCommand(locator, workerRoot)}, locator, sessionID)
+		[]targets.ControlCommand{workerProbeCommand(locator, workerRoot, layout)}, locator, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1154,12 +1144,12 @@ func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.Targets
 func diagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, layout core.WorkerRootLayout) (*WorkerProbe, error) {
 
 	if localWindows(locator) {
-		return localWindowsWorkerProbe(executor, workerRoot)
+		return localWindowsWorkerProbeRecords(workerRoot, layout.StartupEvidence, layout.ExitEvidence)
 	}
 	if WindowsHost(locator) != nil {
 		return windowsProbeEvidence(executor, locator, workerRoot, layout)
 	}
-	command := workerProbeCommand(locator, workerRoot).UnstagedCommand()
+	command := workerProbeCommand(locator, workerRoot, layout).UnstagedCommand()
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return nil, err
@@ -1236,9 +1226,9 @@ func interpretWindowsMissingControl(output core.CommandOutput, err error) (bool,
 	}
 }
 
-func workerProbeCommand(locator *core.TargetsTargetLocator, workerRoot string) targets.ControlCommand {
+func workerProbeCommand(locator *core.TargetsTargetLocator, workerRoot string, layout core.WorkerRootLayout) targets.ControlCommand {
 
-	return workerProbeScript(workerRoot).IntoCommand(func(script string) core.CommandSpec {
+	return workerProbeScriptWithRecords(workerRoot, layout.StartupEvidence, layout.ExitEvidence).IntoCommand(func(script string) core.CommandSpec {
 		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 			WithPurpose("probe worker state")
 	})
@@ -1257,10 +1247,6 @@ func parseWorkerProbe(output *core.CommandOutput) (*WorkerProbe, error) {
 // inserted as they are; everything else it prints is a number. The live pid
 // is the holder of the worker lock, the same fact the liveness probe
 // reports.
-func workerProbeScript(workerRoot string) targets.ControlScript {
-	return workerProbeScriptWithRecords(workerRoot, core.FencedWorkerStartupFile, core.FencedWorkerExitFile)
-}
-
 func workerProbeScriptWithRecords(workerRoot, startupFile, exitFile string) targets.ControlScript {
 	return targets.WorkerDaemonHolderScript(workerRoot).MapScript(func(holder string) string {
 		return "hel_root=" + core.PosixQuote(workerRoot) + "\n" +

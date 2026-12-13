@@ -1112,7 +1112,7 @@ func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTarg
 		Profile:     profileStage,
 		SharedLogin: sharedLogin,
 		SharedPaths: sharedPaths,
-	}); err != nil {
+	}, core.WorkerRootLayouts(false)); err != nil {
 		return err
 	}
 	if WindowsHost(locator) != nil {
@@ -1123,8 +1123,8 @@ func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTarg
 
 // InstallWorkerProfileFiles installs the staged launch configuration,
 // ownership marker and profile on the session's target.
-func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, profileHome string, staged StagedWorkerProfile) error {
-	return installWorkerProfileFiles(executor, locator, sessionID, workerRoot, profileHome, staged, "launch.json")
+func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, profileHome string, staged StagedWorkerProfile, layout core.WorkerRootLayout) error {
+	return installWorkerProfileFiles(executor, locator, sessionID, workerRoot, profileHome, staged, layout.Settings)
 }
 
 func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, profileHome string, staged StagedWorkerProfile, settingsName string) error {
@@ -1513,13 +1513,6 @@ func UploadWorkerFile(executor core.CommandExecutor, ssh *core.SshTarget, source
 	}
 	_, err = core.CheckedCommandOutput(&command, output)
 	return err
-}
-
-// InstallWorkerOverSSH installs the session-private SSH metadata; binary
-// installation is shared with creation, upgrades and recovery in
-// InstallWorkerBinary.
-func InstallWorkerOverSSH(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot string, profileHome string, launchConfig string, ownership string, profileStage string, sharedPaths []string) error {
-	return installWorkerOverSSH(executor, ssh, workerRoot, profileHome, launchConfig, ownership, profileStage, sharedPaths, "launch.json")
 }
 
 func installWorkerOverSSH(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot, profileHome, launchConfig, ownership, profileStage string, sharedPaths []string, settingsName string) error {

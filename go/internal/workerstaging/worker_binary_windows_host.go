@@ -236,12 +236,6 @@ func WindowsPrivateWriteError(err error) error {
 	return err
 }
 
-// installWorkerOverWindowsSSH creates the worker root and profile home, then
-// streams the worker's private files and the profile into them.
-func installWorkerOverWindowsSSH(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot, controlRoot, profileHome, launchConfig, ownership, profileStage string) error {
-	return installWorkerOverWindowsSSHNamed(executor, ssh, workerRoot, controlRoot, profileHome, launchConfig, ownership, profileStage, "launch.json")
-}
-
 func installWorkerOverWindowsSSHNamed(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot, controlRoot, profileHome, launchConfig, ownership, profileStage, settingsName string) error {
 	for _, directory := range []string{workerRoot, profileHome} {
 		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, targets.WindowsWorkerBinary(controlRoot), []string{"ensure-directory", "--path", windowsText(directory)}).WithPurpose("create SSH worker directory")
