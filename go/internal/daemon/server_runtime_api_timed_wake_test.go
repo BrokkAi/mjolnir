@@ -139,6 +139,11 @@ func TestAnExpiredDeliveryLeavesABusyChildRunningAndIsReportedBesideItsRealState
 			t.Fatalf("rendered = %s", rendered)
 		}
 		exports.setChildState(core.SessionStateError)
+		// Real lifecycle transitions persist the session and invalidate its report check.
+		record, _ := exports.SessionRecord("child-1")
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
 		if err := backend.reconcileParentReports(t.Context(), "parent-1"); err != nil {
 			t.Fatal(err)
 		}
@@ -170,7 +175,7 @@ func TestAnExpiredDeliveryLeavesABusyChildRunningAndIsReportedBesideItsRealState
 			t.Fatalf("result = %#v", reconciled)
 		}
 		exports.setChildState(core.SessionStateRunning)
-		record, _ := exports.SessionRecord("child-1")
+		record, _ = exports.SessionRecord("child-1")
 		if !record.State.CanReceiveChildWork() {
 			t.Fatal("child cannot receive work")
 		}
