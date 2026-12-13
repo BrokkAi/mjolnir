@@ -1204,7 +1204,11 @@ func TestSlowUnparkReleasesHandoffAndItsNextActorPreservesTheLiveBoot(t *testing
 		}
 		target := LatchRelayTarget(root, nil, ReleaseSupportSupported, false)
 		livenessProbe := core.NewCommandSpec("printf", []string{"alive\n"}).WithPurpose("probe Mjolnir worker daemon liveness")
+		backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+		requireNoError(t, err)
 		plan := sessiontypes.WorkerRecoveryPlan{
+			LaunchLocator: backend,
+			LaunchRoot:    root,
 			SourceTarget:  sourceTarget,
 			Target:        nil,
 			Workspace:     nil,

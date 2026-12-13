@@ -49,7 +49,7 @@ func stagedIsolated(t *testing.T) bool {
 		Env(core.LatchRecordSubagentAdmission, "1").
 		IsolatedStore(t.TempDir())
 	switch t.Name() {
-	case "TestInPlaceMoveLostReplyRetrySkipsStagingAndRestart", "TestInPlaceMoveFailedCommittedReloadAndDeadRecoverySettleDestinationError", "TestInPlaceMoveStagedSuccessPromotesDestinationAndRemovesCandidate", "TestInPlaceMoveUsesLiveNativeSessionID", "TestSubagentMoveLiveSameHarnessKeepsCurrentModel", "TestSubagentMoveLiveCrossHarnessDiscardsSpawnModel", "TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery", "TestInPlaceMoveInterruptDuringReloadReturnsPromptlyAndRecoverySettles", "TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHandoff":
+	case "TestLostHoldReplyKeepsTheFenceAndTheSameOperationFinishes", "TestInternalHoldErrorAfterCommitKeepsTheFenceUntilRetry", "TestInPlaceMoveLostReplyRetrySkipsStagingAndRestart", "TestInPlaceMoveFailedCommittedReloadAndDeadRecoverySettleDestinationError", "TestInPlaceMoveStagedSuccessPromotesDestinationAndRemovesCandidate", "TestInPlaceMoveUsesLiveNativeSessionID", "TestSubagentMoveLiveSameHarnessKeepsCurrentModel", "TestSubagentMoveLiveCrossHarnessDiscardsSpawnModel", "TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery", "TestInPlaceMoveInterruptDuringReloadReturnsPromptlyAndRecoverySettles", "TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHandoff":
 		child.Env("MJ_TEST_FENCED_RELAY", "1")
 	}
 	// A worker restart runs `worker prepare-harness` on the staged binary.

@@ -121,17 +121,18 @@ func TestCheckoutRepairReleasesSwapAdmissionAfterDurableLaunchBeforeReadiness(t 
 		reconnect := core.NewCommandSpec("unused", nil)
 		swap, err := core.UpgradeActivityUnlessDraining(label)
 		requireNoError(t, err)
+		settings := []byte(`{"session_id":"fixture","harness":"claude","bridge_command":"/usr/bin/false","bridge_args":[],"environment":{},"cwd":"workspace","execution_policy":true}`)
 		discard := "discard-before-boot"
 		type restarted struct {
 			connection sessionruntime.StandaloneSession
 			err        error
 		}
 		result := store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) restarted {
-			connection, err := controller.restartWorkerWithInstalledBinary(ctx, id, executor, installedWorkerRestart{
+			connection, err := controller.restartWorkerWithInstalledBinary(ctx, id, newFenceFixtureExecutor(t, executor), installedWorkerRestart{
 				Backend:              &backend,
 				WorkerRoot:           root,
 				Reconnect:            &reconnect,
-				Launch:               nil,
+				Settings:             settings,
 				Prepared:             true,
 				DiscardQueuedPrompts: &discard,
 				StagedAwsProfile:     nil,

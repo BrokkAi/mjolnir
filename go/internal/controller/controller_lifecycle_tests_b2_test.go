@@ -177,7 +177,7 @@ func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.
 	log := core.NewCapturedLog()
 	slog.SetDefault(slog.New(log))
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	_, err = controller.SuspendSubagentControlled(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, beforeClose)
+	_, err = controller.SuspendSubagentControlled(ctx, &admission, core.LatchRelaySession, newFenceFixtureExecutor(t, executor), &channels.Control, beforeClose)
 	if got := beforeCloseCalls.Load(); got != 1 {
 		t.Fatalf("before_close ran %d times", got)
 	}
