@@ -757,7 +757,7 @@ func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
 	}
 	const session = "0123456789abcdef0123456789abcdef"
 	root := filepath.Join(t.TempDir(), "Application Support", "0123456789abcdef0123456789abcdef")
-	writeFixture(t, filepath.Join(root, core.WorkerStartupFile), []byte(`{
+	writeFixture(t, filepath.Join(root, core.FencedWorkerStartupFile), []byte(`{
   "step": "harness-resolve",
   "pid": 999999999,
   "steps": [
@@ -765,7 +765,7 @@ func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
     { "step": "harness-resolve", "at": "2026-09-30T03:20:44.173Z" }
   ]
 }`))
-	writeFixture(t, filepath.Join(root, core.WorkerExitFile), []byte("{\n  \"reason\": \"panic\",\n  \"refusal\": null\n}"))
+	writeFixture(t, filepath.Join(root, core.FencedWorkerExitFile), []byte("{\n  \"reason\": \"panic\",\n  \"refusal\": null\n}"))
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 
 	probe, err := ProbeWorker(core.ProcessExecutor{}, &locator, session, root)
