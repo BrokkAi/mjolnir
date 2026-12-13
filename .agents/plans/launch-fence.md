@@ -100,6 +100,10 @@ To see it working, run the native interleaving tests in `Validation and Acceptan
   Rationale: full-suite validation found that one lifecycle operation can boot twice (a failed suspend relaunches after the first launch was accepted and its worker exited); reusing the permit's ID made the second publication fail with "already-accepted", leaving the parent in Closing. An accepted ID must never be relaunched, so the second boot needs a new ID.
   Date/Author: 2026-12-13, parent, after full-suite validation.
 
+- Decision: whether a root is fenced is decided only by the presence of its launch-state record. The cutover therefore writes that record first, in a cutover state with no pending launch, before it moves any reload candidate, marker or settings; it then performs the moves and the publication completes it. A root whose record is in the cutover state is fenced for every reader, and the next publication finishes the cutover steps (each repeatable) before it publishes.
+  Rationale: a child found that a crash after the cutover moved files but before the first record was written left a root classified as legacy whose legacy marker and settings were already gone, so readers that choose the layout by root state would read missing legacy files. One fact, written first, removes the mismatch. Older workers ignore the record's new name, so writing it first does not change what they can act on.
+  Date/Author: 2026-12-13, parent, after a child's finding.
+
 - Decision: the daemon-to-worker control contract (`stop`, `liveness`, `holder`) stays frozen. `liveness` still reports dead when the lock is free; decisions that act on "dead" learn about a pending launch from the launch record, not from a changed `liveness`.
   Rationale: `AGENTS.md`; stopping an older worker must never need the daemon's new build. The compatibility tests in `go/internal/worker/worker_control_contract_windows_test.go` and `go/internal/workerstaging/worker_binary_tests_unix_test.go` keep guarding it.
   Date/Author: 2026-12-12, parent.
