@@ -199,6 +199,23 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 			if starts != tc.wantStart {
 				t.Fatalf("starts = %d, want %d", starts, tc.wantStart)
 			}
+			if tc.full {
+				if installed {
+					t.Fatal("credentials installed while storage was full")
+				}
+				paths := core.SessionStoragePathsOf(plan.SourceTarget, id, nil)
+				targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(paths.Host, 40<<30, 40<<30)}, uint64(time.Now().Unix())+1)
+				run(func(ctx context.Context) error {
+					outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live, nil)
+					if err != nil {
+						return err
+					}
+					if outcome == nil || outcome.Kind != WorkerRecoveryOutcomeKindStarting || starts != 1 || !installed {
+						return fmt.Errorf("recovery after storage returned: outcome=%+v starts=%d installed=%v", outcome, starts, installed)
+					}
+					return nil
+				})
+			}
 			if tc.wantStart == 1 {
 				run(func(ctx context.Context) error {
 					_, err := resumeRecoveryLaunch(ctx, &plan, id, executor, "alive", nil)
