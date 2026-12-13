@@ -87,6 +87,9 @@ func (o *WorkerRootOwner) finishRootReset() error {
 	if err := o.writeLaunchRecord(record); err != nil {
 		return err
 	}
+	if err := cutoverLegacyLaunch(o.root); err != nil {
+		return err
+	}
 	artifacts := core.RelayRootArtifacts
 	if reset.Mode == "replace" {
 		artifacts = core.RelayRootDurableArtifacts
@@ -109,7 +112,7 @@ func (o *WorkerRootOwner) finishRootReset() error {
 			}
 		}
 	case "retain", "replace":
-		names := []string{"launch.json", "ownership.json"}
+		names := []string{"ownership.json"}
 		if reset.Mode == "retain" {
 			names = append(names, core.NativeSessionIdentityFile)
 		}
