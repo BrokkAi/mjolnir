@@ -251,21 +251,6 @@ func runEc2ReplacementReleaseEIPPhase(ctx context.Context, r *RuntimeState, row 
 	return updated, changed, err
 }
 func ec2ClaimEIPRelease(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2ClaimEIPDeps) (core.Ec2HostReplacementRecord, bool, error) {
-	lock, err := controller.Ec2LockTargetContext(ctx, d.recordsRoot, row.TargetName)
-	if err != nil {
-		return row, false, err
-	}
-	cfg, err := core.ConfigLoadFrom(d.configPath)
-	var rec *controller.Ec2Record
-	var found bool
-	if err == nil {
-		rec, found, err = controller.LoadEc2Record(d.recordsRoot, row.OldOperation)
-	}
-	allowed := err == nil && found && !rec.DestroyRequested && rec.State == controller.Ec2RecordStateActive && ec2ClaimEIPConfig(cfg, row.TargetName, filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"))
-	lock.Drop()
-	if err != nil {
-		return row, false, err
-	}
 	advance := func(phase core.Ec2HostReplacementPhase, msg string) (core.Ec2HostReplacementRecord, bool, error) {
 		updated, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, core.Ec2ReplacementPhaseReleasingOldEIP, func(current *core.Ec2HostReplacementRecord) error {
 			current.Phase = phase
@@ -288,35 +273,53 @@ func ec2ClaimEIPRelease(ctx context.Context, r *RuntimeState, row core.Ec2HostRe
 		}
 		return updated, changed, err
 	}
-	if !allowed {
-		return advance(core.Ec2ReplacementPhaseCancelled, "")
-	}
-	cloud := d.cloudFactory(ctx, row.Region, row.AwsProfile)
-	identity, err := cloud.Call("sts", []string{"get-caller-identity"}, controller.Ec2Object())
-	if ec2ClaimEIPCancelled(ctx, err) {
-		return row, false, nil
-	}
-	if err == nil {
-		account, _ := controller.ValueString(controller.ValueMember(identity, "Account"))
-		if account != row.Account || account == "" {
-			err = fmt.Errorf("AWS account mismatch: got %s, expected %s", account, row.Account)
-			msg := l10n.F("Automatic replacement of %s paused in %s with profile %s: %s", row.TargetName, row.Region, ec2ClaimEIPProfile(row.AwsProfile), err.Error())
-			return advance(core.Ec2ReplacementPhasePaused, msg)
+	phase, message, err := func() (core.Ec2HostReplacementPhase, string, error) {
+		lock, err := controller.Ec2LockTargetContext(ctx, d.recordsRoot, row.TargetName)
+		if err != nil {
+			return "", "", err
 		}
-	}
-	if err == nil {
-		err = controller.ReleaseEc2OperationEIPsForAllocation(ctx, cloud, row.OldOperation, row.OldInstanceID, rec.EipAllocationID)
-	}
+		defer lock.Drop()
+		cfg, err := core.ConfigLoadFrom(d.configPath)
+		if err != nil {
+			return "", "", err
+		}
+		rec, found, err := controller.LoadEc2Record(d.recordsRoot, row.OldOperation)
+		if err != nil {
+			return "", "", err
+		}
+		if !found || rec.DestroyRequested || rec.State != controller.Ec2RecordStateActive || !ec2ClaimEIPConfig(cfg, row.TargetName, filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519")) {
+			return core.Ec2ReplacementPhaseCancelled, "", nil
+		}
+		cloud := d.cloudFactory(ctx, row.Region, row.AwsProfile)
+		identity, err := cloud.Call("sts", []string{"get-caller-identity"}, controller.Ec2Object())
+		if ec2ClaimEIPCancelled(ctx, err) {
+			return "", "", err
+		}
+		if err == nil {
+			account, _ := controller.ValueString(controller.ValueMember(identity, "Account"))
+			if account != row.Account || account == "" {
+				err = fmt.Errorf("AWS account mismatch: got %s, expected %s", account, row.Account)
+				return core.Ec2ReplacementPhasePaused, l10n.F("Automatic replacement of %s paused in %s with profile %s: %s", row.TargetName, row.Region, ec2ClaimEIPProfile(row.AwsProfile), err.Error()), nil
+			}
+			err = controller.ReleaseEc2OperationEIPsForAllocation(ctx, cloud, row.OldOperation, row.OldInstanceID, rec.EipAllocationID)
+		}
+		if ec2ClaimEIPCancelled(ctx, err) {
+			return "", "", err
+		}
+		if err != nil {
+			phase := core.Ec2ReplacementPhaseFailed
+			if _, ok := controller.IsEc2AuthError(err); ok {
+				phase = core.Ec2ReplacementPhasePaused
+			}
+			return phase, l10n.F("Automatic replacement of %s stopped in %s with profile %s: %s", row.TargetName, row.Region, ec2ClaimEIPProfile(row.AwsProfile), err.Error()), nil
+		}
+		return core.Ec2ReplacementPhaseProvisioning, "", nil
+	}()
 	if ec2ClaimEIPCancelled(ctx, err) {
 		return row, false, nil
 	}
 	if err != nil {
-		phase := core.Ec2ReplacementPhaseFailed
-		if _, ok := controller.IsEc2AuthError(err); ok {
-			phase = core.Ec2ReplacementPhasePaused
-		}
-		msg := l10n.F("Automatic replacement of %s stopped in %s with profile %s: %s", row.TargetName, row.Region, ec2ClaimEIPProfile(row.AwsProfile), err.Error())
-		return advance(phase, msg)
+		return row, false, err
 	}
-	return advance(core.Ec2ReplacementPhaseProvisioning, "")
+	return advance(phase, message)
 }

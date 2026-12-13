@@ -18,17 +18,24 @@ type ec2ClaimEIPTestExecutor struct {
 	core.ProcessExecutor
 	responses   map[string]string
 	addressByID string
+	onCall      func(string)
 	calls       []string
 }
 
 func (e *ec2ClaimEIPTestExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
 	if e.addressByID != "" && strings.Contains(strings.Join(cmd.Args, " "), "AllocationIds") {
 		e.calls = append(e.calls, "describe-addresses-by-id")
+		if e.onCall != nil {
+			e.onCall("describe-addresses")
+		}
 		return core.CommandOutput{Stdout: []byte(e.addressByID)}, nil
 	}
 	for _, a := range cmd.Args {
 		if response, ok := e.responses[a]; ok {
 			e.calls = append(e.calls, a)
+			if e.onCall != nil {
+				e.onCall(a)
+			}
 			if strings.HasPrefix(response, "ERROR:") {
 				return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (" + strings.TrimPrefix(response, "ERROR:") + ") when calling Test: denied")}, nil
 			}
@@ -306,6 +313,105 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 				}
 			})
 		}
+		for _, kind := range []string{"success", "failure", "cancellation"} {
+			t.Run("lock-"+kind, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				exec.calls = nil
+				exec.responses["get-caller-identity"] = `{"Account":"123"}`
+				exec.responses["describe-addresses"] = fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-1","Tags":[{"Key":"mj:managed-by","Value":"mj-ec2"},{"Key":"mj:operation","Value":%q}]}]}`, op)
+				exec.responses["release-address"] = `{}`
+				if kind == "failure" {
+					exec.responses["release-address"] = "ERROR:InternalError"
+				}
+				lockPath := filepath.Join(root, "locks", "spot.lock")
+				exec.onCall = func(name string) {
+					probe, ok, err := core.TryAcquireFileLock(lockPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if ok {
+						probe.Drop()
+						t.Fatalf("lock not held during %s", name)
+					}
+					if kind == "cancellation" && name == "get-caller-identity" {
+						cancel()
+					}
+				}
+				got, _, err := runEc2ReplacementReleaseEIPPhase(ctx, r, *row, d)
+				exec.onCall = nil
+				if err != nil {
+					t.Fatal(err)
+				}
+				probe, ok, err := core.TryAcquireFileLock(lockPath)
+				if err != nil || !ok {
+					t.Fatalf("lock retained after %s: %v", kind, err)
+				}
+				probe.Drop()
+				want := core.Ec2ReplacementPhaseProvisioning
+				if kind == "failure" {
+					want = core.Ec2ReplacementPhaseFailed
+				}
+				if kind == "cancellation" {
+					want = core.Ec2ReplacementPhaseReleasingOldEIP
+				}
+				if got.Phase != want {
+					t.Fatalf("phase %s", got.Phase)
+				}
+				if kind != "cancellation" {
+					if _, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, want, func(current *core.Ec2HostReplacementRecord) error {
+						current.Phase = core.Ec2ReplacementPhaseReleasingOldEIP
+						return nil
+					}); err != nil || !changed {
+						t.Fatalf("reset %v", err)
+					}
+				}
+			})
+		}
+		t.Run("manual destroy wins lock", func(t *testing.T) {
+			held, err := controller.Ec2LockTargetContext(t.Context(), root, "spot")
+			if err != nil {
+				t.Fatal(err)
+			}
+			exec.calls = nil
+			started := make(chan struct{})
+			done := make(chan struct {
+				row core.Ec2HostReplacementRecord
+				err error
+			}, 1)
+			go func() {
+				close(started)
+				got, _, err := runEc2ReplacementReleaseEIPPhase(t.Context(), r, *row, d)
+				done <- struct {
+					row core.Ec2HostReplacementRecord
+					err error
+				}{got, err}
+			}()
+			<-started
+			saved, _, err := controller.LoadEc2Record(root, op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved.DestroyRequested = true
+			if err := saved.Save(root); err != nil {
+				t.Fatal(err)
+			}
+			held.Drop()
+			result := <-done
+			if result.err != nil || result.row.Phase != core.Ec2ReplacementPhaseCancelled || len(exec.calls) != 0 {
+				t.Fatalf("result %+v calls %v", result, exec.calls)
+			}
+			saved.DestroyRequested = false
+			if err := saved.Save(root); err != nil {
+				t.Fatal(err)
+			}
+			if _, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, core.Ec2ReplacementPhaseCancelled, func(current *core.Ec2HostReplacementRecord) error {
+				current.Phase = core.Ec2ReplacementPhaseReleasingOldEIP
+				return nil
+			}); err != nil || !changed {
+				t.Fatalf("reset: %v", err)
+			}
+		})
 		t.Run("success", func(t *testing.T) {
 			exec.calls = nil
 			exec.responses["get-caller-identity"] = `{"Account":"123"}`

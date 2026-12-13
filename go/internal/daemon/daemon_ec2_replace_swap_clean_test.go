@@ -480,3 +480,63 @@ func TestEc2ReplacementUpgradeHandoffDuringConfigLock(t *testing.T) {
 		t.Fatalf("row %+v %v", saved, err)
 	}
 }
+
+func TestEc2ReplacementSwapAndCleanupContinuesPastUnrelatedTombstoneFailure(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	r := testRuntimeState(t)
+	root := t.TempDir()
+	config := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(config, []byte("version = 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldOp, newOp, badOp, goodOp := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32), strings.Repeat("d", 32)
+	old := controller.Ec2Record{Operation: oldOp, Target: "box", Region: "region", Account: "123", State: controller.Ec2RecordStateActive, ReplacementTombstone: true, InstanceTerminated: true}
+	if err := old.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	bad := controller.Ec2Record{Operation: badOp, Target: "../bad", State: controller.Ec2RecordStateCleanedUp, ReplacementTombstone: true}
+	if err := bad.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	good := controller.Ec2Record{Operation: goodOp, Target: "healthy", State: controller.Ec2RecordStateCleanedUp, ReplacementTombstone: true}
+	if err := good.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	row := core.Ec2HostReplacementRecord{TargetName: "box", ReplacementID: "rep", OldOperation: oldOp, CompletedNewOperation: &newOp, Phase: core.Ec2ReplacementPhaseCleaningOldHost, Account: "123", Region: "region", StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v", err)
+	}
+	notice := ""
+	d := ec2SwapCleanDeps{recordsRoot: root, configPath: config, executorFactory: func(context.Context) core.CommandExecutor { return swapCleanupExecutor{} }, notify: func(msg string) { notice = msg }}
+	got, err := runEc2ReplacementCleanOldHostPhase(t.Context(), r, row, d)
+	if err != nil || got.Phase != core.Ec2ReplacementPhaseCompleted || !strings.Contains(notice, "Replaced Spot host") {
+		t.Fatalf("row %+v notice %q error %v", got, notice, err)
+	}
+	for _, op := range []string{oldOp, goodOp} {
+		if _, err := os.Stat(filepath.Join(root, op)); !os.IsNotExist(err) {
+			t.Fatalf("operation %s still exists: %v", op, err)
+		}
+	}
+	next := row
+	next.OldOperation = newOp
+	next.CompletedNewOperation = nil
+	next.ReplacementID = "next"
+	next.Phase = core.Ec2ReplacementPhaseFencing
+	if _, ok, err := store.ClaimEc2HostReplacement(next); err != nil || !ok {
+		t.Fatalf("next claim %v %v", ok, err)
+	}
+	another := controller.Ec2Record{Operation: strings.Repeat("e", 32), Target: "healthy2", State: controller.Ec2RecordStateCleanedUp, ReplacementTombstone: true}
+	if err := another.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	err = sweepUnreferencedEc2ReplacementTombstones(r, root)
+	if err == nil || !strings.Contains(err.Error(), badOp) || !strings.Contains(err.Error(), bad.Target) {
+		t.Fatalf("sweep error %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, another.Operation)); !os.IsNotExist(err) {
+		t.Fatalf("healthy sibling remains: %v", err)
+	}
+}
