@@ -191,6 +191,14 @@ func TestUnfencedCancelReconciliationAtomicallyFailsUnconsentedClosing(t *testin
 
 // Hard-won: #1709: a pending reload could start a harness during checkpoint-only recovery.
 func TestFencedDeadWorkerWithPendingReloadRefusesCheckpointOnlyReopen(t *testing.T) {
+	testDeadWorkerPendingReloadRefusesReopen(t, true)
+}
+
+func TestLegacyDeadWorkerWithPendingReloadRefusesCheckpointOnlyReopen(t *testing.T) {
+	testDeadWorkerPendingReloadRefusesReopen(t, false)
+}
+
+func testDeadWorkerPendingReloadRefusesReopen(t *testing.T, fenced bool) {
 	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
@@ -210,7 +218,12 @@ func TestFencedDeadWorkerWithPendingReloadRefusesCheckpointOnlyReopen(t *testing
 		CandidateID:     "candidate",
 		GitSetupName:    nil,
 	}
-	pendingPath := filepath.Join(fixture.WorkerRoot, core.PendingReloadFile)
+	marker := core.PendingReloadFile
+	if fenced {
+		marker = core.FencedPendingReloadFile
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, worker.WorkerLaunchStateFile), []byte(`{}`), 0o600))
+	}
+	pendingPath := filepath.Join(fixture.WorkerRoot, marker)
 
 	ctx := context.Background()
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
@@ -522,5 +535,42 @@ func TestRecoverCancelledFencedMovePreservesFailedAfterCommit(t *testing.T) {
 	}
 	if session.LastError == nil || !strings.Contains(*session.LastError, "startup failed") {
 		t.Fatalf("last error = %v", session.LastError)
+	}
+}
+
+func TestMoveCommittedPendingReloadUsesRootLayout(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	executor := stagedMoveExecutor()
+	legacySettings := tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json"))
+	for _, fenced := range []bool{false, true} {
+		marker, candidates, settings := core.PendingReloadFile, core.ReloadCandidatesDir, "launch.json"
+		if fenced {
+			marker, candidates, settings = core.FencedPendingReloadFile, core.FencedReloadCandidatesDir, core.FencedWorkerSettingsFile
+			requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, worker.WorkerLaunchStateFile), []byte(`{}`), 0o600))
+		}
+		candidate := filepath.Join(fixture.WorkerRoot, candidates, "candidate")
+		requireNoError(t, os.MkdirAll(candidate, 0o700))
+		requireNoError(t, os.WriteFile(filepath.Join(candidate, settings), legacySettings, 0o600))
+		pending, err := core.SerdeJSON(core.PendingInPlaceReload{OperationID: operation.OperationID, CandidateID: "candidate"})
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, marker), pending, 0o600))
+		launch, found, err := fixture.Controller.committedInPlaceLaunch(&operation, executor)
+		requireNoError(t, err)
+		if !found {
+			t.Fatalf("fenced=%v: committed reload not found", fenced)
+		}
+		var expected core.WorkerLaunchConfig
+		requireNoError(t, json.Unmarshal(legacySettings, &expected))
+		if !reflect.DeepEqual(launch, expected) {
+			t.Fatalf("fenced=%v: candidate settings differ", fenced)
+		}
+		requireNoError(t, os.Remove(filepath.Join(fixture.WorkerRoot, marker)))
 	}
 }
