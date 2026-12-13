@@ -18,8 +18,8 @@ To see it working, run the native interleaving tests in `Validation and Acceptan
 
 - [x] (2026-12-12) Reconnaissance (report: `.mj/agents/4098c212ef2e1bcddae74ef25dab625b/recon.md` in the planning session's clone, not checked in) and design review by the oracle (`.mj/agents/5d55405af97735a89e6b131b180dd6d2`); the owner chose the cutover for workers started by today's build.
 - [x] (2026-12-12) Plan reviewed by the oracle; findings folded in (recovery bypass, revisioned launch state, separate evidence files, live reload settings, one shipped protocol change).
-- [ ] Milestone 1 (inert groundwork, may be pushed in pieces): the launch-state record and its compare-and-set functions, the `publish-launch` and `revoke-launch` subcommands, tagged evidence files, and their native tests. Nothing launches through them yet, and no worker behaves differently.
-- [ ] Milestone 2 (the protocol change, pushed as one unit): every launch path publishes and starts by operation ID; `worker run` accepts once before any side effect; consumers read only the launch's own evidence; resets revoke and keep the lock; failed launches and wakes revoke before they roll back; the one-time cutover with the owner's wait; upgrade regressions.
+- [x] (2026-12-13) Milestone 1 (inert groundwork; landed with Milestone 2 in one push): the launch-state record and its compare-and-set functions, the `publish-launch` and `revoke-launch` subcommands, tagged evidence files, and their native tests. Nothing launches through them yet, and no worker behaves differently.
+- [x] (2026-12-13) Milestone 2 (the protocol change, pushed as one unit in 09564fc26 after 16 review rounds and five design check-ins): every launch path publishes and starts by operation ID; `worker run` accepts once before any side effect; consumers read only the launch's own evidence; resets revoke and keep the lock; failed launches and wakes revoke before they roll back; the one-time cutover with the owner's wait; upgrade regressions.
 
 
 ## Surprises & Discoveries
@@ -157,9 +157,25 @@ To see it working, run the native interleaving tests in `Validation and Acceptan
   Date/Author: 2026-12-12, parent.
 
 
+- Decision: the end-to-end scripts that start a worker directly publish a launch through the product commands (`tests/e2e/worker_launch.py`: read the record, publish the settings with their digest, require `published`, reread, then run with the launch ID), and read worker-root file names from the root's layout. There is no test-only way to start a worker without a published launch.
+  Rationale: a bypass would be a second way to start a worker, which the fence exists to remove, and the reliability test would stop exercising the real launch path. Owner decision at review check-in #4.
+  Date/Author: 2026-12-13, owner.
+
+- Decision: a permit finishes its own current boot's restart intent only through `WorkerPermit.FinishRestart`, which deletes exactly `BootID()`. Upgrade paths keep the boot ID they captured right after begin; code that settles an intent it observed keeps that intent's own ID. An accepted launch binds the fenced layout and its launch ID without reading the root, and every step that can fail after acceptance runs inside the region that writes the exit record, with old records cleared first.
+  Rationale: round 15 found a successful retry (`<op>.2`) left behind because two sites finished `OperationID()`, and a reload-marker failure after acceptance that left no exit record. Both were instances of patterns seen in earlier rounds (two names for one fact; a gap between a commit point and its evidence). Owner decision at review check-in #5; the oracles advised against a load-and-check, which could retire a newer boot's intent.
+  Date/Author: 2026-12-13, owner, on advice of the oracle.
+
+- Decision: an accepted worker keeps master's shared `worker.log` with rotation; only the dispatch log before acceptance is per launch ID.
+  Rationale: declined round-16 finding. After acceptance one worker owns the root, so the shared log cannot be truncated by a duplicate dispatch, and the launch-tagged exit record carries the recent log tail.
+  Date/Author: 2026-12-13, parent.
+
 ## Outcomes & Retrospective
 
-None yet.
+Landed on master in 09564fc26 (2026-12-13). Every launch path publishes a launch under `worker.lock` and starts the worker by its ID; a worker accepts once before any side effect and refuses any other start with status 75; evidence is tagged with the launch ID; resets, recovery and failed wakes revoke or settle under the lock; workers started by an older build are cut over once. Validation: full suites of the changed packages, the isolated upgrade test from 3.4.0 (twice, including suspend and resume), native Windows fence tests, and the reliability chaos test through the new launch helper.
+
+The review took 16 rounds. After round 9 the findings were seams with older code rather than flaws in the lock-and-record protocol: a second name for one fact at one call site, or a step between a commit point and the code that records evidence about it. Fixing those by construction (one owner method, one recorded region) ended them.
+
+Left open: #2115 (a `worker stop` that once found the lock held with no live process, not reproduced in 37 runs), #2114 and #2113 (stale end-to-end scripts on master), #2116 (isolated test children read the host config).
 
 
 ## Context and Orientation
