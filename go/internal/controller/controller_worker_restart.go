@@ -624,15 +624,10 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	}
 	// The accepted swap records its target before touching a process. Once
 	// detached startup succeeds, the next daemon can resume observation.
-	operationID := owner.OperationID()
-	intent := store.WorkerRestartIntent{
-		OperationID:  operationID,
-		Target:       session.Target,
-		DesiredBuild: installed,
-	}
-	if err := store.BeginWorkerRestart(ctx, sessionID, &intent); err != nil {
+	if err := owner.BeginRestart(ctx, session.Target, installed); err != nil {
 		return nil, err
 	}
+	operationID := owner.BootID()
 	preStop := func() error {
 		if err := staging.Install(owner); err != nil {
 			return fmt.Errorf("install the prepared worker under its idle reservation: %w", err)
@@ -865,15 +860,10 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return purpose.busyRefusal(sessionID, true)
 		}
 
-		operationID := owner.OperationID()
-		intent := store.WorkerRestartIntent{
-			OperationID:  operationID,
-			Target:       session.Target,
-			DesiredBuild: installed,
-		}
-		if err := store.BeginWorkerRestart(ctx, sessionID, &intent); err != nil {
+		if err := owner.BeginRestart(ctx, session.Target, installed); err != nil {
 			return err
 		}
+		operationID := owner.BootID()
 		onAccepted()
 		preStop := func() error {
 			if err := staging.Install(owner); err != nil {
@@ -1041,7 +1031,7 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 				if err := owner.BeginRestart(ctx, target, ""); err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
-				if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
+				if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
 			}
@@ -1089,7 +1079,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 				if err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
-				if core.WorkerRestartMachineLaunch(phase, intent.OperationID == owner.OperationID(), true) == core.WorkerRestartMachineEffectProbeDeadAndSettle {
+				if core.WorkerRestartMachineLaunch(phase, intent.OperationID == owner.BootID(), true) == core.WorkerRestartMachineEffectProbeDeadAndSettle {
 					output, err := workerstaging.ProbeWorkerLiveness(executor, restart.Backend, sessionID, restart.WorkerRoot)
 					if err != nil {
 						return sessionruntime.StandaloneSession{}, err
@@ -1120,7 +1110,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 			if err := owner.BeginRestart(ctx, target, ""); err != nil {
 				return err
 			}
-			return store.AdvanceWorkerRestart(ctx, sessionID, owner.OperationID(), store.WorkerRestartPhaseSwapping)
+			return store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping)
 		}
 		if restart.DiscardQueuedPrompts == nil {
 			if err := admitStart(); err != nil {
@@ -1296,7 +1286,7 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 		if outcome != core.WorkerRestartMachineEffectActivateIntent && outcome != core.WorkerRestartMachineEffectRetireIntent {
 			return sessionruntime.StandaloneSession{}, errors.New("restarted worker did not finish preparation")
 		}
-		if err := store.FinishWorkerRestart(ctx, sessionID, owner.OperationID()); err != nil {
+		if err := store.FinishWorkerRestart(ctx, sessionID, owner.BootID()); err != nil {
 			return sessionruntime.StandaloneSession{}, err
 		}
 	}

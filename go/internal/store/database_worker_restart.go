@@ -226,7 +226,7 @@ func RecordWorkerRestartBuild(ctx context.Context, sessionID, operationID, build
 	if err != nil {
 		return err
 	}
-	if owner.OperationID() != operationID {
+	if !owner.OwnsBoot(operationID) {
 		return errors.New("worker boot ownership changed")
 	}
 	if buildID == "" {
@@ -257,7 +257,7 @@ func RecordWorkerRestartAwsProfile(ctx context.Context, sessionID, operationID s
 	if err != nil {
 		return err
 	}
-	if owner.OperationID() != operationID {
+	if !owner.OwnsBoot(operationID) {
 		return errors.New("worker boot ownership changed")
 	}
 	if profile != nil && !core.AwsCredentialsValidProfileName(*profile) {
@@ -365,7 +365,7 @@ func FailSubagentUnparkWithRollback(ctx context.Context, sessionID, operationID 
 	if err != nil {
 		return err
 	}
-	if owner.OperationID() != operationID {
+	if !owner.OwnsBoot(operationID) {
 		return errors.New("unpark ownership changed")
 	}
 	var state core.SessionState

@@ -588,7 +588,7 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 		return err
 	}
 	if intent != nil {
-		effect, err := launchEffect(intent.OperationID == owner.OperationID())
+		effect, err := launchEffect(owner.OwnsBoot(intent.OperationID))
 		if err != nil {
 			return err
 		}
@@ -630,14 +630,14 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if intent == nil {
 		return errors.New("worker boot intent disappeared")
 	}
-	if intent.OperationID != owner.OperationID() {
+	if intent.OperationID != owner.BootID() {
 		return errors.New("another worker replacement is still pending")
 	}
 	if effect, err = launchEffect(true); err != nil {
 		return err
 	}
 	if effect == core.WorkerRestartMachineEffectAdvancePhase(core.WorkerRestartMachinePhaseSwapping) {
-		if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhase(core.WorkerRestartMachinePhaseSwapping)); err != nil {
+		if err := store.AdvanceWorkerRestart(ctx, id, owner.BootID(), store.WorkerRestartPhase(core.WorkerRestartMachinePhaseSwapping)); err != nil {
 			return err
 		}
 	}
@@ -648,7 +648,7 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 		return errors.New("worker replacement has already launched")
 	}
 	if stagedAwsProfile != nil {
-		if err := store.RecordWorkerRestartAwsProfile(ctx, id, owner.OperationID(), *stagedAwsProfile); err != nil {
+		if err := store.RecordWorkerRestartAwsProfile(ctx, id, owner.BootID(), *stagedAwsProfile); err != nil {
 			return err
 		}
 	}
@@ -673,12 +673,12 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if err != nil {
 		return err
 	}
-	if record.OperationID != owner.OperationID() || record.State != worker.LaunchPending {
-		result, publishErr := PublishLaunchFence(ctx, owner, executor, locator, workerRoot, executable, record, owner.OperationID(), core.WorkerBuildID(), settings)
+	if record.OperationID != owner.BootID() || record.State != worker.LaunchPending {
+		result, publishErr := PublishLaunchFence(ctx, owner, executor, locator, workerRoot, executable, record, owner.BootID(), core.WorkerBuildID(), settings)
 		if publishErr != nil {
 			// The target may have committed before the acknowledgement was lost.
 			record, err = ReadLaunchFence(executor, locator, workerRoot, executable)
-			if err != nil || record.OperationID != owner.OperationID() || record.State != worker.LaunchPending || record.BuildID != core.WorkerBuildID() {
+			if err != nil || record.OperationID != owner.BootID() || record.State != worker.LaunchPending || record.BuildID != core.WorkerBuildID() {
 				return publishErr
 			}
 		} else if result == worker.LaunchOccupied {
@@ -692,14 +692,14 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 			}
 		}
 	}
-	if record.OperationID != owner.OperationID() || record.State != worker.LaunchPending || record.BuildID != core.WorkerBuildID() || record.BootInputs == "" {
+	if record.OperationID != owner.BootID() || record.State != worker.LaunchPending || record.BuildID != core.WorkerBuildID() || record.BootInputs == "" {
 		return errors.New("published worker launch is no longer pending")
 	}
 	before := core.WorkerRestartMachineBeforeStartWorker()
 	if before.Kind != core.WorkerRestartMachineEffectKindAdvancePhase {
 		panic("worker launch returned an unrelated effect")
 	}
-	if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhase(before.Phase)); err != nil {
+	if err := store.AdvanceWorkerRestart(ctx, id, owner.BootID(), store.WorkerRestartPhase(before.Phase)); err != nil {
 		return err
 	}
 	if err := admitWorkerStart(owner, executor, locator, workerRoot, github); err != nil {
