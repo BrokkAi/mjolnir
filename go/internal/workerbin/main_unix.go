@@ -28,7 +28,7 @@ func acquireRootOwner(root string, lockFD *int32, loginEnvironmentReady bool) (*
 	if lockFD != nil {
 		owner, err = worker.WorkerRootOwnerFromReexec(root, int(*lockFD))
 	} else {
-		owner, err = worker.WorkerRootOwnerAcquire(root)
+		owner, err = worker.WorkerRootOwnerAcquirePublished(root)
 	}
 	if err != nil {
 		return nil, err

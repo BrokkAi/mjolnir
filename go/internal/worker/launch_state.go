@@ -342,7 +342,7 @@ func (o *WorkerRootOwner) advanceSettingsRevision(includedReloadID string) error
 	return o.writeLaunchRecord(record)
 }
 func withLaunchLock(root string, action func(*WorkerRootOwner) (LaunchResult, error)) (LaunchResult, error) {
-	result, err := acquireWorkerRoot(root)
+	result, err := acquireWorkerRoot(root, true)
 	if err != nil {
 		return "", err
 	}

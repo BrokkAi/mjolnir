@@ -729,6 +729,9 @@ func workerMain(argv []string) int {
 			return launchRejectedExitCode
 		}
 		owner, err = acquireRootOwner(run.root, parsed.workerRootLockFD, parsed.loginEnvironmentReady)
+		if errors.Is(err, os.ErrNotExist) {
+			return launchRejectedExitCode
+		}
 		if err != nil {
 			return reportMainError(err)
 		}

@@ -100,7 +100,7 @@ func launchDetachedWorker(launch workerCommandLaunch) error {
 // acquireRootOwner takes ownership of a worker run's root. Windows has no
 // login re-exec, so no descriptor to adopt.
 func acquireRootOwner(root string, _ *int32, _ bool) (*worker.WorkerRootOwner, error) {
-	owner, err := worker.WorkerRootOwnerAcquire(root)
+	owner, err := worker.WorkerRootOwnerAcquirePublished(root)
 	if err != nil {
 		return nil, err
 	}

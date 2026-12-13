@@ -148,7 +148,16 @@ func WorkerRootOwnerProbeUnlocked[T any](root string, inspect func() T) (RootLoc
 // lock, refusing a root another worker (or a legacy worker's control
 // socket) already owns.
 func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
-	result, err := acquireWorkerRoot(root)
+	return workerRootOwnerAcquire(root, true)
+}
+
+// WorkerRootOwnerAcquirePublished never creates a root or lock for a rejected launch.
+func WorkerRootOwnerAcquirePublished(root string) (*WorkerRootOwner, error) {
+	return workerRootOwnerAcquire(root, false)
+}
+
+func workerRootOwnerAcquire(root string, create bool) (*WorkerRootOwner, error) {
+	result, err := acquireWorkerRoot(root, create)
 	if err != nil {
 		return nil, err
 	}
@@ -179,15 +188,21 @@ type rootOwnerAcquisition struct {
 }
 
 // acquireWorkerRoot is the single decision point for all root owners.
-func acquireWorkerRoot(root string) (rootOwnerAcquisition, error) {
-	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
-		return rootOwnerAcquisition{}, fmt.Errorf("create worker root %s: %w", root, err)
+func acquireWorkerRoot(root string, create bool) (rootOwnerAcquisition, error) {
+	if create {
+		if err := core.CreateOwnerOnlyDirectory(root); err != nil {
+			return rootOwnerAcquisition{}, fmt.Errorf("create worker root %s: %w", root, err)
+		}
 	}
 	root, err := core.Canonicalize(root)
 	if err != nil {
 		return rootOwnerAcquisition{}, err
 	}
-	file, err := os.OpenFile(filepath.Join(root, "worker.lock"), os.O_RDWR|os.O_CREATE, 0o666)
+	flags := os.O_RDWR
+	if create {
+		flags |= os.O_CREATE
+	}
+	file, err := os.OpenFile(filepath.Join(root, "worker.lock"), flags, 0o666)
 	if err != nil {
 		return rootOwnerAcquisition{}, err
 	}
