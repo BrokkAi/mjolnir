@@ -570,6 +570,13 @@ const (
 
 // Rust: `Option::as_deref` against `then_some`: both absent, or both the
 // same text.
+func optionalString(value *string) string {
+	if value == nil {
+		return "<nil>"
+	}
+	return *value
+}
+
 func sameOptionalText(got *string, want *string) bool {
 	if got == nil || want == nil {
 		return got == nil && want == nil
@@ -772,7 +779,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		outcome, err := controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
 		requireNoError(t, err)
 		if outcome.Outcome != "completed" {
-			t.Fatalf("%+v", outcome)
+			t.Fatalf("%+v, error: %v", outcome, optionalString(outcome.Error))
 		}
 		pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
 		requireNoError(t, err)
