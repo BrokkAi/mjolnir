@@ -665,6 +665,26 @@ func rollForwardPendingReloadIn(root string, layout reloadLayout) (*string, erro
 	return operation, nil
 }
 
+// CleanFencedReloadCandidates retires uncommitted candidates after launch
+// acceptance. Publication, not startup, applies a committed reload.
+func CleanFencedReloadCandidates(root string) error {
+	layout := reloadLayoutFor(core.WorkerRootLayouts(true))
+	var keep string
+	data, err := os.ReadFile(filepath.Join(root, layout.pending))
+	if err == nil {
+		var pending core.PendingInPlaceReload
+		if err := json.Unmarshal(data, &pending); err != nil {
+			return err
+		}
+		keep = pending.CandidateID
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	retireCandidatesExcept(root, layout, keep)
+	spawnAbandonedCandidateCleanupIn(root, layout)
+	return nil
+}
+
 var abandonedCandidatesDir = legacyReloadLayout.abandoned
 
 // retireAbandonedCandidates moves every leftover candidate out of the live
@@ -677,6 +697,10 @@ func retireAbandonedCandidates(root string) {
 }
 
 func retireAbandonedCandidatesIn(root string, layout reloadLayout) {
+	retireCandidatesExcept(root, layout, "")
+}
+
+func retireCandidatesExcept(root string, layout reloadLayout, keep string) {
 	live := filepath.Join(root, layout.candidates)
 	info, err := os.Lstat(live)
 	switch {
@@ -723,6 +747,9 @@ func retireAbandonedCandidatesIn(root string, layout reloadLayout) {
 	// wrapping_add does.
 	var sequence uint64
 	for _, entry := range entries {
+		if keep != "" && entry.Name() == keep {
+			continue
+		}
 		path := filepath.Join(live, entry.Name())
 		for {
 			destination := filepath.Join(abandoned, fmt.Sprintf("abandoned-%d-%d-%d", os.Getpid(), nonce, sequence))
