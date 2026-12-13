@@ -12,7 +12,7 @@
 │  Stopped  podman    │   Straightforward                 0 entries  ›                                               │                     │
 │  │ No messages yet  │   Subtle                          0 entries  ›                                               │                     │
 │  │                  │   Oracle                          0 entries  ›                                               │                     │
-│                     │                                                                                              │                     │
+│                     │ Oracle mode                       Load balance ▾                                             │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -54,7 +54,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Stopped  podman    │   Straightforward                 0 entries  ›                                               │                     │
 │  │ No messages yet  │   Subtle                          0 entries  ›                                               │                     │
 │  │                  │   Oracle                          0 entries  ›                                               │                     │
-│                     │                                                                                              │                     │
+│                     │ Oracle mode                       Load balance ▾                                             │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -264,7 +264,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Stopped  podman    │   Straightforward                 0 entries  ›                                               │                     │
 │  │ No messages yet  │   Subtle                          1 entry  ›                                                 │                     │
 │  │                  │   Oracle                          1 entry  ›                                                 │                     │
-│                     │                                                                                              │                     │
+│                     │ Oracle mode                       Load balance ▾                                             │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -306,7 +306,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Stopped  podman    │   Straightforward                 0 entries  ›                                               │                     │
 │  │ No messages yet  │   Subtle                          1 entry  ›                                                 │                     │
 │  │                  │   Oracle                          1 entry  ›                                                 │                     │
-│                     │                                                                                              │                     │
+│                     │ Oracle mode                       Load balance ▾                                             │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │

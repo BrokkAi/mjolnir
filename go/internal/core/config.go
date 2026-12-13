@@ -884,7 +884,9 @@ func validateSubagentCategory(task string, choices []SubagentChoice) error {
 			return fmt.Errorf("[subagents.%s] duplicate model/effort entry (%s)", task, choice.Model)
 		}
 		seenPairs[key] = true
-		if provider := ModelProvider(choice.Model); provider != nil {
+		// Load balancing picks one model per provider by quota. Pooled
+		// oracles all answer, so two models from one provider are two answers.
+		if provider := ModelProvider(choice.Model); provider != nil && task != "oracle" {
 			identity := fmt.Sprintf("%d/%s", QuotaProviderOrdinal(provider), provider.DisplayName())
 			if previous, ok := seenProviders[identity]; ok {
 				return fmt.Errorf("[subagents.%s] may configure at most one model per provider (both %s and %s belong to %s)",
