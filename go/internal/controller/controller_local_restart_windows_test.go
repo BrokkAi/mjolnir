@@ -4,11 +4,9 @@ package controller
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -17,14 +15,6 @@ import (
 )
 
 func TestLocalWindowsRestartReadsUpdatedLaunch(t *testing.T) {
-	if root := os.Getenv("MJ_LOCAL_RESTART_READER"); root != "" {
-		launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		fmt.Println("store=" + launch.WindowsWorkerStore)
-		return
-	}
 	const child = "MJ_LOCAL_RESTART_TEST"
 	if os.Getenv(child) == "" {
 		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(child, "1").Run()
@@ -55,31 +45,21 @@ func TestLocalWindowsRestartReadsUpdatedLaunch(t *testing.T) {
 		HarnessRuntime: core.HarnessRuntimePolicyAmbient, ExecutionPolicy: core.ExecutionPolicyUnconstrained,
 		ClaudePermissionMode: core.ClaudePermissionModeAuto,
 	}
-	observed := false
-	executor := &checkpointTestsExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		if command.Purpose != "start detached Mjolnir worker" {
-			return core.CommandOutput{Status: 0}, nil
+	executor := newFenceFixtureExecutor(t, &checkpointTestsExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "start detached Mjolnir worker" {
+			return core.CommandOutput{Status: 1, Stderr: []byte("test stops after publication")}, nil
 		}
-		exe := filepath.Join(root, "hel.exe")
-		cmd := exec.Command(exe, "-test.run=^TestLocalWindowsRestartReadsUpdatedLaunch$")
-		cmd.Env = append(os.Environ(), "MJ_LOCAL_RESTART_READER="+root)
-		out, err := core.Capture(context.Background(), cmd)
-		if err != nil {
-			return core.CommandOutput{}, err
-		}
-		if !out.Status.Success() || !strings.Contains(string(out.Stdout), "store="+launch.WindowsWorkerStore) {
-			return core.CommandOutput{}, fmt.Errorf("replacement read %q: %s", out.Stdout, out.Stderr)
-		}
-		observed = true
-		return core.CommandOutput{Status: 1, Stderr: []byte("test stops after replacement reads launch")}, nil
-	}}
+		return core.CommandOutput{Status: 0}, nil
+	}})
 	c := bareRestartController()
+	c.State.Sessions.Insert(id, record)
 	reconnect := core.NewCommandSpec("unused", nil)
 	err := store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) error {
 		_, err := c.restartWorkerWithInstalledBinary(ctx, id, executor, installedWorkerRestart{Backend: backend, WorkerRoot: root, Reconnect: &reconnect, Launch: launch, Messages: &restartForCheckpoint})
 		return err
 	})
-	if !observed {
-		t.Fatalf("replacement did not read launch: %v", err)
+	var published core.WorkerLaunchConfig
+	if decodeErr := json.Unmarshal(executor.settings, &published); decodeErr != nil || published.WindowsWorkerStore != launch.WindowsWorkerStore {
+		t.Fatalf("publication settings %s: decode=%v restart=%v", executor.settings, decodeErr, err)
 	}
 }

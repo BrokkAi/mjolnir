@@ -195,6 +195,23 @@ func bareRestartController() Controller {
 	return Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
 }
 
+func TestRestartWithoutRecordedTargetDoesNotStopWorker(t *testing.T) {
+	const id = "aabbccddeeff00112233445566778899"
+	controller := bareRestartController()
+	called := false
+	executor := &checkpointTestsExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		called = true
+		return core.CommandOutput{}, nil
+	}}
+	err := store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) error {
+		_, err := controller.restartWorkerWithInstalledBinary(ctx, id, executor, installedWorkerRestart{})
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "session has no recorded target; cannot start its worker") || called {
+		t.Fatalf("err=%v command called=%v", err, called)
+	}
+}
+
 // restartError restarts the worker of a session that has no durable record
 // and reports why it failed; restarted is true when it unexpectedly did not.
 //
@@ -220,6 +237,15 @@ func restartError(sessionID string, executor core.CommandExecutor) (failure erro
 	}
 	reconnect := core.NewCommandSpec("unused", nil)
 	controller := bareRestartController()
+	record := store.CheckpointTestSession(sessionID)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	if runtime.GOOS == "windows" {
+		record.Target = core.TargetLocatorSshBare{Host: "restart.example", Workspace: "/w"}
+	}
+	if err := store.SaveSession(&record); err != nil {
+		return err, false
+	}
+	controller.State.Sessions.Insert(sessionID, record)
 	type outcome struct {
 		restarted bool
 		err       error
@@ -242,6 +268,10 @@ func restartError(sessionID string, executor core.CommandExecutor) (failure erro
 }
 
 func TestARestartThatCouldNotStopTheWorkerLeavesItRunning(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_TESTARESTARTTHATCOULDNOTSTOPTHEWORKERLEAVESITRUNNING", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
+		return
+	}
+	installIsolatedWriter(t)
 	skipWhenUnported(t, func() {
 		failure, restarted := restartError("0123456789abcdef0123456789abcdef", failingStop())
 		if restarted {
@@ -255,6 +285,10 @@ func TestARestartThatCouldNotStopTheWorkerLeavesItRunning(t *testing.T) {
 
 // Hard-won: b9c3a05: issue #1001 left a session marked running after stop succeeded but restart failed
 func TestARestartThatStoppedTheWorkerAndThenFailedIsMarked(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_TESTARESTARTTHATSTOPPEDTHEWORKERANDTHENFAILEDISMARKED", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
+		return
+	}
+	installIsolatedWriter(t)
 	skipWhenUnported(t, func() {
 		executor, executed := stopSucceedsThenFails()
 
@@ -273,6 +307,10 @@ func TestARestartThatStoppedTheWorkerAndThenFailedIsMarked(t *testing.T) {
 }
 
 func TestCheckpointRestartWaitsForUpgradeWhileRecoveryDefersAndAnotherSessionRuns(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_TESTCHECKPOINTRESTARTWAITSFORUPGRADEWHILERECOVERYDEFERSANDANOTHERSESSIONRUNS", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
+		return
+	}
+	installIsolatedWriter(t)
 	skipWhenUnported(t, func() {
 		// failingCommands refuses every command and counts them.
 		failingCommands := func() (*checkpointTestsExecutor, *atomic.Int64) {

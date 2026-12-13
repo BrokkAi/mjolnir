@@ -98,6 +98,32 @@ func TestWindowsProbeNativeHelper(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestWindowsProbeSettingsSelectsRootState(t *testing.T) {
+	root := t.TempDir()
+	for name, value := range map[string]string{"launch.json": "legacy", core.FencedWorkerSettingsFile: "fenced"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"legacy", "fenced"} {
+		if want == "fenced" {
+			if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(executable, "-test.run=^TestWindowsProbeNativeHelper$")
+		cmd.Env = append(os.Environ(), "MJ_TEST_COHERENT_ROOT="+root, "MJ_TEST_COHERENT_MODE=settings")
+		out, err := core.RunWithInput(cmd, nil)
+		if err != nil || !out.Status.Success() || string(out.Stdout) != want {
+			t.Fatalf("got %q stderr=%q err=%v, want %q", out.Stdout, out.Stderr, err, want)
+		}
+	}
+}
+
 func TestWindowsProbePausedLaunchAndDeniedAccess(t *testing.T) {
 	root := t.TempDir()
 	for name, value := range map[string]string{core.WorkerStartupFile: `{"step":"old"}`, core.WorkerExitFile: `{"reason":"previous"}`, "worker.lock": ""} {

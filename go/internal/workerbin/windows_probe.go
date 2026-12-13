@@ -20,6 +20,17 @@ type windowsProbeRecords struct {
 }
 
 func runWindowsProbe(command workerCommandWindowsProbe) error {
+	if command.mode == "settings" {
+		path, err := core.CurrentLocalWorkerSettingsPath(command.root)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return writeStdout(data)
+	}
 	read := func(name string) (json.RawMessage, error) {
 		data, err := os.ReadFile(filepath.Join(command.root, name))
 		if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {

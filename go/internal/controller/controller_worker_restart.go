@@ -997,6 +997,9 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 		if session := c.State.Sessions.GetShared(sessionID); session != nil {
 			target = session.Target
 		}
+		if target == nil {
+			return sessionruntime.StandaloneSession{}, errors.New("session has no recorded target; cannot start its worker")
+		}
 		if target != nil {
 			if err := owner.VerifyTarget(target); err != nil {
 				return sessionruntime.StandaloneSession{}, err
@@ -1056,6 +1059,9 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		var target core.TargetLocator
 		if session := c.State.Sessions.GetShared(sessionID); session != nil {
 			target = session.Target
+		}
+		if target == nil {
+			return sessionruntime.StandaloneSession{}, errors.New("session has no recorded target; cannot start its worker")
 		}
 		if target != nil {
 			if err := owner.VerifyTarget(target); err != nil {
@@ -1160,12 +1166,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 					return err
 				}
 			}
-			var started error
-			if target != nil {
-				started = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github, restart.StagedAwsProfile, restart.Settings)
-			} else {
-				started = workerstaging.StartWorker(owner, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github)
-			}
+			started := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github, restart.StagedAwsProfile, restart.Settings)
 			if started != nil {
 				return fmt.Errorf("%s: %w", restart.Messages.Start, started)
 			}
