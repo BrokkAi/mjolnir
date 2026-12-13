@@ -151,13 +151,16 @@ func committedInPlaceLaunchWithLayout(operation *core.MoveOperation, backend *co
 		if err := core.ValidateCandidateID(pending.CandidateID); err != nil {
 			return core.WorkerLaunchConfig{}, false, err
 		}
-		return readWire[core.WorkerLaunchConfig](
+		candidate, found, err := readWire[core.WorkerLaunchConfig](
 			backend,
 			id,
 			root,
 			fmt.Sprintf("%s/%s/%s", layout.ReloadCandidates, pending.CandidateID, layout.Settings),
 			executor,
 		)
+		if err != nil || found {
+			return candidate, found, err
+		}
 	}
 	launch, found, err := readWire[core.WorkerLaunchConfig](backend, id, root, layout.Settings, executor)
 	if err != nil {

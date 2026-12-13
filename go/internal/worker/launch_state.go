@@ -187,6 +187,12 @@ func removeIncludedReload(root, included string) error {
 	if err := core.ValidateCandidateID(pending.CandidateID); err != nil {
 		return err
 	}
+	if err := os.Remove(filepath.Join(root, core.FencedPendingReloadFile)); err != nil {
+		return err
+	}
+	if err := core.SyncDirectory(root); err != nil {
+		return err
+	}
 	candidates := filepath.Join(root, core.FencedReloadCandidatesDir)
 	from := filepath.Join(candidates, pending.CandidateID)
 	to := filepath.Join(candidates, retiredCandidateName(pending.CandidateID))
@@ -196,10 +202,7 @@ func removeIncludedReload(root, included string) error {
 	if err := core.SyncDirectory(candidates); err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(root, core.FencedPendingReloadFile)); err != nil {
-		return err
-	}
-	return core.SyncDirectory(root)
+	return nil
 }
 
 // FinishCutover completes an interrupted migration while holding the worker lock.

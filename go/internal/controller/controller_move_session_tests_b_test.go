@@ -572,6 +572,16 @@ func TestMoveCommittedPendingReloadUsesRootLayout(t *testing.T) {
 		if !reflect.DeepEqual(launch, expected) {
 			t.Fatalf("fenced=%v: candidate settings differ", fenced)
 		}
+		expected.AcceptedReloadOperationID = &operation.OperationID
+		current, err := json.Marshal(expected)
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, settings), current, 0o600))
+		requireNoError(t, os.RemoveAll(candidate))
+		launch, found, err = committedInPlaceLaunchWithLayout(&operation, &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}, fixture.WorkerRoot, core.WorkerRootLayouts(fenced), executor)
+		requireNoError(t, err)
+		if !found || !reflect.DeepEqual(launch, expected) {
+			t.Fatalf("fenced=%v: missing candidate did not use committed settings: %+v", fenced, launch)
+		}
 		requireNoError(t, os.Remove(filepath.Join(fixture.WorkerRoot, marker)))
 	}
 }

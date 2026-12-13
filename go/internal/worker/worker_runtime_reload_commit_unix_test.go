@@ -577,6 +577,24 @@ func TestConfiguredLaunchRetryAfterReloadBeforeRecord(t *testing.T) {
 	}
 }
 
+func TestIncludedReloadMarkerRemovedBeforeCandidateRetirement(t *testing.T) {
+	root := t.TempDir()
+	marker, err := core.SerdeJSON(core.PendingInPlaceReload{OperationID: "reload", CandidateID: "candidate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.FencedPendingReloadFile), marker, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The missing candidates directory makes directory sync fail after marker removal.
+	if err := removeIncludedReload(root, "reload"); err == nil {
+		t.Fatal("expected retirement failure")
+	}
+	if _, err := os.Stat(filepath.Join(root, core.FencedPendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("marker remains: %v", err)
+	}
+}
+
 func TestAcceptancePreservesIncludedReloadMarker(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows workers do not roll forward reloads at startup")
