@@ -21,6 +21,7 @@ func TestRemoveSubagentReportsRefusesWindowsJunction(t *testing.T) {
 	for _, row := range []struct{ name, root, link, destination string }{
 		{"root", filepath.Join(temp, "root", ".mj-agents"), filepath.Join(temp, "root", ".mj-agents"), filepath.Join(outside, "agents")},
 		{"parent", filepath.Join(temp, "parent", ".mj", "agents"), filepath.Join(temp, "parent", ".mj"), outside},
+		{"project-root", filepath.Join(temp, "project", ".mj", "agents"), filepath.Join(temp, "project", ".mj", "agents"), filepath.Join(outside, "agents")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(row.link), 0700); err != nil {
@@ -31,7 +32,7 @@ func TestRemoveSubagentReportsRefusesWindowsJunction(t *testing.T) {
 				t.Fatalf("mklink: %v %s %s", err, output.Stdout, output.Stderr)
 			}
 			for _, root := range []string{row.root, row.root + string(os.PathSeparator)} {
-				parsed, err := parseCli([]string{"hel", "worker", "remove-subagent-reports", "--root", root, "--child", "aa"})
+				parsed, err := parseCli([]string{"hel", "worker", "remove-subagent-reports", "--root", root, "--expected-root", root, "--child", "aa"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -56,7 +57,7 @@ func TestRemoveSubagentReportsRefusesWindowsSymlink(t *testing.T) {
 	if err := os.Symlink(outside, root); err != nil {
 		t.Skipf("creating Windows symlinks unavailable: %v", err)
 	}
-	parsed, err := parseCli([]string{"hel", "worker", "remove-subagent-reports", "--root", root, "--child", "aa"})
+	parsed, err := parseCli([]string{"hel", "worker", "remove-subagent-reports", "--root", root, "--expected-root", root, "--child", "aa"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +86,7 @@ func TestRemoveSubagentReportsUnlinksChildJunction(t *testing.T) {
 	if err != nil || !output.Status.Success() {
 		t.Fatalf("mklink: %v %s %s", err, output.Stdout, output.Stderr)
 	}
-	parsed, err := parseCli([]string{"hel", "worker", "remove-subagent-reports", "--root", root, "--child", "aa"})
+	parsed, err := parseCli([]string{"hel", "worker", "remove-subagent-reports", "--root", root, "--expected-root", root, "--child", "aa"})
 	if err != nil {
 		t.Fatal(err)
 	}

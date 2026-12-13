@@ -51,7 +51,7 @@ func TestWindowsReportDirectoryUsesPinnedReadOnlyHelper(t *testing.T) {
 	}
 	removing = true
 	reports := []struct{ V0, V1 string }{{"abcdef", `C:\repo\.mj\agents\abcdef`}}
-	if err := cleanupOwnedReports(nil, backend, "parent", reports, executor); err != nil {
+	if err := cleanupOwnedReports(&reclamation{environment: store.EnvironmentRecord{Placement: store.EnvironmentPlacement{ProjectDirectory: &project}}}, backend, "parent", reports, executor); err != nil {
 		t.Fatal(err)
 	}
 	removing = false

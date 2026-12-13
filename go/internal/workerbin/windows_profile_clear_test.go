@@ -86,7 +86,7 @@ func TestRemoveSubagentReportsCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	parsed, err := parseCli([]string{"hel", "worker", "remove-subagent-reports", "--root", root, "--child", "aa"})
+	parsed, err := parseCli([]string{"hel", "worker", "remove-subagent-reports", "--root", root, "--expected-root", root, "--child", "aa"})
 	if err != nil {
 		t.Fatal(err)
 	}

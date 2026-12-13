@@ -87,8 +87,8 @@ func ValidateSubagentReportIDs(ids []string) error {
 	return nil
 }
 
-// RemoveSubagentReports removes only the named child reports on this machine.
-func RemoveSubagentReports(root string, ids []string) error {
+// RemoveSubagentReports removes child reports beneath the recorded placement.
+func RemoveSubagentReports(root, expectedRoot string, ids []string) error {
 	targetOS := SshHostOsPosix
 	if runtime.GOOS == "windows" {
 		targetOS = SshHostOsWindows
@@ -96,42 +96,59 @@ func RemoveSubagentReports(root string, ids []string) error {
 	if err := ValidateSubagentReportRoot(targetOS, root); err != nil {
 		return err
 	}
+	if err := ValidateSubagentReportRoot(targetOS, expectedRoot); err != nil {
+		return err
+	}
 	if err := ValidateSubagentReportIDs(ids); err != nil {
 		return err
 	}
-	root = filepath.Clean(root)
-	parts := ComponentsForSSH(targetOS, root)
-	if len(parts) >= 2 && parts[len(parts)-2] == ".mj" && parts[len(parts)-1] == "agents" {
-		info, err := os.Lstat(filepath.Dir(root))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	anchor, path := reportRootLayout(filepath.Clean(root))
+	expectedAnchor, expectedPath := reportRootLayout(filepath.Clean(expectedRoot))
+	if !slices.Equal(path, expectedPath) {
+		return errors.New("report root layout does not match its placement")
+	}
+	trusted, err := os.OpenRoot(expectedAnchor)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer trusted.Close() //nolint:errcheck // read-only directory handle
+	actual, err := os.OpenRoot(anchor)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer actual.Close() //nolint:errcheck // read-only directory handle
+	trustedInfo, err := trusted.Stat(".")
+	if err != nil {
+		return err
+	}
+	actualInfo, err := actual.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(trustedInfo, actualInfo) {
+		return errors.New("report root does not match its placement")
+	}
+	parent := trusted
+	var intermediate *os.Root
+	if len(path) == 2 {
+		intermediate, err = checkedReportDirectory(parent, path[0])
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		if err == nil && ModeIsLink(info.Mode()) {
-			return errors.New("refusing a symlinked report root")
-		}
+		defer intermediate.Close() //nolint:errcheck // read-only directory handle
+		parent = intermediate
 	}
-	info, err := os.Lstat(root)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if ModeIsLink(info.Mode()) {
-		return errors.New("refusing a symlinked report root")
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("report root is not a directory: %s", root)
-	}
-	parent, err := os.OpenRoot(filepath.Dir(root))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer parent.Close() //nolint:errcheck // read-only directory handle
-	report, err := parent.OpenRoot(filepath.Base(root))
+	name := path[len(path)-1]
+	report, err := checkedReportDirectory(parent, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -139,15 +156,74 @@ func RemoveSubagentReports(root string, ids []string) error {
 		return err
 	}
 	empty, removalErr := removeOpenSubagentReports(report, ids)
-	if err := report.Close(); err != nil {
-		removalErr = errors.Join(removalErr, err)
-	}
 	if empty {
-		if err := parent.Remove(filepath.Base(root)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeEmptyReportDirectory(parent, report, name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			removalErr = errors.Join(removalErr, err)
 		}
 	}
+	if err := report.Close(); err != nil {
+		removalErr = errors.Join(removalErr, err)
+	}
 	return removalErr
+}
+
+// removeEmptyReportDirectory checks the name again while the verified directory
+// stays open. Root.Remove with a trailing separator rejects an ordinary file;
+// Go has no atomic same-directory-only removal relative to an os.Root.
+func removeEmptyReportDirectory(parent, report *os.Root, name string) error {
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if ModeIsLink(info.Mode()) || !info.IsDir() {
+		return fmt.Errorf("report path %q changed during removal", name)
+	}
+	opened, err := report.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, opened) {
+		return fmt.Errorf("report path %q changed during removal", name)
+	}
+	return parent.Remove(name + string(filepath.Separator))
+}
+
+// reportRootLayout is called only after validating the whole suffix.
+func reportRootLayout(root string) (string, []string) {
+	if filepath.Base(root) == ReportRootDir {
+		return filepath.Dir(root), []string{ReportRootDir}
+	}
+	return filepath.Dir(filepath.Dir(root)), []string{".mj", "agents"}
+}
+
+// checkedReportDirectory binds a non-link directory's name to its opened handle.
+func checkedReportDirectory(parent *os.Root, name string) (*os.Root, error) {
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	return openCheckedReportDirectory(parent, name, info)
+}
+
+// openCheckedReportDirectory compares the earlier check with the opened object.
+func openCheckedReportDirectory(parent *os.Root, name string, info os.FileInfo) (*os.Root, error) {
+	if ModeIsLink(info.Mode()) || !info.IsDir() {
+		return nil, fmt.Errorf("refusing redirected or non-directory report path %q", name)
+	}
+	child, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := child.Stat(".")
+	if err != nil {
+		_ = child.Close()
+		return nil, err
+	}
+	if !os.SameFile(info, opened) {
+		_ = child.Close()
+		return nil, fmt.Errorf("report path %q changed during removal", name)
+	}
+	return child, nil
 }
 
 // removeOpenSubagentReports operates relative to the checked report root.

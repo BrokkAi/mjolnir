@@ -106,7 +106,7 @@ func TestOperationsPOSIXReportRemoval(t *testing.T) {
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(temp, id)}
 	executor := &recordingOperationsExecutor{}
 	ops := OperationsFor(locator, nil)
-	if err := ops.RemoveSubagentReports(executor, id, root, []string{"aa"}); err != nil {
+	if err := ops.RemoveSubagentReports(executor, id, root, "", []string{"aa"}); err != nil {
 		t.Fatal(err)
 	}
 	expected, err := core.CommandOnLocator(core.SshTrafficClassControl, locator, id, []string{"sh", "-c", removeReportDirsScript, "mj-remove-reports", root, "aa"}, "remove sub-agent report directories")
@@ -130,7 +130,7 @@ func TestOperationsPOSIXReportRemoval(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := ops.RemoveSubagentReports(executor, id, link, []string{"aa"}); err == nil {
+	if err := ops.RemoveSubagentReports(executor, id, link, "", []string{"aa"}); err == nil {
 		t.Fatal("accepted symbolic-link root")
 	}
 }

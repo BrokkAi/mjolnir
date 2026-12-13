@@ -304,8 +304,8 @@ type workerCommandWindowsCleanup struct {
 }
 
 type workerCommandRemoveSubagentReports struct {
-	root     string
-	children []string
+	root, expectedRoot string
+	children           []string
 }
 
 type workerCommandRemoveWorkerRootFile struct{ root, name string }
@@ -985,7 +985,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 	case workerCommandClearWindowsProfile:
 		return core.ClearWindowsProfile(command.home, command.clear, command.protected)
 	case workerCommandRemoveSubagentReports:
-		return core.RemoveSubagentReports(command.root, command.children)
+		return core.RemoveSubagentReports(command.root, command.expectedRoot, command.children)
 	case workerCommandRemoveWorkerRootFile:
 		return core.RemoveWorkerRootFile(command.root, command.name)
 	case workerCommandEnsureDirectory:

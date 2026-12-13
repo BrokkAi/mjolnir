@@ -106,3 +106,141 @@ func TestSubagentReportRootAnchoredAcrossPathReplacement(t *testing.T) {
 		t.Fatalf("outside child changed: %v", err)
 	}
 }
+
+func TestReportWalkRejectsReplacedDirectoryIdentity(t *testing.T) {
+	for _, parts := range [][]string{{".mj", "agents"}, {".mj-agents"}} {
+		t.Run(strings.Join(parts, "/"), func(t *testing.T) {
+			base := t.TempDir()
+			parentPath := base
+			if len(parts) == 2 {
+				parentPath = filepath.Join(base, parts[0])
+				if err := os.Mkdir(parentPath, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			name := parts[len(parts)-1]
+			dir := filepath.Join(parentPath, name)
+			other := filepath.Join(base, "other")
+			for _, path := range []string{dir, other} {
+				if err := os.MkdirAll(filepath.Join(path, "aa"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parent, err := os.OpenRoot(parentPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer parent.Close()
+			info, err := parent.Lstat(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(dir, dir+"-old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			opened, err := openCheckedReportDirectory(parent, name, info)
+			if err == nil {
+				opened.Close()
+				t.Fatal("accepted different directory")
+			}
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(other, dir); err != nil {
+				t.Fatal(err)
+			}
+			opened, err = openCheckedReportDirectory(parent, name, info)
+			if err == nil {
+				opened.Close()
+				t.Fatal("accepted redirected directory")
+			}
+			for _, path := range []string{filepath.Join(other, "aa"), filepath.Join(dir+"-old", "aa")} {
+				if _, err := os.Stat(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestReportPruningOnlyRemovesDirectories(t *testing.T) {
+	base := t.TempDir()
+	for _, suffix := range []string{ReportRootDir, ProjectReportRootDir} {
+		root := filepath.Join(base, filepath.FromSlash(suffix))
+		if err := RemoveSubagentReports(root, root, []string{"aa"}); err != nil {
+			t.Fatalf("missing root: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "aa"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveSubagentReports(root, root, []string{"aa"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(root); !os.IsNotExist(err) {
+			t.Fatalf("empty root remains: %v", err)
+		}
+		if err := os.WriteFile(root, []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		parent, err := os.OpenRoot(filepath.Dir(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		verifiedPath := filepath.Join(filepath.Dir(root), "verified")
+		if err := os.Mkdir(verifiedPath, 0700); err != nil {
+			t.Fatal(err)
+		}
+		verified, err := os.OpenRoot(verifiedPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = removeEmptyReportDirectory(parent, verified, filepath.Base(root))
+		verified.Close()
+		parent.Close()
+		if err == nil {
+			t.Fatal("pruned a replacement file")
+		}
+		if _, err := os.Stat(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestReportRemovalRequiresRecordedAnchor(t *testing.T) {
+	base := t.TempDir()
+	trusted := filepath.Join(base, "trusted", ".mj", "agents")
+	other := filepath.Join(base, "other", ".mj", "agents")
+	for _, root := range []string{trusted, other} {
+		if err := os.MkdirAll(filepath.Join(root, "aa"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RemoveSubagentReports(other, trusted, []string{"aa"}); err == nil {
+		t.Fatal("accepted another project's report root")
+	}
+	if _, err := os.Stat(filepath.Join(other, "aa")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReportRemovalAcceptsRecordedAnchorAlias(t *testing.T) {
+	base := t.TempDir()
+	project := filepath.Join(base, "project")
+	alias := filepath.Join(base, "alias")
+	root := filepath.Join(project, ".mj", "agents")
+	if err := os.MkdirAll(filepath.Join(root, "aa"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(project, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveSubagentReports(root, filepath.Join(alias, ".mj", "agents"), []string{"aa"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "aa")); !os.IsNotExist(err) {
+		t.Fatalf("child remains: %v", err)
+	}
+}

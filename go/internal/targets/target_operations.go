@@ -177,7 +177,7 @@ exit "$status"
 `
 
 // RemoveSubagentReports reclaims only the specified child report directories.
-func (o Operations) RemoveSubagentReports(executor core.CommandExecutor, sessionID, reportRoot string, childIDs []string) error {
+func (o Operations) RemoveSubagentReports(executor core.CommandExecutor, sessionID, reportRoot, expectedRoot string, childIDs []string) error {
 	if err := core.ValidateSubagentReportRoot(o.locator.HostOS(), reportRoot); err != nil {
 		return err
 	}
@@ -186,9 +186,9 @@ func (o Operations) RemoveSubagentReports(executor core.CommandExecutor, session
 	}
 	if windows, ok := WindowsTargetOf(o.locator); ok {
 		if windows.Local() {
-			return core.RemoveSubagentReports(reportRoot, childIDs)
+			return core.RemoveSubagentReports(reportRoot, expectedRoot, childIDs)
 		}
-		args := []string{"remove-subagent-reports", "--root", core.TextForSSH(core.SshHostOsWindows, reportRoot)}
+		args := []string{"remove-subagent-reports", "--root", core.TextForSSH(core.SshHostOsWindows, reportRoot), "--expected-root", core.TextForSSH(core.SshHostOsWindows, expectedRoot)}
 		for _, id := range childIDs {
 			args = append(args, "--child", id)
 		}

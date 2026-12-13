@@ -761,6 +761,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		}, func() workerCommand { return revokeLaunch }),
 		leaf("remove-subagent-reports", "Remove sub-agent report directories", true, func(flags *pflag.FlagSet) {
 			path(flags, &removeSubagentReports.root, "root", "")
+			path(flags, &removeSubagentReports.expectedRoot, "expected_root", "")
 			repeated(flags, &removeSubagentReports.children, "child", "child", "", true)
 		}, func() workerCommand { return removeSubagentReports }),
 		leaf("remove-worker-root-file", "Remove a file from a stopped worker root", true, func(flags *pflag.FlagSet) {

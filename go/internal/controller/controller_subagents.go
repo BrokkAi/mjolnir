@@ -32,14 +32,15 @@ func prepareReportDir(executor core.CommandExecutor, backend *core.TargetsTarget
 
 // A pre-close snapshot survives the cascade deleting the children's rows.
 type subagentReportCleanup struct {
-	backend   core.TargetsTargetLocator
-	sessionID string
-	root      string
-	childIDs  []string
+	backend      core.TargetsTargetLocator
+	sessionID    string
+	root         string
+	expectedRoot string
+	childIDs     []string
 }
 
 func (s *subagentReportCleanup) execute(executor core.CommandExecutor) error {
-	return targets.OperationsFor(&s.backend, workerstaging.ControlWorker{}).RemoveSubagentReports(executor, s.sessionID, s.root, s.childIDs)
+	return targets.OperationsFor(&s.backend, workerstaging.ControlWorker{}).RemoveSubagentReports(executor, s.sessionID, s.root, s.expectedRoot, s.childIDs)
 }
 
 // Rust: `Path::ends_with`, which compares whole components.
@@ -52,6 +53,33 @@ func cleanupOwnedReports(authority *reclamation, backend *core.TargetsTargetLoca
 	V0 string
 	V1 string
 }, executor core.CommandExecutor) error {
+	if len(reports) == 0 {
+		return nil
+	}
+	expectedRoot := ""
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		if authority == nil {
+			return errors.New("report removal requires the owning environment")
+		}
+		placement := authority.environment.Placement
+		project := placement.ProjectDirectory
+		if placement.ManagedWorktree != nil {
+			directory, ok := placement.ManagedWorktree.CheckoutDirectory()
+			if !ok {
+				return errors.New("environment project directory is unavailable")
+			}
+			project = &directory
+		}
+		if project != nil {
+			expectedRoot = core.JoinForSSH(core.SshHostOsWindows, *project, core.ProjectReportRootDir)
+		} else {
+			workspace := targets.WorkspaceRoot(backend, placement.ContainerWorkspace, sessionID)
+			if workspace == "" {
+				return errors.New("environment workspace is unavailable")
+			}
+			expectedRoot = core.JoinForSSH(core.SshHostOsWindows, workspace, core.ReportRootDir)
+		}
+	}
 	for _, report := range reports {
 		childID, directory := report.V0, report.V1
 		parts := core.ComponentsForSSH(backend.HostOS(), directory)
@@ -63,10 +91,11 @@ func cleanupOwnedReports(authority *reclamation, backend *core.TargetsTargetLoca
 			return errors.New("environment report root is unavailable")
 		}
 		cleanup := subagentReportCleanup{
-			backend:   *backend,
-			sessionID: sessionID,
-			root:      root,
-			childIDs:  []string{childID},
+			backend:      *backend,
+			sessionID:    sessionID,
+			root:         root,
+			expectedRoot: expectedRoot,
+			childIDs:     []string{childID},
 		}
 		if err := cleanup.execute(executor); err != nil {
 			return err
