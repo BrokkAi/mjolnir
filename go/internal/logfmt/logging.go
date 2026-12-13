@@ -537,6 +537,7 @@ var goPackageCrates = map[string]string{
 	"internal/githubwatch":      "mj_github_watch",
 	"internal/harnessinstall":   "mj_harness_install",
 	"internal/l10n":             "mj_core",
+	"internal/launchfence":      "mj_worker_staging",
 	"internal/logfmt":           "mj_worker",
 	"internal/microvm":          "mj_microvm",
 	"internal/mjimport":         "mj_import",
