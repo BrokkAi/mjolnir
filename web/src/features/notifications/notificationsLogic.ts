@@ -80,14 +80,14 @@ export function notificationsIgnored(row: SessionRow): boolean {
 /**
  * Whether the session has a live vanilla elicitation waiting for the person.
  * The daemon is the single owner of this fact: it publishes
- * `notification_card.form` with source `elicitation` only for a person-owned
+ * `notification_card.has_decision_form` only for a person-owned
  * elicitation (on the holder, or on an unmuted ancestor when the holder is a
  * muted subagent). Pending-elicitation counts alone must not be trusted — a
  * subagent whose elicitation routes to its parent still carries them, with
  * no form published. A muted session's elicitation is not shown.
  */
 export function hasLiveElicitation(row: SessionRow): boolean {
-  return !notificationsIgnored(row) && row.notification_card?.form?.source === 'elicitation';
+  return !notificationsIgnored(row) && row.notification_card?.has_decision_form === true;
 }
 
 /** When the live elicitation was raised; the key Decisions orders it by. */
