@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -746,22 +747,24 @@ func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *t
 		restarted := filepath.Join(root, "restarted")
 		requireNoError(t, os.WriteFile(binary, []byte("old worker"), 0o666))
 		requireNoError(t, os.WriteFile(launch, []byte("old launch schema"), 0o666))
-		nextLaunch := filepath.Join(directory, "next-launch.json")
-		requireNoError(t, os.WriteFile(nextLaunch, []byte("new launch schema"), 0o666))
+		settings := []byte(`{"session_id":"fixture","harness":"claude","bridge_command":"/usr/bin/false","bridge_args":[],"environment":{},"cwd":"workspace","execution_policy":true}`)
 		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 		binaryRefresh, err := workerstaging.WorkerBinaryRefreshPlan(&locator, sessionID)
 		requireNoError(t, err)
-		digest := sha256.Sum256([]byte("new launch schema"))
+		digest := sha256.Sum256(settings)
 		plan := sessiontypes.WorkerRecoveryPlan{
 			SourceTarget:  core.TargetLocatorLocalBare{WorkerRoot: root},
+			LaunchLocator: locator,
+			LaunchRoot:    root,
 			LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("printf", []string{"dead\n"})),
 			BinaryRefresh: binaryRefresh,
 			LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{
+				Settings:        settings,
 				ExpectedSHA256:  hex.EncodeToString(digest[:]),
 				InstalledDigest: workerstaging.InstalledFileDigestCommand(&locator, launch, "identify test launch config"),
 				Replace: core.CommandPlan{
 					Description: "install new launch schema",
-					Commands:    []core.CommandSpec{core.NewCommandSpec("cp", []string{nextLaunch, launch})},
+					Commands:    []core.CommandSpec{},
 				},
 			},
 			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
@@ -795,11 +798,18 @@ func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *t
 
 		// The same recovery plan retries after the matching worker is installed;
 		// no controller restart or replanning is needed.
-		requireNoError(t, os.WriteFile(os.Getenv("MJ_WORKER_BINARY"), workerstaging.StampedWorker([]byte("new worker")), 0o666))
-		_, err = sessionruntime.RecoverWorkerControlled(ctx, plan, false, &sessionID, core.ProcessExecutor{})
+		fake, err := os.ReadFile(core.FakeWorkerDispatcher())
 		requireNoError(t, err)
-		requireFileText(t, binary, string(workerstaging.StampedWorker([]byte("new worker"))))
-		requireFileText(t, launch, "new launch schema")
+		requireNoError(t, os.WriteFile(os.Getenv("MJ_WORKER_BINARY"), fake, 0o755))
+		requireNoError(t, os.WriteFile(filepath.Join(root, "hel.script"), []byte("[ \"$1 $2\" = \"worker run\" ] && touch "+core.PosixQuote(restarted)+"\n"), 0o755))
+		executor := newFenceFixtureExecutor(t, core.ProcessExecutor{})
+		_, err = sessionruntime.RecoverWorkerControlled(ctx, plan, false, &sessionID, executor)
+		requireNoError(t, err)
+		requireFileText(t, binary, string(fake))
+		if !bytes.Equal(executor.settings, settings) {
+			t.Fatal("published settings differ")
+		}
+		requireFileText(t, launch, "old launch schema")
 		if !pathExists(restarted) {
 			t.Fatal("the worker was not restarted")
 		}

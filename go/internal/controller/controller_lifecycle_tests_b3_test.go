@@ -394,7 +394,7 @@ func TestLifecycleInvalidPublishedMirrorRestartsRetainedWorker(t *testing.T) {
 		ctx,
 		&admission,
 		core.LatchRelaySession,
-		core.ProcessExecutor{},
+		newFenceFixtureExecutor(t, core.ProcessExecutor{}),
 		&channels.Control,
 		&core.SuspendConsent{},
 		func(context.Context) error {

@@ -193,7 +193,7 @@ func TestAFailedFinalSyncReturnsTheSessionToRunningAndReleasesItsBarrier(t *test
 			workerRoot, proxy,
 		))
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		_, err = controller.SuspendSessionManagedControlled(ctx, &admission, core.LatchRelaySession, core.ProcessExecutor{}, &channels.Control,
+		_, err = controller.SuspendSessionManagedControlled(ctx, &admission, core.LatchRelaySession, newFenceFixtureExecutor(t, core.ProcessExecutor{}), &channels.Control,
 			&core.SuspendConsent{}, nil, SuspendSettlementSuspend)
 		if err == nil || !strings.Contains(err.Error(), "injected final sync provider failure") {
 			t.Fatalf("the suspend did not report the provider failure: %v", err)
