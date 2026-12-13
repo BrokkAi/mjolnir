@@ -910,13 +910,16 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	spec.Settings = staged.Settings
+	spec.DestinationMemory, err = checkpoint.DestinationMemoryFromSettings(staged.Settings)
+	if err != nil {
+		return core.MaterializedSession{}, err
+	}
 	localSpec := filepath.Join(staging, "resume-parent-recovery.json")
 	specBody, err := core.SerdeJSON(spec)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	if err := os.WriteFile(localSpec, specBody, 0o666); err != nil {
+	if err := os.WriteFile(localSpec, specBody, 0o600); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	if err := uploadCheckpointSpec(executor, &backend, sessionID, localSpec, remoteSpec); err != nil {
@@ -1677,7 +1680,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	if err := os.WriteFile(localSpec, body, 0o666); err != nil {
+	if err := os.WriteFile(localSpec, body, 0o600); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	if err := uploadCheckpointSpec(executor, &backend, sessionID, localSpec, remoteSpec); err != nil {
@@ -1976,7 +1979,7 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	if err := os.WriteFile(localSpec, specBody, 0o666); err != nil {
+	if err := os.WriteFile(localSpec, specBody, 0o600); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	seedBody, err := core.SerdeJSON(seed)

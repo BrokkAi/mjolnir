@@ -819,12 +819,13 @@ printf '%s' '{"revision":1}'
 `), 0o700))
 	}
 	destinationSettings := checkpointMust(json.Marshal(crossLaunch))(t)
+	destinationMemory := checkpointMust(DestinationMemoryFromSettings(destinationSettings))(t)
 	checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
 		ReportRoot:            nil,
 		ArchivePath:           spec.OutputPath,
 		WorkspaceRoot:         spec.WorkspaceRoot,
 		RelayRoot:             crossRelay,
-		Settings:              destinationSettings,
+		DestinationMemory:     destinationMemory,
 		HarnessHome:           crossHome,
 		RestoreRepositories:   false,
 		RestoreNative:         false,
