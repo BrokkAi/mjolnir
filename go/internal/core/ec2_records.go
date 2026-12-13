@@ -173,19 +173,32 @@ func SSHIdentityFiles(ssh *SshTarget) []string {
 	return files
 }
 
-// LookupEc2HostForIdentity resolves the original identity without refreshing SSH configuration.
-func LookupEc2HostForIdentity(identity, recordsRoot string) (Ec2InstanceRef, bool) {
+func ec2IdentityOperation(identity, recordsRoot string) ([]string, string, bool) {
 	// Paths compare by components, as Rust's Path does: `.` is dropped and
 	// `..` is kept, never resolved.
 	components := statePathComponents(identity)
 	if len(components) < 3 || components[len(components)-1] != "id_ed25519" {
-		return Ec2InstanceRef{}, false
+		return nil, "", false
 	}
 	operation := components[len(components)-2]
 	// Only a key directly inside the records root names a record; this also
 	// rejects `..` components, which never compare equal to the root.
 	if operation == ".." || operation == "/" ||
 		!slices.Equal(components[:len(components)-2], statePathComponents(recordsRoot)) {
+		return nil, "", false
+	}
+	return components, operation, true
+}
+
+func IsEc2ManagedIdentityPath(identity, recordsRoot string) bool {
+	_, _, ok := ec2IdentityOperation(identity, recordsRoot)
+	return ok
+}
+
+// LookupEc2HostForIdentity resolves the original identity without refreshing SSH configuration.
+func LookupEc2HostForIdentity(identity, recordsRoot string) (Ec2InstanceRef, bool) {
+	components, operation, ok := ec2IdentityOperation(identity, recordsRoot)
+	if !ok {
 		return Ec2InstanceRef{}, false
 	}
 	// The record beside the key: the key's parent built from its

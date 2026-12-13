@@ -1445,7 +1445,7 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 	configured, ssh := machine.(core.MachineSsh)
 	changed := ssh && (configured.SSH.IdentityFile == nil || !core.HostPathEqual(identity, *configured.SSH.IdentityFile))
 	if !found {
-		if changed {
+		if changed && core.IsEc2ManagedIdentityPath(identity, core.Ec2RecordsDir()) {
 			return nil, errors.New("recorded SSH identity differs from configured host and its EC2 record cannot prove termination")
 		}
 		return nil, nil

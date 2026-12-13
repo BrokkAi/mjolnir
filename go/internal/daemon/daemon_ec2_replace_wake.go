@@ -20,11 +20,13 @@ type ec2ReplacementWakes struct {
 }
 
 type ec2ReplacementWakeTarget struct {
-	running    bool
-	pending    bool
-	hint       bool
-	timer      *time.Timer
-	generation uint64
+	running         bool
+	pending         bool
+	hint            bool
+	timer           *time.Timer
+	generation      uint64
+	retryTimer      *time.Timer
+	retryGeneration uint64
 }
 
 func newEc2ReplacementWakes(ctx context.Context, debounce time.Duration, run func(context.Context, string, bool)) *ec2ReplacementWakes {
@@ -70,6 +72,40 @@ func (w *ec2ReplacementWakes) schedule(name string, delay time.Duration) {
 	})
 }
 
+func (w *ec2ReplacementWakes) clearRetryLocked(t *ec2ReplacementWakeTarget) {
+	t.retryGeneration++
+	if t.retryTimer != nil {
+		t.retryTimer.Stop()
+		t.retryTimer = nil
+	}
+}
+func (w *ec2ReplacementWakes) clearRetry(name string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if t := w.targets[name]; t != nil {
+		w.clearRetryLocked(t)
+	}
+}
+func (w *ec2ReplacementWakes) scheduleRetry(name string, delay time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.ctx.Err() != nil {
+		return
+	}
+	t := w.targetLocked(name)
+	w.clearRetryLocked(t)
+	generation := t.retryGeneration
+	t.retryTimer = time.AfterFunc(delay, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.closed || w.ctx.Err() != nil || t.retryGeneration != generation {
+			return
+		}
+		t.retryTimer = nil
+		w.wakeLocked(name, t, false)
+	})
+}
+
 func (w *ec2ReplacementWakes) reconnected(name string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -98,6 +134,7 @@ func (w *ec2ReplacementWakes) wake(name string, hint bool) {
 }
 
 func (w *ec2ReplacementWakes) wakeLocked(name string, t *ec2ReplacementWakeTarget, hint bool) {
+	w.clearRetryLocked(t)
 	t.pending = true
 	t.hint = t.hint || hint
 	if t.running {
@@ -127,6 +164,7 @@ func (w *ec2ReplacementWakes) stop() {
 	w.closed = true
 	w.cancel()
 	for _, t := range w.targets {
+		w.clearRetryLocked(t)
 		if t.timer != nil {
 			t.timer.Stop()
 			t.timer = nil

@@ -858,7 +858,6 @@ prepareDestination:
 		subagentPreference = store.SubagentPreferenceWriteIfAbsent
 	}
 	var retryConfig core.Config
-	var releaseEc2Admission func()
 	registration, err := blocking(ctx, func() (createRegistration, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -870,10 +869,11 @@ prepareDestination:
 			retryConfig = loaded.Config
 			return createRegistration{}, unpreparedWindows
 		}
-		releaseEc2Admission, err = r.acquireEc2AdmissionGuard(&loaded.Config, request.TargetTemplateID)
+		releaseEc2Admission, err := r.acquireEc2AdmissionGuard(&loaded.Config, request.TargetTemplateID)
 		if err != nil {
 			return createRegistration{}, err
 		}
+		defer releaseEc2Admission()
 		pathExecutor := control.executor().WithDeadline(30 * time.Second)
 		var projectDirectory *string
 		if request.ProjectDirectory != nil {
@@ -949,9 +949,6 @@ prepareDestination:
 		}, nil
 	})
 	if err != nil {
-		if releaseEc2Admission != nil {
-			releaseEc2Admission()
-		}
 		upgradeWork.Release()
 		containerAdmission.Drop()
 		if errors.Is(err, unpreparedWindows) {
@@ -965,7 +962,6 @@ prepareDestination:
 
 		return client.RegisteredSession{}, nil, nil, err
 	}
-	defer releaseEc2Admission()
 	defer containerAdmission.Drop()
 	defer upgradeWork.Release()
 	registered := registration.registered

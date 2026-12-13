@@ -76,3 +76,28 @@ func TestEc2ReplacementWakeHintReplacesDebounceWithRecheck(t *testing.T) {
 		t.Fatal("the original debounce prevented the recheck")
 	}
 }
+
+func TestEc2ReplacementWakeReconnectKeepsRetryAndStopCancels(t *testing.T) {
+	started := make(chan bool, 2)
+	w := newEc2ReplacementWakes(context.Background(), 30*time.Millisecond, func(_ context.Context, _ string, hint bool) { started <- hint })
+	w.unreachable("host")
+	w.scheduleRetry("host", 70*time.Millisecond)
+	w.reconnected("host")
+	select {
+	case <-started:
+		t.Fatal("debounce was not cancelled")
+	case <-time.After(45 * time.Millisecond):
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("retry was cancelled by reconnect")
+	}
+	w.scheduleRetry("host", 30*time.Millisecond)
+	w.stop()
+	select {
+	case <-started:
+		t.Fatal("retry ran after stop")
+	case <-time.After(60 * time.Millisecond):
+	}
+}

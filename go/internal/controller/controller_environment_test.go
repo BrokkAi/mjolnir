@@ -917,3 +917,21 @@ func TestRecordedEc2TombstoneSettlesStoppedCleanupOnReusedIP(t *testing.T) {
 		t.Fatalf("environment not reclaimed: %+v", environment)
 	}
 }
+
+func TestRecordedPlacementLossRotatedIdentity(t *testing.T) {
+	old := filepath.Join(t.TempDir(), "id_old")
+	newKey := filepath.Join(t.TempDir(), "id_new")
+	session := boxSession(t)
+	session.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{IdentityFile: &old}}}
+	config := core.DefaultConfig()
+	config.Machines[*session.MachineID] = core.MachineSsh{SSH: core.SshConnection{IdentityFile: &newKey}}
+	loss, err := recordedPlacementLoss(&session, &config, newControlledExecutor(nil, false))
+	if loss != nil || err != nil {
+		t.Fatalf("ordinary key rotation: %v %v", loss, err)
+	}
+	old = filepath.Join(core.Ec2RecordsDir(), "missing-operation", "id_ed25519")
+	loss, err = recordedPlacementLoss(&session, &config, newControlledExecutor(nil, false))
+	if loss != nil || err == nil {
+		t.Fatalf("managed key rotation: %v %v", loss, err)
+	}
+}

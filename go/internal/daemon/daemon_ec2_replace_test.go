@@ -127,6 +127,31 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 			t.Fatalf("attention pause: %v", err)
 		}
 	}
+	completedOld := "33333333333333333333333333333333"
+	completedNew := "44444444444444444444444444444444"
+	completedKey := filepath.Join(root, completedNew, "id_ed25519")
+	config.Machines["completed"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &completedKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	if err := config.SaveTo(configPath); err != nil {
+		t.Fatal(err)
+	}
+	oldRecord := controller.Ec2Record{Operation: completedOld, Target: "completed", Region: "region", State: controller.Ec2RecordStateActive}
+	if err := oldRecord.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	warning := "old host cleanup failed"
+	completed := core.Ec2HostReplacementRecord{TargetName: "completed", ReplacementID: "completed-id", OldOperation: completedOld, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := store.ClaimEc2HostReplacement(completed); err != nil || !ok {
+		t.Fatalf("completed claim: %v", err)
+	}
+	if _, ok, err := store.UpdateEc2HostReplacementCAS("completed", "completed-id", completed.Phase, func(row *core.Ec2HostReplacementRecord) error {
+		row.Phase = core.Ec2ReplacementPhaseCompleted
+		row.CompletedNewOperation = &completedNew
+		row.LastError = &warning
+		return nil
+	}); err != nil || !ok {
+		t.Fatalf("complete: %v", err)
+	}
+
 	var notices []string
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{recordsRoot: root, configPath: configPath, notify: func(msg string) { notices = append(notices, msg) }})
 	s.wakes.stop()
@@ -152,9 +177,21 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 		t.Fatalf("tombstone still present: %v", err)
 	}
 	joined := strings.Join(notices, "\n")
-	if len(notices) != 2 || !strings.Contains(joined, "mj ec2 destroy "+orphanOp+" --region region") || !strings.Contains(joined, "visible attention") || strings.Contains(joined, "stale attention") {
+	if len(notices) != 3 || !strings.Contains(joined, warning) || strings.Contains(joined, "mj ec2 destroy "+completedOld) || !strings.Contains(joined, "mj ec2 destroy "+orphanOp+" --region region") || !strings.Contains(joined, "visible attention") || strings.Contains(joined, "stale attention") {
 		t.Fatalf("notices: %v", notices)
 	}
+	notices = nil
+	oldRecord.State = controller.Ec2RecordStateCleanedUp
+	if err := oldRecord.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runStartupRecovery(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(notices, "\n"), warning) {
+		t.Fatalf("resolved warning remains: %v", notices)
+	}
+
 }
 
 type ec2FiveEIPExecutor struct {
@@ -215,7 +252,11 @@ func (e *ec2FiveEIPExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput,
 	return core.CommandOutput{}, fmt.Errorf("unexpected AWS command %v", cmd.Args)
 }
 
-func TestEc2ReplacementEndToEndAndFiveEipLimit(t *testing.T) {
+func TestEc2ReplacementEndToEndAndFiveEipLimit(t *testing.T) { testEc2ReplacementEndToEnd(t, false) }
+func TestEc2ReplacementRetriesRecoverablePhaseErrorAfterFencing(t *testing.T) {
+	testEc2ReplacementEndToEnd(t, true)
+}
+func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -275,7 +316,7 @@ func TestEc2ReplacementEndToEndAndFiveEipLimit(t *testing.T) {
 	var resumeCh = make(chan core.Ec2ResumeCandidate, 1)
 	prestage := make(chan struct{}, 1)
 	notices := make(chan string, 10)
-	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{executorFactory: func(context.Context) core.CommandExecutor { return fake }, isAttached: func(context.Context, string) (bool, error) { return false, nil }, newID: func() (string, error) {
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: 200 * time.Millisecond, retryMaxBackoff: 200 * time.Millisecond, executorFactory: func(context.Context) core.CommandExecutor { return fake }, isAttached: func(context.Context, string) (bool, error) { return false, nil }, newID: func() (string, error) {
 		if ids.Add(1) == 1 {
 			return replacementID, nil
 		}
@@ -302,7 +343,43 @@ func TestEc2ReplacementEndToEndAndFiveEipLimit(t *testing.T) {
 		rec.Platform = &platform
 		rec.HostReady = true
 		rec.State = controller.Ec2RecordStateActive
-		return *rec, rec.Save(root)
+		if err := rec.Save(root); err != nil {
+			return *rec, err
+		}
+		if failSwap {
+			configBytes, err := os.ReadFile(core.ConfigPath())
+			if err != nil {
+				return *rec, err
+			}
+			if err := os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0600); err != nil {
+				return *rec, err
+			}
+			go func() {
+				for {
+					sReady := r.ec2Replacement.Load()
+					if sReady != nil {
+						sReady.wakes.mu.Lock()
+						target := sReady.wakes.targets["spot"]
+						scheduled := target != nil && target.retryTimer != nil
+						sReady.wakes.mu.Unlock()
+						if scheduled {
+							if err := os.WriteFile(core.ConfigPath(), configBytes, 0600); err != nil {
+								t.Errorf("restore config: %v", err)
+							}
+							r.NotifySessionReconnected("mirrored")
+							sReady.notifyTargetReconnected("spot")
+							return
+						}
+					}
+					select {
+					case <-t.Context().Done():
+						return
+					case <-time.After(time.Millisecond):
+					}
+				}
+			}()
+		}
+		return *rec, nil
 	}})
 	r.setEc2ReplacementService(s)
 	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
