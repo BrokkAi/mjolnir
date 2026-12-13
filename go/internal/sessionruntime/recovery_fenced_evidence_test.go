@@ -44,10 +44,11 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 	command := core.NewCommandSpec("fixture", nil).WithPurpose("exit evidence")
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: session.Target, LaunchRoot: root, LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, ExitRecord: &targets.WorkerExitRecordRead{Command: &command}}
 	launchID := "old"
+	reason := "crash"
 	executor := &ctExecutor{}
 	executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 		if cmd.Purpose == "exit evidence" {
-			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"launch_id":%q,"reason":"crash","harness_startup_failure":{"message":"failed to open"}}`, launchID))}, nil
+			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"launch_id":%q,"reason":%q,"harness_startup_failure":{"message":"failed to open"}}`, launchID, reason))}, nil
 		}
 		if strings.Contains(strings.Join(cmd.Args, " "), "read-launch") {
 			data, _ := json.Marshal(worker.LaunchRecord{State: worker.LaunchAccepted, OperationID: "new"})
@@ -68,15 +69,29 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 			t.Fatalf("launch %q: failure = %v", tc.id, failure)
 		}
 	}
+	launchID, reason = "old", "no space left on device"
+	if _, err := deadWorkerStartupFailure(&plan, &id, executor); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, blocked := targets.WorkerRestartProblem(plan.SourceTarget, id, nil); blocked {
+		t.Fatal("stale exit marked storage full")
+	}
 	_, err = store.WorkerTestRunBlocking(context.Background(), id, "finish evidence", core.ProcessExecutor{}, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, store.FinishWorkerRestart(ctx, id, intent.OperationID)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	launchID = "new"
+	launchID, reason = "new", "crash"
 	failure, err := deadWorkerStartupFailure(&plan, &id, executor)
 	if err != nil || failure == nil {
 		t.Fatalf("accepted evidence = %v, %v", failure, err)
+	}
+	reason = "no space left on device"
+	if _, err := deadWorkerStartupFailure(&plan, &id, executor); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, blocked := targets.WorkerRestartProblem(plan.SourceTarget, id, nil); !blocked {
+		t.Fatal("matching exit did not mark storage full")
 	}
 }

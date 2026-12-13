@@ -979,9 +979,7 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 			nextProbe = now.Add(workerStartupProbeInterval)
 			if inspected.err == nil {
 				found := inspected.found
-				if found.Holder == "unknown" || found.Holder == "missing" {
-					launchUnidentified = true
-				}
+				launchUnidentified = found.Startup == nil && found.Exit == nil
 				probeError = nil
 				if found.EvidenceError != "" {
 					probeError = fmt.Errorf("worker records unavailable: %s", found.EvidenceError)

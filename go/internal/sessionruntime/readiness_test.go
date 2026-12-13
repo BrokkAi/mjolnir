@@ -1627,7 +1627,9 @@ func (windowsLaunchBeforeLock) connectAttempt(context.Context) (string, error) {
 	return "", errors.New("not yet listening")
 }
 func (windowsLaunchBeforeLock) inspect(context.Context, *atomic.Bool) (workerstaging.WorkerProbe, error) {
-	return workerstaging.WorkerProbe{Holder: "free", Pids: []uint32{}, Startup: &workerstaging.WorkerStartupRecord{Step: "old"}, Exit: &workerstaging.WorkerExitRecord{Reason: "previous launch"}}, nil
+	probe := workerstaging.WorkerProbe{Holder: "free", Pids: []uint32{}, Startup: &workerstaging.WorkerStartupRecord{LaunchID: "old", Step: "old"}, Exit: &workerstaging.WorkerExitRecord{LaunchID: "old", Reason: "previous launch"}}
+	probe.KeepLaunchEvidence("new")
+	return probe, nil
 }
 func TestWindowsReadinessDoesNotRetryFromPreviousLaunchRecords(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -1650,7 +1652,9 @@ func (w *windowsDelayedStart) connectAttempt(context.Context) (string, error) {
 }
 func (w *windowsDelayedStart) inspect(context.Context, *atomic.Bool) (workerstaging.WorkerProbe, error) {
 	w.inspected.Store(true)
-	return workerstaging.WorkerProbe{Holder: "free", Pids: []uint32{}, Startup: &workerstaging.WorkerStartupRecord{Step: "old"}, Exit: &workerstaging.WorkerExitRecord{Reason: "previous launch"}}, nil
+	probe := workerstaging.WorkerProbe{Holder: "free", Pids: []uint32{}, Startup: &workerstaging.WorkerStartupRecord{LaunchID: "old", Step: "old"}, Exit: &workerstaging.WorkerExitRecord{LaunchID: "old", Reason: "previous launch"}}
+	probe.KeepLaunchEvidence("new")
+	return probe, nil
 }
 func TestWindowsDelayedLaunchStillConnects(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

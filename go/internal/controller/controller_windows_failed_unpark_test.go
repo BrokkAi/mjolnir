@@ -22,6 +22,7 @@ type failedWakeReadOnlyExecutor struct {
 	core.ProcessExecutor
 	present   bool
 	liveness  string
+	launchID  string
 	reads     int
 	platforms int
 }
@@ -41,7 +42,7 @@ func (e *failedWakeReadOnlyExecutor) Execute(command *core.CommandSpec) (core.Co
 		if !e.present {
 			return core.CommandOutput{Status: 1, Stderr: []byte("missing build")}, nil
 		}
-		return core.CommandOutput{Stdout: []byte(`{"reason":"startup failed","harness_startup_failure":{"message":"workspace disappeared","kind":"working_directory_unavailable"}}`), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"launch_id":%q,"reason":"startup failed","harness_startup_failure":{"message":"workspace disappeared","kind":"working_directory_unavailable"}}`, e.launchID)), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	default:
 		return core.CommandOutput{}, fmt.Errorf("forbidden publication or store operation %q", command.Purpose)
 	}
@@ -92,7 +93,7 @@ func failedUnparkWindowsEvidence(t *testing.T, present bool) {
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
 	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
-	executor := &failedWakeReadOnlyExecutor{present: present, liveness: "dead"}
+	executor := &failedWakeReadOnlyExecutor{present: present, liveness: "dead", launchID: owner.OperationID()}
 	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, backend, "worker")
 	if err == nil || executor.reads != 1 || downloads.Load() != 0 || (!present && !strings.Contains(logs.String(), "could not read the failed wake's worker exit record")) {
 		t.Fatalf("error=%v reads=%d downloads=%d logs=%s", err, executor.reads, downloads.Load(), logs.String())
