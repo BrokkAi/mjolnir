@@ -15,7 +15,74 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+func TestRecoveryFencesWithPreparedWorkerWhenInstalledWorkerMissing(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_RECOVERY_PREPARED_FENCE_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	id := core.LeasedRelaySession
+	root := filepath.Join(t.TempDir(), id)
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	session, err := store.ReadDurableSessionRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	if err := store.SaveSession(session); err != nil {
+		t.Fatal(err)
+	}
+	record := worker.LaunchRecord{Revision: 4, State: worker.LaunchPending, OperationID: "old"}
+	body, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepared := filepath.Join(root, "hel.prepared-test")
+	var commands []string
+	executor := &ctExecutor{}
+	executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		args := strings.Join(cmd.Args, " ")
+		if cmd.Program == filepath.Join(root, "hel") {
+			commands = append(commands, "installed")
+			return core.CommandOutput{}, os.ErrNotExist
+		}
+		if cmd.Program != prepared {
+			return core.CommandOutput{}, fmt.Errorf("unexpected executable %s", cmd.Program)
+		}
+		if strings.Contains(args, "read-launch") {
+			commands = append(commands, "read")
+			return core.CommandOutput{Stdout: body}, nil
+		}
+		if strings.Contains(args, "revoke-launch") {
+			commands = append(commands, "revoke")
+			return core.CommandOutput{Stdout: []byte(worker.LaunchDidRevoke)}, nil
+		}
+		return core.CommandOutput{}, fmt.Errorf("unexpected command %s", args)
+	}
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	_, err = store.WorkerTestRunBlocking(context.Background(), id, "fence prepared worker", executor, func(ctx context.Context) (struct{}, error) {
+		owner, err := store.Require(ctx, id)
+		if err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, workerstaging.FenceDeadWorkerWithPrepared(ctx, owner, executor, &locator, root, prepared)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(commands, ",") != "installed,read,revoke" {
+		t.Fatalf("commands = %v", commands)
+	}
+}
 
 func TestRecoveryRevokesBeforeSettlingDeadIntent(t *testing.T) {
 	if !isolatedProjectionChild(t, "MJ_RECOVERY_DEAD_FENCE_CHILD") {

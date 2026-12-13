@@ -90,25 +90,37 @@ func WorkerEvidenceLayout(fenced bool) WorkerEvidence {
 // FenceDeadWorker prevents an observed-dead launch from starting after its
 // durable intent is settled. Occupied or changed state must be observed again.
 func FenceDeadWorker(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) error {
-	_, fenced, err := ReadWorkerRootFence(executor, locator, root)
+	return FenceDeadWorkerWithPrepared(ctx, owner, executor, locator, root, "")
+}
+
+// FenceDeadWorkerWithPrepared uses a recovery candidate when the installed worker cannot read the fence.
+func FenceDeadWorkerWithPrepared(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, prepared string) error {
+	layout, err := launchfence.ReadLayout(executor, locator, root)
 	if err != nil {
 		// Settling without knowing the fence could let a pending launch start
 		// after its session was settled.
 		return fmt.Errorf("read the worker launch fence before settling a dead worker: %w", err)
 	}
-	if !fenced {
+	if !layout.RequireLaunchID {
 		return nil
 	}
 	installed, capable, err := ReadInstalledLaunchFence(executor, locator, root)
 	if err != nil {
 		return err
 	}
-	if !capable {
-		return &launchfence.WorkerInstallRequired{Root: root}
-	}
 	executable := root + "/hel"
 	if _, ok := targets.WindowsTargetOf(locator); ok {
 		executable = targets.WindowsWorkerBinary(root)
+	}
+	if !capable {
+		if prepared == "" {
+			return &launchfence.WorkerInstallRequired{Root: root}
+		}
+		executable = prepared
+		installed, err = ReadLaunchFence(executor, locator, root, executable)
+		if err != nil {
+			return err
+		}
 	}
 	result, err := RevokeLaunchFence(ctx, owner, executor, locator, root, executable, installed)
 	if err != nil {

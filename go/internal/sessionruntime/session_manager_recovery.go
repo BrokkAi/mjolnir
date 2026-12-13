@@ -98,15 +98,15 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	if plan.WindowsProbeLocator != nil {
 		locator, root = plan.WindowsProbeLocator, plan.WindowsProbeRoot
 	}
-	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, locator, root)
+	rootLayout, err := launchfence.ReadLayout(executor, locator, root)
 	if err != nil {
 		return nil, fmt.Errorf("read worker evidence layout: %w", err)
 	}
-	layout := workerstaging.WorkerEvidenceLayout(fenced)
+	layout := workerstaging.WorkerEvidenceLayout(rootLayout.RequireLaunchID)
 	var data []byte
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
-		output, err = workerstaging.RunWindowsWorkerProbeWithLayout(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit", core.WorkerRootLayout{ExitEvidence: layout.ExitFile}, true)
+		output, err = workerstaging.RunWindowsWorkerProbeWithLayout(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit", rootLayout, true)
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
 		}
@@ -495,7 +495,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	output := outputs[len(outputs)-1]
 	liveness := strings.TrimSpace(core.LossyUTF8(output.Stdout))
 	if sessionID != nil {
-		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, executor, liveness)
+		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, executor, liveness, staged)
 		if err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
@@ -582,7 +582,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 
 // resumeRecoveryLaunch continues a dispatch whose acknowledgement was lost
 // with the daemon. The target record, not the new permit's ID, owns the boot.
-func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, liveness string) (*WorkerRecoveryOutcome, error) {
+func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, liveness string, staged *workerstaging.PreparedWorkerBinary) (*WorkerRecoveryOutcome, error) {
 	intent, err := store.LoadWorkerRestart(sessionID)
 	if err != nil || intent == nil || !reflect.DeepEqual(intent.Target, plan.SourceTarget) {
 		return nil, err
@@ -600,11 +600,33 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 		executable = targets.WindowsWorkerBinary(plan.LaunchRoot)
 	}
 	record, fenced, err := workerstaging.ReadWorkerRootFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
+	var needsInstall *launchfence.WorkerInstallRequired
+	preparedControl := false
+	if errors.As(err, &needsInstall) && staged != nil {
+		preparedControl = true
+		executable, err = staged.Executable()
+		if err == nil {
+			record, err = workerstaging.ReadLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	if !fenced || record.State == worker.LaunchCutover {
 		return nil, nil // No published launch: the recovery path publishes it.
+	}
+	if staged != nil && !preparedControl && liveness == "dead" {
+		_, capable, err := workerstaging.ReadInstalledLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
+		if err != nil {
+			return nil, err
+		}
+		if !capable {
+			executable, err = staged.Executable()
+			if err != nil {
+				return nil, err
+			}
+			preparedControl = true
+		}
 	}
 	swap, err := core.UpgradeActivityUnlessDraining("worker recovery swap")
 	if err != nil {
@@ -620,9 +642,12 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 				}
 				return nil, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
 			}
-			build, err := workerstaging.InstalledWorkerBuildID(executor, &plan.LaunchLocator, executable)
-			if err != nil {
-				return nil, err
+			build := ""
+			if !preparedControl {
+				build, err = workerstaging.InstalledWorkerBuildID(executor, &plan.LaunchLocator, executable)
+				if err != nil {
+					return nil, err
+				}
 			}
 			if build != record.BuildID || build != core.WorkerBuildID() {
 				result, err := workerstaging.RevokeLaunchFence(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, executable, record)
@@ -820,18 +845,16 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 		return err
 	}
 	defer swap.Release()
-	installed := false
 	if owner != nil {
 		if provedDead {
-			err := workerstaging.FenceDeadWorker(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot)
-			var needsInstall *launchfence.WorkerInstallRequired
-			if errors.As(err, &needsInstall) && staged != nil {
-				if err := staged.InstallWithExecutor(owner, executor); err != nil {
+			prepared := ""
+			if staged != nil {
+				prepared, err = staged.Executable()
+				if err != nil {
 					return err
 				}
-				installed = true
-				err = workerstaging.FenceDeadWorker(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot)
 			}
+			err := workerstaging.FenceDeadWorkerWithPrepared(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, prepared)
 			if err != nil {
 				return err
 			}
@@ -850,10 +873,8 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 		if owner == nil {
 			return errors.New("prepared recovery has no worker owner")
 		}
-		if !installed {
-			if err := staged.InstallWithExecutor(owner, executor); err != nil {
-				return err
-			}
+		if err := staged.InstallWithExecutor(owner, executor); err != nil {
+			return err
 		}
 	} else if deferred == nil {
 		if err := RefreshWorkerBinaryIfStale(executor, plan.BinaryRefresh); err != nil {

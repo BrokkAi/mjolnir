@@ -142,7 +142,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				}
 			}
 			run(func(ctx context.Context) error {
-				outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live)
+				outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live, nil)
 				if tc.refuse {
 					if err == nil {
 						return fmt.Errorf("expected admission refusal")
@@ -162,7 +162,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 			}
 			if tc.wantStart == 1 {
 				run(func(ctx context.Context) error {
-					_, err := resumeRecoveryLaunch(ctx, &plan, id, executor, "alive")
+					_, err := resumeRecoveryLaunch(ctx, &plan, id, executor, "alive", nil)
 					return err
 				})
 				if starts != 1 {

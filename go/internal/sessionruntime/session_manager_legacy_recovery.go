@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -34,11 +35,11 @@ func waitForLegacyRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerR
 	untimed := core.NewWithoutDeadline(executor)
 	defer untimed.End()
 	executor = untimed
-	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
+	layout, err := launchfence.ReadLayout(executor, &plan.LaunchLocator, plan.LaunchRoot)
 	if err != nil {
 		return false, false, err
 	}
-	if fenced {
+	if layout.RequireLaunchID {
 		return false, false, nil
 	}
 	commandPlan, err := targets.ReconnectPlan(&plan.LaunchLocator, id)
