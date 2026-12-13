@@ -701,6 +701,12 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 			if record.BootInputs == "" {
 				return nil, errors.New("pending recovery launch has no boot inputs")
 			}
+			if full, forbidden := storageForbidsRestart(plan, &sessionID); forbidden {
+				return &full, nil
+			}
+			if missing, err := workspaceMissing(executor, plan); err != nil || missing != nil {
+				return missing, err
+			}
 			// AwaitingReadiness is durable before admission, so every pending
 			// redispatch must repeat admission, including credential installation.
 			config, admissionErr := core.ConfigLoad()

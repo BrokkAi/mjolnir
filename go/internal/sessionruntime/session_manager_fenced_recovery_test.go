@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -65,7 +67,9 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 		wantIntent          bool
 		refuse              bool
 		interruptedReset    bool
+		full                bool
 	}{
+		{name: "full disk waits", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), full: true, wantKind: kindPtr(WorkerRecoveryOutcomeKindStorageFull), wantIntent: true},
 		{name: "pending redispatch", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
 		{name: "interrupted reset", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), interruptedReset: true},
 		{name: "pending starting redispatch", state: worker.LaunchPending, live: "starting", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
@@ -86,6 +90,11 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 						t.Error(err)
 					}
 				}()
+			}
+			if tc.full {
+				paths := core.SessionStoragePathsOf(plan.SourceTarget, id, nil)
+				targets.ObserveNoSpaceOn(paths.Host, paths.All(), "No space left on device", uint64(time.Now().Unix()-60))
+				defer targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(paths.Host, 40<<30, 40<<30)}, uint64(time.Now().Unix())+1)
 			}
 			intent := store.WorkerRestartIntent{OperationID: "worker-owner-original", Target: session.Target}
 			run(func(ctx context.Context) error {
