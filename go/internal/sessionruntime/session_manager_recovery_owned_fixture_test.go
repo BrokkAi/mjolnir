@@ -36,6 +36,7 @@ type ownedRecoveryFixture struct {
 	t        *testing.T
 	plan     sessiontypes.WorkerRecoveryPlan
 	record   worker.LaunchRecord
+	initial  worker.LaunchRecord
 	settings []byte
 	wrap     func(core.CancellableProcessExecutor) core.CommandExecutor
 	gate     *core.RecoveryGate
@@ -96,7 +97,7 @@ func configureOwnedRecoveryFixture(t *testing.T, plan sessiontypes.WorkerRecover
 func (f *ownedRecoveryFixture) run(restart bool) (WorkerRecoveryOutcome, error) {
 	f.t.Helper()
 	// Each call models a dead legacy or previously accepted worker.
-	f.record = worker.LaunchRecord{}
+	f.record = f.initial
 	id := core.LeasedRelaySession
 	gate := f.gate
 	if gate == nil {
@@ -131,6 +132,8 @@ func (e *ownedRecoveryExecutor) Execute(c *core.CommandSpec) (core.CommandOutput
 		return core.CommandOutput{Stdout: b}, err
 	case strings.Contains(args, "build-id"):
 		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+	case strings.Contains(args, "revoke-launch") && e.f.record.State == worker.LaunchAccepted:
+		return core.CommandOutput{Stdout: []byte(worker.LaunchAlreadyAccepted)}, nil
 	case c.Purpose == "start detached Mjolnir worker":
 		if e.f.record.State != worker.LaunchPending || e.f.record.OperationID == "" || e.f.record.BootInputs == "" || !strings.Contains(args, e.f.record.OperationID) || !strings.Contains(args, "--launch-revision") || !strings.Contains(args, e.f.record.BootInputs) {
 			return core.CommandOutput{}, fmt.Errorf("invalid fenced start: %v", c.Args)

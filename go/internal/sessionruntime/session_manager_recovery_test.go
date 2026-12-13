@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // Rust's `cfg!(test)` in recover_worker_admitted holds for this package's
@@ -301,7 +302,7 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	// The marker says the harness never opened; the full disk is why, so
 	// space returning must restart it rather than end in Error.
 	exitRecord := fmt.Sprintf(
-		`{"reason":"relay coordinator failed: append journal: No space left on device (os error 28)","refusal":null,"at":"%s","version":"test","recent_log":["failed diagnostic\n"],"harness_startup_failure":{"message":"ACP runtime failed: No space left on device (os error 28)"}}    `,
+		`{"launch_id":"full-disk-launch","reason":"relay coordinator failed: append journal: No space left on device (os error 28)","refusal":null,"at":"%s","version":"test","recent_log":["failed diagnostic\n"],"harness_startup_failure":{"message":"ACP runtime failed: No space left on device (os error 28)"}}    `,
 		stoppedAt.Format("2006-01-02T15:04:05Z"))
 	plan := sessiontypes.WorkerRecoveryPlan{
 		SourceTarget: core.TargetLocatorSshBare{
@@ -316,6 +317,7 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	}
 
 	fixture := newOwnedRecoveryFixture(t, plan)
+	fixture.initial = worker.LaunchRecord{Revision: 1, OperationID: "full-disk-launch", State: worker.LaunchAccepted}
 	outcome, err := fixture.run(false)
 	if err != nil {
 		t.Fatal(err)
