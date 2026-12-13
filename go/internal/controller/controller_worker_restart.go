@@ -1030,6 +1030,9 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 				if !workerLivenessIsDead(output) {
 					return sessionruntime.StandaloneSession{}, errors.New("worker replacement is still booting; reconnect before restarting it")
 				}
+				if err := workerstaging.FenceDeadWorker(ctx, owner, executor, restart.Backend, restart.WorkerRoot); err != nil {
+					return sessionruntime.StandaloneSession{}, err
+				}
 				if err := owner.SettleDeadRestart(ctx, target); err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
@@ -1093,6 +1096,9 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 					}
 					if !workerLivenessIsDead(output) {
 						return sessionruntime.StandaloneSession{}, errors.New("worker replacement is still booting")
+					}
+					if err := workerstaging.FenceDeadWorker(ctx, owner, executor, restart.Backend, restart.WorkerRoot); err != nil {
+						return sessionruntime.StandaloneSession{}, err
 					}
 					if err := owner.SettleDeadRestart(ctx, target); err != nil {
 						return sessionruntime.StandaloneSession{}, err

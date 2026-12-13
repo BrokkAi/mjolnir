@@ -566,6 +566,9 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		}
 		activeOperationID := intent.OperationID
 		if workerProvedDead(liveness) {
+			if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &backend, workerRoot); err != nil {
+				return struct{}{}, err
+			}
 			current := c.State.Sessions.GetShared(sessionID)
 			if current == nil || current.Target == nil {
 				return struct{}{}, errors.New("parked Move target disappeared")
@@ -717,6 +720,9 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		case core.UnparkDecisionRetireDeadIntent:
 			if session.Target == nil {
 				return struct{}{}, errors.New("parked child has no target")
+			}
+			if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &backend, workerRoot); err != nil {
+				return struct{}{}, err
 			}
 			if err := owner.SettleDeadRestart(ctx, session.Target); err != nil {
 				return struct{}{}, err
@@ -941,12 +947,18 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	}
 	switch core.ChildParkWakeFailureOf(liveness, missingDirectory != nil) {
 	case core.ChildParkWakeFailureMarkError:
+		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
+			return err
+		}
 		if err := store.FailSubagentUnpark(ctx, sessionID, owner.OperationID(),
 			store.SubagentUnparkFailureWorkingDirectoryUnavailable{Value: missingDirectory.Message}); err != nil {
 			return err
 		}
 		return fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, *missingDirectory)
 	case core.ChildParkWakeFailureRollbackToParked:
+		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
+			return err
+		}
 		detail := observeErr.Error()
 		var evidence *core.WakeFailure
 		if staged.Login != nil && core.TextReportsAuthFailure(detail) {

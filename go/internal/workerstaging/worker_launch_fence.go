@@ -70,6 +70,29 @@ func RevokeLaunchFence(ctx context.Context, owner *store.WorkerPermit, executor 
 	}
 }
 
+// FenceDeadWorker prevents an observed-dead launch from starting after its
+// durable intent is settled. Occupied or changed state must be observed again.
+func FenceDeadWorker(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) error {
+	executable := root + "/hel"
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		executable = targets.WindowsWorkerBinary(root)
+	}
+	record, err := ReadLaunchFence(executor, locator, root, executable)
+	if err != nil {
+		return err
+	}
+	result, err := RevokeLaunchFence(ctx, owner, executor, locator, root, executable, record)
+	if err != nil {
+		return err
+	}
+	switch result {
+	case worker.LaunchDidRevoke, worker.LaunchAlreadyRevoked, worker.LaunchAlreadyAccepted:
+		return nil
+	default:
+		return fmt.Errorf("worker launch cannot be settled as dead: %s", result)
+	}
+}
+
 // PublishLaunchFence asks the target to compare and publish under its root lock.
 func PublishLaunchFence(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, executable string, previous worker.LaunchRecord, operationID, buildID string, settings []byte) (worker.LaunchResult, error) {
 	// The target stores only the current ID. Its revision rejects delayed

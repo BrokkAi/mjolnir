@@ -600,6 +600,9 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 			if output.Status != 0 || strings.TrimSpace(lossyText(output.Stdout)) != "dead" {
 				return errors.New("another worker replacement is still booting")
 			}
+			if err := FenceDeadWorker(ctx, owner, executor, locator, workerRoot); err != nil {
+				return err
+			}
 			if err := owner.SettleDeadRestart(ctx, target); err != nil {
 				return err
 			}

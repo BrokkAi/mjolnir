@@ -544,7 +544,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		}
 		if startupFailure != nil {
 			if sessionID != nil && observedState != nil {
-				outcome, err := settleStartupFailure(ctx, &plan, *sessionID, startupFailure, *observedState, observedRevision)
+				outcome, err := settleStartupFailure(ctx, &plan, *sessionID, executor, startupFailure, *observedState, observedRevision)
 				if err != nil {
 					return WorkerRecoveryOutcome{}, err
 				}
@@ -706,7 +706,7 @@ func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRe
 // settleStartupFailure fails the session whose worker died before configuring
 // its harness. It returns the outcome that ends recovery when the record no
 // longer fails (Suppressed), and nil once the failure is recorded.
-func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, failure *core.WorkerHarnessStartupFailure, state core.SessionState, revision string) (*WorkerRecoveryOutcome, error) {
+func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, failure *core.WorkerHarnessStartupFailure, state core.SessionState, revision string) (*WorkerRecoveryOutcome, error) {
 	settling, err := core.UpgradeActivityUnlessDraining("worker startup failure settlement")
 	if err != nil {
 		return nil, err
@@ -714,6 +714,9 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	defer settling.Release()
 	owner, err := store.Require(ctx, sessionID)
 	if err != nil {
+		return nil, err
+	}
+	if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot); err != nil {
 		return nil, err
 	}
 	if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
@@ -789,6 +792,9 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 	defer swap.Release()
 	if owner != nil {
 		if provedDead {
+			if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot); err != nil {
+				return err
+			}
 			if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
 				return err
 			}

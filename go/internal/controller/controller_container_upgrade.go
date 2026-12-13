@@ -300,6 +300,9 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 // advanced. Nested in `upgrade_container_worker` in Rust.
 func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) error {
 	sessionID := owner.SessionID()
+	if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, root); err != nil {
+		return err
+	}
 	if err := owner.SettleDeadRestart(ctx, target); err != nil {
 		return err
 	}
