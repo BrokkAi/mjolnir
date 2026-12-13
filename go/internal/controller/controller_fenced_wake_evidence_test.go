@@ -66,9 +66,11 @@ func testFailedWakeFencedExit(t *testing.T, matching bool) {
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.FencedWorkerExitFile), data, 0600))
 	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})
-	executor.fence.launch.With(func(record *worker.LaunchRecord) {
-		*record = worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchPending}
-	})
+	pending := worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchPending}
+	stateBytes, err := json.Marshal(pending)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.WorkerLaunchStateFile), stateBytes, 0600))
+	executor.fence.launch.With(func(record *worker.LaunchRecord) { *record = pending })
 	_ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, &backend, workerRoot)
 	state, known, err := store.LoadSessionState(core.LatchRelaySession)
 	requireNoError(t, err)
@@ -103,9 +105,11 @@ func TestFailedWakeAcceptedHeldRemainsRunning(t *testing.T) {
 	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})
 	executor.occupied = true
-	executor.fence.launch.With(func(record *worker.LaunchRecord) {
-		*record = worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchAccepted}
-	})
+	accepted := worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchAccepted}
+	stateBytes, err := json.Marshal(accepted)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), stateBytes, 0600))
+	executor.fence.launch.With(func(record *worker.LaunchRecord) { *record = accepted })
 	_ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, &backend, root)
 	state, known, err := store.LoadSessionState(core.LatchRelaySession)
 	requireNoError(t, err)

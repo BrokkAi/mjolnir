@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -284,14 +285,14 @@ func removeWireFiles(backend *core.TargetsTargetLocator, sessionID string, root 
 }
 
 func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root string, executor core.CommandExecutor) (core.WorkerLaunchConfig, []byte, error) {
-	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, backend, root)
+	layout, err := launchfence.ReadLayout(executor, backend, root)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, nil, err
 	}
-	name := core.CurrentWorkerSettingsName(fenced)
+	name := layout.Settings
 	if windows, ok := targets.WindowsTargetOf(backend); ok && !windows.Local() {
 		mode := "settings-legacy"
-		if fenced {
+		if layout.RequireLaunchID {
 			mode = "settings-fenced"
 		}
 		output, err := workerstaging.RunWindowsWorkerProbeOperation(executor, backend, root, mode)

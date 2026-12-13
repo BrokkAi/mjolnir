@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -760,14 +761,18 @@ func (c *Controller) ReconcileCancelledInPlaceMove(ctx context.Context, admissio
 				return nil, errors.New("reconnect plan is empty")
 			}
 			reconnect := plan.Commands[0]
-			_, pending, _, _, err := pendingMoveReload(&backend, id, workerRoot, executor)
+			layout, err := launchfence.ReadLayout(executor, &backend, workerRoot)
+			if err != nil {
+				return nil, err
+			}
+			_, pending, err := pendingMoveReload(&backend, id, workerRoot, layout, executor)
 			if err != nil {
 				return nil, err
 			}
 			if pending {
 				return nil, errors.New("cannot reopen dead Move worker in checkpoint-only mode while a reload is pending roll-forward")
 			}
-			recordedLaunch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, workerRoot, core.FencedWorkerSettingsFile, executor)
+			recordedLaunch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, workerRoot, layout.Settings, executor)
 			if err != nil {
 				return nil, err
 			}
