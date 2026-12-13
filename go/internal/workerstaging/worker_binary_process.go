@@ -949,7 +949,8 @@ func (r *WorkerStartupRecord) reached(step string) bool {
 }
 
 type WorkerExitRecord struct {
-	Reason string `json:"reason"`
+	LaunchID string `json:"launch_id"`
+	Reason   string `json:"reason"`
 	// Refusal is a sentence the worker wrote for whoever asked, when it
 	// stopped on a precondition the caller can fix rather than on an
 	// internal failure.
@@ -963,6 +964,7 @@ type WorkerExitRecord struct {
 // required and the rest default to absent.
 func (r *WorkerExitRecord) UnmarshalJSON(data []byte) error {
 	var wire struct {
+		LaunchID              string                            `json:"launch_id"`
 		Reason                *string                           `json:"reason"`
 		Refusal               *string                           `json:"refusal"`
 		At                    *string                           `json:"at"`
@@ -974,7 +976,7 @@ func (r *WorkerExitRecord) UnmarshalJSON(data []byte) error {
 	if wire.Reason == nil {
 		return errors.New("missing field `reason`")
 	}
-	*r = WorkerExitRecord{Reason: *wire.Reason, Refusal: wire.Refusal, At: wire.At, HarnessStartupFailure: wire.HarnessStartupFailure}
+	*r = WorkerExitRecord{LaunchID: wire.LaunchID, Reason: *wire.Reason, Refusal: wire.Refusal, At: wire.At, HarnessStartupFailure: wire.HarnessStartupFailure}
 	return nil
 }
 

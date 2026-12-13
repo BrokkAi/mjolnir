@@ -898,40 +898,19 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		}
 	}
 
-	exit, exitErr := func() (*workerstaging.WorkerExitRecord, error) {
-		var data []byte
-		var err error
-		if workerstaging.WindowsHost(backend) != nil {
-			if !dead {
-				return nil, nil
-			}
-			var output core.CommandOutput
-			output, err = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, "exit")
-			if err == nil && output.Status != 0 {
-				err = fmt.Errorf("read Windows worker exit: %s", output.Stderr)
-			}
-			data = output.Stdout
-		} else {
-			record := workerstaging.WorkerExitRecordReadOf(backend, workerRoot)
-			data, err = record.Read(executor)
-		}
-		if err != nil {
-			return nil, err
-		}
-		record, err := workerstaging.ReadWorkerExitRecord(data)
-		if err != nil {
-			slog.Warn("failed wake left an unreadable exit record; continuing without its exit diagnostic", "session_id", sessionID, "error", err.Error())
-			return nil, nil
-		}
-		return record, nil
+	// A wake can only use the evidence written by its own launch.
+	exit, found, exitErr := readWire[workerstaging.WorkerExitRecord](backend, sessionID, workerRoot, core.FencedWorkerExitFile, executor)
+	var matchingExit *workerstaging.WorkerExitRecord
+	if found && owner != nil && wakeExitMatchesLaunch(&exit, owner.OperationID()) {
+		matchingExit = &exit
+	}
 
-	}()
 	var missingDirectory *core.WorkerHarnessStartupFailure
 	switch {
 	case exitErr != nil:
 		slog.Warn("could not read the failed wake's worker exit record", "session_id", sessionID, "error", exitErr.Error())
-	case exit != nil:
-		failure := exit.HarnessStartupFailure
+	case matchingExit != nil:
+		failure := matchingExit.HarnessStartupFailure
 		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {
 			missingDirectory = failure
 		}
@@ -965,4 +944,9 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	case core.ChildParkWakeFailureLeaveForActor:
 	}
 	return observeErr
+}
+
+// wakeExitMatchesLaunch excludes evidence from earlier wake attempts.
+func wakeExitMatchesLaunch(exit *workerstaging.WorkerExitRecord, launchID string) bool {
+	return launchID != "" && exit.LaunchID == launchID
 }
