@@ -457,7 +457,7 @@ func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot strin
 // workerExitRecordCommand prints the exit record of a POSIX root.
 func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
 
-	path := workerRoot + "/" + core.WorkerExitFile
+	path := workerRoot + "/" + core.FencedWorkerExitFile
 	missing := provePathAbsent(path, "null")
 	script := "path=" + core.PosixQuote(path) + "; " + findListedEntry + " " +
 		"if [ -e \"$path\" ]; then exec cat -- \"$path\"; fi; " +
@@ -790,13 +790,21 @@ func (e *startupFailureContext) As(target any) bool {
 // installed worker binary directly in the target. This surfaces loader
 // errors (for example a glibc-linked worker inside an older-glibc
 // container) that a detached start swallows.
-func WorkerProbeDiagnosis(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, err error) error {
+func WorkerProbeDiagnosis(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot, sessionID string, err error) error {
 	if failure, ok := WorkerBinaryProbeFailure(executor, locator, workerRoot); ok {
 		err = fmt.Errorf("%s: %w", failure, err)
 	}
 	probe, probeErr := DiagnoseWorkerReadOnly(executor, locator, workerRoot)
 	if probeErr != nil {
 		return fmt.Errorf("the worker could not be probed: %s: %w", probeErr, err)
+	}
+	if probe.Startup != nil || probe.Exit != nil {
+		id, identityErr := ExpectedWorkerLaunchID(executor, locator, workerRoot, sessionID)
+		if identityErr != nil {
+			probe.KeepLaunchEvidence("")
+		} else {
+			probe.KeepLaunchEvidence(id)
+		}
 	}
 	diagnostic := probe.String()
 	if probe.Exit != nil && probe.Exit.HarnessStartupFailure != nil {
@@ -892,6 +900,7 @@ func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 }
 
 type WorkerStartupRecord struct {
+	LaunchID string `json:"launch_id"`
 	// Step is the latest step the worker reached.
 	Step string `json:"step"`
 	// Steps is the ordered startup history; older workers recorded only the
@@ -903,8 +912,9 @@ type WorkerStartupRecord struct {
 // required and `steps` defaults to empty.
 func (r *WorkerStartupRecord) UnmarshalJSON(data []byte) error {
 	var wire struct {
-		Step  *string             `json:"step"`
-		Steps []WorkerStartupStep `json:"steps"`
+		LaunchID string              `json:"launch_id"`
+		Step     *string             `json:"step"`
+		Steps    []WorkerStartupStep `json:"steps"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
@@ -912,7 +922,7 @@ func (r *WorkerStartupRecord) UnmarshalJSON(data []byte) error {
 	if wire.Step == nil {
 		return errors.New("missing field `step`")
 	}
-	*r = WorkerStartupRecord{Step: *wire.Step, Steps: wire.Steps}
+	*r = WorkerStartupRecord{LaunchID: wire.LaunchID, Step: *wire.Step, Steps: wire.Steps}
 	return nil
 }
 
@@ -1203,9 +1213,9 @@ func workerProbeScript(workerRoot string) targets.ControlScript {
 			"    if [ -s \"$1\" ]; then cat \"$1\"; else printf null; fi\n" +
 			"}\n" +
 			"printf '{\"startup\":'\n" +
-			"hel_record \"$hel_root/" + core.WorkerStartupFile + "\"\n" +
+			"hel_record \"$hel_root/" + core.FencedWorkerStartupFile + "\"\n" +
 			"printf ',\"exit\":'\n" +
-			"hel_record \"$hel_root/" + core.WorkerExitFile + "\"\n" +
+			"hel_record \"$hel_root/" + core.FencedWorkerExitFile + "\"\n" +
 			"printf ',\"pids\":['\n" +
 			holder + "\n" +
 			"printf ']}\\n'\n"

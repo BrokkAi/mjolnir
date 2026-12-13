@@ -1403,7 +1403,7 @@ func (c *Controller) connectAndStartWorker(ctx context.Context, sessionID string
 		if err != nil {
 			// The diagnosis reads the worker's state, so it runs before the
 			// worker is stopped.
-			return "", workerstaging.WorkerProbeDiagnosis(executor, backend, workerRoot, err)
+			return "", workerstaging.WorkerProbeDiagnosis(executor, backend, workerRoot, sessionID, err)
 		}
 		return native, nil
 	})

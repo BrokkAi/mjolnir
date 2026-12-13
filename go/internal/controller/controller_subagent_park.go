@@ -919,8 +919,12 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		exit, found, exitErr = readWire[workerstaging.WorkerExitRecord](backend, sessionID, workerRoot, core.FencedWorkerExitFile, executor)
 	}
 	var matchingExit *workerstaging.WorkerExitRecord
-	if found && owner != nil && wakeExitMatchesLaunch(&exit, owner.OperationID()) {
-		matchingExit = &exit
+	if found && exitErr == nil {
+		var launchID string
+		launchID, exitErr = workerstaging.ExpectedWorkerLaunchID(executor, backend, workerRoot, sessionID)
+		if exitErr == nil && wakeExitMatchesLaunch(&exit, launchID) {
+			matchingExit = &exit
+		}
 	}
 
 	var missingDirectory *core.WorkerHarnessStartupFailure

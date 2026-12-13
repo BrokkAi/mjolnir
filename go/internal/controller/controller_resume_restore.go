@@ -250,7 +250,7 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 	}
 	relay, nativeSessionID, err := c.startRestoredWorker(ctx, sessionID, &spec, &backend, workerRoot, stagedProfile, readinessStage, profile, reopenMoveSubagents, restore.IncludeInPlaceSubagents, promptContexts, executor)
 	if err != nil {
-		return core.MaterializedSession{}, workerstaging.WorkerProbeDiagnosis(executor, &backend, workerRoot, err)
+		return core.MaterializedSession{}, workerstaging.WorkerProbeDiagnosis(executor, &backend, workerRoot, sessionID, err)
 	}
 	// Keep the boot owner until Running is durable. The restored relay can
 	// already accept queued work before publication.

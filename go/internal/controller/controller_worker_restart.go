@@ -172,13 +172,13 @@ func markIfTransportDied(errorArg error) error {
 // harness started leaves only a closed pipe on the error. Ask the target why
 // it exited, so the worker's own startup refusal leads the error chain. An
 // error that already names the cause is left alone.
-func enrichReadinessError(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, errorArg error) error {
+func enrichReadinessError(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot, sessionID string, errorArg error) error {
 	var preparation sessiontypes.HarnessPreparationFailure
 	var startup core.WorkerHarnessStartupFailure
 	if executor.CancellationRequested() || errors.As(errorArg, &preparation) || errors.As(errorArg, &startup) {
 		return errorArg
 	}
-	return workerstaging.WorkerProbeDiagnosis(executor, locator, workerRoot, errorArg)
+	return workerstaging.WorkerProbeDiagnosis(executor, locator, workerRoot, sessionID, errorArg)
 }
 
 // Apply the same boot observation decision as reconnect recovery.
@@ -688,7 +688,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	connection.SetProjectMemoryTarget(c.projectMemoryTargetAfterRestart(sessionID, "project memory will not be synchronized after worker upgrade"))
 	opened, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, harness)
 	if err != nil {
-		return nil, enrichReadinessError(executor, &backend, workerRoot, err)
+		return nil, enrichReadinessError(executor, &backend, workerRoot, sessionID, err)
 	}
 	if err := ensureWorkerRestartReady(sessionID, connection, installed); err != nil {
 		return nil, err
@@ -930,7 +930,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		connection.SetProjectMemoryTarget(c.projectMemoryTargetAfterRestart(sessionID, "project memory will not be synchronized after worker upgrade"))
 		opened, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, harness)
 		if err != nil {
-			return enrichReadinessError(executor, &backend, workerRoot, withWorkerRestartLeftNoWorker(err))
+			return enrichReadinessError(executor, &backend, workerRoot, sessionID, withWorkerRestartLeftNoWorker(err))
 		}
 		if err := ensureWorkerRestartReady(sessionID, connection, installed); err != nil {
 			return withWorkerRestartLeftNoWorker(err)
@@ -1229,7 +1229,7 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 	// Journal recovery runs before control.sock exists and can take minutes.
 	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, restart.Reconnect, sessionID, executor, restart.Backend, restart.WorkerRoot, workerRestartTimeout)
 	if err != nil {
-		diagnosed := workerstaging.WorkerProbeDiagnosis(executor, restart.Backend, restart.WorkerRoot, err)
+		diagnosed := workerstaging.WorkerProbeDiagnosis(executor, restart.Backend, restart.WorkerRoot, sessionID, err)
 		return sessionruntime.StandaloneSession{}, withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restart.Messages.Connect, diagnosed))
 	}
 	// The connection is closed on every exit that does not return it.
@@ -1265,7 +1265,7 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 	}()
 	if readiness != nil {
 		readiness = markIfTransportDied(readiness)
-		readiness = enrichReadinessError(executor, restart.Backend, restart.WorkerRoot, readiness)
+		readiness = enrichReadinessError(executor, restart.Backend, restart.WorkerRoot, sessionID, readiness)
 		var failure sessiontypes.HarnessPreparationFailure
 		if errors.As(readiness, &failure) && observedUpdatedAt != nil {
 			if err := c.persistHarnessPreparationFailure(ctx, sessionID, failure.Error(), *observedUpdatedAt); err != nil {

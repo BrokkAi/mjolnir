@@ -100,11 +100,13 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	var err error
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
-		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit")
+		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "fenced-exit")
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
 		}
 		data = output.Stdout
+	} else if exitRecord.LocalRoot != "" {
+		data, err = targets.LocalWorkerRecord(exitRecord.LocalRoot, core.FencedWorkerExitFile)
 	} else {
 		data, err = exitRecord.Read(executor)
 	}
@@ -118,7 +120,14 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 			"host", host, "root", paths.WorkerRoot, "error", err.Error())
 		return nil, nil
 	}
-	if record == nil {
+	if record == nil || sessionID == nil {
+		return nil, nil
+	}
+	expected, err := workerstaging.ExpectedWorkerLaunchID(executor, &plan.LaunchLocator, plan.LaunchRoot, *sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("identify the dead worker's launch: %w", err)
+	}
+	if expected == "" || record.LaunchID != expected {
 		return nil, nil
 	}
 	if core.ReportsNoSpace(record.Reason) {

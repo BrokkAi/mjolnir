@@ -598,6 +598,13 @@ func (c *startingWorkerConnection[Relay]) inspect(ctx context.Context, cancelled
 	if err != nil {
 		return workerstaging.WorkerProbe{}, err
 	}
+	if probe.Startup != nil || probe.Exit != nil {
+		id, err := workerstaging.ExpectedWorkerLaunchID(executor, c.locator, c.workerRoot, c.sessionID)
+		if err != nil {
+			return workerstaging.WorkerProbe{}, err
+		}
+		probe.KeepLaunchEvidence(id)
+	}
 	return *probe, nil
 }
 
@@ -684,12 +691,6 @@ type startupVerdict struct {
 }
 
 func verdict(probe *workerstaging.WorkerProbe) startupVerdict {
-	// A free Windows root can still contain a previous launch's records,
-	// or a newly detached process that has not taken its lock yet.
-	// Until this launch is identified those records cannot end the wait.
-	if probe.Holder != "" {
-		return startupVerdict{}
-	}
 	// A worker that wrote its exit record, or whose process is gone, will never
 	// accept a connection, so report what it did instead of waiting it out.
 	if probe.Exit != nil && !probe.Alive() {
@@ -978,7 +979,7 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 			nextProbe = now.Add(workerStartupProbeInterval)
 			if inspected.err == nil {
 				found := inspected.found
-				if found.Holder != "" {
+				if found.Holder == "unknown" || found.Holder == "missing" {
 					launchUnidentified = true
 				}
 				probeError = nil
@@ -987,10 +988,8 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 				}
 				began := probeBegan
 				lastProbeBegan = &began
-				if found.Holder == "" {
-					accepting = accepting || found.Accepting()
-					reachedSocket = reachedSocket || found.ReachedSocket()
-				}
+				accepting = accepting || found.Accepting()
+				reachedSocket = reachedSocket || found.ReachedSocket()
 				judged := verdict(&found)
 				if judged.Hopeless {
 					failure := lastError

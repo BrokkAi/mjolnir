@@ -140,3 +140,37 @@ func verifyLaunchPlacement(ctx context.Context, owner *store.WorkerPermit, locat
 	}
 	return nil
 }
+
+// ExpectedWorkerLaunchID identifies the durable launch, falling back to the
+// accepted target record after the restart intent has been retired.
+func ExpectedWorkerLaunchID(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, sessionID string) (string, error) {
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil {
+		return "", err
+	}
+	if intent != nil {
+		return intent.OperationID, nil
+	}
+	executable := root + "/hel"
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		executable = targets.WindowsWorkerBinary(root)
+	}
+	record, err := ReadLaunchFence(executor, locator, root, executable)
+	if err != nil {
+		return "", err
+	}
+	if record.State != worker.LaunchAccepted {
+		return "", nil
+	}
+	return record.OperationID, nil
+}
+
+// KeepLaunchEvidence discards records not written by the expected launch.
+func (p *WorkerProbe) KeepLaunchEvidence(id string) {
+	if p.Startup != nil && (id == "" || p.Startup.LaunchID != id) {
+		p.Startup = nil
+	}
+	if p.Exit != nil && (id == "" || p.Exit.LaunchID != id) {
+		p.Exit = nil
+	}
+}
