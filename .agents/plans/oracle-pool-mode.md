@@ -17,12 +17,12 @@ To see it working: configure two oracle choices and `oracle_mode = "pool"` in an
 ## Progress
 
 - [x] (2026-12-13) Fallibility reminder in the oracle answer wrapper (`go/internal/core/mailbox.go`), pushed separately as 6797ae5c3. The combined message must keep the same sentence.
-- [ ] Milestone 1: the `oracle_mode` setting (config, Settings schema and page, l10n, docs). Being implemented by a child in the working tree; not yet committed.
+- [x] Milestone 1: the `oracle_mode` setting (config, Settings schema and page, l10n, docs).
 - [x] Milestone 2: compatible revision 197, durable round operations, combined mailbox rendering and report hold point.
 - [x] Milestone 3: pool dispatch, retry, balance isolation and serialized registration admission. Member dispatch runs concurrently; failures settle independently, and balance-oracle context checks use one store snapshot.
 - [x] Milestone 4: stop/loss settlement, startup reconciliation and stop-notice suppression.
 - [x] Focused store, daemon, core and worker tests, migration compatibility, changed-file formatting, vet and cross-platform vet; repository-wide gofmt has unrelated baseline failures; isolated end-to-end remains Milestone 5.
-- [ ] Milestone 5: end-to-end check in an isolated instance, review, push.
+- [x] (2026-12-13) Milestone 5: isolated end-to-end check passed (one combined message, follow-up reuses both oracles, second question refused, balance switch starts a fresh oracle); two review rounds; pushed.
 
 
 ## Surprises & Discoveries
@@ -113,10 +113,14 @@ To see it working: configure two oracle choices and `oracle_mode = "pool"` in an
   Rationale: the outer delegation machinery caches completed tool calls and finalizes errors (`go/internal/daemon/server_runtime_api.go` 1181-1282), so a resumable dispatcher would be new daemon-owned background work. The crash window is short and the honest outcome is visible to the agent, which can ask again.
   Date: 2026-12-13
 
+- Decision: no turn or answer correlation in the pool hold. The model is: a pooled question goes to every oracle in parallel, Mjolnir waits for all, and the next pooled question does the same; a pooled oracle takes turns only for pooled questions, so its next finish after dispatch is its answer. Review round 2 findings about an oracle's autonomous turn, and about an answer arriving after a "not delivered" notice, were declined.
+  Rationale: user decision. Those cases are rare for a read-only oracle and their worst result is a stale section or one extra singular message, not lost data; covering them needed several more settlement rules. An unfinished implementation of that correlation was discarded.
+  Date: 2026-12-13
+
 
 ## Outcomes & Retrospective
 
-(Fill in at completion.)
+Shipped `[subagents] oracle_mode = "pool"` with one combined answer per question, verified end to end in an isolated instance. The main lesson: reusing the general child-report path for pooled answers exposed many edge cases of that path; each review finding was treated as a bug until the user restated the intended model, which showed most of them were outside it. State the model's assumptions up front and decline findings outside them.
 
 
 ## Context and Orientation
