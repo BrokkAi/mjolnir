@@ -696,7 +696,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "liveness\nstop\nread-launch\nread-launch\nrevoke-launch\nliveness\n"; string(log) != want {
+	if want := "liveness\nstop\nread-launch\nread-launch\nread-launch\nrevoke-launch\nliveness\n"; string(log) != want {
 		t.Fatalf("control.log = %q, want %q", log, want)
 	}
 	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
