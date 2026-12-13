@@ -6,7 +6,6 @@ package controller
 import (
 	"archive/zip"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -262,7 +261,7 @@ func newRecordingExecutor() *recordingExecutor {
 		executor.purposes = append(executor.purposes, command.Purpose)
 		executor.mutex.Unlock()
 		if command.Purpose != "export target checkpoint" {
-			return core.CommandOutput{}, errors.New("unexpected command")
+			return core.ProcessExecutor{}.ExecuteWithStdin(command, input)
 		}
 		exported, err := worker.ExportFromSpecReader(input)
 		if err != nil {
@@ -292,6 +291,7 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 	}) {
 		return
 	}
+	enableFencedWorkerFixture(t)
 	installIsolatedWriter(t)
 	skipWhenUnported(t, func() {
 		ctx := context.Background()

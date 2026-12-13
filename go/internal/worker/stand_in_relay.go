@@ -728,7 +728,11 @@ func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUn
 		// A launch that names no native session has nothing to load, so the
 		// worker opens a new one and has nothing to report.
 		launchNamesNative := func() bool {
-			launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
+			settings := "launch.json"
+			if os.Getenv("MJ_TEST_FENCE_WORKER") != "" {
+				settings = core.FencedWorkerSettingsFile
+			}
+			launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, settings))
 			standInMust(err, "read the stand-in worker's launch configuration")
 			return launch.NativeSessionID != nil
 		}

@@ -1138,6 +1138,7 @@ func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
 	operation.Phase = core.MovePhaseCapturing
 	operation.InPlaceState.FenceDispatch("store-that-was-replaced")
 	stagedWriteCommittedLaunch(t, fixture.WorkerRoot, operation.OperationID)
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), 0o666))
 	requireNoError(t, store.SaveMoveOperation(&operation))
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	executor := stagedMoveExecutor()

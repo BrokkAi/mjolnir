@@ -50,6 +50,10 @@ func (teProcessBase) ExecuteWithoutDeadline(command *core.CommandSpec) (core.Com
 	return core.ProcessExecutor{}.ExecuteWithoutDeadline(command)
 }
 
+func (teProcessBase) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return core.ProcessExecutor{}.ExecuteWithStdin(command, input)
+}
+
 func (teProcessBase) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 	return core.ProcessExecutor{}.ExecuteWithStdinWithoutDeadline(command, input)
 }
@@ -181,6 +185,7 @@ func TestRecoverMoveSourceStopFencesPendingWorkerQuiescence(t *testing.T) { //no
 	}) {
 		return
 	}
+	enableFencedWorkerFixture(t)
 	mode := os.Getenv(child)
 	installIsolatedWriter(t)
 	skipWhenUnported(t, func() { teRecoverMoveSourceStopMode(t, mode) })
