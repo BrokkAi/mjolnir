@@ -95,6 +95,21 @@ func ReadInstalledLaunchFence(executor core.CommandExecutor, locator *core.Targe
 	if output.Status == 127 && strings.Contains(diagnostic, "not found") {
 		return record, false, nil
 	}
+	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() && output.Status != 0 && output.Status != 255 {
+		// where.exe's path:pattern form checks only this root; status 1
+		// means absent, while 2 reports an error in the check itself.
+		probe := core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, []string{"where.exe", "/Q", root + ":hel.exe"})
+		found, err := executor.Execute(&probe)
+		if err != nil {
+			return record, false, err
+		}
+		if found.Status == 1 {
+			return record, false, nil
+		}
+		if _, err := targets.CheckOutput(&probe, found); err != nil {
+			return record, false, err
+		}
+	}
 	if _, err := targets.CheckOutput(&command, output); err != nil {
 		return record, false, err
 	}
