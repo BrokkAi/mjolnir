@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -328,7 +329,18 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 		}); err != nil {
 			return err
 		}
-		if _, err := r.runLifecycle(ctx, childSessionID, lifecycleKindUnpark,
+		prepared, err := blocking(ctx, func() (*controller.PreparedWindowsWake, error) {
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				return nil, err
+			}
+			executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+			return loaded.PrepareWindowsWake(ctx, childSessionID, executor)
+		})
+		if err != nil {
+			return err
+		}
+		watch, err := r.startOrJoinLifecycle(ctx, childSessionID, lifecycleKindUnpark,
 			// A close cancels preparation or readiness observation, then
 			// settles the child through its ordinary lifecycle.
 			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
@@ -340,11 +352,25 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 				if err := loaded.RequireChildReportSession(sessionID); err != nil {
 					return nil, err
 				}
-				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor); err != nil {
+				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor, prepared); err != nil {
 					return nil, err
 				}
 				return daemonLifecycleResultDone{}, nil
-			}); err != nil {
+			})
+		if err != nil {
+			prepared.Close()
+			return err
+		}
+		cleanup := watch.Clone()
+		go func() {
+			defer cleanup.Close()
+			defer prepared.Close()
+			_, _ = runtimeStateWaitLifecycleResult(context.Background(), cleanup)
+		}()
+		defer watch.Close()
+		_, err = runtimeStateWaitLifecycleResult(ctx, watch)
+		r.removeCompletedLifecycle(watch)
+		if err != nil {
 			return err
 		}
 		r.publishRevision()

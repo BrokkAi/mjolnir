@@ -1460,6 +1460,9 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 	if err != nil {
 		return err
 	}
+	if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
+		return err
+	}
 	control := NewLifecycleControl()
 	started, err := r.admitPermanentCloseLifecycle(ctx, sessionID, lifecycleKindSuspend,
 		lifecycleStartRequest(string(encoded), nil, &control).automatic(),

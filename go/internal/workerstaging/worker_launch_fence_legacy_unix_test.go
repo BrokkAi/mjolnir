@@ -25,10 +25,17 @@ func TestFenceDeadWorkerRequiresInstalledFenceWorker(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		err := FenceDeadWorker(context.Background(), nil, core.ProcessExecutor{}, locator, root)
-		var install *launchfence.WorkerInstallRequired
-		if !errors.As(err, &install) {
-			t.Fatalf("old=%v: %v", old, err)
+		for _, settle := range []func() error{
+			func() error { return FenceDeadWorker(context.Background(), nil, core.ProcessExecutor{}, locator, root) },
+			func() error {
+				return FenceDeadWorkerUsingCandidate(context.Background(), nil, core.ProcessExecutor{}, locator, root, nil)
+			},
+		} {
+			err := settle()
+			var install *launchfence.WorkerInstallRequired
+			if !errors.As(err, &install) {
+				t.Fatalf("old=%v: %v", old, err)
+			}
 		}
 	}
 }
