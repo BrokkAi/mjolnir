@@ -1,6 +1,8 @@
 package core
 
 import (
+	"go/ast"
+	"go/parser"
 	"go/scanner"
 	"go/token"
 	"os"
@@ -36,6 +38,31 @@ func TestWorkerRootLayoutNames(t *testing.T) {
 			return err
 		}
 		fs := token.NewFileSet()
+		var allowed [][2]int
+		if strings.HasSuffix(slash, "/core/worker_launch.go") || strings.HasSuffix(slash, "/core/relay.go") {
+			parsed, parseErr := parser.ParseFile(token.NewFileSet(), path, data, 0)
+			if parseErr != nil {
+				return parseErr
+			}
+			for _, decl := range parsed.Decls {
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					if strings.HasSuffix(slash, "/core/worker_launch.go") && d.Name.Name == "WorkerRootLayouts" {
+						allowed = append(allowed, [2]int{int(d.Pos()) - 1, int(d.End()) - 1})
+					}
+				case *ast.GenDecl:
+					if d.Tok != token.CONST {
+						continue
+					}
+					for _, spec := range d.Specs {
+						v := spec.(*ast.ValueSpec)
+						if len(v.Names) == 1 && identifiers[v.Names[0].Name] {
+							allowed = append(allowed, [2]int{int(v.Pos()) - 1, int(v.End()) - 1})
+						}
+					}
+				}
+			}
+		}
 		file := fs.AddFile(path, fs.Base(), len(data))
 		var scan scanner.Scanner
 		scan.Init(file, data, nil, 0)
@@ -45,10 +72,15 @@ func TestWorkerRootLayoutNames(t *testing.T) {
 				break
 			}
 			line := fs.Position(pos).Line
-			if strings.HasSuffix(slash, "/core/worker_launch.go") && (line < 80 || line >= 1450 && line <= 1480) {
-				continue
+			exempt := false
+			offset := file.Offset(pos)
+			for _, span := range allowed {
+				if offset >= span[0] && offset < span[1] {
+					exempt = true
+					break
+				}
 			}
-			if strings.HasSuffix(slash, "/core/relay.go") && line >= 475 && line <= 496 {
+			if exempt {
 				continue
 			}
 			bad := tok == token.IDENT && identifiers[lit]

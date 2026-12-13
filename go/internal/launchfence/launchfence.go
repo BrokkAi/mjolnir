@@ -99,7 +99,7 @@ func ReadLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocato
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
 		command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, []string{"where.exe", "/Q", root + ":" + core.WorkerLaunchStateFile})
 	} else {
-		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"test", "-e", root + "/" + core.WorkerLaunchStateFile})
+		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", `if test -e "$1/$2"; then exit 0; fi; if test -d "$1" && test -x "$1"; then exit 1; fi; exit 2`, "sh", root, core.WorkerLaunchStateFile})
 	}
 	command.Purpose = "inspect worker launch state"
 	output, err := executor.Execute(&command)
