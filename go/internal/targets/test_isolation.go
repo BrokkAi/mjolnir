@@ -103,6 +103,10 @@ func NewIsolatedTest(name string) *IsolatedTest {
 	// layout, so a child owns it: an inherited one changes output the
 	// child's goldens pin. A test that needs an instance sets it with Env.
 	test.EnvRemove("MJ_INSTANCE")
+	// A worker passes its attempt to its own re-exec. Inherited from a
+	// session's shell, it makes the child's crash output append to the
+	// attempt file of a worker that never ran here.
+	test.EnvRemove("MJ_WORKER_ATTEMPT")
 	// Control commands run a staged current worker, so a child that
 	// exercises them needs a worker source. A test names its own with Env,
 	// which replaces this one.
