@@ -358,8 +358,8 @@ func (d *DashboardState) prioritySidebarVisible() bool {
 }
 
 // prioritySidebarRows is the rows the Priority row takes in the Sessions
-// pane: two while something waits, for what is newest, and one when nothing
-// does or the pane is minimized. It is the one owner of that height.
+// pane: a text row and shaded top padding, plus a preview while a decision
+// waits. Minimized panes use one text row. It owns the requested height.
 func (d *DashboardState) prioritySidebarRows(minimized bool) int {
 	if !d.prioritySidebarVisible() {
 		return 0
@@ -368,9 +368,9 @@ func (d *DashboardState) prioritySidebarRows(minimized bool) int {
 		return priorityRowHeight
 	}
 	if _, decisions := d.priorityCounts(); decisions > 0 {
-		return priorityRowHeight + 1
+		return priorityRowHeight + 2
 	}
-	return priorityRowHeight
+	return priorityRowHeight + 1
 }
 
 // prioritySidebarHeight is [DashboardState.prioritySidebarRows] for the pane

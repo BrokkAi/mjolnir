@@ -232,6 +232,7 @@ func TestThePriorityRowIsPinnedFirstAndSwitchesTheViewport(t *testing.T) {
 	if dashboard.ViewingPriority() {
 		t.Fatal("Down leaves Priority for the first session")
 	}
+	pinRequireSelected(t, dashboard, "session-1")
 	if len(dashboard.orderedSessions()) != sessionsBefore {
 		t.Fatal("Priority is not a session record")
 	}
@@ -2147,9 +2148,9 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	// Too narrow for both counts even as bare numbers: the updates count
 	// goes first, so a waiting decision still shows.
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000)})
-	buffer := uv.NewBuffer(14, 1)
-	renderPriorityRow(chat.NewFrame(buffer), uv.Rect(0, 0, 14, 1), dashboard)
-	if row := strings.TrimRight(bufferLines(buffer)[0], " "); row != "Priority  1" {
+	buffer := uv.NewBuffer(16, 1)
+	renderPriorityRow(chat.NewFrame(buffer), uv.Rect(0, 0, 16, 1), dashboard, false)
+	if row := strings.TrimRight(bufferLines(buffer)[0], " "); row != "› Priority  1" {
 		t.Fatalf("narrow band %q, want the decision count kept", row)
 	}
 }
@@ -2203,12 +2204,11 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 		// 6-row pane (4 interior rows) collapses Priority to 1 row so both the
 		// project heading and a clickable session title row fit.
 		{6, 1, 0, true},
-		// 7-row pane (5 interior rows) fits action + 2-row Priority + heading + session row without the blank gap.
-		{7, 2, 0, true},
-		// 8-row pane (6 interior rows) keeps the session's status row before spending a row on the blank gap.
+		// Preserve the session status before the optional band rows.
+		{7, 1, 0, true},
 		{8, 2, 0, true},
-		// 9-row pane (7 interior rows) fits action + 2-row Priority + 1 blank row + heading + title + status.
-		{9, 2, 1, true},
+		{9, 3, 0, true},
+		{10, 3, 1, true},
 	} {
 		area := uv.Rect(0, 0, 40, tc.height)
 		terminal := newRatatuiTestTerminal(40, tc.height)
@@ -2240,7 +2240,7 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 		}
 	}
 	// Combined layout: when Workspaces can spare a row above paneMinimum,
-	// sessionsFloor reserves all 8 rows so the 2-line Priority preview and its
+	// sessionsFloor reserves the Priority preview and its
 	// trailing blank row render alongside the project heading and a clickable session row.
 	dashboard.ShowSession()
 	terminal := newRatatuiTestTerminal(120, 22)
@@ -2249,7 +2249,7 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	if dashboard.paneAreas == nil || dashboard.priorityRowArea == nil {
 		t.Fatal("combined layout did not record pane areas")
 	}
-	if dashboard.paneAreas[0].Dy() >= 8 && dashboard.priorityRowArea.Dy() != 2 {
+	if dashboard.paneAreas[0].Dy() >= 9 && dashboard.priorityRowArea.Dy() != 3 {
 		t.Fatalf("Sessions got %d rows but Priority collapsed to %d", dashboard.paneAreas[0].Dy(), dashboard.priorityRowArea.Dy())
 	}
 	if len(dashboard.sessionRowAreas) == 0 || len(dashboard.projectHeadingAreas) == 0 {
@@ -2303,13 +2303,13 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 		if strings.Contains(out, "Terminal too small") || wsDash.workspacePaneArea == nil || wsDash.paneAreas == nil {
 			continue
 		}
-		if wsDash.workspacePaneArea.Dy()+wsDash.paneAreas[0].Dy() >= 12 {
+		if wsDash.workspacePaneArea.Dy()+wsDash.paneAreas[0].Dy() >= 13 {
 			roomHeight = h
 			break
 		}
 	}
 	if roomHeight == 0 {
-		t.Fatal("could not find a 95-column frame with a 12-row sidebar")
+		t.Fatal("could not find a 95-column frame with a 13-row sidebar")
 	}
 	wsRoom := strings.Join(drawn(wsDash, 95, roomHeight), "\n")
 	if wsDash.workspacePaneArea.Dy() != 4 {
@@ -2321,7 +2321,7 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	// Narrow 18-cell Priority row keeps a bare numeric count instead of dropping it.
 	narrow := newRatatuiTestTerminal(18, 1)
 	narrow.draw(func(frame *chat.Frame) {
-		renderPriorityRow(frame, uv.Rect(0, 0, 18, 1), dashboard)
+		renderPriorityRow(frame, uv.Rect(0, 0, 18, 1), dashboard, false)
 	})
 	// d1's Decision Card and q1's vanilla elicitation are two waiting
 	// decision sessions; the bare numeric form is all that fits.
@@ -4446,5 +4446,21 @@ func TestPriorityClickDeselect(t *testing.T) {
 	click("d1")
 	if d.notifications.priority.current().collapsed || len(d.notificationEntries()) == 0 {
 		t.Fatal("decision deselected")
+	}
+}
+
+func TestPriorityHeaderCollapseOrder(t *testing.T) {
+	// Two borders, one action row and three list rows leave these band slots.
+	base := 2 + sessionActionsHeight + 3
+	for _, tc := range []struct {
+		space, rows, gap int
+		pad              bool
+	}{
+		{4, 3, 1, true}, {3, 3, 0, true}, {2, 2, 0, true}, {1, 1, 0, false},
+	} {
+		rows, gap, pad := priorityHeaderLayout(base+tc.space, 3, false, false, true, 1)
+		if rows != tc.rows || gap != tc.gap || pad != tc.pad {
+			t.Errorf("space %d: got %d, %d, %v", tc.space, rows, gap, pad)
+		}
 	}
 }

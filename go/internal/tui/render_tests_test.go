@@ -3653,6 +3653,9 @@ func TestGoldenDashboardSessionRender(t *testing.T) {
 	detail := (*dashboard.sessionDetails.Mut())["session-1"]
 	detail.queuedPrompts = append(detail.queuedPrompts, queuedPrompt("queued-1", "later"))
 	renderAppendDashboardGolden(&output, "grouped session summary", 120, 30, dashboard)
+	dashboard.FocusSessions()
+	dashboard.HandleKey(key(tea.KeyUp))
+	renderAppendDashboardGolden(&output, "Priority selected by keyboard", 120, 30, dashboard)
 
 	for _, symbolCase := range []struct {
 		symbols   core.SymbolSet

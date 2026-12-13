@@ -681,7 +681,12 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		// exist). The workspace pane gives up rows for that floor, but never
 		// shrinks below its own minimum, and Sessions' minimum frame always wins.
 		_, hasSyncLine := dashboard.sessionsSyncLine(max(sidebarArea.Dx()-2, 0))
-		sessionsFloor := sessionsMinimumHeight(dashboard.prioritySidebarHeight(), hasSyncLine, len(sessionsLayout.shapes) > 0)
+		priorityFloor := dashboard.prioritySidebarHeight()
+		// The shaded padding yields before a workspace tab row.
+		if priorityFloor > 0 && !dashboard.SessionsMinimized() {
+			priorityFloor--
+		}
+		sessionsFloor := sessionsMinimumHeight(priorityFloor, hasSyncLine, len(sessionsLayout.shapes) > 0)
 		workspaceHeight = min(
 			min(workspaceTarget, max(max(sidebarHeight-sessionsFloor, 0), paneMinimum)),
 			max(sidebarHeight-paneMinimum, 0),
