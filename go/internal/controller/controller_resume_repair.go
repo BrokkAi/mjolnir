@@ -868,17 +868,6 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err := uploadCheckpointSpec(executor, &backend, sessionID, localSource, remoteSource); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	localSpec := filepath.Join(staging, "resume-parent-recovery.json")
-	specBody, err := core.SerdeJSON(spec)
-	if err != nil {
-		return core.MaterializedSession{}, err
-	}
-	if err := os.WriteFile(localSpec, specBody, 0o666); err != nil {
-		return core.MaterializedSession{}, err
-	}
-	if err := uploadCheckpointSpec(executor, &backend, sessionID, localSpec, remoteSpec); err != nil {
-		return core.MaterializedSession{}, err
-	}
 	if shouldUploadRestoreArchive(&backend) {
 		if err := uploadCheckpointSpec(executor, &backend, sessionID, archive.ArchivePath, remoteArchive); err != nil {
 			return core.MaterializedSession{}, err
@@ -919,6 +908,18 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	}
 	staged, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryRestored{Snapshot: history})
 	if err != nil {
+		return core.MaterializedSession{}, err
+	}
+	spec.Settings = staged.Settings
+	localSpec := filepath.Join(staging, "resume-parent-recovery.json")
+	specBody, err := core.SerdeJSON(spec)
+	if err != nil {
+		return core.MaterializedSession{}, err
+	}
+	if err := os.WriteFile(localSpec, specBody, 0o666); err != nil {
+		return core.MaterializedSession{}, err
+	}
+	if err := uploadCheckpointSpec(executor, &backend, sessionID, localSpec, remoteSpec); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	// Build the argv before SSH/container wrapping. Old workers reject

@@ -421,6 +421,11 @@ exit 0
 	requireNoError(t, err)
 	var launch core.WorkerLaunchConfig
 	requireNoError(t, json.Unmarshal(launchBytes, &launch))
+	var restoreLaunch core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(restoredSpec.Settings, &restoreLaunch))
+	if !reflect.DeepEqual(restoreLaunch, launch) {
+		t.Fatal("restore settings differ from the published launch")
+	}
 	if launch.Cwd != checkout {
 		t.Fatalf("launch cwd = %q, want %q", launch.Cwd, checkout)
 	}

@@ -643,6 +643,7 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 			return nil, err
 		}
 	}
+	fresh.spec.Settings = stagedProfile.Settings
 	if err := c.runRestoreCommand(sessionID, backend, fresh, resumeNotices, executor); err != nil {
 		return nil, err
 	}
