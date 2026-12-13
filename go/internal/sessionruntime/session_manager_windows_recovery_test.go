@@ -534,10 +534,13 @@ func TestWindowsRecoveryFullHintClearsBeforeAdmittedDecision(t *testing.T) {
 	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	gate := core.NewRecoveryGate()
 	fixture := &storageFlapRecoveryExecutor{observedRecoveryExecutor: observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{gate: gate, id: id, checkPermit: true}, answers: []string{"dead", "dead", "dead"}}, host: host, paths: paths.All(), marked: true, clearAt: 1}
-	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+	owned := configureOwnedRecoveryFixture(t, plan)
+	owned.gate = gate
+	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		fixture.CancellableProcessExecutor = executor
 		return fixture
-	})
+	}
+	outcome, err := owned.run(false)
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || fixture.publications != 1 || !fixture.restarted {
 		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
 	}
