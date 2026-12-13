@@ -177,7 +177,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	if outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
 		t.Fatalf("outcome = %+v", outcome)
 	}
-	if got, want := executor.commands, []string{"probe", "read-launch", "build-id", "read-launch", "publish-launch", "read-launch", "start"}; !reflect.DeepEqual(got, want) {
+	if got, want := executor.commands, []string{"probe", "read-launch", "read-launch", "build-id", "read-launch", "publish-launch", "read-launch", "start"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("commands = %v, want %v", got, want)
 	}
 	stale := intent
