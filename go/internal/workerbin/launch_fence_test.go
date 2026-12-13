@@ -271,7 +271,11 @@ func TestFenceCrashAfterAcceptance(t *testing.T) {
 		if err != nil {
 			os.Exit(2)
 		}
-		result, err := owner.AcceptLaunch(1, "worker-owner-crash", core.WorkerBuildID(), os.Getenv("MJ_FENCE_CRASH_INPUT"))
+		record, err := worker.ReadLaunchRecord(root)
+		if err != nil {
+			os.Exit(4)
+		}
+		result, err := owner.AcceptLaunch(record.Revision, "worker-owner-crash", core.WorkerBuildID(), os.Getenv("MJ_FENCE_CRASH_INPUT"))
 		if err != nil || result != worker.LaunchDidAccept {
 			os.Exit(3)
 		}
