@@ -392,7 +392,7 @@ print(reply["result"]["message"])
         script = r"""
 import json, pathlib, sys
 root = pathlib.Path("/var/lib/hel/workers") / sys.argv[1]
-home = pathlib.Path(json.loads((root / sys.argv[3]).read_text())["environment"]["CODEX_HOME"])
+home = pathlib.Path(sys.argv[3])
 config = home / "config.toml"
 backup = home / "config.toml.resume-original"
 if sys.argv[2] == "restore":
@@ -404,10 +404,10 @@ else:
         cid = self.container_from_database(parent)
         root = "/var/lib/hel/workers/" + parent
         def remote_run(argv, check=True):
-            return self.podman(*argv[1:])
-        settings = worker_launch.remote_name(remote_run, cid, root, "settings")
+            return self.podman(*argv[1:], check=check)
+        settings = json.loads(worker_launch.remote_read(remote_run, cid, root, "settings"))
         self.podman("exec", cid, "/usr/bin/python3", "-c",
-                    script, parent, "restore" if restore else "break", settings)
+                    script, parent, "restore" if restore else "break", settings["environment"]["CODEX_HOME"])
 
     # Hard-won: 94d7 resume: Resume of a failed session deleted a container its live sub-agents used and restored older work
     def prepare_resume_fixture(self):

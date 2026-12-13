@@ -371,3 +371,11 @@ func (p *WorkerProbe) KeepLaunchEvidence(id string) {
 		p.Exit = nil
 	}
 }
+
+// IdentifiesLaunch reports whether the records can be attributed to this launch.
+func (p *WorkerProbe) IdentifiesLaunch() bool {
+	if p.Holder != "" {
+		return p.Startup != nil && p.Startup.LaunchID != "" || p.Exit != nil && p.Exit.LaunchID != ""
+	}
+	return p.Startup != nil || p.Exit != nil
+}

@@ -1621,12 +1621,15 @@ func TestReadinessDoesNotTreatExitAsDeadWhileWorkerHoldsRoot(t *testing.T) {
 	}
 }
 
-type windowsLaunchBeforeLock struct{}
+type windowsLaunchBeforeLock struct{ stale *workerstaging.WorkerProbe }
 
 func (windowsLaunchBeforeLock) connectAttempt(context.Context) (string, error) {
 	return "", errors.New("not yet listening")
 }
-func (windowsLaunchBeforeLock) inspect(context.Context, *atomic.Bool) (workerstaging.WorkerProbe, error) {
+func (w windowsLaunchBeforeLock) inspect(context.Context, *atomic.Bool) (workerstaging.WorkerProbe, error) {
+	if w.stale != nil {
+		return *w.stale, nil
+	}
 	probe := workerstaging.WorkerProbe{Holder: "free", Pids: []uint32{}, Startup: &workerstaging.WorkerStartupRecord{LaunchID: "old", Step: "old"}, Exit: &workerstaging.WorkerExitRecord{LaunchID: "old", Reason: "previous launch"}}
 	probe.KeepLaunchEvidence("new")
 	return probe, nil
@@ -1671,6 +1674,29 @@ func TestLegacyWindowsFreeRootEvidenceIsDiagnostic(t *testing.T) {
 	probe := workerstaging.WorkerProbe{Holder: "free", Startup: &workerstaging.WorkerStartupRecord{Step: "old"}, Exit: &workerstaging.WorkerExitRecord{Reason: "old exit"}}
 	if got := verdict(&probe); got.Hopeless {
 		t.Fatalf("legacy records ended wait: %+v", got)
+	}
+	for _, record := range []struct {
+		name    string
+		startup *workerstaging.WorkerStartupRecord
+	}{
+		{"serving", &workerstaging.WorkerStartupRecord{Step: "serving"}},
+		{"pre-socket failure", &workerstaging.WorkerStartupRecord{Step: "working-directory"}},
+	} {
+		t.Run(record.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				defer settleBubble()
+				stale := workerstaging.WorkerProbe{Holder: "free", Startup: record.startup, Exit: &workerstaging.WorkerExitRecord{Reason: "old exit"}}
+				started := time.Now()
+				_, err := connectToStartingWorker[string](context.Background(), windowsLaunchBeforeLock{stale: &stale}, idleExecutor(), workerStartupConnectTimeout)
+				var failure WorkerStartupFailure
+				if !errors.As(err, &failure) || !failure.OwnershipUnknown || failure.ReachedSocket {
+					t.Fatalf("unsafe readiness result: %+v, %v", failure, err)
+				}
+				if elapsed := time.Since(started); elapsed != workerStartupConnectTimeout {
+					t.Fatalf("stale records changed wait: %v", elapsed)
+				}
+			})
+		})
 	}
 	probe.Startup.LaunchID = "current"
 	probe.Exit.LaunchID = "current"

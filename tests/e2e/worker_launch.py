@@ -16,10 +16,10 @@ LAYOUTS = {
 def layout(root):
     return LAYOUTS[os.path.lexists(Path(root) / STATE)]
 
-def remote_name(run, container, root, kind):
-    # The supplied run helpers return stdout, so probe using a shell that prints the result.
-    fenced = run(['podman', 'exec', container, 'sh', '-c', 'if test -e "$1" || test -L "$1"; then printf yes; fi', 'sh', root + '/' + STATE]) == 'yes'
-    return LAYOUTS[fenced][kind]
+def remote_read(run, container, root, kind, check=True):
+    legacy, fenced = LAYOUTS[False][kind], LAYOUTS[True][kind]
+    script = 'if test -e "$1/$2" || test -L "$1/$2"; then cat "$1/$4"; else cat "$1/$3"; fi'
+    return run(['podman', 'exec', container, 'sh', '-c', script, 'sh', root, STATE, legacy, fenced], check=check)
 
 def argv(binary, root, settings, env=None, login_environment_ready=False):
     binary, root = str(binary), str(root)

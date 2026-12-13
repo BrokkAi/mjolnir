@@ -705,7 +705,7 @@ type startupVerdict struct {
 func verdict(probe *workerstaging.WorkerProbe) startupVerdict {
 	// Legacy Windows evidence cannot identify the detached launch before it
 	// acquires the root. Retain it for diagnostics, but never end the wait.
-	if probe.Holder != "" && (probe.Startup == nil || probe.Startup.LaunchID == "") && (probe.Exit == nil || probe.Exit.LaunchID == "") {
+	if probe.Holder != "" && !probe.IdentifiesLaunch() {
 		return startupVerdict{}
 	}
 	// A worker that wrote its exit record, or whose process is gone, will never
@@ -996,15 +996,17 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 			nextProbe = now.Add(workerStartupProbeInterval)
 			if inspected.err == nil {
 				found := inspected.found
-				launchUnidentified = found.Startup == nil && found.Exit == nil
+				launchUnidentified = !found.IdentifiesLaunch()
 				probeError = nil
 				if found.EvidenceError != "" {
 					probeError = fmt.Errorf("worker records unavailable: %s", found.EvidenceError)
 				}
 				began := probeBegan
 				lastProbeBegan = &began
-				accepting = accepting || found.Accepting()
-				reachedSocket = reachedSocket || found.ReachedSocket()
+				if found.IdentifiesLaunch() {
+					accepting = accepting || found.Accepting()
+					reachedSocket = reachedSocket || found.ReachedSocket()
+				}
 				judged := verdict(&found)
 				if judged.Hopeless {
 					failure := lastError
