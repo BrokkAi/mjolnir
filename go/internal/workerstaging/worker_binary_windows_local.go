@@ -83,11 +83,11 @@ func localWindowsWorkerProbe(_ core.CommandExecutor, workerRoot string) (*Worker
 		err           error
 	}
 	observed, err := worker.WorkerRootOwnerProbeUnlocked(workerRoot, func() records {
-		startup, err := targets.LocalWorkerRecord(workerRoot, core.WorkerStartupFile)
+		startup, err := targets.LocalWorkerRecord(workerRoot, core.FencedWorkerStartupFile)
 		if err != nil {
 			return records{err: err}
 		}
-		exit, err := targets.LocalWorkerRecord(workerRoot, core.WorkerExitFile)
+		exit, err := targets.LocalWorkerRecord(workerRoot, core.FencedWorkerExitFile)
 		return records{startup: startup, exit: exit, err: err}
 	})
 	if err != nil {

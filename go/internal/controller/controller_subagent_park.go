@@ -899,7 +899,25 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	}
 
 	// A wake can only use the evidence written by its own launch.
-	exit, found, exitErr := readWire[workerstaging.WorkerExitRecord](backend, sessionID, workerRoot, core.FencedWorkerExitFile, executor)
+	var exit workerstaging.WorkerExitRecord
+	var found bool
+	var exitErr error
+	if windows, ok := targets.WindowsTargetOf(backend); ok && !windows.Local() {
+		var output core.CommandOutput
+		output, exitErr = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, "fenced-exit")
+		if exitErr == nil && output.Status != 0 {
+			exitErr = fmt.Errorf("read fenced Windows worker exit: %s", output.Stderr)
+		}
+		if exitErr == nil {
+			var record *workerstaging.WorkerExitRecord
+			record, exitErr = workerstaging.ReadWorkerExitRecord(output.Stdout)
+			if record != nil {
+				exit, found = *record, true
+			}
+		}
+	} else {
+		exit, found, exitErr = readWire[workerstaging.WorkerExitRecord](backend, sessionID, workerRoot, core.FencedWorkerExitFile, executor)
+	}
 	var matchingExit *workerstaging.WorkerExitRecord
 	if found && owner != nil && wakeExitMatchesLaunch(&exit, owner.OperationID()) {
 		matchingExit = &exit

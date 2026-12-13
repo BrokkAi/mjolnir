@@ -1114,7 +1114,7 @@ func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.Targets
 
 // windowsProbeEvidence returns one coherent ownership and record observation.
 func windowsProbeEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (*WorkerProbe, error) {
-	output, err := RunWindowsWorkerProbeOperation(executor, locator, root, "probe")
+	output, err := RunWindowsWorkerProbeOperation(executor, locator, root, "fenced-probe")
 	if err != nil {
 		return nil, err
 	}

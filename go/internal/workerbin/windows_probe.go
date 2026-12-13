@@ -33,8 +33,12 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		}
 		return data, nil
 	}
-	if command.mode == "exit" {
-		data, err := os.ReadFile(filepath.Join(command.root, core.WorkerExitFile))
+	if command.mode == "exit" || command.mode == "fenced-exit" {
+		name := core.WorkerExitFile
+		if command.mode == "fenced-exit" {
+			name = core.FencedWorkerExitFile
+		}
+		data, err := os.ReadFile(filepath.Join(command.root, name))
 		if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
 			data, err = []byte("null"), nil
 		}
@@ -60,19 +64,23 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		}
 		return writeStdout([]byte("missing\n"))
 	}
-	if command.mode != "probe" {
+	if command.mode != "probe" && command.mode != "fenced-probe" {
 		return fmt.Errorf("unknown probe mode %q", command.mode)
 	}
 	type result struct {
 		records windowsProbeRecords
 		err     error
 	}
+	startupName, exitName := core.WorkerStartupFile, core.WorkerExitFile
+	if command.mode == "fenced-probe" {
+		startupName, exitName = core.FencedWorkerStartupFile, core.FencedWorkerExitFile
+	}
 	observed, err := worker.WorkerRootOwnerProbeUnlocked(command.root, func() result {
-		startup, err := read(core.WorkerStartupFile)
+		startup, err := read(startupName)
 		if err != nil {
 			return result{err: err}
 		}
-		exit, err := read(core.WorkerExitFile)
+		exit, err := read(exitName)
 		if err != nil {
 			return result{err: err}
 		}
