@@ -47,6 +47,9 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 		return "", fmt.Errorf("decode worker settings: %w", err)
 	}
 	return withLaunchLock(root, func(o *WorkerRootOwner) (LaunchResult, error) {
+		if err := o.finishRootReset(); err != nil {
+			return "", err
+		}
 		record, err := ReadLaunchRecord(o.root)
 		if err != nil {
 			return "", err
@@ -388,6 +391,9 @@ func RevokeLaunch(root string, expectedRevision uint64, expectedState LaunchStat
 func (o *WorkerRootOwner) AcceptLaunch(expectedRevision uint64, operationID, buildID, inputs string) (LaunchResult, error) {
 	if o.file == nil {
 		return "", errors.New("worker root lock not held")
+	}
+	if err := o.finishRootReset(); err != nil {
+		return "", err
 	}
 	record, err := ReadLaunchRecord(o.root)
 	if err != nil {

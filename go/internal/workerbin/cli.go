@@ -616,6 +616,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var writePrivate workerCommandWritePrivateFile
 	var publishLaunch workerCommandPublishLaunch
 	var readLaunch workerCommandReadLaunch
+	var resetRoot workerCommandResetRoot
 	var revokeLaunch workerCommandRevokeLaunch
 	var ensureDirectory workerCommandEnsureDirectory
 	var clearProfile workerCommandClearWindowsProfile
@@ -728,6 +729,11 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("read-launch", "Read the current worker launch", true, func(flags *pflag.FlagSet) {
 			path(flags, &readLaunch.root, "root", "")
 		}, func() workerCommand { return readLaunch }),
+		leaf("reset-root", "Reset worker state under its root lock", true, func(flags *pflag.FlagSet) {
+			path(flags, &resetRoot.root, "root", "")
+			text(flags, &resetRoot.mode, "mode", "")
+			optionalString(flags, &resetRoot.profile, "profile", "")
+		}, func() workerCommand { return resetRoot }),
 		leaf("publish-launch", "Publish a worker launch", true, func(flags *pflag.FlagSet) {
 			path(flags, &publishLaunch.root, "root", "")
 			text(flags, &publishLaunch.operationID, "operation_id", "")
