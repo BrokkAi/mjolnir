@@ -62,6 +62,18 @@ func TestRestoreResetCutsOverLegacyAndMissingWorker(t *testing.T) {
 			if body, err := os.ReadFile(review); err != nil || string(body) != "original review record" {
 				t.Fatalf("review record: %q %v", body, err)
 			}
+			if !fenced {
+				for _, p := range []string{filepath.Join(root, "launch.json"), filepath.Join(root, core.PendingReloadFile), filepath.Join(root, core.ReloadCandidatesDir, "candidate")} {
+					if _, err := os.Stat(p); !os.IsNotExist(err) {
+						t.Fatalf("legacy input remains %s: %v", p, err)
+					}
+				}
+				for _, p := range []string{filepath.Join(root, core.FencedPendingReloadFile), filepath.Join(root, core.FencedReloadCandidatesDir, "candidate", core.FencedWorkerSettingsFile)} {
+					if _, err := os.Stat(p); err != nil {
+						t.Fatalf("missing converted input %s: %v", p, err)
+					}
+				}
+			}
 			profile := filepath.Join(dir, "previous-profile")
 			if err := os.MkdirAll(profile, 0700); err != nil {
 				t.Fatal(err)
@@ -79,18 +91,7 @@ func TestRestoreResetCutsOverLegacyAndMissingWorker(t *testing.T) {
 			if err != nil || record.State != worker.LaunchCutover {
 				t.Fatalf("record: %+v %v", record, err)
 			}
-			if !fenced {
-				for _, p := range []string{filepath.Join(root, "launch.json"), filepath.Join(root, core.PendingReloadFile), filepath.Join(root, core.ReloadCandidatesDir, "candidate")} {
-					if _, err := os.Stat(p); !os.IsNotExist(err) {
-						t.Fatalf("legacy input remains %s: %v", p, err)
-					}
-				}
-				for _, p := range []string{filepath.Join(root, core.FencedPendingReloadFile), filepath.Join(root, core.FencedReloadCandidatesDir, "candidate", core.FencedWorkerSettingsFile)} {
-					if _, err := os.Stat(p); err != nil {
-						t.Fatalf("missing converted input %s: %v", p, err)
-					}
-				}
-			}
+
 		})
 	}
 }
