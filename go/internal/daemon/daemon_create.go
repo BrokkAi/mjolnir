@@ -1566,7 +1566,10 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 			return createWaitFailed{value: errors.New(outcome.Message)}
 		case store.CreateEndUnfinished:
 		}
-		if err := changes.Changed(ctx); err != nil {
+		waitStarted := time.Now()
+		err = changes.Changed(ctx)
+		server.RecordRequestWait(ctx, time.Since(waitStarted))
+		if err != nil {
 			if ctx.Err() != nil {
 				return createWaitFailed{value: ctx.Err()}
 			}

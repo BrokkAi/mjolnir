@@ -4,8 +4,8 @@
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>     ACP pretty name                 ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -47,8 +47,8 @@ attention levels: asks=Waiting, remote=Waiting, done=Unread, quiet=Idle, missing
 ╰────────────────────────────────────────────╯│ The session's target failed, so there is no conversation to open.                          │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││ resume failed: target unavailable                                                          │
-│? Priority                        3 sessions││                                                                                            │
-│  <age>     ACP pretty name                 ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  3 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -89,8 +89,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>     ACP pretty name                 ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │  × ACP pretty name                       ⋯ ││                                                                                            │
@@ -133,8 +133,8 @@ rank relation: Failed>Unreachable=true, Unreachable>Waiting=true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│? Priority                  2 sessions││                                                                              │
-│  <age>     ACP pretty name           ││                                                                              │
+│                                      ││                                                                              │
+│  Priority  2 updates                 ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
@@ -177,8 +177,8 @@ workspace badge cells: ?1; marker fg=Rgb(240, 205, 145); failure color=false
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│? Priority                  3 sessions││                                                                              │
-│  <age>     ACP pretty name           ││                                                                              │
+│                                      ││                                                                              │
+│  Priority  3 updates                 ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
@@ -221,8 +221,8 @@ workspace badge cells: ×1; marker fg=Rgb(244, 154, 165); failure color=true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│? Priority                  4 sessions││                                                                              │
-│  <age>     ACP pretty name           ││                                                                              │
+│                                      ││                                                                              │
+│  Priority  4 updates                 ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
@@ -265,14 +265,14 @@ workspace badge cells: ×1; marker fg=Rgb(244, 154, 165); failure color=true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
-│  │                                   ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│  Idle  podman  codex-1               ││                               ✦  M J O L N I R                               │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -308,8 +308,8 @@ workspace summary: None; badge: absent
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>       ACP pretty name               ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │› ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -351,8 +351,8 @@ action: Open { session_id: "asks" }; selected: Some("asks"); prompt focused: tru
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>       ACP pretty name               ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │› ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -394,8 +394,8 @@ action: SelectWorkspace { workspace_id: "other" }
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>       ACP pretty name               ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │remote ─────────────────────────────────────││                                                                                            │
 │› ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -437,8 +437,8 @@ selected: Some("remote")
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>       ACP pretty name               ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │remote ─────────────────────────────────────││                                                                                            │
 │› ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -480,8 +480,8 @@ action: SelectWorkspace { workspace_id: "default" }
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>       ACP pretty name               ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │› ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -523,8 +523,8 @@ selected: Some("asks")
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>       ACP pretty name               ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │› ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -566,8 +566,8 @@ action: Open { session_id: "asks" }; selected: Some("asks")
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        3 sessions││                                                                                            │
-│  <age>       ACP pretty name               ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  3 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -618,8 +618,8 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>     ACP pretty name                 ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -660,8 +660,8 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>     ACP pretty name                 ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ?1 ────────────────────────────────││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -702,8 +702,8 @@ workspace preference after resolved notification: Open { session_id: "quiet" }
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>     ACP pretty name                 ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │› ? ACP pretty name                       ⋯ ││                                                                                            │
@@ -745,14 +745,15 @@ action: Open { session_id: "asks" }; folded projects: {}
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing needs you              ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
-│  Idle  podman  codex-1                     ││                                                                                            │
-│  │ No messages yet                         ││                                      ✦  M J O L N I R                                      │
-│  │                                         ││                                                                                            │
-│                                            ││                         Select a session to open its conversation.                         │
+│  Idle  podman  codex-1                     ││                                      ✦  M J O L N I R                                      │
+│  │ No messages yet                         ││                                                                                            │
+│  │                                         ││                         Select a session to open its conversation.                         │
+│                                            ││                                                                                            │
 │[2] done ───────────────────────────────────││                                                                                            │
 │  · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -764,7 +765,6 @@ action: Open { session_id: "asks" }; folded projects: {}
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ No conversation open ──────────────────────────────────────────────────────────────────────╮
 │                                            ││No conversation open.                                                                       │
@@ -788,8 +788,8 @@ action: None; notice: Some("Nothing is waiting for you.")
 ╰────────────────────────────────────────────────────────────────╯│                                                                                                                                    │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                                                                                                                    │
-│? Priority                                            2 sessions││                                                                                                                                    │
-│  <age>     ACP pretty name                                     ││                                                                                                                                    │
+│                                                                ││                                                                                                                                    │
+│  Priority  2 updates                                           ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │[1] asks ───────────────────────────────────────────────────────││                                                                                                                                    │
 │  ? ACP pretty name                                           ⋯ ││                                                                                                                                    │
@@ -831,14 +831,14 @@ footer: / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g se
 ╰────────────────────────────────────────────────────────────────╯│                                                                                                                                    │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                                                                                                                    │
-│○ Priority                                                      ││                                                                                                                                    │
+│                                                                ││                                                                                                                                    │
+│  Priority — nothing needs you                                  ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │hel ────────────────────────────────────────────────────────────││                                                                                                                                    │
 │› · ACP pretty name                                           ⋯ ││                                                                                                                                    │
-│  Idle  podman  codex-1                                         ││                                                                                                                                    │
-│  │ No messages yet                                             ││                                                          ✦  M J O L N I R                                                          │
-│  │                                                             ││                                                                                                                                    │
-│                                                                ││                                             Select a session to open its conversation.                                             │
+│  Idle  podman  codex-1                                         ││                                                          ✦  M J O L N I R                                                          │
+│  │ No messages yet                                             ││                                                                                                                                    │
+│  │                                                             ││                                             Select a session to open its conversation.                                             │
 │                                                                ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
@@ -874,8 +874,8 @@ footer: Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ c
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│? Priority                  2 sessions││                                                                              │
-│  <age>     ACP pretty name           ││                                                                              │
+│                                      ││                                                                              │
+│  Priority  2 updates                 ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
@@ -917,8 +917,8 @@ workspace tabs: │ Default ?1  Other ?1               ≡ ││               
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│? Priority                  2 sessions││                                                                              │
-│  <age>     ACP pretty name           ││                                                                              │
+│                                      ││                                                                              │
+│  Priority  2 updates                 ││                                                                              │
 │                                      ││                                                                              │
 │[1] asks ─────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
@@ -1045,8 +1045,8 @@ attention dropdown action: SelectWorkspace { workspace_id: "other" }
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>     ACP pretty name                 ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
 │  Question  podman  codex-1                 ││                                                                                            │
@@ -1088,8 +1088,8 @@ priority session ids: ["asks", "done", "quiet"]; project headings: true
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                        2 sessions││                                                                                            │
-│  <age>     ACP pretty name                 ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  2 updates                       ││                                                                                            │
 │                                            ││                                                                                            │
 │  ? ACP pretty name                       ⋯ ││                                                                                            │
 │  Question  podman  codex-1                 ││                                                                                            │
@@ -1131,8 +1131,8 @@ notice: Some("Projects are not grouped in priority order; see Settings → Advan
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                         1 session││                                                                                            │
-│  <age>     ACP pretty name                 ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  1 update                        ││                                                                                            │
 │                                            ││                                                                                            │
 │  ✓ ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
@@ -1175,8 +1175,8 @@ Important notices: [Notification { session_id: "done", session_title: "ACP prett
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│? Priority                         1 session││                                                                                            │
-│  <age>     ACP pretty name                 ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority  1 update                        ││                                                                                            │
 │                                            ││                                                                                            │
 │[1] asks ───────────────────────────────────││                                                                                            │
 │  · ACP pretty name                       ⋯ ││                                                                                            │

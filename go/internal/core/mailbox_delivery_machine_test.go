@@ -4,12 +4,85 @@ package core
 
 import (
 	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"testing"
 )
 
-// dlvKey is the key of a state made only of values: its %#v text, which
-// tells two such states apart exactly as their derived Hash and Eq do.
-func dlvKey[S any](state S) string { return fmt.Sprintf("%#v", state) }
+// deliveryActor adapts the restore probes' deterministic transitions to modelcheck.
+type deliveryActor[S modelcheck.State[S], A any] struct {
+	actions func(S) []A
+	next    func(S, A) (S, bool)
+}
+
+func (deliveryActor[S, A]) Name() string { return "delivery" }
+func (a deliveryActor[S, A]) Moves(s S) iter.Seq2[string, S] {
+	return func(yield func(string, S) bool) {
+		for _, action := range a.actions(s) {
+			if next, ok := a.next(s.Clone(), action); ok && !yield(fmt.Sprint(action), next) {
+				return
+			}
+		}
+	}
+}
+
+func deliveryHasMoves[S modelcheck.State[S], A any](s S, actions func(S) []A, next func(S, A) (S, bool)) bool {
+	for _, action := range actions(s) {
+		if _, ok := next(s.Clone(), action); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func deliveryInvariant[S any](name string, ok func(S) bool) func(S) error {
+	return func(s S) error {
+		if !ok(s) {
+			return fmt.Errorf("%s", name)
+		}
+		return nil
+	}
+}
+
+func checkDelivery[S modelcheck.State[S]](t *testing.T, sys *modelcheck.System[S], goals ...string) {
+	t.Helper()
+	res := sys.Acyclic("acyclic").Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	for _, goal := range goals {
+		if _, ok := res.Witness(goal); !ok {
+			t.Errorf("missing witness %s", goal)
+		}
+	}
+}
+
+func checkDeliveryMutant[S modelcheck.State[S]](t *testing.T, sys *modelcheck.System[S], property string) {
+	t.Helper()
+	res := sys.Explore(modelcheck.Options{StopOnProperty: property})
+	v, ok := res.Violation(property)
+	if !ok {
+		t.Fatalf("mutant did not violate %s (truncated=%t)", property, res.Truncated)
+	}
+	t.Log(modelcheck.FormatViolation(v))
+}
+
+func checkDeliveryMutantAcyclic[S modelcheck.State[S]](t *testing.T, sys *modelcheck.System[S], property string) {
+	t.Helper()
+	res := sys.Acyclic("acyclic").Explore(modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("mutant exploration truncated")
+	}
+	if v, ok := res.Violation("acyclic"); ok {
+		t.Error(modelcheck.FormatViolation(v))
+	}
+	if v, ok := res.Violation(property); ok {
+		t.Log(modelcheck.FormatViolation(v))
+	} else {
+		t.Fatalf("mutant did not violate %s", property)
+	}
+}
 
 func dlvRowIsUnchanged(decision RowDecision) bool {
 	_, unchanged := decision.(RowDecisionUnchanged)
@@ -58,7 +131,10 @@ func reviewDecisionRow(uncertain bool) OutboxRow {
 	return row
 }
 
-func (reviewDecisionModel) Key(s reviewDecisionState) string { return dlvKey(s) }
+func (s reviewDecisionState) Clone() reviewDecisionState { return s }
+func (s reviewDecisionState) Key() string {
+	return fmt.Sprintf("worker_answered=%t\nworker_previously_accepted=%t\nworker_retry_checked=%t\nworker_acknowledged_duplicate=%t\ncarrier=%t\nacknowledged=%t\nrefusal_done=%t\nrefusal_is_failed=%t\nrefusal_is_uncertain=%t\nclear_done=%t\noutbox_discarded=%t\nprojection_discarded=%t", s.workerAnswered, s.workerPreviouslyAccepted, s.workerRetryChecked, s.workerAcknowledgedDuplicate, s.carrier, s.acknowledged, s.refusalDone, s.refusalIsFailed, s.refusalIsUncertain, s.clearDone, s.outboxDiscarded, s.projectionDiscarded)
+}
 
 func (reviewDecisionModel) InitStates() []reviewDecisionState {
 	var states []reviewDecisionState
@@ -126,44 +202,53 @@ func (m reviewDecisionModel) NextState(state reviewDecisionState, action reviewD
 	return next, true
 }
 
-func (reviewDecisionModel) Properties() []ModelProperty[reviewDecisionState] {
-	return []ModelProperty[reviewDecisionState]{
-		ModelAlwaysProperty("answered_refusal_is_definite", func(s reviewDecisionState) bool {
-			if !s.refusalDone {
-				return true
+func reviewDecisionSystem(m reviewDecisionModel) *modelcheck.System[reviewDecisionState] {
+	return modelcheck.New(m.InitStates()...).
+		Actor(deliveryActor[reviewDecisionState, reviewDecisionAction]{m.Actions, m.NextState}).
+		Invariant("answered_refusal_is_definite", func(s reviewDecisionState) error {
+			if s.refusalDone && ((s.workerAnswered && (!s.refusalIsFailed || s.refusalIsUncertain)) || (!s.workerAnswered && (!s.refusalIsUncertain || s.refusalIsFailed))) {
+				return fmt.Errorf("refusal outcome does not match answer")
 			}
-			if s.workerAnswered {
-				return s.refusalIsFailed && !s.refusalIsUncertain
-			}
-			return s.refusalIsUncertain && !s.refusalIsFailed
-		}),
-		ModelAlwaysProperty("accepted_key_is_deduplicated_before_refusal", func(s reviewDecisionState) bool {
-			return !s.workerRetryChecked || !s.workerPreviouslyAccepted || (s.workerAcknowledgedDuplicate && !s.refusalDone)
-		}),
-		ModelAlwaysProperty("consumed_mail_is_not_discarded", func(s reviewDecisionState) bool {
-			return !s.clearDone ||
-				(s.outboxDiscarded == s.projectionDiscarded && (!(s.carrier || s.acknowledged) || !s.outboxDiscarded))
-		}),
-	}
+			return nil
+		}).Invariant("accepted_key_is_deduplicated_before_refusal", func(s reviewDecisionState) error {
+		if s.workerRetryChecked && s.workerPreviouslyAccepted && (!s.workerAcknowledgedDuplicate || s.refusalDone) {
+			return fmt.Errorf("accepted key was not deduplicated")
+		}
+		return nil
+	}).Invariant("consumed_mail_is_not_discarded", func(s reviewDecisionState) error {
+		if s.clearDone && (s.outboxDiscarded != s.projectionDiscarded || ((s.carrier || s.acknowledged) && s.outboxDiscarded)) {
+			return fmt.Errorf("consumed mail discarded")
+		}
+		return nil
+	}).Acyclic("delivery")
 }
 
 func TestReviewProperties(t *testing.T) {
 	t.Parallel()
-	model := reviewDecisionModel{}
-	assertAcyclic[reviewDecisionState, reviewDecisionAction](t, model)
-	ModelCheckBFS[reviewDecisionState, reviewDecisionAction](model).AssertProperties(t)
+	res := reviewDecisionSystem(reviewDecisionModel{}).Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("review exploration truncated")
+	}
+}
+
+func assertReviewMutant(t *testing.T, m reviewDecisionModel, property string) {
+	t.Helper()
+	res := reviewDecisionSystem(m).Explore(modelcheck.Options{StopOnProperty: property})
+	v, ok := res.Violation(property)
+	if !ok {
+		t.Fatalf("review mutant did not violate %s", property)
+	}
+	t.Log(modelcheck.FormatViolation(v))
 }
 
 func TestAnsweredRefusalUncertainMutantIsCaught(t *testing.T) {
 	t.Parallel()
-	checker := ModelCheckBFS[reviewDecisionState, reviewDecisionAction](reviewDecisionModel{refuseAsUncertain: true})
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "answered_refusal_is_definite"))
+	assertReviewMutant(t, reviewDecisionModel{refuseAsUncertain: true}, "answered_refusal_is_definite")
 }
 
 func TestDiscardedConsumedMutantIsCaught(t *testing.T) {
 	t.Parallel()
-	checker := ModelCheckBFS[reviewDecisionState, reviewDecisionAction](reviewDecisionModel{discardConsumed: true})
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "consumed_mail_is_not_discarded"))
+	assertReviewMutant(t, reviewDecisionModel{discardConsumed: true}, "consumed_mail_is_not_discarded")
 }
 
 // --- restore_order_probe ---
@@ -186,7 +271,10 @@ type restoreOrderProbe struct {
 	bypassFence bool
 }
 
-func (restoreOrderProbe) Key(s restoreOrderState) string { return dlvKey(s) }
+func (s restoreOrderState) Clone() restoreOrderState { return s }
+func (s restoreOrderState) Key() string {
+	return fmt.Sprintf("restored=%t\nreceipt_written=%t\nrow_accepted=%t\nattempt_present=%t", s.restored, s.receiptWritten, s.rowAccepted, s.attemptPresent)
+}
 
 func (restoreOrderProbe) InitStates() []restoreOrderState {
 	// Worker accepted the message after the cut, with receipt in flight.
@@ -236,23 +324,33 @@ func (p restoreOrderProbe) NextState(s restoreOrderState, action restoreOrderAct
 	return next, true
 }
 
-func (restoreOrderProbe) Properties() []ModelProperty[restoreOrderState] {
-	return []ModelProperty[restoreOrderState]{
-		ModelAlwaysProperty("restore_reoffers_mail_after_cut", func(s restoreOrderState) bool {
-			return !s.restored || !s.receiptWritten || !s.rowAccepted
-		}),
-	}
+func restoreOrderSystem(p restoreOrderProbe) *modelcheck.System[restoreOrderState] {
+	return modelcheck.New(p.InitStates()...).
+		Actor(deliveryActor[restoreOrderState, restoreOrderAction]{p.Actions, p.NextState}).
+		Invariant("restore_reoffers_mail_after_cut", func(s restoreOrderState) error {
+			if s.restored && s.receiptWritten && s.rowAccepted {
+				return fmt.Errorf("late receipt accepted after restore")
+			}
+			return nil
+		})
 }
 
 func TestRestoreReofferFencesLateReceipt(t *testing.T) {
 	t.Parallel()
-	ModelCheckBFS[restoreOrderState, restoreOrderAction](restoreOrderProbe{}).AssertProperties(t)
+	res := restoreOrderSystem(restoreOrderProbe{}).Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("restore exploration truncated")
+	}
 }
 
 func TestUnfencedRestoreReceiptMutantIsCaught(t *testing.T) {
 	t.Parallel()
-	checker := ModelCheckBFS[restoreOrderState, restoreOrderAction](restoreOrderProbe{bypassFence: true})
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "restore_reoffers_mail_after_cut"))
+	res := restoreOrderSystem(restoreOrderProbe{bypassFence: true}).Explore(modelcheck.Options{StopOnProperty: "restore_reoffers_mail_after_cut"})
+	v, ok := res.Violation("restore_reoffers_mail_after_cut")
+	if !ok {
+		t.Fatal("unfenced restore receipt mutant was not caught")
+	}
+	t.Log(modelcheck.FormatViolation(v))
 }
 
 type settledRestoreState struct {
@@ -263,7 +361,10 @@ type settledRestoreState struct {
 
 type settledRestoreProbe struct{}
 
-func (settledRestoreProbe) Key(s settledRestoreState) string { return dlvKey(s) }
+func (s settledRestoreState) Clone() settledRestoreState { return s }
+func (s settledRestoreState) Key() string {
+	return fmt.Sprintf("restored=%t\nretained=%t\noffered_again=%t", s.restored, s.retained, s.offeredAgain)
+}
 
 func (settledRestoreProbe) InitStates() []settledRestoreState {
 	return []settledRestoreState{{retained: false}, {retained: true}}
@@ -289,17 +390,20 @@ func (settledRestoreProbe) NextState(state settledRestoreState, action restoreOr
 	return settledRestoreState{restored: true, retained: state.retained, offeredAgain: reoffer}, true
 }
 
-func (settledRestoreProbe) Properties() []ModelProperty[settledRestoreState] {
-	return []ModelProperty[settledRestoreState]{
-		ModelAlwaysProperty("restore_reoffers_mail_after_cut", func(s settledRestoreState) bool {
-			return !s.restored || s.offeredAgain != s.retained
-		}),
-	}
-}
-
 func TestRestoreReoffersOnlyReceiptsAbsentFromCut(t *testing.T) {
 	t.Parallel()
-	ModelCheckBFS[settledRestoreState, restoreOrderAction](settledRestoreProbe{}).AssertProperties(t)
+	p := settledRestoreProbe{}
+	res := modelcheck.New(p.InitStates()...).
+		Actor(deliveryActor[settledRestoreState, restoreOrderAction]{p.Actions, p.NextState}).
+		Invariant("restore_reoffers_mail_after_cut", func(s settledRestoreState) error {
+			if s.restored && s.offeredAgain == s.retained {
+				return fmt.Errorf("restore reoffer does not match retention")
+			}
+			return nil
+		}).Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("settled restore exploration truncated")
+	}
 }
 
 // --- sender_failure_probe ---
@@ -324,7 +428,10 @@ type senderFailureProbe struct {
 	peerAcceptedInitial bool
 }
 
-func (senderFailureProbe) Key(s senderFailureState) string { return dlvKey(s) }
+func (s senderFailureState) Clone() senderFailureState { return s }
+func (s senderFailureState) Key() string {
+	return fmt.Sprintf("cleanup=%t\nfailed=%t\nsender_read=%t\ntold_failed=%t\nuncertain=%t", s.cleanup, s.failed, s.senderRead, s.toldFailed, s.uncertain)
+}
 
 func (senderFailureProbe) InitStates() []senderFailureState {
 	// The worker has accepted; the daemon has not committed its receipt.
@@ -362,29 +469,47 @@ func (p senderFailureProbe) NextState(s senderFailureState, action senderFailure
 	return next, true
 }
 
-func (senderFailureProbe) Properties() []ModelProperty[senderFailureState] {
-	return []ModelProperty[senderFailureState]{
-		ModelAlwaysProperty("sender_never_told_failed_after_acceptance", func(s senderFailureState) bool { return !s.toldFailed }),
-		ModelSometimesProperty("cleanup_reports_uncertain", func(s senderFailureState) bool { return s.uncertain }),
-	}
+func senderFailureSystem(p senderFailureProbe) *modelcheck.System[senderFailureState] {
+	return modelcheck.New(p.InitStates()...).
+		Actor(deliveryActor[senderFailureState, senderFailureAction]{p.Actions, p.NextState}).
+		Invariant("sender_never_told_failed_after_acceptance", func(s senderFailureState) error {
+			if s.toldFailed {
+				return fmt.Errorf("sender told failed after acceptance")
+			}
+			return nil
+		}).Reachable("cleanup_reports_uncertain", func(s senderFailureState) bool { return s.uncertain })
 }
 
 func TestSenderIsNotToldFailedAfterAcceptance(t *testing.T) {
 	t.Parallel()
-	ModelCheckBFS[senderFailureState, senderFailureAction](senderFailureProbe{}).AssertProperties(t)
+	res := senderFailureSystem(senderFailureProbe{}).Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("sender failure exploration truncated")
+	}
+	if _, ok := res.Witness("cleanup_reports_uncertain"); !ok {
+		t.Fatal("missing uncertain cleanup witness")
+	}
 }
 
 func TestCleanupIgnoringAttemptMutantIsCaught(t *testing.T) {
 	t.Parallel()
-	checker := ModelCheckBFS[senderFailureState, senderFailureAction](senderFailureProbe{dropAttempt: true})
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "sender_never_told_failed_after_acceptance"))
+	assertSenderFailureMutant(t, senderFailureProbe{dropAttempt: true})
 }
 
 // Mutant: catch-up omitted its peer attempt before cleanup.
 func TestPeerCatchupWithoutAttemptMutantIsCaught(t *testing.T) {
 	t.Parallel()
-	checker := ModelCheckBFS[senderFailureState, senderFailureAction](senderFailureProbe{peerAcceptedInitial: true})
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "sender_never_told_failed_after_acceptance"))
+	assertSenderFailureMutant(t, senderFailureProbe{peerAcceptedInitial: true})
+}
+
+func assertSenderFailureMutant(t *testing.T, p senderFailureProbe) {
+	t.Helper()
+	res := senderFailureSystem(p).Explore(modelcheck.Options{StopOnProperty: "sender_never_told_failed_after_acceptance"})
+	v, ok := res.Violation("sender_never_told_failed_after_acceptance")
+	if !ok {
+		t.Fatal("sender failure mutant was not caught")
+	}
+	t.Log(modelcheck.FormatViolation(v))
 }
 
 // --- attempt_race_model ---
@@ -415,8 +540,22 @@ type raceState struct {
 	retryDeduplicated   bool
 }
 
-func (s raceState) clone() raceState {
+func cloneDeliveryRow(row OutboxRow) OutboxRow {
+	row.Failure = cloneStringPtr(row.Failure)
+	row.AcceptedCommandID = cloneStringPtr(row.AcceptedCommandID)
+	if row.AcceptedOrdinal != nil {
+		n := *row.AcceptedOrdinal
+		row.AcceptedOrdinal = &n
+	}
+	row.AttemptID = cloneStringPtr(row.AttemptID)
+	row.AttemptCommandID = cloneStringPtr(row.AttemptCommandID)
+	row.UncertainReason = cloneStringPtr(row.UncertainReason)
+	return row
+}
+
+func (s raceState) Clone() raceState {
 	s.machine = s.machine.Clone()
+	s.row = cloneDeliveryRow(s.row)
 	return s
 }
 
@@ -460,10 +599,8 @@ func dlvMachineKey(machine RecipientDelivery) string {
 }
 
 // Key is the state's Debug text in Rust: every field.
-func (raceModel) Key(s raceState) string {
-	return fmt.Sprintf("%s|%s|%d|%v|%v|%v|%v|%v|%v|%v|%v|%v", dlvMachineKey(s.machine), dlvRowKey(s.row), s.phase,
-		s.firstStarted, s.oldReplyPending, s.oldReplyRejected, s.oldReplyObserved, s.crashAvailable,
-		s.crashedBeforeSubmit, s.uncertaintySeen, s.workerAccepted, s.retryDeduplicated)
+func (s raceState) Key() string {
+	return fmt.Sprintf("machine=%s\nrow=%s\nphase=%v\nfirstStarted=%v\noldReplyPending=%v\noldReplyRejected=%v\noldReplyObserved=%v\ncrashAvailable=%v\ncrashedBeforeSubmit=%v\nuncertaintySeen=%v\nworkerAccepted=%v\nretryDeduplicated=%v", dlvMachineKey(s.machine), dlvRowKey(s.row), s.phase, s.firstStarted, s.oldReplyPending, s.oldReplyRejected, s.oldReplyObserved, s.crashAvailable, s.crashedBeforeSubmit, s.uncertaintySeen, s.workerAccepted, s.retryDeduplicated)
 }
 
 func (raceModel) InitStates() []raceState {
@@ -473,7 +610,7 @@ func (raceModel) InitStates() []raceState {
 		crashAvailable: true,
 	}
 	// A response to an earlier accepted delivery is still in flight.
-	retry := base.clone()
+	retry := base.Clone()
 	retry.firstStarted = true
 	retry.oldReplyPending = true
 	retry.workerAccepted = true
@@ -509,7 +646,7 @@ func (raceModel) Actions(s raceState) []raceAction {
 }
 
 func (raceModel) NextState(s raceState, action raceAction) (raceState, bool) {
-	n := s.clone()
+	n := s.Clone()
 	switch action {
 	case raceActionBegin:
 		id := "old"
@@ -598,35 +735,34 @@ func (raceModel) NextState(s raceState, action raceAction) (raceState, bool) {
 	return n, true
 }
 
-func (m raceModel) Properties() []ModelProperty[raceState] {
-	return []ModelProperty[raceState]{
-		ModelAlwaysProperty("terminal_mail_settled", func(s raceState) bool {
-			return !isTerminal[raceState, raceAction](m, s) || s.phase == racePhaseSettled
-		}),
-		ModelAlwaysProperty("old_receipt_cannot_accept_new_attempt", func(s raceState) bool {
-			return !s.oldReplyObserved || s.oldReplyRejected
-		}),
-		ModelAlwaysProperty("sender_never_sees_uncertain_while_delivering", func(s raceState) bool {
-			delivering := s.phase == racePhaseIdle || s.phase == racePhasePrepared || s.phase == racePhaseSent || s.phase == racePhaseCrashed
-			return !delivering || SettledUncertainty(s.row.Accepted, s.row.UncertainReason) == nil
-		}),
-		ModelSometimesProperty("crash_before_submit_uncertain_then_settled", func(s raceState) bool {
-			return s.crashedBeforeSubmit && s.uncertaintySeen && s.phase == racePhaseSettled
-		}),
-		ModelSometimesProperty("old_receipt_rejected_retry_settles", func(s raceState) bool {
-			return s.oldReplyRejected && s.retryDeduplicated && s.phase == racePhaseSettled
-		}),
-		ModelSometimesProperty("crash_before_submit_retries_and_accepts", func(s raceState) bool {
-			return s.crashedBeforeSubmit && !s.uncertaintySeen && s.phase == racePhaseSettled
-		}),
-	}
+func (m raceModel) system() *modelcheck.System[raceState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(deliveryActor[raceState, raceAction]{m.Actions, m.NextState})
+	sys.Invariant("terminal_mail_settled", deliveryInvariant("terminal_mail_settled", func(s raceState) bool {
+		return deliveryHasMoves(s, m.Actions, m.NextState) || s.phase == racePhaseSettled
+	}))
+	sys.Invariant("old_receipt_cannot_accept_new_attempt", deliveryInvariant("old_receipt_cannot_accept_new_attempt", func(s raceState) bool {
+		return !s.oldReplyObserved || s.oldReplyRejected
+	}))
+	sys.Invariant("sender_never_sees_uncertain_while_delivering", deliveryInvariant("sender_never_sees_uncertain_while_delivering", func(s raceState) bool {
+		delivering := s.phase == racePhaseIdle || s.phase == racePhasePrepared || s.phase == racePhaseSent || s.phase == racePhaseCrashed
+		return !delivering || SettledUncertainty(s.row.Accepted, s.row.UncertainReason) == nil
+	}))
+	sys.Reachable("crash_before_submit_uncertain_then_settled", func(s raceState) bool {
+		return s.crashedBeforeSubmit && s.uncertaintySeen && s.phase == racePhaseSettled
+	})
+	sys.Reachable("old_receipt_rejected_retry_settles", func(s raceState) bool {
+		return s.oldReplyRejected && s.retryDeduplicated && s.phase == racePhaseSettled
+	})
+	sys.Reachable("crash_before_submit_retries_and_accepts", func(s raceState) bool {
+		return s.crashedBeforeSubmit && !s.uncertaintySeen && s.phase == racePhaseSettled
+	})
+	return sys
 }
 
 func TestCrashBeforeSubmitAndOverlappingRetrySettle(t *testing.T) {
 	t.Parallel()
 	model := raceModel{}
-	assertAcyclic[raceState, raceAction](t, model)
-	ModelCheckBFS[raceState, raceAction](model).AssertProperties(t)
+	checkDelivery(t, model.system(), "crash_before_submit_uncertain_then_settled", "old_receipt_rejected_retry_settles", "crash_before_submit_retries_and_accepts")
 }
 
 // --- model ---
@@ -828,35 +964,18 @@ type mailState struct {
 	reofferedAfterWriteFailure bool
 }
 
-func (s mailState) clone() mailState {
+func (s mailState) Clone() mailState {
 	s.machine = s.machine.Clone()
+	s.row = cloneDeliveryRow(s.row)
+	s.firstAttempt = cloneStringPtr(s.firstAttempt)
 	return s
 }
 
 // Key is Rust's Hash for the state: all ordinals are the single receipt
 // ordinal. Only the first command ID and whether a subsequent ID differs
 // matter to the checked property.
-func (m *mailModel) Key(s mailState) string {
-	pendingReceipt := s.pendingReceipt != nil
-	keys := make([]string, len(s.machine.pending))
-	for i, row := range s.machine.pending {
-		keys[i] = row.Key
-	}
-	life := fmt.Sprintf("%d", s.life.kind)
-	if s.life.kind == mailLifeParked {
-		life += fmt.Sprintf(":%v", s.life.unpark)
-	}
-	return fmt.Sprintf("%s|%v|%d|%s|%s|%s|%d|%s|%d|%v|%s|%v", s.machine.session, keys, s.machine.phase,
-		dlvDerefString(s.machine.blocked), dlvDerefString(s.machine.attemptID), dlvRowKey(s.row), s.phase,
-		dlvDerefString(s.firstAttempt), s.movingEffect, pendingReceipt, life, []bool{
-			s.workerAccepted, s.receipt, s.receiptProcessed, s.cleared, s.discarded, s.moving, s.moveAvailable,
-			s.movingAttemptAvailable, s.movingOfferHeld, s.cleanupAvailable, s.clearAvailable, s.crashAvailable,
-			s.lossAvailable, s.idChanged, s.sentWhileMoving, s.crashedMidAttempt, s.clearedPending,
-			s.offeredAfterClear, s.identityAvailable, s.identityRebound, s.admissionChecked, s.movingRefused,
-			s.newerExists, s.newerDiscarded, s.replayAvailable, s.newerSettled, s.paceChecked, s.paceBypassed,
-			s.retryBlocked, s.workerChecked, s.unavailableSubmitted, s.lifeAvailable, s.replyLost,
-			s.writeFailureAvailable, s.writeFailed, s.writeFailureBad, s.reofferedAfterWriteFailure,
-		})
+func (s mailState) Key() string {
+	return fmt.Sprintf("machine=%s\nrow=%s\nphase=%v\nworkerAccepted=%v\nreceipt=%v\nreceiptProcessed=%v\ncleared=%v\ndiscarded=%v\nmoving=%v\nmoveAvailable=%v\nmovingAttemptAvailable=%v\nmovingOfferHeld=%v\nmovingEffect=%v\ncleanupAvailable=%v\nclearAvailable=%v\ncrashAvailable=%v\nlossAvailable=%v\nfirstAttempt=%s\nidChanged=%v\nsentWhileMoving=%v\ncrashedMidAttempt=%v\nclearedPending=%v\nofferedAfterClear=%v\nidentityAvailable=%v\nidentityRebound=%v\nadmissionChecked=%v\nmovingRefused=%v\nnewerExists=%v\nnewerDiscarded=%v\nreplayAvailable=%v\nnewerSettled=%v\npaceChecked=%v\npaceBypassed=%v\nretryBlocked=%v\nworkerChecked=%v\nunavailableSubmitted=%v\nlife=%d:%t\nlifeAvailable=%v\nreplyLost=%v\npendingReceipt=%t\nwriteFailureAvailable=%v\nwriteFailed=%v\nwriteFailureBad=%v\nreofferedAfterWriteFailure=%v", dlvMachineKey(s.machine), dlvRowKey(s.row), s.phase, s.workerAccepted, s.receipt, s.receiptProcessed, s.cleared, s.discarded, s.moving, s.moveAvailable, s.movingAttemptAvailable, s.movingOfferHeld, s.movingEffect, s.cleanupAvailable, s.clearAvailable, s.crashAvailable, s.lossAvailable, dlvDerefString(s.firstAttempt), s.idChanged, s.sentWhileMoving, s.crashedMidAttempt, s.clearedPending, s.offeredAfterClear, s.identityAvailable, s.identityRebound, s.admissionChecked, s.movingRefused, s.newerExists, s.newerDiscarded, s.replayAvailable, s.newerSettled, s.paceChecked, s.paceBypassed, s.retryBlocked, s.workerChecked, s.unavailableSubmitted, s.life.kind, s.life.unpark, s.lifeAvailable, s.replyLost, s.pendingReceipt != nil, s.writeFailureAvailable, s.writeFailed, s.writeFailureBad, s.reofferedAfterWriteFailure)
 }
 
 type mailActionKind uint8
@@ -1000,7 +1119,7 @@ func (m *mailModel) Actions(s mailState) []mailActionKind {
 }
 
 func (m *mailModel) NextState(s mailState, action mailActionKind) (mailState, bool) {
-	n := s.clone()
+	n := s.Clone()
 	switch action {
 	case mailActionOffer:
 		n.retryBlocked = false
@@ -1288,54 +1407,52 @@ func isDeliveryEffect[T DeliveryEffect](effect DeliveryEffect) bool {
 	return ok
 }
 
-func (m *mailModel) Properties() []ModelProperty[mailState] {
-	return []ModelProperty[mailState]{
-		ModelAlwaysProperty("stable_command_id", func(s mailState) bool { return !s.idChanged }),
-		ModelAlwaysProperty("key_binds_one_body", func(s mailState) bool { return !s.identityRebound }),
-		ModelAlwaysProperty("receipt_wins_over_cleanup", func(s mailState) bool {
-			return !s.receiptProcessed || s.cleared ||
-				(s.row.Accepted && s.row.Failure == nil && s.row.AcceptedOrdinal != nil && *s.row.AcceptedOrdinal == 1)
-		}),
-		ModelAlwaysProperty("moving_recipient_holds_mail", func(s mailState) bool {
-			return !s.sentWhileMoving && !s.movingRefused
-		}),
-		ModelAlwaysProperty("moving_offer_returns_hold", func(s mailState) bool {
-			return s.movingEffect == mailMovingEffectNone || s.movingEffect == mailMovingEffectHold
-		}),
-		ModelAlwaysProperty("blocked_retry_waits_for_sweep", func(s mailState) bool { return !s.paceBypassed }),
-		ModelAlwaysProperty("failed_receipt_write_remains_retryable", func(s mailState) bool { return !s.writeFailureBad }),
-		ModelAlwaysProperty("disconnected_worker_holds_mail", func(s mailState) bool { return !s.unavailableSubmitted }),
-		ModelAlwaysProperty("clear_discards_only_older_mail", func(s mailState) bool {
-			return (!s.clearedPending ||
-				(s.row.Failure != nil && *s.row.Failure == ClearedReason && !s.offeredAfterClear)) &&
-				!s.newerDiscarded
-		}),
-		ModelAlwaysProperty("terminal_mail_settled", func(s mailState) bool {
-			return !isTerminal[mailState, mailActionKind](m, s) ||
-				((s.row.Accepted || s.moving || s.life.kind != mailLifeRunning) && (!s.newerExists || s.newerSettled))
-		}),
-		ModelSometimesProperty("daemon_crash_mid_attempt", func(s mailState) bool { return s.crashedMidAttempt }),
-		ModelSometimesProperty("acceptance_reply_lost", func(s mailState) bool { return s.replyLost }),
-		ModelSometimesProperty("clear_with_pending", func(s mailState) bool { return s.clearedPending }),
-		ModelSometimesProperty("moving_offer_held", func(s mailState) bool { return s.movingOfferHeld }),
-		ModelSometimesProperty("receipt_write_failure_reoffered", func(s mailState) bool { return s.reofferedAfterWriteFailure }),
-		ModelSometimesProperty("terminal_state_reached", func(s mailState) bool {
-			return isTerminal[mailState, mailActionKind](m, s)
-		}),
-	}
+func (m *mailModel) system() *modelcheck.System[mailState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(deliveryActor[mailState, mailActionKind]{m.Actions, m.NextState})
+	sys.Invariant("stable_command_id", deliveryInvariant("stable_command_id", func(s mailState) bool { return !s.idChanged }))
+	sys.Invariant("key_binds_one_body", deliveryInvariant("key_binds_one_body", func(s mailState) bool { return !s.identityRebound }))
+	sys.Invariant("receipt_wins_over_cleanup", deliveryInvariant("receipt_wins_over_cleanup", func(s mailState) bool {
+		return !s.receiptProcessed || s.cleared ||
+			(s.row.Accepted && s.row.Failure == nil && s.row.AcceptedOrdinal != nil && *s.row.AcceptedOrdinal == 1)
+	}))
+	sys.Invariant("moving_recipient_holds_mail", deliveryInvariant("moving_recipient_holds_mail", func(s mailState) bool {
+		return !s.sentWhileMoving && !s.movingRefused
+	}))
+	sys.Invariant("moving_offer_returns_hold", deliveryInvariant("moving_offer_returns_hold", func(s mailState) bool {
+		return s.movingEffect == mailMovingEffectNone || s.movingEffect == mailMovingEffectHold
+	}))
+	sys.Invariant("blocked_retry_waits_for_sweep", deliveryInvariant("blocked_retry_waits_for_sweep", func(s mailState) bool { return !s.paceBypassed }))
+	sys.Invariant("failed_receipt_write_remains_retryable", deliveryInvariant("failed_receipt_write_remains_retryable", func(s mailState) bool { return !s.writeFailureBad }))
+	sys.Invariant("disconnected_worker_holds_mail", deliveryInvariant("disconnected_worker_holds_mail", func(s mailState) bool { return !s.unavailableSubmitted }))
+	sys.Invariant("clear_discards_only_older_mail", deliveryInvariant("clear_discards_only_older_mail", func(s mailState) bool {
+		return (!s.clearedPending ||
+			(s.row.Failure != nil && *s.row.Failure == ClearedReason && !s.offeredAfterClear)) &&
+			!s.newerDiscarded
+	}))
+	sys.Invariant("terminal_mail_settled", deliveryInvariant("terminal_mail_settled", func(s mailState) bool {
+		return deliveryHasMoves(s, m.Actions, m.NextState) ||
+			((s.row.Accepted || s.moving || s.life.kind != mailLifeRunning) && (!s.newerExists || s.newerSettled))
+	}))
+	sys.Reachable("daemon_crash_mid_attempt", func(s mailState) bool { return s.crashedMidAttempt })
+	sys.Reachable("acceptance_reply_lost", func(s mailState) bool { return s.replyLost })
+	sys.Reachable("clear_with_pending", func(s mailState) bool { return s.clearedPending })
+	sys.Reachable("moving_offer_held", func(s mailState) bool { return s.movingOfferHeld })
+	sys.Reachable("receipt_write_failure_reoffered", func(s mailState) bool { return s.reofferedAfterWriteFailure })
+	sys.Reachable("terminal_state_reached", func(s mailState) bool {
+		return !deliveryHasMoves(s, m.Actions, m.NextState)
+	})
+	return sys
 }
 
 func TestMailboxProperties(t *testing.T) {
 	t.Parallel()
 	model := &mailModel{}
-	assertAcyclic[mailState, mailActionKind](t, model)
-	ModelCheckBFS[mailState, mailActionKind](model).AssertProperties(t)
+	checkDelivery(t, model.system(), "daemon_crash_mid_attempt", "acceptance_reply_lost", "clear_with_pending", "moving_offer_held", "receipt_write_failure_reoffered", "terminal_state_reached")
 }
 
 func assertMailMutant(t *testing.T, mutant mailMutant, property string) {
 	t.Helper()
-	checker := ModelCheckBFS[mailState, mailActionKind](&mailModel{mutant: mutant})
-	t.Logf("%d: %v", mutant, checker.AssertAnyDiscovery(t, property).IntoActions())
+	checkDeliveryMutant(t, (&mailModel{mutant: mutant}).system(), property)
 }
 
 // Hard-won: b0a5dd7c0: final cleanup masked an accepted worker message.
@@ -1389,11 +1506,15 @@ func TestFailedReceiptWriteStuckMutantIsCaught(t *testing.T) {
 
 func TestDeliveryMachineLivelockMutantIsCaught(t *testing.T) {
 	t.Parallel()
-	cycle, found := findCycle[mailState, mailActionKind](&mailModel{mutant: mailMutantLivelock})
+	res := (&mailModel{mutant: mailMutantLivelock}).system().Acyclic("acyclic").Explore(modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("livelock exploration truncated")
+	}
+	cycle, found := res.Violation("acyclic")
 	if !found {
 		t.Fatal("retry loop must be detected")
 	}
-	t.Log(cycle)
+	t.Log(modelcheck.FormatViolation(cycle))
 }
 
 // --- route_model ---
@@ -1421,14 +1542,12 @@ type routeState struct {
 	reclaimedWithdrawn bool
 }
 
-func (s routeState) key() string {
+func (s routeState) Key() string {
 	route := "None"
 	if s.originalRoute != nil {
 		route = fmt.Sprint(*s.originalRoute)
 	}
-	copied := s
-	copied.originalRoute = nil
-	return fmt.Sprintf("%#v|%s", copied, route)
+	return fmt.Sprintf("slot=%v\npeerStarted=%v\npeerCommitted=%v\npeerSent=%v\npeerReleased=%v\nclaimBusyTried=%v\nclaimReadyTried=%v\nclaimMailbox=%v\ndaemonSelected=%v\nprotocolSupported=%v\nprotocolChanged=%v\ndaemonReplyLost=%v\ndaemonRetried=%v\noriginalRoute=%s\nrouteChanged=%v\nbindingChecked=%v\nrebound=%v\nwithdrawn=%v\nreclaimChecked=%v\nreclaimedWithdrawn=%v", s.slot, s.peerStarted, s.peerCommitted, s.peerSent, s.peerReleased, s.claimBusyTried, s.claimReadyTried, s.claimMailbox, s.daemonSelected, s.protocolSupported, s.protocolChanged, s.daemonReplyLost, s.daemonRetried, route, s.routeChanged, s.bindingChecked, s.rebound, s.withdrawn, s.reclaimChecked, s.reclaimedWithdrawn)
 }
 
 type routeAction uint8
@@ -1466,7 +1585,13 @@ func routeChoose(s *routeState, route MessageRoute) {
 	}
 }
 
-func (routesModel) Key(s routeState) string { return s.key() }
+func (s routeState) Clone() routeState {
+	if s.originalRoute != nil {
+		route := *s.originalRoute
+		s.originalRoute = &route
+	}
+	return s
+}
 
 func (routesModel) InitStates() []routeState {
 	return []routeState{{slot: RequestSlot{Queued: true}}}
@@ -1583,36 +1708,33 @@ func (m routesModel) NextState(state routeState, action routeAction) (routeState
 	return s, true
 }
 
-func (routesModel) Properties() []ModelProperty[routeState] {
-	return []ModelProperty[routeState]{
-		ModelAlwaysProperty("one_route_per_request", func(s routeState) bool { return !s.routeChanged }),
-		ModelAlwaysProperty("peer_request_id_binds_once", func(s routeState) bool { return !s.rebound && !s.reclaimedWithdrawn }),
-		ModelSometimesProperty("claim_meets_in_flight_peer", func(s routeState) bool { return s.claimBusyTried }),
-		ModelSometimesProperty("peer_reply_lost_then_daemon_claims", func(s routeState) bool {
-			return s.peerSent && s.peerReleased && s.claimMailbox
-		}),
-		ModelSometimesProperty("daemon_reply_lost_then_retried", func(s routeState) bool { return s.daemonRetried }),
-		ModelSometimesProperty("withdrawn_reclaim_is_checked", func(s routeState) bool { return s.reclaimChecked }),
-	}
+func (m routesModel) system() *modelcheck.System[routeState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(deliveryActor[routeState, routeAction]{m.Actions, m.NextState})
+	sys.Invariant("one_route_per_request", deliveryInvariant("one_route_per_request", func(s routeState) bool { return !s.routeChanged }))
+	sys.Invariant("peer_request_id_binds_once", deliveryInvariant("peer_request_id_binds_once", func(s routeState) bool { return !s.rebound && !s.reclaimedWithdrawn }))
+	sys.Reachable("claim_meets_in_flight_peer", func(s routeState) bool { return s.claimBusyTried })
+	sys.Reachable("peer_reply_lost_then_daemon_claims", func(s routeState) bool {
+		return s.peerSent && s.peerReleased && s.claimMailbox
+	})
+	sys.Reachable("daemon_reply_lost_then_retried", func(s routeState) bool { return s.daemonRetried })
+	sys.Reachable("withdrawn_reclaim_is_checked", func(s routeState) bool { return s.reclaimChecked })
+	return sys
 }
 
 func TestRouteProperties(t *testing.T) {
 	t.Parallel()
 	model := routesModel{}
-	assertAcyclic[routeState, routeAction](t, model)
-	ModelCheckBFS[routeState, routeAction](model).AssertProperties(t)
+	checkDelivery(t, model.system(), "claim_meets_in_flight_peer", "peer_reply_lost_then_daemon_claims", "daemon_reply_lost_then_retried", "withdrawn_reclaim_is_checked")
 }
 
 func TestDaemonClaimIgnoresInFlightPeerMutantIsCaught(t *testing.T) {
 	t.Parallel()
-	checker := ModelCheckBFS[routeState, routeAction](routesModel{mutant: routeMutantClaimIgnoresInFlight})
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "one_route_per_request").IntoActions())
+	checkDeliveryMutant(t, routesModel{mutant: routeMutantClaimIgnoresInFlight}.system(), "one_route_per_request")
 }
 
 func TestPeerRequestIDRebindsMutantIsCaught(t *testing.T) {
 	t.Parallel()
-	checker := ModelCheckBFS[routeState, routeAction](routesModel{mutant: routeMutantRebind})
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "peer_request_id_binds_once").IntoActions())
+	checkDeliveryMutant(t, routesModel{mutant: routeMutantRebind}.system(), "peer_request_id_binds_once")
 }
 
 // --- prune_model ---
@@ -1629,7 +1751,10 @@ const pruneActionCheck pruneAction = iota
 
 type pruneProbe struct{ pruneBug bool }
 
-func (pruneProbe) Key(s pruneState) string { return dlvKey(s) }
+func (s pruneState) Clone() pruneState { return s }
+func (s pruneState) Key() string {
+	return fmt.Sprintf("checked=%t\npruned=%t\nuncertain=%t\n", s.checked, s.pruned, s.uncertain)
+}
 
 func (pruneProbe) InitStates() []pruneState { return []pruneState{{}} }
 
@@ -1658,25 +1783,23 @@ func (p pruneProbe) NextState(s pruneState, _ pruneAction) (pruneState, bool) {
 	return n, true
 }
 
-func (pruneProbe) Properties() []ModelProperty[pruneState] {
-	return []ModelProperty[pruneState]{
-		ModelAlwaysProperty("prune_keeps_attempt", func(s pruneState) bool {
-			return !s.checked || (!s.pruned && s.uncertain)
-		}),
-	}
+func (m pruneProbe) system() *modelcheck.System[pruneState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(deliveryActor[pruneState, pruneAction]{m.Actions, m.NextState})
+	sys.Invariant("prune_keeps_attempt", deliveryInvariant("prune_keeps_attempt", func(s pruneState) bool {
+		return !s.checked || (!s.pruned && s.uncertain)
+	}))
+	return sys
 }
 
 func TestPruneProperties(t *testing.T) {
 	t.Parallel()
 	probe := pruneProbe{}
-	assertAcyclic[pruneState, pruneAction](t, probe)
-	ModelCheckBFS[pruneState, pruneAction](probe).AssertProperties(t)
+	checkDelivery(t, probe.system())
 }
 
 func TestPruneAttemptMutantIsCaught(t *testing.T) {
 	t.Parallel()
-	checker := ModelCheckBFS[pruneState, pruneAction](pruneProbe{pruneBug: true})
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "prune_keeps_attempt"))
+	checkDeliveryMutant(t, pruneProbe{pruneBug: true}.system(), "prune_keeps_attempt")
 }
 
 // --- recipient_settlement_model ---
@@ -1711,7 +1834,10 @@ const (
 
 type settlementModel struct{ mutant settlementMutant }
 
-func (settlementModel) Key(s settlementState) string { return dlvKey(s) }
+func (s settlementState) Clone() settlementState { return s }
+func (s settlementState) Key() string {
+	return fmt.Sprintf("closed=%t\ninserted=%t\nattempt=%t\nuncertain=%t\nfailed=%t\npruned=%t\nresumable=%t\n", s.closed, s.inserted, s.attempt, s.uncertain, s.failed, s.pruned, s.resumable)
+}
 
 func (m settlementModel) settle(s *settlementState) {
 	row := OutboxRow{Accepted: s.uncertain || s.failed}
@@ -1783,22 +1909,19 @@ func (m settlementModel) NextState(state settlementState, action settlementActio
 	return s, true
 }
 
-func (settlementModel) Properties() []ModelProperty[settlementState] {
-	return []ModelProperty[settlementState]{
-		ModelAlwaysProperty("same_durable_outcome", func(s settlementState) bool {
-			return !s.closed || !s.inserted ||
-				(s.attempt && !s.failed && !s.pruned && s.uncertain != s.resumable)
-		}),
-	}
+func (m settlementModel) system() *modelcheck.System[settlementState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(deliveryActor[settlementState, settlementAction]{m.Actions, m.NextState})
+	sys.Invariant("same_durable_outcome", deliveryInvariant("same_durable_outcome", func(s settlementState) bool {
+		return !s.closed || !s.inserted ||
+			(s.attempt && !s.failed && !s.pruned && s.uncertain != s.resumable)
+	}))
+	return sys
 }
 
 func TestRecipientSettlementOrders(t *testing.T) {
 	t.Parallel()
 	model := settlementModel{mutant: settlementMutantNone}
-	assertAcyclic[settlementState, settlementAction](t, model)
-	checker := ModelCheckBFS[settlementState, settlementAction](model)
-	t.Logf("settlement: %d states, %d unique", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	checkDelivery(t, model.system())
 }
 
 func TestRecipientSettlementMutants(t *testing.T) {
@@ -1811,9 +1934,7 @@ func TestRecipientSettlementMutants(t *testing.T) {
 		settlementMutantPruneAttempt,
 	} {
 		model := settlementModel{mutant: mutant}
-		assertAcyclic[settlementState, settlementAction](t, model)
-		checker := ModelCheckBFS[settlementState, settlementAction](model)
-		t.Logf("%d: %v", mutant, checker.AssertAnyDiscovery(t, "same_durable_outcome"))
+		checkDeliveryMutantAcyclic(t, model.system(), "same_durable_outcome")
 	}
 }
 
@@ -1834,7 +1955,10 @@ type peerRefusalModel struct {
 	attemptBug bool
 }
 
-func (peerRefusalModel) Key(s peerRefusalState) string { return dlvKey(s) }
+func (s peerRefusalState) Clone() peerRefusalState { return s }
+func (s peerRefusalState) Key() string {
+	return fmt.Sprintf("checked=%t\nbypassed=%t\nattempted=%t\n", s.checked, s.bypassed, s.attempted)
+}
 
 func (peerRefusalModel) InitStates() []peerRefusalState { return []peerRefusalState{{}} }
 
@@ -1858,20 +1982,17 @@ func (m peerRefusalModel) NextState(_ peerRefusalState, _ peerRefusalAction) (pe
 	return peerRefusalState{checked: true, bypassed: bypassed, attempted: attempted}, true
 }
 
-func (peerRefusalModel) Properties() []ModelProperty[peerRefusalState] {
-	return []ModelProperty[peerRefusalState]{
-		ModelAlwaysProperty("refusal_runs_admission", func(s peerRefusalState) bool { return !s.bypassed }),
-		ModelAlwaysProperty("refusal_creates_no_attempt", func(s peerRefusalState) bool { return !s.attempted }),
-	}
+func (m peerRefusalModel) system() *modelcheck.System[peerRefusalState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(deliveryActor[peerRefusalState, peerRefusalAction]{m.Actions, m.NextState})
+	sys.Invariant("refusal_runs_admission", deliveryInvariant("refusal_runs_admission", func(s peerRefusalState) bool { return !s.bypassed }))
+	sys.Invariant("refusal_creates_no_attempt", deliveryInvariant("refusal_creates_no_attempt", func(s peerRefusalState) bool { return !s.attempted }))
+	return sys
 }
 
 func TestRefusalAndMutants(t *testing.T) {
 	t.Parallel()
 	model := peerRefusalModel{}
-	assertAcyclic[peerRefusalState, peerRefusalAction](t, model)
-	checker := ModelCheckBFS[peerRefusalState, peerRefusalAction](model)
-	t.Logf("refusal: %d states, %d unique", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	checkDelivery(t, model.system())
 	for _, row := range []struct {
 		bypassBug, attemptBug bool
 		property              string
@@ -1880,7 +2001,6 @@ func TestRefusalAndMutants(t *testing.T) {
 		{false, true, "refusal_creates_no_attempt"},
 	} {
 		model := peerRefusalModel{bypassBug: row.bypassBug, attemptBug: row.attemptBug}
-		assertAcyclic[peerRefusalState, peerRefusalAction](t, model)
-		ModelCheckBFS[peerRefusalState, peerRefusalAction](model).AssertAnyDiscovery(t, row.property)
+		checkDeliveryMutantAcyclic(t, model.system(), row.property)
 	}
 }

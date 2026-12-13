@@ -4,14 +4,14 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                                                                                                            │
 │                                                                                                                      │
-│hel ───────  ╭ × Confirm import ───────────────────────────────────────────────────────────────────────╮              │
-│› ■ ACP pre  │These checkouts have uncommitted changes:                                                │              │
-│  Stopped    │/work/repo — 1 tracked change · 2 untracked paths                                        │              │
-│  │ No mess  │                                                                                         │              │
-│  │          │These scratch repositories are in temporary directories and stay outside the import:     │              │
-│             │/tmp/mj-golden-scratch                                                                   │              │
+│  Priority                                                                                                            │
+│             ╭ × Confirm import ───────────────────────────────────────────────────────────────────────╮              │
+│hel ───────  │These checkouts have uncommitted changes:                                                │              │
+│› ■ ACP pre  │/work/repo — 1 tracked change · 2 untracked paths                                        │              │
+│  Stopped    │                                                                                         │              │
+│  │ No mess  │These scratch repositories are in temporary directories and stay outside the import:     │              │
+│  │          │/tmp/mj-golden-scratch                                                                   │              │
 │             │                                                                                         │              │
 │             │Checked creates a clean, separate checkout. Unchecked uses the original directory with   │              │
 │             │its current files.                                                                       │  ────────────╯
@@ -36,14 +36,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                               ✦  M J O L N I R                               │
-│                                      ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│  Priority — nothing needs you        ││                                                                              │
+│                                                                                                                      │
 │hel ───────                                                                                                           │
-│› ■ ACP pre                                                                                                           │
-│  Stopped    ╭ × Importing session · progress 1/? ─────────────────────────────────────────────────────╮              │
-│  │ No mess  │Imported session                                                                         │              │
-│  │          │                                                                                         │              │
-│             │Registering on the daemon — cannot be cancelled.                                         │              │
+│› ■ ACP pre  ╭ × Importing session · progress 1/? ─────────────────────────────────────────────────────╮              │
+│  Stopped    │Imported session                                                                         │              │
+│  │ No mess  │                                                                                         │              │
+│  │          │Registering on the daemon — cannot be cancelled.                                         │              │
 │             │The dashboard remains responsive while the import runs.                                  │              │
 │             │                                                                                         │              │
 │             │                                                                                         │  ────────────╯

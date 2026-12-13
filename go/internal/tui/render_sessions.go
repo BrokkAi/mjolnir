@@ -346,11 +346,17 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 			if kind, ok := dashboard.waitingChildKind(session.ID); ok {
 				waitingChild = &kind
 			}
+			// A sub-agent's row is led by its role, so a list of children
+			// says which is the oracle or the orchestrator.
+			role := ""
+			if relation, isChild := dashboard.state.Get().Subagents.Get(session.ID); isChild {
+				role = relation.Role()
+			}
 			switch form := presentation.form.(type) {
 			case SessionRowFormRepair:
 				errorStyle := chat.Style{}.Foreground(chat.ThemePalette().SessionError)
 				lines = append(lines,
-					chat.StyledLine(prefix+displayName, errorStyle),
+					chat.StyledLine(prefix+fitRoleAndName(role, displayName, max(width-3, 0)-cellWidth(prefix))+displayName, errorStyle),
 					chat.StyledLine("  "+l10n.T("Needs config repair"), errorStyle))
 				if form.Hint {
 					hint := l10n.T("Enter for repair details")
@@ -361,18 +367,18 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				}
 			case SessionRowFormTransition:
 				if !form.Failed {
-					lines = append(lines, sessionTransitionLine(prefix, session, displayName, form.Kind,
+					lines = append(lines, sessionTransitionLine(prefix, session, displayName, role, form.Kind,
 						operation, nowEpochSeconds, target, width, nil))
 				} else {
-					lines = append(lines, sessionTransitionLine(prefix, session, displayName, form.Kind,
+					lines = append(lines, sessionTransitionLine(prefix, session, displayName, role, form.Kind,
 						nil, nowEpochSeconds, target, width, session.LastError))
 				}
 			case SessionRowFormExpanded:
-				expandedSessionLines(&lines, session, displayName, detail, reviews, unreachable, diskFull,
+				expandedSessionLines(&lines, session, displayName, role, detail, reviews, unreachable, diskFull,
 					attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission, width,
 					titleWidth, prefix, spinner, config.Advanced.DetailedActivityClocks, git)
 			case SessionRowFormCompact:
-				compactSessionLines(&lines, prefix, session, displayName, detail, reviews, unreachable,
+				compactSessionLines(&lines, prefix, session, displayName, role, detail, reviews, unreachable,
 					diskFull, attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission,
 					spinner, width, titleWidth)
 			}
@@ -524,6 +530,7 @@ func expandedSessionLines(
 	lines *[]chat.Line,
 	session *core.SessionRecord,
 	displayName string,
+	role string,
 	detail *SessionDetail,
 	reviews []wiretypes.RuntimeReviewView,
 	unreachable bool,
@@ -549,7 +556,7 @@ func expandedSessionLines(
 	// Keep the activity and output lines at the full content width so a
 	// running clock and queued count remain readable in a compact pane.
 	*lines = append(*lines,
-		chat.LineFrom(sessionTitleSpans(prefix, name, style, git, cpu, titleWidth)...),
+		chat.LineFrom(sessionTitleSpans(prefix, role, name, style, git, cpu, titleWidth)...),
 		sessionActivityLine("  ", session, detail, reviews, unreachable, diskFull, attention, waitingChild,
 			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, detailedActivityClocks))
 
@@ -598,12 +605,34 @@ func cpuRowLabel(cpu *CpuShare) (string, bool) {
 	return cpu.label(), true
 }
 
+// fitRoleAndName is the role badge for a title with room cells, or "" when
+// the name would then show fewer than minRoleNameCells cells of itself (or
+// its own width, if shorter). The name tells siblings of one role apart, so
+// it wins; the ellipsis of a truncated name shows none of it.
+func fitRoleAndName(role string, name string, room int) string {
+	if role == "" {
+		return ""
+	}
+	badge := "[" + role + "] "
+	shown := truncateToCells(name, max(room-cellWidth(badge), 0), TruncatePlain)
+	if shown != name {
+		shown = strings.TrimSuffix(shown, chat.ThemeGlyphs().Ellipsis)
+	}
+	if cellWidth(shown) < min(cellWidth(name), minRoleNameCells) {
+		return ""
+	}
+	return badge
+}
+
+// minRoleNameCells is the fewest name cells worth showing beside a role badge.
+const minRoleNameCells = 12
+
 // sessionTitleSpans is the first row of a session: the name, the branch
 // when there is room, and the CPU figure right-justified to titleWidth, the
 // edge the row's controls leave clear. A narrow row truncates the name before
 // it gives up the CPU; the CPU goes only when the name would get fewer than
 // [minNameCellsWithCPU] cells (or its own width, if shorter).
-func sessionTitleSpans(prefix string, name string, style chat.Style, branch *string, cpu *CpuShare, titleWidth int) []chat.Span {
+func sessionTitleSpans(prefix string, role string, name string, style chat.Style, branch *string, cpu *CpuShare, titleWidth int) []chat.Span {
 	prefixWidth := chat.RawLine(prefix).Width()
 	nameRoom := max(titleWidth-prefixWidth, 0)
 	cpuText, hasCPU := cpuRowLabel(cpu)
@@ -616,7 +645,9 @@ func sessionTitleSpans(prefix string, name string, style chat.Style, branch *str
 	if hasCPU {
 		cpuWidth = chat.RawLine(cpuText).Width() + 1
 	}
-	title := truncateToCells(name, max(nameRoom-cpuWidth, 0), TruncatePlain)
+	room := max(nameRoom-cpuWidth, 0)
+	badge := fitRoleAndName(role, name, room)
+	title := badge + truncateToCells(name, max(room-cellWidth(badge), 0), TruncatePlain)
 	titleCells := chat.RawLine(title).Width()
 	spans := []chat.Span{chat.StyledSpan(prefix+title, style)}
 	used := prefixWidth + titleCells
@@ -836,6 +867,7 @@ func compactSessionLines(
 	prefix string,
 	session *core.SessionRecord,
 	displayName string,
+	role string,
 	detail *SessionDetail,
 	reviews []wiretypes.RuntimeReviewView,
 	unreachable bool,
@@ -864,7 +896,7 @@ func compactSessionLines(
 	// The pin and ellipsis actions occupy the right of the first line only;
 	// retain the full width for the status line below it.
 	*lines = append(*lines,
-		chat.LineFrom(sessionTitleSpans(prefix, name, style, nil, cpu, titleWidth)...),
+		chat.LineFrom(sessionTitleSpans(prefix, role, name, style, nil, cpu, titleWidth)...),
 		sessionActivityLine("  ", session, detail, reviews, unreachable, diskFull, attention, waitingChild,
 			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, false))
 }
@@ -1500,30 +1532,40 @@ func sessionsMinimumHeight(priorityRows int, hasSyncLine bool, hasSessions bool)
 	return 2 + sessionActionsHeight + combinedFlag(hasSyncLine) + priorityRows + minListRows
 }
 
-// priorityHeaderLayout decides how many Priority rows and trailing blank
-// spacing rows fit in a Sessions pane of outer height areaHeight. Minimized
-// and stacked panes omit the optional blank spacer, matching how they collapse
-// the two-line Priority preview to one row. In a full pane, the blank spacer
-// yields before the second Priority row and before core list content (a
-// session's heading, title, and status, or the wrapped empty-state guidance).
-func priorityHeaderLayout(areaHeight, priorityRows int, minimized, hasSyncLine, hasSessions bool, emptyLines int) (drawnRows, spacing int) {
+// priorityHeaderLayout drops the spacer below the band first, then the
+// shaded top padding, then the decision preview, before taking space from
+// the list.
+// Minimized and stacked panes have neither padding nor preview.
+func priorityHeaderLayout(areaHeight, priorityRows int, minimized, hasSyncLine, hasSessions bool, emptyLines int) (drawnRows, spacing int, padded bool) {
 	if priorityRows == 0 {
-		return 0, 0
-	}
-	if priorityRows > priorityRowHeight && areaHeight < sessionsMinimumHeight(priorityRows, hasSyncLine, hasSessions) {
-		priorityRows = priorityRowHeight
+		return 0, 0, false
 	}
 	if minimized {
-		return priorityRows, 0
+		return priorityRows, 0, false
 	}
+	// Whitespace (the spacer below the band, then the padding above its
+	// text) shows only with room for a whole first session entry: heading,
+	// title and status, or the whole empty-state guidance.
 	minListRows := max(emptyLines, 1)
 	if hasSessions {
 		minListRows = 3
 	}
-	if areaHeight >= 2+sessionActionsHeight+combinedFlag(hasSyncLine)+priorityRows+priorityRowSpacing+minListRows {
-		return priorityRows, priorityRowSpacing
+	roomy := areaHeight - 2 - sessionActionsHeight - combinedFlag(hasSyncLine) - minListRows
+	spacing = priorityRowSpacing
+	if priorityRows+spacing > roomy {
+		spacing = 0
 	}
-	return priorityRows, 0
+	padded = true
+	if priorityRows > roomy {
+		priorityRows--
+		padded = false
+	}
+	// The decision preview is content: it yields only when the list could
+	// not show a heading and one clickable session title beside it.
+	if priorityRows > priorityRowHeight && areaHeight < sessionsMinimumHeight(priorityRows, hasSyncLine, hasSessions) {
+		priorityRows--
+	}
+	return priorityRows, spacing, padded
 }
 
 // renderSessions draws the Sessions pane from the frame's layout of it, and
@@ -1548,7 +1590,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if len(layout.shapes) == 0 && content.Dx() > 0 {
 		emptyLines = max(sessionsEmptyStateParagraph(dashboard, clear).LineCount(content.Dx()), 1)
 	}
-	priorityRows, priorityGap := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), minimized, hasSyncLine, len(layout.shapes) > 0, emptyLines)
+	priorityRows, priorityGap, priorityPadded := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), minimized, hasSyncLine, len(layout.shapes) > 0, emptyLines)
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
 	headerHeight += priorityRows + priorityGap
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))
@@ -1643,7 +1685,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	rowY := rowsArea.Min.Y
 	var rendered SessionRowsRendered
 	if priorityRows > 0 {
-		rendered.priorityRowArea = renderPriorityRow(frame, priorityArea, dashboard)
+		rendered.priorityRowArea = renderPriorityRow(frame, priorityArea, dashboard, priorityPadded)
 	}
 	for i := range drawn {
 		row := &drawn[i]
@@ -1681,122 +1723,100 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 // and returns its hitbox. It is not a session: it names the view the main
 // area shows. While cards wait it takes a second row that says which are
 // newest, and the whole of both rows is the hitbox.
-func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState) *uv.Rectangle {
+func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, padded bool) *uv.Rectangle {
 	if area.Dx() == 0 || area.Dy() == 0 {
 		return nil
 	}
-	glyphs := chat.ThemeGlyphs()
-	selected := dashboard.ViewingPriority()
-	caret := "  "
-	if selected {
-		caret = glyphs.Selected
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		drawActivityHeaderBand(frame, uv.Rect(area.Min.X, y, area.Dx(), 1))
 	}
-	summary := dashboard.prioritySidebarSummary(area.Dy() >= 2)
-	symbol, style := glyphs.Idle, chat.Style{}.Foreground(attentionColor(AttentionLevelIdle))
-	if summary.sessions > 0 {
-		symbol, style = glyphs.Waiting, chat.Style{}.Foreground(attentionColor(AttentionLevelWaiting)).Bold()
+	bandStyle := activityHeaderBandStyle()
+	textY := area.Min.Y
+	if padded {
+		textY++
 	}
-	if selected && dashboard.Focus() == FocusSessions {
-		style = style.Add(chat.ModifierBold)
-	}
-	left := caret + symbol + " " + l10n.T("Priority")
-	first := uv.Rect(area.Min.X, area.Min.Y, area.Dx(), 1)
-	if summary.sessions == 0 {
-		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(left, area.Dx(), TruncateSummary), style))), first)
+	if textY >= area.Max.Y {
 		return &area
 	}
-	// The count goes at the right, in the longest form that leaves the name
-	// whole, and is left out before the name is cut.
-	count := ""
-	for _, form := range []string{
-		l10n.Count(summary.sessions, "%d session", "%d sessions", summary.sessions),
-		l10n.F("%d sess", summary.sessions),
-		fmt.Sprintf("%d", summary.sessions),
-	} {
-		if cellWidth(left)+1+cellWidth(form) <= area.Dx() {
-			count = form
-			break
+	if dashboard.ViewingPriority() {
+		caretStyle := chat.Selection(false).Patch(bandStyle)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(chat.ThemeGlyphs().Selected)).WithStyle(caretStyle), uv.Rect(area.Min.X, textY, min(2, area.Dx()), 1))
+	}
+	nameStyle := bandStyle
+	if dashboard.ViewingPriority() {
+		nameStyle = nameStyle.Bold()
+	}
+	name := l10n.T("Priority")
+	x := min(area.Min.X+2, area.Max.X)
+	draw := func(value string, style chat.Style) {
+		width := min(cellWidth(value), area.Max.X-x)
+		if width <= 0 {
+			return
+		}
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(value, width, TruncatePlain))).WithStyle(style), uv.Rect(x, textY, width, 1))
+		x += width
+	}
+	draw(name, nameStyle)
+	all, decisions := dashboard.priorityCounts()
+	updates := max(all-decisions, 0)
+	if all == 0 {
+		draw(" — "+l10n.T("nothing needs you"), bandStyle.Foreground(chat.ThemePalette().Muted))
+		return &area
+	}
+	type countPart struct {
+		tab   PriorityTab
+		forms []string
+		style chat.Style
+	}
+	parts := []countPart{}
+	if decisions > 0 {
+		parts = append(parts, countPart{PriorityTabDecisions, []string{l10n.Count(decisions, "%d decision", "%d decisions", decisions), fmt.Sprintf("%d", decisions)}, bandStyle.Foreground(attentionColor(AttentionLevelWaiting)).Bold()})
+	}
+	if updates > 0 {
+		parts = append(parts, countPart{PriorityTabActivity, []string{l10n.Count(updates, "%d update", "%d updates", updates), fmt.Sprintf("%d", updates)}, bandStyle.Foreground(chat.ThemePalette().Muted)})
+	}
+	form := 0
+	needed := func(index int) int {
+		n := 2
+		for i, part := range parts {
+			if i > 0 {
+				n += cellWidth(" · ")
+			}
+			n += cellWidth(part.forms[index])
+		}
+		return n
+	}
+	// Shorter forms first, then the updates count goes, so a waiting
+	// decision stays visible as long as its count fits at all.
+	fits := func(index int) bool { return cellWidth(name)+needed(index) <= max(area.Dx()-2, 0) }
+	if !fits(0) {
+		form = 1
+	}
+	if !fits(form) && len(parts) > 1 {
+		parts = parts[:1]
+		form = 0
+		if !fits(0) {
+			form = 1
 		}
 	}
-	name := truncateToCells(left, area.Dx(), TruncateSummary)
-	frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(name, style))), first)
-	if count != "" {
-		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText(count)).WithStyle(chat.Muted()),
-			uv.Rect(area.Max.X-cellWidth(count), area.Min.Y, cellWidth(count), 1),
-		)
-	}
-	if area.Dy() >= 2 {
-		second := uv.Rect(area.Min.X, area.Min.Y+1, area.Dx(), 1)
-		detail := chat.Muted()
-		if selected {
-			detail = chat.Style{}
+	if fits(form) {
+		draw("  ", bandStyle)
+		for i, part := range parts {
+			if i > 0 {
+				draw(" · ", bandStyle)
+			}
+			start := x
+			draw(part.forms[form], part.style)
+			dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(part.tab)}, chat.ControlKindButton{}, uv.Rect(start, textY, x-start, 1), true)
 		}
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(prioritySidebarDetail(summary, dashboard.now().UnixMilli(), area.Dx()))).WithStyle(detail), second)
+	}
+	if textY+1 < area.Max.Y && decisions > 0 {
+		if title, recencyMs, ok := dashboard.newestDecisionPreview(); ok {
+			text := decisionAge(dashboard.now().UnixMilli(), recencyMs) + "  " + strings.Join(strings.Fields(core.SanitizeTerminalLine(title)), " ")
+			frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(text, max(area.Dx()-2, 0), TruncatePlain))).WithStyle(bandStyle), uv.Rect(min(area.Min.X+2, area.Max.X), textY+1, max(area.Dx()-2, 0), 1))
+		}
 	}
 	return &area
-}
-
-// prioritySidebarDetail is the second row: `<age>  <title>  <M> open`, or
-// without the open count when no Decision Card waits. Only the title is cut to
-// fit; when the age and the count alone do not fit, the age takes its short
-// form.
-func prioritySidebarDetail(summary prioritySidebarSummary, nowMs int64, width int) string {
-	const indent = "  "
-	age := ""
-	if summary.recencyMs > 0 {
-		age = decisionAge(nowMs, summary.recencyMs)
-	}
-	open := ""
-	if summary.open > 0 {
-		open = l10n.Count(summary.open, "%d open", "%d open", summary.open)
-	}
-	compose := func(age string) (string, int) {
-		fixed := cellWidth(indent)
-		if age != "" {
-			fixed += cellWidth(age) + 2
-		}
-		if open != "" {
-			fixed += 2 + cellWidth(open)
-		}
-		return age, width - fixed
-	}
-	age, room := compose(age)
-	// A title cut to a few cells says nothing; the age gives way first.
-	if room < 4 && age != "" {
-		age, room = compose(decisionAgeShort(nowMs, summary.recencyMs))
-	}
-	title := strings.Join(strings.Fields(core.SanitizeTerminalLine(summary.title)), " ")
-	parts := []string{}
-	if age != "" {
-		parts = append(parts, age)
-	}
-	if room >= 1 && title != "" {
-		parts = append(parts, truncateToCells(title, room, TruncatePlain))
-	}
-	if open != "" {
-		parts = append(parts, open)
-	}
-	return truncateToCells(indent+strings.Join(parts, "  "), width, TruncatePlain)
-}
-
-// decisionAgeShort is [decisionAge] without its "ago", for a row with no room
-// for the whole phrase.
-func decisionAgeShort(nowMs, createdMs int64) string {
-	if createdMs <= 0 {
-		return decisionAge(nowMs, createdMs)
-	}
-	seconds := max((nowMs-createdMs)/1000, 0)
-	switch {
-	case seconds < 60:
-		return l10n.Tc("short age", "now")
-	case seconds < 3600:
-		return l10n.F("%dm", seconds/60)
-	case seconds < 86400:
-		return l10n.F("%dh", seconds/3600)
-	default:
-		return l10n.F("%dd", seconds/86400)
-	}
 }
 
 // sessionTransitionLine is the single row used while a lifecycle owns a
@@ -1808,6 +1828,7 @@ func sessionTransitionLine(
 	prefix string,
 	session *core.SessionRecord,
 	displayName string,
+	role string,
 	transition core.SessionTransitionKind,
 	operation *SessionOperationDisplay,
 	nowEpochSeconds uint64,
@@ -1846,7 +1867,9 @@ func sessionTransitionLine(
 	// sessions starting together on one target differ only by their names.
 	// Keep the name to half the row so the stage and clock always survive.
 	contentWidth := max(max(width-3, 0)-cellWidth(prefix), 0)
-	name := truncateToCells(displayName, max(contentWidth/2, 12), TruncatePlain)
+	nameRoom := min(max(contentWidth/2, 12), contentWidth)
+	badge := fitRoleAndName(role, displayName, nameRoom)
+	name := badge + truncateToCells(displayName, max(nameRoom-cellWidth(badge), 0), TruncatePlain)
 	failed := ""
 	if failure != nil {
 		failed = " · " + l10n.F("failed: %s", core.SanitizeTerminalLine(*failure))

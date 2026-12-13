@@ -41,7 +41,7 @@ func TestOriginDeltaMoveReusesTheSourceLeaseUntilQuiescence(t *testing.T) {
 	ctx := t.Context()
 	data := os.Getenv("MJ_DATA_DIR")
 	origin, clone := initManagedCloneWithOrigin(t, data, core.LatchRelaySession)
-	controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateRunning, false)
+	controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, false)
 	session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
 	localBare, ok := session.Target.(core.TargetLocatorLocalBare)
 	if !ok {
@@ -160,7 +160,6 @@ exit 2
 	lease, err := handle.LeaseConnection(ctx, &admission)
 	requireNoError(t, err)
 	lease.Release()
-	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 }
 
 func TestOlderWorkerSuspendPreflightRefusesBeforeTouchingWorker(t *testing.T) {
@@ -301,7 +300,7 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 	requireNoError(t, os.MkdirAll(filepath.Join(data, "relay"), 0o777))
 	requireNoError(t, os.WriteFile(filepath.Join(data, "relay/unsettled-cancellation"), []byte("keep running"), 0o666))
 	origin, clone := initManagedCloneWithOrigin(t, data, core.LatchRelaySession)
-	controller, channels, _ := CloseCutControllerWith(ctx, core.SessionStateRunning, true)
+	controller, channels, _ := CloseCutControllerWith(t, ctx, core.SessionStateRunning, true)
 	controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
 	workerRoot := filepath.Join(data, "workers", core.LatchRelaySession)
 	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
@@ -331,7 +330,6 @@ func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallbac
 		SuspendSettlementSuspend,
 	)
 	err = lifecycleCError(t, err, "older worker upgrade must fail when worker is not idle")
-	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if !strings.Contains(lifecycleCLossyChain(err), "worker is not idle") {
 		t.Fatalf("expected clear busy-worker refusal, got: %s", lifecycleCLossyChain(err))
 	}
@@ -361,7 +359,7 @@ func lifecycleCLegacyClosingWithUntracked(t *testing.T, running bool) {
 	data := os.Getenv("MJ_DATA_DIR")
 	origin, clone := initManagedCloneWithOrigin(t, data, core.LatchRelaySession)
 	requireNoError(t, os.WriteFile(filepath.Join(clone, "untracked.txt"), []byte("pre-upgrade\n"), 0o666))
-	controller, channels, _ := CloseCutControllerWith(ctx, core.SessionStateClosing, running)
+	controller, channels, _ := CloseCutControllerWith(t, ctx, core.SessionStateClosing, running)
 	controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
 	workerRoot := filepath.Join(data, "workers", core.LatchRelaySession)
 	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
@@ -391,7 +389,6 @@ func lifecycleCLegacyClosingWithUntracked(t *testing.T, running bool) {
 		what = "legacy Closing with Running relay and untracked file must refuse"
 	}
 	err = lifecycleCError(t, err, what)
-	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if !strings.Contains(lifecycleCLossyChain(err), "suspend requested before the upgrade needs consent") {
 		t.Fatalf("expected pre-upgrade consent notice, got: %s", lifecycleCLossyChain(err))
 	}
@@ -491,7 +488,7 @@ func TestLegacyClosingWithClosedRelayFinishesFromInstalledCheckpoint(t *testing.
 	installIsolatedWriter(t)
 	ctx := t.Context()
 	data := os.Getenv("MJ_DATA_DIR")
-	controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateClosing, false)
+	controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateClosing, false)
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	// Seal the relay to Closed before recovery, mimicking a previous-release close after seal.
 	lifecycleCSealRelayLikeAPreviousRelease(ctx, t, handle, &admission, true)
@@ -511,7 +508,6 @@ func TestLegacyClosingWithClosedRelayFinishesFromInstalledCheckpoint(t *testing.
 		SuspendSettlementSuspend,
 	)
 	requireNoError(t, err)
-	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateStopped {
 		t.Fatalf("state = %v", got)
 	}
@@ -531,7 +527,7 @@ func TestLegacyClosingWithClosingRelayWaitsAndFinishesFromInstalledCheckpoint(t 
 	installIsolatedWriter(t)
 	ctx := t.Context()
 	data := os.Getenv("MJ_DATA_DIR")
-	controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateClosing, false)
+	controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateClosing, false)
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	// Seal the relay (BeginCheckpoint + Close + CompleteCheckpoint) without waiting for Closed first.
 	lifecycleCSealRelayLikeAPreviousRelease(ctx, t, handle, &admission, false)
@@ -551,7 +547,6 @@ func TestLegacyClosingWithClosingRelayWaitsAndFinishesFromInstalledCheckpoint(t 
 		SuspendSettlementSuspend,
 	)
 	requireNoError(t, err)
-	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateStopped {
 		t.Fatalf("state = %v", got)
 	}

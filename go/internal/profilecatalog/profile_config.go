@@ -752,7 +752,7 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 	}
 	diagnostics := strings.TrimSpace(core.LossyUTF8(output.Stderr))
 	if output.Status == 0 && len(output.Stderr) > 0 {
-		slog.Info("profile discovery worker diagnostics", "harness", profile.Kind, "diagnostics", diagnostics)
+		slog.Debug("profile discovery worker diagnostics", "harness", profile.Kind, "diagnostics", diagnostics)
 	}
 	if output.Status != 0 {
 		// The worker's stderr is its log, which may hold raw harness output;

@@ -6,14 +6,14 @@ action: MoveSession { subagents: None, oracle_choice: None, consent: SuspendCons
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› · ACP pretty name        ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮                           │
-│  Idle  podman  codex-1    │                                                                                  │                           │
-│  │ No messages yet        │ Profile: codex-1                                                                 │                           │
-│  │                        │ Project: hel                                                                     │                           │
-│                           │ Target: podman (local Podman)                                                    │                           │
+│hel ─────────────────────  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮                           │
+│› · ACP pretty name        │                                                                                  │                           │
+│  Idle  podman  codex-1    │ Profile: codex-1                                                                 │                           │
+│  │ No messages yet        │ Project: hel                                                                     │                           │
+│  │                        │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: 4 CPU / 8.0G                                                            │                           │
 │                           │                                                                                  │                           │
 │                           │ Source host is gone. Resume will restore from the live checkpoint taken at       │                           │
@@ -47,11 +47,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│○ Priority                 │                                                                                  │                           │
-│                           │ Profile: kimi-1                                                                  │                           │
-│No sessions yet            │ Project directory: /home/me/project                                              │                           │
-│Create new work or open a  │ Target: localhost (localhost)                                                    │                           │
-│                           │ Compute: fixed/default resources                                                 │                           │
+│                           │                                                                                  │                           │
+│  Priority — nothing need  │ Profile: kimi-1                                                                  │                           │
+│                           │ Project directory: /home/me/project                                              │                           │
+│No sessions yet            │ Target: localhost (localhost)                                                    │                           │
+│Create new work or open a  │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ ☐ Create isolated checkout                                                       │                           │
 │                           │ Use the selected directory directly.                                             │                           │
@@ -80,11 +80,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│○ Priority                 │                                                                                  │                           │
-│                           │ Profile: kimi-1                                                                  │                           │
-│No sessions yet            │ Project directory: /home/me/project                                              │                           │
-│Create new work or open a  │ Target: localhost (localhost)                                                    │                           │
-│                           │ Compute: fixed/default resources                                                 │                           │
+│                           │                                                                                  │                           │
+│  Priority — nothing need  │ Profile: kimi-1                                                                  │                           │
+│                           │ Project directory: /home/me/project                                              │                           │
+│No sessions yet            │ Target: localhost (localhost)                                                    │                           │
+│Create new work or open a  │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ ☐ Create isolated checkout                                                       │                           │
 │                           │ Use the selected directory directly.                                             │                           │
@@ -114,14 +114,14 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│project ─────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × Resume · 3/3 review ───────────────────────────────────────────────────────────╮                           │
-│  Stopped  localhost/proj  │                                                                                  │                           │
-│  │ No messages yet        │ Profile: kimi-1                                                                  │                           │
-│  │                        │ Project directory: /work/project (reused)                                        │                           │
-│                           │ Target: localhost (localhost)                                                    │                           │
+│project ─────────────────  ╭ × Resume · 3/3 review ───────────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  localhost/proj  │ Profile: kimi-1                                                                  │                           │
+│  │ No messages yet        │ Project directory: /work/project (reused)                                        │                           │
+│  │                        │ Target: localhost (localhost)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -155,14 +155,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
-│  │                        │   ▸ ANTHROPIC  claude-1  refreshing                                              │                           │
-│                           │   ▸ OPENAI     codex-1   refreshing                                              │                           │
+│hel ─────────────────────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
+│  │ No messages yet        │   ▸ ANTHROPIC  claude-1  refreshing                                              │                           │
+│  │                        │   ▸ OPENAI     codex-1   refreshing                                              │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -196,14 +196,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
-│  │                        │   podman  local Podman  —       —                                                │                           │
-│                           │ ☐ Save as default sizing                                                         │                           │
+│hel ─────────────────────  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
+│  │ No messages yet        │   podman  local Podman  —       —                                                │                           │
+│  │                        │ ☐ Save as default sizing                                                         │                           │
 │                           │ Host totals unavailable; resource limits cannot be checked.                      │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -237,14 +237,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ hel  BrokkAi/hel                                                        Add…     │                           │
-│  │                        │                                                                         Remove   │                           │
-│                           │ hel · 1 repository                                                               │                           │
+│hel ─────────────────────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ hel  BrokkAi/hel                                                        Add…     │                           │
+│  │ No messages yet        │                                                                         Remove   │                           │
+│  │                        │ hel · 1 repository                                                               │                           │
 │                           │                                                                                  │                           │
 │                           │   BrokkAi/hel                                                                    │                           │
 │                           │                                                                                  │                           │
@@ -278,14 +278,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × Choose a project ──────────────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │   ●Recent     GitHub     URL or Path                                             │                           │
-│  │                        │                                                                                  │                           │
-│                           │ Pick up a recent project, or find another on GitHub or by URL or path.           │                           │
+│hel ─────────────────────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │   ●Recent     GitHub     URL or Path                                             │                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │ Pick up a recent project, or find another on GitHub or by URL or path.           │                           │
 │                           │                                                                                  │                           │
 │                           │ No recent projects yet. Choose GitHub or URL or path above to get started.       │                           │
 │                           │                                                                                  │                           │
@@ -319,14 +319,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 3/4 remote project ──────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Absolute project directory on the remote machine:                                │                           │
+│hel ─────────────────────  ╭ × New session · 3/4 remote project ──────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Absolute project directory on the remote machine:                                │                           │
+│  │ No messages yet        │                                                                                  │                           │
 │  │                        │                                                                                  │                           │
-│                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -360,14 +360,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Profile: codex-1                                                                 │                           │
-│  │                        │ Project: hel                                                                     │                           │
-│                           │ Target: podman (local Podman)                                                    │                           │
+│hel ─────────────────────  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
+│  │ No messages yet        │ Project: hel                                                                     │                           │
+│  │                        │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
@@ -401,14 +401,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × Add attached directory ────────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Target: podman (local Podman)                                                    │                           │
-│  │                        │                                                                                  │                           │
-│                           │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │                           │
+│hel ─────────────────────  ╭ × Add attached directory ────────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Target: podman (local Podman)                                                    │                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │                           │
 │                           │                                                                                  │                           │
 │                           │ Source:                                                                          │                           │
 │                           │                                                                                  │                           │
@@ -442,14 +442,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × Creating session ──────────────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Checking prerequisites…                                                          │                           │
+│hel ─────────────────────  ╭ × Creating session ──────────────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Checking prerequisites…                                                          │                           │
+│  │ No messages yet        │                                                                                  │                           │
 │  │                        │                                                                                  │                           │
-│                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -667,11 +667,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
 │                           │   ▸ ANTHROPIC  claude-1  refreshing                                              │                           │
 │                           │   ▸ OPENAI     codex-1   refreshing                                              │                           │
@@ -708,11 +708,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
 │                           │   docker  local Podman  4       8                                                │                           │
 │                           │   podman  local Podman  —       —                                                │                           │
@@ -749,11 +749,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 1/3 profile ─────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 1/3 profile ─────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
 │                           │   ▸ ANTHROPIC  claude-1  refreshing                                              │                           │
 │                           │   ▸ OPENAI     codex-1   refreshing                                              │                           │
@@ -790,11 +790,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │ Absolute project directory on this machine:                                      │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -832,11 +832,11 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 3/3 review ──────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 3/3 review ──────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │ Profile: codex-1                                                                 │                           │
 │                           │ Project directory: /work/project                                                 │                           │
 │                           │ Target: localhost (localhost)                                                    │                           │
@@ -873,11 +873,11 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   TARGET     KIND       CPU     MEM (GiB)     STATUS                             │                           │
 │                           │   localhost  localhost  —       —                                                │                           │
 │                           │                                                                                  │                           │
@@ -914,11 +914,11 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
 │                           │   docker     local Docker  —       —                                             │                           │
 │                           │   localhost  localhost     —       —                                             │                           │
@@ -955,11 +955,11 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Machines                                                                          │                     │
-│○ Priority           │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
-│                     │ its build cache settings.                                                                    │                     │
-│No sessions yet      │                                                                                              │                     │
-│Create new work or   │ SSH destination: user@host, or a Host from your SSH config                           Apply   │                     │
+│                     │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
+│  Priority — nothin  │ its build cache settings.                                                                    │                     │
 │                     │                                                                                              │                     │
+│No sessions yet      │ SSH destination: user@host, or a Host from your SSH config                           Apply   │                     │
+│Create new work or   │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -996,11 +996,11 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Machines › builder                                                                │                     │
-│○ Priority           │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
+│                     │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
+│  Priority — nothin  │                                                                                              │                     │
 │                     │                                                                                              │                     │
-│No sessions yet      │                                                                                              │                     │
-│Create new work or   │ Type                              SSH host ▾                                        Remove   │                     │
-│                     │ SSH host                          builder.example.test                              Test     │                     │
+│No sessions yet      │ Type                              SSH host ▾                                        Remove   │                     │
+│Create new work or   │ SSH host                          builder.example.test                              Test     │                     │
 │                     │ SSH username                      dev                                                        │                     │
 │                     │ SSH key file                      Default                                                    │                     │
 │                     │   SSH arguments                   0 entries  ›                                               │                     │
@@ -1038,11 +1038,11 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
 │                           │   docker     local Docker  —       —                                             │                           │
 │                           │   localhost  localhost     —       —                                             │                           │
@@ -1079,11 +1079,11 @@ Saved. Checking what builder can run…
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
 │                           │   ▸ ANTHROPIC  claude-1  refreshing                                              │                           │
 │                           │   ▸ OPENAI     codex-1   refreshing                                              │                           │
@@ -1120,11 +1120,11 @@ Saved. Checking what builder can run…
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
 │                           │   localhost  localhost     —       —                                             │                           │
 │                           │   podman     local Podman  —       —                                             │                           │
@@ -1161,11 +1161,11 @@ Saved. Checking what builder can run…
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
 │                           │   ▸ ANTHROPIC  claude-1  refreshing                                              │                           │
 │                           │   ▸ OPENAI     codex-1   refreshing                                              │                           │
@@ -1202,11 +1202,11 @@ Saved. Checking what builder can run…
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
 │                           │   docker     local Docker  —       —                                             │                           │
 │                           │   localhost  localhost     —       —                                             │                           │
@@ -1243,11 +1243,11 @@ Saved. Checking what builder can run…
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
 │                           │   podman  local Podman  4       8                                                │                           │
 │                           │ ☐ Save as default sizing                                                         │                           │
@@ -1285,14 +1285,14 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│project ─────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
-│  Stopped  machine/projec  │                                                                                  │                           │
-│  │ No messages yet        │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
-│  │                        │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
-│                           │   codex-1   Codex        refreshing                                              │                           │
+│project ─────────────────  ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  machine/projec  │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
+│  │ No messages yet        │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
+│  │                        │   codex-1   Codex        refreshing                                              │                           │
 │                           │   codex-2   Codex        refreshing                                              │                           │
 │                           │                                                                                  │                           │
 │                           │ Same agent: the conversation continues natively.                                 │                           │
@@ -1326,14 +1326,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│project ─────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × Resume · 2/3 new target ───────────────────────────────────────────────────────╮                           │
-│  Stopped  machine/projec  │                                                                                  │                           │
-│  │ No messages yet        │   TARGET     KIND               CPU     MEM (GiB)     STATUS                     │                           │
-│  │                        │   docker     local Docker       —       —                                        │                           │
-│                           │   localhost  localhost          —       —             unavailable                │                           │
+│project ─────────────────  ╭ × Resume · 2/3 new target ───────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  machine/projec  │   TARGET     KIND               CPU     MEM (GiB)     STATUS                     │                           │
+│  │ No messages yet        │   docker     local Docker       —       —                                        │                           │
+│  │                        │   localhost  localhost          —       —             unavailable                │                           │
 │                           │   machine    named SSH machine  —       —                                        │                           │
 │                           │   podman     local Podman       —       —                                        │                           │
 │                           │                                                                                  │                           │
@@ -1368,14 +1368,14 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│project ─────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
-│  Stopped  localhost/proj  │                                                                                  │                           │
-│  │ No messages yet        │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
-│  │                        │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
-│                           │   codex-1   Codex        refreshing                                              │                           │
+│project ─────────────────  ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  localhost/proj  │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
+│  │ No messages yet        │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
+│  │                        │   codex-1   Codex        refreshing                                              │                           │
 │                           │   codex-2   Codex        refreshing                                              │                           │
 │                           │                                                                                  │                           │
 │                           │ Same agent: the conversation continues natively.                                 │                           │
@@ -1409,14 +1409,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│project ─────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × Resume · 2/3 new target ───────────────────────────────────────────────────────╮                           │
-│  Stopped  localhost/proj  │                                                                                  │                           │
-│  │ No messages yet        │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
-│  │                        │   localhost  localhost     —       —                                             │                           │
-│                           │   podman     local Podman  —       —                                             │                           │
+│project ─────────────────  ╭ × Resume · 2/3 new target ───────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  localhost/proj  │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
+│  │ No messages yet        │   localhost  localhost     —       —                                             │                           │
+│  │                        │   podman     local Podman  —       —                                             │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -1451,14 +1451,14 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│project ─────────────────                                                                                                                 │
-│› · ACP pretty name        ╭ × Move · 1/2 profile (cross-harness supported) ──────────────────────────────────╮                           │
-│  Idle  machine/project    │                                                                                  │                           │
-│  │ No messages yet        │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
-│  │                        │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
-│                           │   codex-1   Codex        refreshing                                              │                           │
+│project ─────────────────  ╭ × Move · 1/2 profile (cross-harness supported) ──────────────────────────────────╮                           │
+│› · ACP pretty name        │                                                                                  │                           │
+│  Idle  machine/project    │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
+│  │ No messages yet        │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
+│  │                        │   codex-1   Codex        refreshing                                              │                           │
 │                           │   codex-2   Codex        refreshing                                              │                           │
 │                           │                                                                                  │                           │
 │                           │ Same agent: the conversation continues natively.                                 │                           │
@@ -1493,14 +1493,14 @@ action: MoveSession { subagents: None, oracle_choice: None, consent: SuspendCons
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│project ─────────────────                                                                                                                 │
-│› · ACP pretty name        ╭ × Move · 2/2 confirm ────────────────────────────────────────────────────────────╮                           │
-│  Idle  machine/project    │                                                                                  │                           │
-│  │ No messages yet        │ Profile: codex-1                                                                 │                           │
-│  │                        │ Project directory: /srv/project (reused)                                         │                           │
-│                           │ Target: machine (named SSH machine)                                              │                           │
+│project ─────────────────  ╭ × Move · 2/2 confirm ────────────────────────────────────────────────────────────╮                           │
+│› · ACP pretty name        │                                                                                  │                           │
+│  Idle  machine/project    │ Profile: codex-1                                                                 │                           │
+│  │ No messages yet        │ Project directory: /srv/project (reused)                                         │                           │
+│  │                        │ Target: machine (named SSH machine)                                              │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Runs on machine, the only runtime available. Choose Add machine… to run sessions │                           │
@@ -1535,14 +1535,14 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│project ─────────────────                                                                                                                 │
-│› · ACP pretty name        ╭ × Move · 1/3 profile (cross-harness supported) ──────────────────────────────────╮                           │
-│  Idle  localhost/project  │                                                                                  │                           │
-│  │ No messages yet        │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
-│  │                        │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
-│                           │   codex-1   Codex        refreshing                                              │                           │
+│project ─────────────────  ╭ × Move · 1/3 profile (cross-harness supported) ──────────────────────────────────╮                           │
+│› · ACP pretty name        │                                                                                  │                           │
+│  Idle  localhost/project  │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
+│  │ No messages yet        │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
+│  │                        │   codex-1   Codex        refreshing                                              │                           │
 │                           │   codex-2   Codex        refreshing                                              │                           │
 │                           │                                                                                  │                           │
 │                           │ Same agent: the conversation continues natively.                                 │                           │
@@ -1576,14 +1576,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│project ─────────────────                                                                                                                 │
-│› · ACP pretty name        ╭ × Move · 2/3 new target ─────────────────────────────────────────────────────────╮                           │
-│  Idle  localhost/project  │                                                                                  │                           │
-│  │ No messages yet        │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
-│  │                        │   localhost  localhost     —       —                                             │                           │
-│                           │   podman     local Podman  —       —                                             │                           │
+│project ─────────────────  ╭ × Move · 2/3 new target ─────────────────────────────────────────────────────────╮                           │
+│› · ACP pretty name        │                                                                                  │                           │
+│  Idle  localhost/project  │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
+│  │ No messages yet        │   localhost  localhost     —       —                                             │                           │
+│  │                        │   podman     local Podman  —       —                                             │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -1617,11 +1617,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                                                                                         │
-│○ Priority                                         ││                                                                                                         │
+│                                                   ││                                                                                                         │
+│  Priority — nothing needs you                                                                                                                                │
 │                                                                                                                                                              │
-│No sessions yet                                                                                                                                               │
-│Create new work or open a session.   ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                                     │
-│                                     │                                                                                  │                                     │
+│No sessions yet                      ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                                     │
+│Create new work or open a session.   │                                                                                  │                                     │
 │                                     │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                                     │
 │                                     │   localhost  localhost     —       —                                             │                                     │
 │                                     │   podman     local Podman  —       —                                             │                                     │
@@ -1659,11 +1659,11 @@ selection: podman (the next visible row; docker is hidden)
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                                                                                         │
-│○ Priority                                         ││                                                                                                         │
+│                                                   ││                                                                                                         │
+│  Priority — nothing needs you                                                                                                                                │
 │                                                                                                                                                              │
-│No sessions yet                                                                                                                                               │
-│Create new work or open a session.   ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                                     │
-│                                     │                                                                                  │                                     │
+│No sessions yet                      ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                                     │
+│Create new work or open a session.   │                                                                                  │                                     │
 │                                     │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                                     │
 │                                     │   localhost  localhost     —       —                                             │                                     │
 │                                     │   podman     local Podman  4       8                                             │                                     │
@@ -1700,11 +1700,11 @@ selection: podman (the next visible row; docker is hidden)
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│○ Priority                 │                                                                                  │                           │
-│                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
-│No sessions yet            │   bare    localhost     —       —                                                │                           │
-│Create new work or open a  │   podman  local Podman  —       —                                                │                           │
 │                           │                                                                                  │                           │
+│  Priority — nothing need  │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
+│                           │   bare    localhost     —       —                                                │                           │
+│No sessions yet            │   podman  local Podman  —       —                                                │                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -1733,11 +1733,11 @@ selection: podman (the next visible row; docker is hidden)
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│○ Priority                 │                                                                                  │                           │
-│                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
-│No sessions yet            │   bare    localhost     —       —                                                │                           │
-│Create new work or open a  │   podman  local Podman  —       —                                                │                           │
-│                           │ ☐ Save as default sizing                                                         │                           │
+│                           │                                                                                  │                           │
+│  Priority — nothing need  │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
+│                           │   bare    localhost     —       —                                                │                           │
+│No sessions yet            │   podman  local Podman  —       —                                                │                           │
+│Create new work or open a  │ ☐ Save as default sizing                                                         │                           │
 │                           │ Host totals unavailable; resource limits cannot be checked.                      │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -1767,11 +1767,11 @@ action: None
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
 │                           │   podman  local Podman  4       8                                                │                           │
 │                           │ ☐ Save as default sizing                                                         │                           │
@@ -1809,11 +1809,11 @@ cell style: CPU and MEM (GiB) inputs are underlined before focus
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│No sessions yet                                                                                                                           │
-│Create new work or open a  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│                           │                                                                                  │                           │
+│No sessions yet            ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
+│Create new work or open a  │                                                                                  │                           │
 │                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
 │                           │   podman  local Podman  4       12.5                                             │                           │
 │                           │ ☐ Save as default sizing                                                         │                           │

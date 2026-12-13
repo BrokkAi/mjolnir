@@ -941,8 +941,9 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 	}
 	sortedRelations := slices.Sorted(maps.Keys(relations))
 	for _, key := range sortedRelations {
-		var text *string
-		err := transaction.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", key).Scan(&text)
+		var text, category *string
+		err := transaction.QueryRow(`SELECT c.record_json, `+storedSubagentCategorySQL+`
+             FROM subagent_sessions c WHERE c.child_session_id=?1`, key).Scan(&text, &category)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -953,7 +954,7 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 				return nil, err
 			}
 			if state.Sessions.ContainsKey(key) && state.Sessions.ContainsKey(record.ParentSessionID) {
-				metadata := core.SubagentMetadataFrom(&record)
+				metadata := subagentMetadataWithCategory(&record, category)
 				relation = &metadata
 			}
 		}

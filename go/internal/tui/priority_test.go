@@ -189,7 +189,7 @@ func TestThePriorityRowIsPinnedFirstAndSwitchesTheViewport(t *testing.T) {
 	rowsOf := func() []string { return drawn(dashboard, 140, 40) }
 	priorityRow := func(lines []string) int {
 		return slices.IndexFunc(lines, func(line string) bool {
-			return strings.Contains(line, "Priority") && strings.Contains(line, "1 session")
+			return strings.Contains(line, "Priority") && strings.Contains(line, "1 decision")
 		})
 	}
 	sessionRow := func(lines []string) int {
@@ -232,6 +232,7 @@ func TestThePriorityRowIsPinnedFirstAndSwitchesTheViewport(t *testing.T) {
 	if dashboard.ViewingPriority() {
 		t.Fatal("Down leaves Priority for the first session")
 	}
+	pinRequireSelected(t, dashboard, "session-1")
 	if len(dashboard.orderedSessions()) != sessionsBefore {
 		t.Fatal("Priority is not a session record")
 	}
@@ -2119,136 +2120,66 @@ func sidebarPriorityRows(t *testing.T, dashboard *DashboardState, width int) (fi
 	return lines[index], lines[index+1]
 }
 
-// The Sessions pane's Priority row is one row when nothing waits, and two while
-// something does: the second says which session is newest and, for decisions,
-// how many are open in it. The whole of both rows is the hitbox.
+// The band counts cards and previews the first decision.
 func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	now := time.Now().UnixMilli()
-
-	empty := dashboardWithSession(runningSession())
-	if rows := empty.prioritySidebarHeight(); rows != 1 {
-		t.Fatalf("an empty Priority takes %d rows", rows)
-	}
-	first, _ := sidebarPriorityRows(t, empty, 140)
-	if strings.Contains(first, "session") || strings.Contains(first, "(") {
-		t.Fatalf("an empty row has a count: %q", first)
-	}
-
-	// Three decisions in two sessions, and updates waiting in three others.
 	dashboard := priorityDashboard()
-	dashboard.SetDecisionCards([]core.DecisionCard{
-		decisionAt("dec_a", "d1", now-4*60*1000), decisionAt("dec_b", "d1", now-9*60*1000), decisionAt("dec_c", "d2", now-60*60*1000),
-	})
-	dashboard.ShowSession()
-	if dashboard.ViewingPriority() {
-		t.Fatal("fixture must start in a session so the click verifies the transition")
-	}
-	if rows := dashboard.prioritySidebarHeight(); rows != 2 {
-		t.Fatalf("a waiting Priority takes %d rows", rows)
-	}
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000), decisionAt("dec_b", "d1", now-9*60*1000), decisionAt("dec_c", "d2", now-60*60*1000)})
 	first, second := sidebarPriorityRows(t, dashboard, 140)
-	if !strings.Contains(first, "2 sessions") || strings.Contains(first, "(") {
-		t.Fatalf("first row %q: two sessions have a decision open, and the others' updates do not count", first)
-	}
-	if !strings.Contains(second, "4m ago  Decider d1  2 open") {
-		t.Fatalf("second row %q", second)
-	}
-	// Either row is the hitbox.
-	area := *dashboard.priorityRowArea
-	if area.Dy() != 2 {
-		t.Fatalf("the hitbox is %v", area)
-	}
-	paneControlsClick(dashboard, uv.Pos(area.Min.X+2, area.Min.Y+1))
-	if !dashboard.ViewingPriority() {
-		t.Fatal("a click on the second row shows Priority")
-	}
-
-	// Count-only summary omits detail metadata while keeping the session count.
-	countOnly := dashboard.prioritySidebarSummary(false)
-	if countOnly.sessions != 2 || countOnly.open != 0 || countOnly.title != "" || countOnly.recencyMs != 0 {
-		t.Fatalf("count-only summary = %+v, want sessions=2 with empty detail", countOnly)
-	}
-
-	// One session wording.
-	one := priorityDashboard()
-	one.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000)})
-	if first, second := sidebarPriorityRows(t, one, 140); !strings.Contains(first, "1 session") || strings.Contains(first, "1 sessions") ||
-		!strings.Contains(second, "4m ago  Decider d1  1 open") {
+	if !strings.Contains(first, "3 decisions") || !strings.Contains(first, "3 updates") || !strings.Contains(second, "4m ago  Which storage backend") {
 		t.Fatalf("rows %q and %q", first, second)
 	}
-
-	// With no decision open, the count and the title are of what waits, and no
-	// count of open decisions is drawn.
-	updates := priorityDashboard()
-	first, second = sidebarPriorityRows(t, updates, 140)
-	if !strings.Contains(first, "3 sessions") || !strings.Contains(second, "Newest question") || strings.Contains(second, "open") {
-		t.Fatalf("rows %q and %q", first, second)
+	for _, tab := range []PriorityTab{PriorityTabDecisions, PriorityTabActivity} {
+		dashboard.ShowSession()
+		drawn(dashboard, 140, 40)
+		area, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(tab)})
+		if !ok {
+			t.Fatalf("no control for %v", tab)
+		}
+		paneControlsClick(dashboard, area.Min)
+		if !dashboard.ViewingPriority() || dashboard.PriorityTab() != tab {
+			t.Fatalf("click %v: view %v tab %v", tab, dashboard.ViewingPriority(), dashboard.PriorityTab())
+		}
 	}
-	// Published stacks order Entries oldest-first; the preview reads the tail
-	// timestamp and omits detail when asked for count only.
-	stacked := publishedDashboard()
-	cards := *stacked.notificationCards
-	i1 := *cards.GetShared("i1")
-	i1.Entries = append(slices.Clone(i1.Entries), core.NotificationStackEntry{
-		CompletedOrdinal: 9,
-		CompletedAtMs:    120,
-		Kind:             core.NotificationKindImportant,
-		Message:          core.EntryMessageNone{},
-	})
-	cards.Insert("i1", i1)
-	stacked.SetNotificationCards(&cards)
-	// q1's card carries a vanilla elicitation (raised at 60ms), which
-	// counts as the waiting decision: one session, one open, its preview.
-	stackedSummary := stacked.prioritySidebarSummary(true)
-	if stackedSummary.sessions != 1 || stackedSummary.open != 1 || stackedSummary.recencyMs != 60 || stackedSummary.title != "Newest question" {
-		t.Fatalf("stacked summary = %+v, want q1's elicitation at 60ms", stackedSummary)
+	dashboard.SetPaneSize(SupportPaneSessions, core.PaneSizeMinimized)
+	if rows := dashboard.prioritySidebarHeight(); rows != 1 {
+		t.Fatalf("minimized rows = %d", rows)
 	}
-	stackedCountOnly := stacked.prioritySidebarSummary(false)
-	if stackedCountOnly.sessions != 1 || stackedCountOnly.title != "" || stackedCountOnly.recencyMs != 0 {
-		t.Fatalf("stacked count-only summary = %+v", stackedCountOnly)
-	}
-
-	// A pinned render clock keeps the sidebar detail age deterministic regardless
-	// of wall-clock drift.
-	pinned := dashboardWithSession(runningSession())
-	pinned.nowFunc = func() time.Time { return time.Date(2026, 8, 9, 1, 7, 0, 0, time.UTC) }
-	serveAttention(pinned, []string{"session-1"}, core.SessionAttentionNeedsInput)
-	if _, second := sidebarPriorityRows(t, pinned, 140); !strings.Contains(second, "7m ago  ACP pretty name") {
-		t.Fatalf("pinned clock detail %q, want 7m ago", second)
-	}
-
-	// A minimized Sessions pane keeps one row.
-	updates.SetPaneSize(SupportPaneSessions, core.PaneSizeMinimized)
-	if rows := updates.prioritySidebarHeight(); rows != 1 {
-		t.Fatalf("a minimized pane takes %d rows", rows)
+	// Too narrow for both counts even as bare numbers: the updates count
+	// goes first, so a waiting decision still shows.
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000)})
+	buffer := uv.NewBuffer(16, 1)
+	renderPriorityRow(chat.NewFrame(buffer), uv.Rect(0, 0, 16, 1), dashboard, false)
+	if row := strings.TrimRight(bufferLines(buffer)[0], " "); row != "› Priority  1" {
+		t.Fatalf("narrow band %q, want the decision count kept", row)
 	}
 }
 
-// A narrow row cuts only the title: the age and the count of open decisions
-// are kept, and the age gives up its " ago" before the count is touched.
-func TestThePrioritySidebarDetailCutsOnlyTheTitle(t *testing.T) {
-	const now = 10_000_000
-	summary := prioritySidebarSummary{sessions: 2, open: 12, title: "A very long session title", recencyMs: now - 4*60*1000}
-	for _, check := range []struct {
-		width int
-		want  string
-	}{
-		{80, "  4m ago  A very long session title  12 open"},
-		{30, "  4m ago  A very lon…  12 open"},
-		{20, "  4m  A ve…  12 open"},
-	} {
-		if got := prioritySidebarDetail(summary, now, check.width); got != check.want {
-			t.Errorf("width %d: %q, want %q", check.width, got, check.want)
+// The band's preview orders a tie in time the way the decks do.
+func TestPriorityBandPreviewTie(t *testing.T) {
+	// A Decision Card and a question at the same time: the card comes first,
+	// even when the question's sort ID is the smaller.
+	dashboard, _ := expandedDecisionFixture()
+	var question *priorityCandidate
+	var questionRec uint64
+	candidates := dashboard.priorityCandidates()
+	for index := range candidates {
+		if candidate := &candidates[index]; candidate.decision == nil && dashboard.candidateIsDecision(candidate) {
+			question, questionRec = candidate, dashboard.elicitationRecency(candidate.id, nil, candidate.published)
+			break
 		}
 	}
-	// With nothing stamped, there is no age to show.
-	if got := prioritySidebarDetail(prioritySidebarSummary{title: "Quiet"}, now, 40); got != "  Quiet" {
-		t.Errorf("unstamped: %q", got)
+	if question == nil {
+		t.Fatal("fixture has no question")
 	}
-	// Multiline session titles fold to one line so the open count stays visible.
-	multiline := prioritySidebarSummary{sessions: 1, open: 2, title: "Cache\nMigration\tnow", recencyMs: now - 4*60*1000}
-	if got := prioritySidebarDetail(multiline, now, 60); got != "  4m ago  Cache Migration now  2 open" {
-		t.Errorf("multiline: %q", got)
+	tie := decisionAt("zz_after_"+question.id, "d1", int64(questionRec))
+	dashboard.SetDecisionCards([]core.DecisionCard{tie})
+	deck := dashboard.priorityEntries(PriorityTabDecisions)
+	if newest := deck[len(deck)-1]; newest.decision == nil || newest.decision.DecisionID != tie.DecisionID {
+		t.Fatalf("deck put %+v first", newest)
+	}
+	if title, _, ok := dashboard.newestDecisionPreview(); !ok || title != tie.Headline {
+		t.Fatalf("preview %q, want the Decision Card's headline %q", title, tie.Headline)
 	}
 }
 
@@ -2273,12 +2204,13 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 		// 6-row pane (4 interior rows) collapses Priority to 1 row so both the
 		// project heading and a clickable session title row fit.
 		{6, 1, 0, true},
-		// 7-row pane (5 interior rows) fits action + 2-row Priority + heading + session row without the blank gap.
+		// 7 rows: the padding yields but the decision preview stays, beside
+		// the project heading and a clickable session title, as before the
+		// padding existed.
 		{7, 2, 0, true},
-		// 8-row pane (6 interior rows) keeps the session's status row before spending a row on the blank gap.
 		{8, 2, 0, true},
-		// 9-row pane (7 interior rows) fits action + 2-row Priority + 1 blank row + heading + title + status.
-		{9, 2, 1, true},
+		{9, 3, 0, true},
+		{10, 3, 1, true},
 	} {
 		area := uv.Rect(0, 0, 40, tc.height)
 		terminal := newRatatuiTestTerminal(40, tc.height)
@@ -2310,7 +2242,7 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 		}
 	}
 	// Combined layout: when Workspaces can spare a row above paneMinimum,
-	// sessionsFloor reserves all 8 rows so the 2-line Priority preview and its
+	// sessionsFloor reserves the Priority preview and its
 	// trailing blank row render alongside the project heading and a clickable session row.
 	dashboard.ShowSession()
 	terminal := newRatatuiTestTerminal(120, 22)
@@ -2319,7 +2251,7 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	if dashboard.paneAreas == nil || dashboard.priorityRowArea == nil {
 		t.Fatal("combined layout did not record pane areas")
 	}
-	if dashboard.paneAreas[0].Dy() >= 8 && dashboard.priorityRowArea.Dy() != 2 {
+	if dashboard.paneAreas[0].Dy() >= 9 && dashboard.priorityRowArea.Dy() != 3 {
 		t.Fatalf("Sessions got %d rows but Priority collapsed to %d", dashboard.paneAreas[0].Dy(), dashboard.priorityRowArea.Dy())
 	}
 	if len(dashboard.sessionRowAreas) == 0 || len(dashboard.projectHeadingAreas) == 0 {
@@ -2373,13 +2305,13 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 		if strings.Contains(out, "Terminal too small") || wsDash.workspacePaneArea == nil || wsDash.paneAreas == nil {
 			continue
 		}
-		if wsDash.workspacePaneArea.Dy()+wsDash.paneAreas[0].Dy() >= 12 {
+		if wsDash.workspacePaneArea.Dy()+wsDash.paneAreas[0].Dy() >= 13 {
 			roomHeight = h
 			break
 		}
 	}
 	if roomHeight == 0 {
-		t.Fatal("could not find a 95-column frame with a 12-row sidebar")
+		t.Fatal("could not find a 95-column frame with a 13-row sidebar")
 	}
 	wsRoom := strings.Join(drawn(wsDash, 95, roomHeight), "\n")
 	if wsDash.workspacePaneArea.Dy() != 4 {
@@ -2391,7 +2323,7 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	// Narrow 18-cell Priority row keeps a bare numeric count instead of dropping it.
 	narrow := newRatatuiTestTerminal(18, 1)
 	narrow.draw(func(frame *chat.Frame) {
-		renderPriorityRow(frame, uv.Rect(0, 0, 18, 1), dashboard)
+		renderPriorityRow(frame, uv.Rect(0, 0, 18, 1), dashboard, false)
 	})
 	// d1's Decision Card and q1's vanilla elicitation are two waiting
 	// decision sessions; the bare numeric form is all that fits.
@@ -2856,10 +2788,6 @@ func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
 	if decDeck[1].sessionID != "q1" || decDeck[1].decision != nil {
 		t.Fatalf("expected q1 elicitation grouped second, got %+v", decDeck[1])
 	}
-	summary := dashboard.prioritySidebarSummary(true)
-	if summary.sessions != 2 || summary.open != 2 || summary.title != "Newest question" {
-		t.Fatalf("sidebar summary = %+v, want sessions=2 open=2 title=Newest question", summary)
-	}
 	decLines := strings.Join(drawn(dashboard, 120, 60), "\n")
 	if strings.Contains(decLines, "1 of 2") || strings.Contains(decLines, "2 of 2") {
 		t.Fatalf("Decisions elicitation card must not render stack navigation:\n%s", decLines)
@@ -2893,9 +2821,6 @@ func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
 	decByFormTime := dashboard.priorityEntries(PriorityTabDecisions)
 	if len(decByFormTime) != 3 || decByFormTime[2].sessionID != "i1" || decByFormTime[2].decision == nil || decByFormTime[2].decision.DecisionID != "dec_i1_new" {
 		t.Fatalf("Decisions order with newer stack completion = %+v, want i1 dec_i1_new (200ms) ahead of q1 elicitation (60ms)", decByFormTime)
-	}
-	if sum := dashboard.prioritySidebarSummary(true); sum.title != "Important update" || sum.recencyMs != 200 {
-		t.Fatalf("sidebar summary with newer stack completion = %+v, want i1 at 200ms", sum)
 	}
 	// Restore q1's original card before testing Skip.
 	cards.Insert("q1", q1Card)
@@ -4523,5 +4448,24 @@ func TestPriorityClickDeselect(t *testing.T) {
 	click("d1")
 	if d.notifications.priority.current().collapsed || len(d.notificationEntries()) == 0 {
 		t.Fatal("decision deselected")
+	}
+}
+
+func TestPriorityHeaderCollapseOrder(t *testing.T) {
+	// Two borders, one action row and three list rows leave these band slots.
+	base := 2 + sessionActionsHeight + 3
+	for _, tc := range []struct {
+		space, rows, gap int
+		pad              bool
+	}{
+		// The spacer goes first, then the padding, each needing room for a
+		// whole session entry. The decision preview stays while the list
+		// keeps a heading and a clickable title (space 1 is a seven-row pane).
+		{4, 3, 1, true}, {3, 3, 0, true}, {2, 2, 0, false}, {1, 2, 0, false}, {0, 1, 0, false},
+	} {
+		rows, gap, pad := priorityHeaderLayout(base+tc.space, 3, false, false, true, 1)
+		if rows != tc.rows || gap != tc.gap || pad != tc.pad {
+			t.Errorf("space %d: got %d, %d, %v", tc.space, rows, gap, pad)
+		}
 	}
 }

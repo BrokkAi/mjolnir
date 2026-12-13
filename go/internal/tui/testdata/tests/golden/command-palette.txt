@@ -4,14 +4,14 @@
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
-│○ Priority      │› Suspend session…                                                  ctrl+b shift+x ▐│                │
-│                │  Restart agent                                                                    ▐│                │
-│hel ──────────  │  Rename session                                                    ctrl+b shift+t ▐│                │
-│› · ACP pretty  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
-│  Idle  podman  │  Dismiss notification — No dismissible notification is active.                    ▐│                │
-│  │ No message  │  Ignore notifications                                                             ▐│                │
-│  │             │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
-│                │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
+│                │› Suspend session…                                                  ctrl+b shift+x ▐│                │
+│  Priority — n  │  Restart agent                                                                    ▐│                │
+│                │  Rename session                                                    ctrl+b shift+t ▐│                │
+│hel ──────────  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
+│› · ACP pretty  │  Dismiss notification — No dismissible notification is active.                    ▐│                │
+│  Idle  podman  │  Ignore notifications                                                             ▐│                │
+│  │ No message  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
+│  │             │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
 │                │  Session actions…                                                    . / ctrl+b . ▐│                │
 │                │  Sub-agents — This session has no sub-agents.                      ctrl+b shift+a ▐│                │
 │                │  Container settings                                                               ▐│                │
@@ -45,14 +45,14 @@ Enter open · /                                                                 
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
-│○ Priority      │› Suspend session…                                                  ctrl+b shift+x ▐│                │
-│                │  Restart agent                                                                    ▐│                │
-│hel ──────────  │  Rename session                                                    ctrl+b shift+t ▐│                │
-│› · ACP pretty  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
-│  Idle  podman  │  Dismiss notification — No dismissible notification is active.                    ▐│                │
-│  │ No message  │  Ignore notifications                                                             ▐│                │
-│  │             │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
-│                │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
+│                │› Suspend session…                                                  ctrl+b shift+x ▐│                │
+│  Priority — n  │  Restart agent                                                                    ▐│                │
+│                │  Rename session                                                    ctrl+b shift+t ▐│                │
+│hel ──────────  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
+│› · ACP pretty  │  Dismiss notification — No dismissible notification is active.                    ▐│                │
+│  Idle  podman  │  Ignore notifications                                                             ▐│                │
+│  │ No message  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
+│  │             │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
 │                │  Session actions…                                                    . / ctrl+b . ▐│                │
 │                │  Sub-agents — This session has no sub-agents.                      ctrl+b shift+a ▐│                │
 │                │  Container settings                                                               ▐│                │
@@ -86,14 +86,14 @@ Enter open · /                                                                 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -187,14 +187,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                                                                                                      │
 │                                                                                                                      │
 │                ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
@@ -278,14 +278,14 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
 │                                                                                                                      │
@@ -323,14 +323,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
@@ -368,14 +368,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                               ✦  M J O L N I R                               │
-│                                      ││                                                                              │
-│hel ──────────────────────────────────││                  Select a session to open its conversation.                  │
-│› · ACP pretty name                 ⋯ ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│  Priority — nothing needs you        ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty                                                                                                        │
 │  Idle  podman                                                                                                        │
-│  │ No message                                                                                                        │
-│  │             ╭ × ✦ Commands ─────────────────────────────────────────────────────────── 1 command ╮                │
-│                │open settings                                                                       │                │
+│  │ No message  ╭ × ✦ Commands ─────────────────────────────────────────────────────────── 1 command ╮                │
+│  │             │open settings                                                                       │                │
 │                │  Settings  ──────────────────────────────────────────────────────────────────────  │                │
 │                │› Open settings                                                           ctrl+b s  │                │
 │                │Edit all configuration in the Settings modal.                                       │  ──────────────╯
@@ -401,14 +401,14 @@ mode after selecting Open settings: "Setup"
 ╰─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Sessions  │ Changes stay in this draft until you save.                                                   │           │
 │ Create    │                                                                                              │           │
-│○ Priorit  │                                                                                              │           │
-│           │   Setup                                                                                      │           │
-│hel ─────  │   Agent Profiles                  claude-1, codex-1, codex-2                                 │           │
-│› · ACP p  │   Projects                        hel                                                        │           │
-│  Idle  p  │   Runtimes                        podman                                                     │           │
-│  │ No me  │   Machines                        local                                                      │           │
-│  │        │   Daemon                          Host                                                       │           │
 │           │                                                                                              │           │
+│  Priorit  │   Setup                                                                                      │           │
+│           │   Agent Profiles                  claude-1, codex-1, codex-2                                 │           │
+│hel ─────  │   Projects                        hel                                                        │           │
+│› · ACP p  │   Runtimes                        podman                                                     │           │
+│  Idle  p  │   Machines                        local                                                      │           │
+│  │ No me  │   Daemon                          Host                                                       │           │
+│  │        │                                                                                              │           │
 │           │   Sessions                                                                                   │           │
 │           │   Guardian                        On · local classifier                                      │           │
 │           │   Code Review                     Off                                                        │  ─────────╯
@@ -432,14 +432,14 @@ Enter open                                                                      
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 47 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
-│○ Priority      │› Restart agent                                                                    ▐│                │
-│                │  Rename session                                                    ctrl+b shift+t ▐│                │
-│hel ──────────  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
-│› ■ ACP pretty  │  Dismiss notification — No dismissible notification is active.                    ▐│                │
-│  Stopped  loc  │  Ignore notifications                                                             ▐│                │
-│  │ No message  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
-│  │             │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
-│                │  Session actions…                                                    . / ctrl+b . ▐│                │
+│                │› Restart agent                                                                    ▐│                │
+│  Priority — n  │  Rename session                                                    ctrl+b shift+t ▐│                │
+│                │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
+│hel ──────────  │  Dismiss notification — No dismissible notification is active.                    ▐│                │
+│› ■ ACP pretty  │  Ignore notifications                                                             ▐│                │
+│  Stopped  loc  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
+│  │ No message  │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
+│  │             │  Session actions…                                                    . / ctrl+b . ▐│                │
 │                │  Sub-agents — This session has no sub-agents.                      ctrl+b shift+a ▐│                │
 │                │  Change workspace… — There is no other workspace.                                 ▐│                │
 │                │  Copy session ID                                                                  ▐│                │
@@ -477,14 +477,14 @@ Enter open · /                                                                 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │project ──────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
 │                                                                                                                      │
@@ -523,14 +523,14 @@ suspend action: SuspendPreflight { session_id: "session-1", request_id: 1 }
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │project ──────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                                                                              │
+│  Idle  podman                                                                                                        │
 │  │ No message                                                                                                        │
-│  │                                                                                                                   │
-│                ╭ × Suspend session? ────────────────────────────────────────────────────────────────╮                │
+│  │             ╭ × Suspend session? ────────────────────────────────────────────────────────────────╮                │
 │                │Session: ACP pretty name                                                            │                │
 │                │Checking workspace…                                                                 │                │
 │                │                                                                                    │                │
@@ -571,14 +571,14 @@ command session id after Escape: Some("session-1")
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │

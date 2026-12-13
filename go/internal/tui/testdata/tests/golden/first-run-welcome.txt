@@ -4,11 +4,11 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                     ✦  M J O L N I R                     │
-│○ Priority                            ││                                                          │
+│                                      ││                                                          │
+│  Prior                                                                                           │
 │                                                                                                  │
-│No sess                                                                                           │
-│Create   ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
-│         │No coding agent found yet. Mjolnir can install one and sign you in.           │         │
+│No sess  ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
+│Create   │No coding agent found yet. Mjolnir can install one and sign you in.           │         │
 │         │                                                                              │         │
 │         │Already have an account? Choose Continue and add it in Settings (ctrl+b s).   │         │
 │         │                                                                              │  ───────╯
@@ -29,11 +29,11 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                     ✦  M J O L N I R                     │
-│○ Priority                            ││                                                          │
+│                                      ││                                                          │
+│  Prior                                                                                           │
 │                                                                                                  │
-│No sess                                                                                           │
-│Create   ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
-│         │Agents: Codex, Claude Code.                                                   │         │
+│No sess  ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
+│Create   │Agents: Codex, Claude Code.                                                   │         │
 │         │                                                                              │         │
 │         │Press ctrl+b c to create a session.                                           │         │
 │         │                                                                              │  ───────╯

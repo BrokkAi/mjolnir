@@ -175,7 +175,7 @@ func TestAnAutomaticRestartStandsDownInsteadOfCancellingARunningTurn(t *testing.
 	installIsolatedWriter(t)
 	skipWhenUnported(t, func() {
 		ctx := context.Background()
-		controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateRunning, true)
+		controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, true)
 		WaitUntilTheActorServesAgain(ctx, handle)
 		admission := store.SessionAdmission(core.LatchRelaySession)
 		harness := controller.State.Sessions.GetShared(core.LatchRelaySession).HarnessKind
@@ -241,7 +241,7 @@ func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t
 	installIsolatedWriter(t)
 	skipWhenUnported(t, func() {
 		ctx := context.Background()
-		controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateRunning, true)
+		controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, true)
 		WaitUntilTheActorServesAgain(ctx, handle)
 		plan := targets.ContainerUpgradeTestPlan(core.LatchRelaySession)
 		name, err := core.ResourceName(core.LatchRelaySession)
@@ -350,7 +350,7 @@ func TestRestartRetainsAnErrorSessionWhenWorkerIsUnavailable(t *testing.T) {
 	installIsolatedWriter(t)
 	skipWhenUnported(t, func() {
 		ctx := context.Background()
-		controller, channels, previousWorker := CloseCutController(ctx, core.SessionStateError)
+		controller, channels, previousWorker := CloseCutController(t, ctx, core.SessionStateError)
 		dataDirectory := os.Getenv("MJ_DATA_DIR")
 		relayRoot := filepath.Join(dataDirectory, "relay")
 		starts := filepath.Join(dataDirectory, "checkpoint-only-worker-starts")

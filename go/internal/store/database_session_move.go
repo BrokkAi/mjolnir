@@ -5,6 +5,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -479,9 +480,17 @@ func decodeMoveOperation(connection Queryer, sessionID, text string) *core.MoveO
 			return &operation
 		}
 	}
-	slog.Warn("durable move intent no longer decodes; treating it as absent (its harness may have been removed)",
+	slog.Log(context.Background(), moveDecodeLogLevel(err), "durable move intent no longer decodes; treating it as absent (its harness may have been removed)",
 		"session_id", sessionID, "error", err)
 	return nil
+}
+
+func moveDecodeLogLevel(err error) slog.Level {
+	var unknown *core.UnknownHarnessKindError
+	if errors.As(err, &unknown) {
+		return slog.LevelDebug
+	}
+	return slog.LevelWarn
 }
 
 // normalizeStoredMove: older Move intents can hold the opt-in in the sealed

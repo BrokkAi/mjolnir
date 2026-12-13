@@ -7208,6 +7208,44 @@ func TestRequestQuiescenceWaitsPastTheOrdinaryRpcTimeout(t *testing.T) {
 	})
 }
 
+func TestLiveSyncCaptureWaitsPastRPCDeadline(t *testing.T) {
+	for _, request := range []core.RelayRequest{core.RelayRequestPrepareSync{}, core.RelayRequestReleaseSync{}} {
+		t.Run(core.RelayRequestMethodName(request), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				controller, peer := net.Pipe()
+				client := duplexRelayClient(controller, SessionID)
+				defer client.Close()
+				done := make(chan error, 1)
+				go func() {
+					defer peer.Close()
+					frame, err := readRequestFrame(bufio.NewReader(peer))
+					if err == nil {
+						time.Sleep(16 * time.Second)
+						var payload core.RelayResponsePayload = core.RelayResponsePayloadSyncReleased{}
+						if _, ok := request.(core.RelayRequestPrepareSync); ok {
+							payload = core.RelayResponsePayloadSyncPrepared{PrepareID: "prepared", Files: []core.SyncFile{}, Git: []core.RepositoryGitCapture{}}
+						}
+						err = writeResponseFrame(peer, core.RelayResponseEnvelope{
+							RequestID: frame.RequestID, ProtocolVersion: frame.ProtocolVersion,
+							Body: core.RelayResponseBodyOk{Payload: payload},
+						})
+					}
+					done <- err
+				}()
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				_, err := client.Call(ctx, request)
+				if err != nil || client.abandoned != nil {
+					t.Fatalf("slow response was abandoned: %v", err)
+				}
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
 // liveSyncProtocol104Peer is a worker from before protocol 105's report
 // directories (an old worker at protocol 104), failing the capture of its
 // "broken" repository when failed.

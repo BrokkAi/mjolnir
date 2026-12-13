@@ -23,9 +23,13 @@ package core
 
 import (
 	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1701,9 +1705,396 @@ func bmRecordOf(slot bmOptRec) bmOptRecord {
 	return bmOptRecord{some: true, state: slot.rec.state, hasTarget: slot.rec.hasTarget}
 }
 
-func (m *bmBorrow) ValueKey(s bmState) any { return s }
+func (s bmState) Clone() bmState { return s }
 
-func (m *bmBorrow) Key(s bmState) string { return fmt.Sprintf("%#v", s) }
+func (s bmState) Key() string {
+	b := make([]byte, 0, 3072)
+	b = append(b, "store.rec[0].some="...)
+	b = strconv.AppendBool(b, s.store.rec[0].some)
+	b = append(b, '\n')
+	b = append(b, "store.rec[0].rec.state="...)
+	b = strconv.AppendQuote(b, string(s.store.rec[0].rec.state))
+	b = append(b, '\n')
+	b = append(b, "store.rec[0].rec.hasTarget="...)
+	b = strconv.AppendBool(b, s.store.rec[0].rec.hasTarget)
+	b = append(b, '\n')
+	b = append(b, "store.rec[0].rec.kind="...)
+	b = strconv.AppendQuote(b, string(s.store.rec[0].rec.kind))
+	b = append(b, '\n')
+	b = append(b, "store.rec[0].rec.prompt="...)
+	b = strconv.AppendBool(b, s.store.rec[0].rec.prompt)
+	b = append(b, '\n')
+	b = append(b, "store.rec[1].some="...)
+	b = strconv.AppendBool(b, s.store.rec[1].some)
+	b = append(b, '\n')
+	b = append(b, "store.rec[1].rec.state="...)
+	b = strconv.AppendQuote(b, string(s.store.rec[1].rec.state))
+	b = append(b, '\n')
+	b = append(b, "store.rec[1].rec.hasTarget="...)
+	b = strconv.AppendBool(b, s.store.rec[1].rec.hasTarget)
+	b = append(b, '\n')
+	b = append(b, "store.rec[1].rec.kind="...)
+	b = strconv.AppendQuote(b, string(s.store.rec[1].rec.kind))
+	b = append(b, '\n')
+	b = append(b, "store.rec[1].rec.prompt="...)
+	b = strconv.AppendBool(b, s.store.rec[1].rec.prompt)
+	b = append(b, '\n')
+	b = append(b, "store.rec[2].some="...)
+	b = strconv.AppendBool(b, s.store.rec[2].some)
+	b = append(b, '\n')
+	b = append(b, "store.rec[2].rec.state="...)
+	b = strconv.AppendQuote(b, string(s.store.rec[2].rec.state))
+	b = append(b, '\n')
+	b = append(b, "store.rec[2].rec.hasTarget="...)
+	b = strconv.AppendBool(b, s.store.rec[2].rec.hasTarget)
+	b = append(b, '\n')
+	b = append(b, "store.rec[2].rec.kind="...)
+	b = strconv.AppendQuote(b, string(s.store.rec[2].rec.kind))
+	b = append(b, '\n')
+	b = append(b, "store.rec[2].rec.prompt="...)
+	b = strconv.AppendBool(b, s.store.rec[2].rec.prompt)
+	b = append(b, '\n')
+	b = append(b, "store.leaseMarker[0]="...)
+	b = strconv.AppendBool(b, s.store.leaseMarker[0])
+	b = append(b, '\n')
+	b = append(b, "store.leaseMarker[1]="...)
+	b = strconv.AppendBool(b, s.store.leaseMarker[1])
+	b = append(b, '\n')
+	b = append(b, "store.leaseMarker[2]="...)
+	b = strconv.AppendBool(b, s.store.leaseMarker[2])
+	b = append(b, '\n')
+	b = append(b, "store.upgrading="...)
+	b = strconv.AppendBool(b, s.store.upgrading)
+	b = append(b, '\n')
+	b = append(b, "world.readers="...)
+	b = strconv.AppendUint(b, uint64(s.world.readers), 10)
+	b = append(b, '\n')
+	b = append(b, "world.writer="...)
+	b = strconv.AppendBool(b, s.world.writer)
+	b = append(b, '\n')
+	b = append(b, "world.regs[0].kind="...)
+	b = strconv.AppendUint(b, uint64(s.world.regs[0].kind), 10)
+	b = append(b, '\n')
+	b = append(b, "world.regs[0].sk="...)
+	b = strconv.AppendQuote(b, string(s.world.regs[0].sk))
+	b = append(b, '\n')
+	b = append(b, "world.regs[0].guarded="...)
+	b = strconv.AppendBool(b, s.world.regs[0].guarded)
+	b = append(b, '\n')
+	b = append(b, "world.regs[0].capOK="...)
+	b = strconv.AppendBool(b, s.world.regs[0].capOK)
+	b = append(b, '\n')
+	b = append(b, "world.regs[0].slot.some="...)
+	b = strconv.AppendBool(b, s.world.regs[0].slot.some)
+	b = append(b, '\n')
+	b = append(b, "world.regs[0].slot.v="...)
+	b = strconv.AppendUint(b, uint64(s.world.regs[0].slot.v), 10)
+	b = append(b, '\n')
+	b = append(b, "world.regs[1].kind="...)
+	b = strconv.AppendUint(b, uint64(s.world.regs[1].kind), 10)
+	b = append(b, '\n')
+	b = append(b, "world.regs[1].sk="...)
+	b = strconv.AppendQuote(b, string(s.world.regs[1].sk))
+	b = append(b, '\n')
+	b = append(b, "world.regs[1].guarded="...)
+	b = strconv.AppendBool(b, s.world.regs[1].guarded)
+	b = append(b, '\n')
+	b = append(b, "world.regs[1].capOK="...)
+	b = strconv.AppendBool(b, s.world.regs[1].capOK)
+	b = append(b, '\n')
+	b = append(b, "world.regs[1].slot.some="...)
+	b = strconv.AppendBool(b, s.world.regs[1].slot.some)
+	b = append(b, '\n')
+	b = append(b, "world.regs[1].slot.v="...)
+	b = strconv.AppendUint(b, uint64(s.world.regs[1].slot.v), 10)
+	b = append(b, '\n')
+	b = append(b, "world.adm[0]="...)
+	b = strconv.AppendUint(b, uint64(s.world.adm[0]), 10)
+	b = append(b, '\n')
+	b = append(b, "world.adm[1]="...)
+	b = strconv.AppendUint(b, uint64(s.world.adm[1]), 10)
+	b = append(b, '\n')
+	b = append(b, "world.adm[2]="...)
+	b = strconv.AppendUint(b, uint64(s.world.adm[2]), 10)
+	b = append(b, '\n')
+	b = append(b, "world.lease[0]="...)
+	b = strconv.AppendBool(b, s.world.lease[0])
+	b = append(b, '\n')
+	b = append(b, "world.lease[1]="...)
+	b = strconv.AppendBool(b, s.world.lease[1])
+	b = append(b, '\n')
+	b = append(b, "world.lease[2]="...)
+	b = strconv.AppendBool(b, s.world.lease[2])
+	b = append(b, '\n')
+	b = append(b, "world.held[0]="...)
+	b = strconv.AppendBool(b, s.world.held[0])
+	b = append(b, '\n')
+	b = append(b, "world.held[1]="...)
+	b = strconv.AppendBool(b, s.world.held[1])
+	b = append(b, '\n')
+	b = append(b, "world.held[2]="...)
+	b = strconv.AppendBool(b, s.world.held[2])
+	b = append(b, '\n')
+	b = append(b, "world.dropped[0]="...)
+	b = strconv.AppendBool(b, s.world.dropped[0])
+	b = append(b, '\n')
+	b = append(b, "world.dropped[1]="...)
+	b = strconv.AppendBool(b, s.world.dropped[1])
+	b = append(b, '\n')
+	b = append(b, "world.dropped[2]="...)
+	b = strconv.AppendBool(b, s.world.dropped[2])
+	b = append(b, '\n')
+	b = append(b, "world.turn[0]="...)
+	b = strconv.AppendBool(b, s.world.turn[0])
+	b = append(b, '\n')
+	b = append(b, "world.turn[1]="...)
+	b = strconv.AppendBool(b, s.world.turn[1])
+	b = append(b, '\n')
+	b = append(b, "world.turn[2]="...)
+	b = strconv.AppendBool(b, s.world.turn[2])
+	b = append(b, '\n')
+	b = append(b, "world.queued[0]="...)
+	b = strconv.AppendBool(b, s.world.queued[0])
+	b = append(b, '\n')
+	b = append(b, "world.queued[1]="...)
+	b = strconv.AppendBool(b, s.world.queued[1])
+	b = append(b, '\n')
+	b = append(b, "world.queued[2]="...)
+	b = strconv.AppendBool(b, s.world.queued[2])
+	b = append(b, '\n')
+	b = append(b, "world.inflight[0]="...)
+	b = strconv.AppendBool(b, s.world.inflight[0])
+	b = append(b, '\n')
+	b = append(b, "world.inflight[1]="...)
+	b = strconv.AppendBool(b, s.world.inflight[1])
+	b = append(b, '\n')
+	b = append(b, "world.inflight[2]="...)
+	b = strconv.AppendBool(b, s.world.inflight[2])
+	b = append(b, '\n')
+	b = append(b, "world.alive[0]="...)
+	b = strconv.AppendBool(b, s.world.alive[0])
+	b = append(b, '\n')
+	b = append(b, "world.alive[1]="...)
+	b = strconv.AppendBool(b, s.world.alive[1])
+	b = append(b, '\n')
+	b = append(b, "world.alive[2]="...)
+	b = strconv.AppendBool(b, s.world.alive[2])
+	b = append(b, '\n')
+	b = append(b, "world.task[0]="...)
+	b = strconv.AppendBool(b, s.world.task[0])
+	b = append(b, '\n')
+	b = append(b, "world.task[1]="...)
+	b = strconv.AppendBool(b, s.world.task[1])
+	b = append(b, '\n')
+	b = append(b, "world.task[2]="...)
+	b = strconv.AppendBool(b, s.world.task[2])
+	b = append(b, '\n')
+	b = append(b, "world.goal[0]="...)
+	b = strconv.AppendBool(b, s.world.goal[0])
+	b = append(b, '\n')
+	b = append(b, "world.goal[1]="...)
+	b = strconv.AppendBool(b, s.world.goal[1])
+	b = append(b, '\n')
+	b = append(b, "world.goal[2]="...)
+	b = strconv.AppendBool(b, s.world.goal[2])
+	b = append(b, '\n')
+	b = append(b, "world.wake[0]="...)
+	b = strconv.AppendUint(b, uint64(s.world.wake[0]), 10)
+	b = append(b, '\n')
+	b = append(b, "world.wake[1]="...)
+	b = strconv.AppendUint(b, uint64(s.world.wake[1]), 10)
+	b = append(b, '\n')
+	b = append(b, "world.wake[2]="...)
+	b = strconv.AppendUint(b, uint64(s.world.wake[2]), 10)
+	b = append(b, '\n')
+	b = append(b, "world.resume[0].state="...)
+	b = strconv.AppendUint(b, uint64(s.world.resume[0].state), 10)
+	b = append(b, '\n')
+	b = append(b, "world.resume[0].guard="...)
+	b = strconv.AppendBool(b, s.world.resume[0].guard)
+	b = append(b, '\n')
+	b = append(b, "world.resume[1].state="...)
+	b = strconv.AppendUint(b, uint64(s.world.resume[1].state), 10)
+	b = append(b, '\n')
+	b = append(b, "world.resume[1].guard="...)
+	b = strconv.AppendBool(b, s.world.resume[1].guard)
+	b = append(b, '\n')
+	b = append(b, "world.resume[2].state="...)
+	b = strconv.AppendUint(b, uint64(s.world.resume[2].state), 10)
+	b = append(b, '\n')
+	b = append(b, "world.resume[2].guard="...)
+	b = strconv.AppendBool(b, s.world.resume[2].guard)
+	b = append(b, '\n')
+	b = append(b, "world.flights="...)
+	b = strconv.AppendQuote(b, string(s.world.flights))
+	b = append(b, '\n')
+	b = append(b, "world.op.kind="...)
+	b = strconv.AppendUint(b, uint64(s.world.op.kind), 10)
+	b = append(b, '\n')
+	b = append(b, "world.op.phase="...)
+	b = strconv.AppendUint(b, uint64(s.world.op.phase), 10)
+	b = append(b, '\n')
+	b = append(b, "world.op.holdsGate="...)
+	b = strconv.AppendBool(b, s.world.op.holdsGate)
+	b = append(b, '\n')
+	b = append(b, "world.op.requester="...)
+	b = strconv.AppendUint(b, uint64(s.world.op.requester), 10)
+	b = append(b, '\n')
+	b = append(b, "world.op.targets[0]="...)
+	b = strconv.AppendUint(b, uint64(s.world.op.targets[0]), 10)
+	b = append(b, '\n')
+	b = append(b, "world.op.targets[1]="...)
+	b = strconv.AppendUint(b, uint64(s.world.op.targets[1]), 10)
+	b = append(b, '\n')
+	b = append(b, "world.op.targets[2]="...)
+	b = strconv.AppendUint(b, uint64(s.world.op.targets[2]), 10)
+	b = append(b, '\n')
+	b = append(b, "world.op.count="...)
+	b = strconv.AppendUint(b, uint64(s.world.op.count), 10)
+	b = append(b, '\n')
+	b = append(b, "world.op.cursor="...)
+	b = strconv.AppendUint(b, uint64(s.world.op.cursor), 10)
+	b = append(b, '\n')
+	b = append(b, "world.op.recs[0].some="...)
+	b = strconv.AppendBool(b, s.world.op.recs[0].some)
+	b = append(b, '\n')
+	b = append(b, "world.op.recs[0].state="...)
+	b = strconv.AppendQuote(b, string(s.world.op.recs[0].state))
+	b = append(b, '\n')
+	b = append(b, "world.op.recs[0].hasTarget="...)
+	b = strconv.AppendBool(b, s.world.op.recs[0].hasTarget)
+	b = append(b, '\n')
+	b = append(b, "world.op.recs[1].some="...)
+	b = strconv.AppendBool(b, s.world.op.recs[1].some)
+	b = append(b, '\n')
+	b = append(b, "world.op.recs[1].state="...)
+	b = strconv.AppendQuote(b, string(s.world.op.recs[1].state))
+	b = append(b, '\n')
+	b = append(b, "world.op.recs[1].hasTarget="...)
+	b = strconv.AppendBool(b, s.world.op.recs[1].hasTarget)
+	b = append(b, '\n')
+	b = append(b, "world.op.recs[2].some="...)
+	b = strconv.AppendBool(b, s.world.op.recs[2].some)
+	b = append(b, '\n')
+	b = append(b, "world.op.recs[2].state="...)
+	b = strconv.AppendQuote(b, string(s.world.op.recs[2].state))
+	b = append(b, '\n')
+	b = append(b, "world.op.recs[2].hasTarget="...)
+	b = strconv.AppendBool(b, s.world.op.recs[2].hasTarget)
+	b = append(b, '\n')
+	b = append(b, "world.op.enumerated[0]="...)
+	b = strconv.AppendBool(b, s.world.op.enumerated[0])
+	b = append(b, '\n')
+	b = append(b, "world.op.enumerated[1]="...)
+	b = strconv.AppendBool(b, s.world.op.enumerated[1])
+	b = append(b, '\n')
+	b = append(b, "world.op.enumerated[2]="...)
+	b = strconv.AppendBool(b, s.world.op.enumerated[2])
+	b = append(b, '\n')
+	b = append(b, "world.op.guardsDropped="...)
+	b = strconv.AppendBool(b, s.world.op.guardsDropped)
+	b = append(b, '\n')
+	b = append(b, "world.op.leased[0]="...)
+	b = strconv.AppendBool(b, s.world.op.leased[0])
+	b = append(b, '\n')
+	b = append(b, "world.op.leased[1]="...)
+	b = strconv.AppendBool(b, s.world.op.leased[1])
+	b = append(b, '\n')
+	b = append(b, "world.op.leased[2]="...)
+	b = strconv.AppendBool(b, s.world.op.leased[2])
+	b = append(b, '\n')
+	b = append(b, "world.op.failed.some="...)
+	b = strconv.AppendBool(b, s.world.op.failed.some)
+	b = append(b, '\n')
+	b = append(b, "world.op.failed.v="...)
+	b = strconv.AppendUint(b, uint64(s.world.op.failed.v), 10)
+	b = append(b, '\n')
+	b = append(b, "world.opSome="...)
+	b = strconv.AppendBool(b, s.world.opSome)
+	b = append(b, '\n')
+	b = append(b, "world.replacing.some="...)
+	b = strconv.AppendBool(b, s.world.replacing.some)
+	b = append(b, '\n')
+	b = append(b, "world.replacing.session="...)
+	b = strconv.AppendUint(b, uint64(s.world.replacing.session), 10)
+	b = append(b, '\n')
+	b = append(b, "world.replacing.phase="...)
+	b = strconv.AppendUint(b, uint64(s.world.replacing.phase), 10)
+	b = append(b, '\n')
+	b = append(b, "world.firedDaemonCrash="...)
+	b = strconv.AppendBool(b, s.world.firedDaemonCrash)
+	b = append(b, '\n')
+	b = append(b, "world.firedWorkerCrash="...)
+	b = strconv.AppendBool(b, s.world.firedWorkerCrash)
+	b = append(b, '\n')
+	b = append(b, "world.lostReplies="...)
+	b = strconv.AppendUint(b, uint64(s.world.lostReplies), 10)
+	b = append(b, '\n')
+	b = append(b, "world.resumedAfterCrash="...)
+	b = strconv.AppendBool(b, s.world.resumedAfterCrash)
+	b = append(b, '\n')
+	b = append(b, "world.registrationOverCap="...)
+	b = strconv.AppendBool(b, s.world.registrationOverCap)
+	b = append(b, '\n')
+	b = append(b, "world.wakeOverCap="...)
+	b = strconv.AppendBool(b, s.world.wakeOverCap)
+	b = append(b, '\n')
+	b = append(b, "world.woken="...)
+	b = strconv.AppendBool(b, s.world.woken)
+	b = append(b, '\n')
+	b = append(b, "world.shapeConflict="...)
+	b = strconv.AppendBool(b, s.world.shapeConflict)
+	b = append(b, '\n')
+	b = append(b, "world.registeredDuringUpgrade="...)
+	b = strconv.AppendBool(b, s.world.registeredDuringUpgrade)
+	b = append(b, '\n')
+	b = append(b, "world.refusedOracle="...)
+	b = strconv.AppendBool(b, s.world.refusedOracle)
+	b = append(b, '\n')
+	b = append(b, "world.refusedUpgrade="...)
+	b = strconv.AppendBool(b, s.world.refusedUpgrade)
+	b = append(b, '\n')
+	b = append(b, "budget.crash="...)
+	b = strconv.AppendUint(b, uint64(s.budget.crash), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.workerCrash="...)
+	b = strconv.AppendUint(b, uint64(s.budget.workerCrash), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.regs="...)
+	b = strconv.AppendUint(b, uint64(s.budget.regs), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.wakes="...)
+	b = strconv.AppendUint(b, uint64(s.budget.wakes), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.parks="...)
+	b = strconv.AppendUint(b, uint64(s.budget.parks), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.prompts="...)
+	b = strconv.AppendUint(b, uint64(s.budget.prompts), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.ops="...)
+	b = strconv.AppendUint(b, uint64(s.budget.ops), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.replace="...)
+	b = strconv.AppendUint(b, uint64(s.budget.replace), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.resume="...)
+	b = strconv.AppendUint(b, uint64(s.budget.resume), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.disconnect="...)
+	b = strconv.AppendUint(b, uint64(s.budget.disconnect), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.upgrades="...)
+	b = strconv.AppendUint(b, uint64(s.budget.upgrades), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.lost="...)
+	b = strconv.AppendUint(b, uint64(s.budget.lost), 10)
+	b = append(b, '\n')
+	b = append(b, "budget.connDrop="...)
+	b = strconv.AppendUint(b, uint64(s.budget.connDrop), 10)
+	b = append(b, '\n')
+	return string(b)
+}
 
 // bmEditFenced: while a repair edits, every active member of the workspace is
 // held still: its foreground admission is held by the repair, it is leased,
@@ -1759,7 +2150,43 @@ func bmLostBit(request bmRequest, outcome bmOutcome) uint16 {
 	return 1 << kind
 }
 
-func (m *bmBorrow) Properties() []ModelProperty[bmState] {
+type bmProperty struct {
+	Name      string
+	invariant bool
+	condition func(bmState) bool
+}
+
+func bmInvariant(name string, condition func(bmState) bool) bmProperty {
+	return bmProperty{name, true, condition}
+}
+
+func bmReachable(name string, condition func(bmState) bool) bmProperty {
+	return bmProperty{name, false, condition}
+}
+
+func (m *bmBorrow) terminal(s bmState) bool {
+	for _, action := range m.Actions(s) {
+		if _, ok := m.NextState(s, action); ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *bmBorrow) Name() string { return "borrow" }
+
+func (m *bmBorrow) Moves(s bmState) iter.Seq2[string, bmState] {
+	return func(yield func(string, bmState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(action.String(), next) {
+				return
+			}
+		}
+	}
+}
+
+func (m *bmBorrow) Properties() []bmProperty {
 	regCommitted := func(s bmState) bool {
 		for _, reg := range s.world.regs {
 			if (reg.kind == bmRegSent && reg.slot.some) || reg.kind == bmRegReplied {
@@ -1772,8 +2199,8 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 		return op.kind == bmEditRepair &&
 			(op.phase == bmPhaseAdmitting || op.phase == bmPhaseLeasing || op.phase == bmPhaseEditing)
 	}
-	lostWitness := func(name string, request bmRequest, outcome bmOutcome) ModelProperty[bmState] {
-		return ModelSometimesProperty(name, func(s bmState) bool {
+	lostWitness := func(name string, request bmRequest, outcome bmOutcome) bmProperty {
+		return bmReachable(name, func(s bmState) bool {
 			return s.world.lostReplies&bmLostBit(request, outcome) != 0
 		})
 	}
@@ -1787,8 +2214,8 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 		}
 		return count
 	}
-	all := []ModelProperty[bmState]{
-		ModelAlwaysProperty("registration_excluded_from_repair", func(s bmState) bool {
+	all := []bmProperty{
+		bmInvariant("registration_excluded_from_repair", func(s bmState) bool {
 			if !s.world.opSome || !activeRepairPhase(&s.world.op) {
 				return true
 			}
@@ -1803,7 +2230,7 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 		}),
 		// The fence set is the workspace owner and every active sibling,
 		// whichever session the repair was asked for.
-		ModelAlwaysProperty("repair_fence_set_is_owner_and_siblings", func(s bmState) bool {
+		bmInvariant("repair_fence_set_is_owner_and_siblings", func(s bmState) bool {
 			if !s.world.opSome || !activeRepairPhase(&s.world.op) {
 				return true
 			}
@@ -1822,12 +2249,12 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 			}
 			return true
 		}),
-		ModelAlwaysProperty("no_edit_while_registering", func(s bmState) bool {
+		bmInvariant("no_edit_while_registering", func(s bmState) bool {
 			return !s.world.opSome || s.world.op.kind != bmEditRepair || s.world.op.phase != bmPhaseEditing ||
 				s.world.readers == 0
 		}),
-		ModelAlwaysProperty("repair_fences_checkout", bmEditFenced),
-		ModelAlwaysProperty("upload_fences_its_target", func(s bmState) bool {
+		bmInvariant("repair_fences_checkout", bmEditFenced),
+		bmInvariant("upload_fences_its_target", func(s bmState) bool {
 			w := &s.world
 			if !w.opSome || w.op.kind != bmEditUpload || w.op.phase != bmPhaseEditing {
 				return true
@@ -1838,7 +2265,7 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 			return w.adm[target] == bmAdmEdit && (w.lease[target] || !w.alive[target]) && !w.turn[target]
 		}),
 		// A lease the daemon knows it holds keeps the session's admission.
-		ModelAlwaysProperty("lease_implies_admission", func(s bmState) bool {
+		bmInvariant("lease_implies_admission", func(s bmState) bool {
 			for index := 0; index < bmN; index++ {
 				if s.world.held[index] && s.world.adm[index] != bmAdmEdit && s.world.adm[index] != bmAdmReplace {
 					return false
@@ -1849,7 +2276,7 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 		// A barrier the daemon does not hold (its reply was lost) stays only
 		// until the daemon drops the connection and the worker cancels it: it
 		// is never forgotten.
-		ModelAlwaysProperty("orphaned_barrier_is_cancelled", func(s bmState) bool {
+		bmInvariant("orphaned_barrier_is_cancelled", func(s bmState) bool {
 			w := &s.world
 			for index := 0; index < bmN; index++ {
 				indexU8 := bmU8(index)
@@ -1872,7 +2299,7 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 			}
 			return true
 		}),
-		ModelAlwaysProperty("lease_only_when_quiet", func(s bmState) bool {
+		bmInvariant("lease_only_when_quiet", func(s bmState) bool {
 			for index := 0; index < bmN; index++ {
 				if s.world.lease[index] && (s.world.turn[index] || s.world.task[index]) {
 					return false
@@ -1880,14 +2307,14 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 			}
 			return true
 		}),
-		ModelAlwaysProperty("no_durable_lease", func(s bmState) bool {
+		bmInvariant("no_durable_lease", func(s bmState) bool {
 			return s.world.opSome || !slices.Contains(s.store.leaseMarker[:], true)
 		}),
-		ModelAlwaysProperty("registration_within_cap", func(s bmState) bool { return !s.world.registrationOverCap }),
-		ModelAlwaysProperty("one_live_oracle", func(s bmState) bool { return oracleLive(s) <= 1 }),
-		ModelAlwaysProperty("no_registration_during_upgrade", func(s bmState) bool { return !s.world.registeredDuringUpgrade }),
-		ModelAlwaysProperty("wake_within_cap", func(s bmState) bool { return !s.world.wakeOverCap }),
-		ModelAlwaysProperty("provisioning_has_first_prompt", func(s bmState) bool {
+		bmInvariant("registration_within_cap", func(s bmState) bool { return !s.world.registrationOverCap }),
+		bmInvariant("one_live_oracle", func(s bmState) bool { return oracleLive(s) <= 1 }),
+		bmInvariant("no_registration_during_upgrade", func(s bmState) bool { return !s.world.registeredDuringUpgrade }),
+		bmInvariant("wake_within_cap", func(s bmState) bool { return !s.world.wakeOverCap }),
+		bmInvariant("provisioning_has_first_prompt", func(s bmState) bool {
 			// Between the child's write and its prompt's write the
 			// registration is still in flight; once it is not, the child has
 			// its prompt or does not exist.
@@ -1902,8 +2329,8 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 			}
 			return true
 		}),
-		ModelAlwaysProperty("confirm_keeps_barrier", func(s bmState) bool { return !s.world.shapeConflict }),
-		ModelAlwaysProperty("idle_verdicts_agree", func(s bmState) bool {
+		bmInvariant("confirm_keeps_barrier", func(s bmState) bool { return !s.world.shapeConflict }),
+		bmInvariant("idle_verdicts_agree", func(s bmState) bool {
 			for index := 0; index < bmN; index++ {
 				facts := m.facts(&s.world, index)
 				context := NewIdleContext(m.harness, WorkerReplacementOther)
@@ -1915,10 +2342,10 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 			}
 			return true
 		}),
-		ModelAlwaysProperty("borrow_settles", func(s bmState) bool {
-			return !modelIsTerminal(m, s) || bmSettled(s)
+		bmInvariant("borrow_settles", func(s bmState) bool {
+			return !m.terminal(s) || bmSettled(s)
 		}),
-		ModelSometimesProperty("upload_notices_a_lost_barrier", func(s bmState) bool {
+		bmReachable("upload_notices_a_lost_barrier", func(s bmState) bool {
 			w := &s.world
 			return w.opSome && w.op.kind == bmEditUpload && w.op.phase == bmPhaseDone &&
 				w.held[w.op.targets[0]] && !w.lease[w.op.targets[0]]
@@ -1934,10 +2361,10 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 		lostWitness("refusal_lost_replace_grant", bmRequest{kind: bmReqReplaceGrant}, bmOutcomeRefused),
 		lostWitness("refusal_lost_register", bmRequest{kind: bmReqRegister}, bmOutcomeRefused),
 		lostWitness("refusal_lost_wake", bmRequest{kind: bmReqWake}, bmOutcomeRefused),
-		ModelSometimesProperty("daemon_crash_fired", func(s bmState) bool { return s.world.firedDaemonCrash }),
-		ModelSometimesProperty("worker_crash_fired", func(s bmState) bool { return s.world.firedWorkerCrash }),
-		ModelSometimesProperty("interrupted_turn_resumes", func(s bmState) bool { return s.world.resumedAfterCrash }),
-		ModelSometimesProperty("lost_reply_leaves_a_barrier", func(s bmState) bool {
+		bmReachable("daemon_crash_fired", func(s bmState) bool { return s.world.firedDaemonCrash }),
+		bmReachable("worker_crash_fired", func(s bmState) bool { return s.world.firedWorkerCrash }),
+		bmReachable("interrupted_turn_resumes", func(s bmState) bool { return s.world.resumedAfterCrash }),
+		bmReachable("lost_reply_leaves_a_barrier", func(s bmState) bool {
 			w := &s.world
 			for index := 0; index < bmN; index++ {
 				if w.lease[index] && !w.held[index] && w.opSome && w.op.failed.some {
@@ -1946,9 +2373,9 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 			}
 			return false
 		}),
-		ModelSometimesProperty("oracle_registration_refused", func(s bmState) bool { return s.world.refusedOracle }),
-		ModelSometimesProperty("upgrade_registration_refused", func(s bmState) bool { return s.world.refusedUpgrade }),
-		ModelSometimesProperty("goal_session_is_leasable", func(s bmState) bool {
+		bmReachable("oracle_registration_refused", func(s bmState) bool { return s.world.refusedOracle }),
+		bmReachable("upgrade_registration_refused", func(s bmState) bool { return s.world.refusedUpgrade }),
+		bmReachable("goal_session_is_leasable", func(s bmState) bool {
 			for index := 0; index < bmN; index++ {
 				if s.world.lease[index] && s.world.goal[index] {
 					return true
@@ -1956,14 +2383,14 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 			}
 			return false
 		}),
-		ModelSometimesProperty("repair_edits", func(s bmState) bool {
+		bmReachable("repair_edits", func(s bmState) bool {
 			return s.world.opSome && s.world.op.kind == bmEditRepair && s.world.op.phase == bmPhaseEditing
 		}),
-		ModelSometimesProperty("repair_on_a_borrower_edits", func(s bmState) bool {
+		bmReachable("repair_on_a_borrower_edits", func(s bmState) bool {
 			return s.world.opSome && s.world.op.kind == bmEditRepair && s.world.op.phase == bmPhaseEditing &&
 				s.world.op.requester != 0
 		}),
-		ModelSometimesProperty("repair_leases_a_borrower", func(s bmState) bool {
+		bmReachable("repair_leases_a_borrower", func(s bmState) bool {
 			if !s.world.opSome || s.world.op.kind != bmEditRepair || s.world.op.phase != bmPhaseEditing {
 				return false
 			}
@@ -1974,7 +2401,7 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 			}
 			return false
 		}),
-		ModelSometimesProperty("repair_edits_with_a_parked_borrower", func(s bmState) bool {
+		bmReachable("repair_edits_with_a_parked_borrower", func(s bmState) bool {
 			if !s.world.opSome || s.world.op.kind != bmEditRepair || s.world.op.phase != bmPhaseEditing {
 				return false
 			}
@@ -1985,12 +2412,12 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 			}
 			return false
 		}),
-		ModelSometimesProperty("registration_commits", regCommitted),
-		ModelSometimesProperty("prompt_queues_behind_barrier", func(s bmState) bool {
+		bmReachable("registration_commits", regCommitted),
+		bmReachable("prompt_queues_behind_barrier", func(s bmState) bool {
 			return slices.Contains(s.world.queued[:], true)
 		}),
-		ModelSometimesProperty("wake_commits", func(s bmState) bool { return s.world.woken }),
-		ModelSometimesProperty("upload_writes", func(s bmState) bool {
+		bmReachable("wake_commits", func(s bmState) bool { return s.world.woken }),
+		bmReachable("upload_writes", func(s bmState) bool {
 			return s.world.opSome && s.world.op.kind == bmEditUpload && s.world.op.phase == bmPhaseEditing
 		}),
 	}
@@ -2034,7 +2461,13 @@ func (m *bmBorrow) Properties() []ModelProperty[bmState] {
 	default:
 		panic("unclassified borrow mutant")
 	}
-	return modelKeepNamed(all, wanted...)
+	var kept []bmProperty
+	for _, p := range all {
+		if slices.Contains(wanted, p.Name) {
+			kept = append(kept, p)
+		}
+	}
+	return kept
 }
 
 // bmRestartRecovery is what the worker's journal leaves to run after a
@@ -2208,10 +2641,49 @@ func (m *bmBorrow) faultWitnesses() []string {
 	return witnesses
 }
 
-// bmRun is a single-threaded breadth-first search: deterministic, shortest
-// paths.
-func bmRun(model *bmBorrow) *ModelChecker[bmState, bmAction] {
-	return modelCheck(model, 0)
+func bmSystem(model *bmBorrow) *modelcheck.System[bmState] {
+	sys := modelcheck.New(model.InitStates()...).Actor(model)
+	for _, property := range model.Properties() {
+		p := property
+		if p.invariant {
+			sys.Invariant(p.Name, func(s bmState) error {
+				if !p.condition(s) {
+					return fmt.Errorf("invariant failed")
+				}
+				return nil
+			})
+		} else {
+			sys.Reachable(p.Name, p.condition)
+		}
+	}
+	return sys
+}
+
+func bmRun(model *bmBorrow) modelcheck.Result[bmState] {
+	return bmSystem(model).Explore(modelcheck.Options{})
+}
+
+func bmFind(model *bmBorrow, property string) modelcheck.Result[bmState] {
+	return bmSystem(model).Explore(modelcheck.Options{StopOnProperty: property})
+}
+
+func bmAssertViolation(t *testing.T, res modelcheck.Result[bmState], name string) {
+	t.Helper()
+	if v, ok := res.Violation(name); ok {
+		t.Logf("%s", modelcheck.FormatViolation(v))
+	} else {
+		t.Errorf("expected violation %s (truncated=%v)", name, res.Truncated)
+	}
+}
+
+func bmAssertNoViolation(t *testing.T, res modelcheck.Result[bmState], name string) {
+	t.Helper()
+	if v, ok := res.Violation(name); ok {
+		t.Errorf("%s", modelcheck.FormatViolation(v))
+	}
+	if res.Truncated {
+		t.Errorf("exploration truncated while checking %s", name)
+	}
 }
 
 // bmCheckScenario: every property holds on one scenario, except the known
@@ -2221,21 +2693,22 @@ func bmCheckScenario(t *testing.T, name string, scenario bmScenario) {
 	t.Helper()
 	started := time.Now()
 	model := scenario(bmMutantNone)
-	modelAssertAcyclic(t, model)
+
 	properties := model.Properties()
 	faults := model.faultWitnesses()
-	checker := bmRun(model)
+	checker := bmSystem(model).Acyclic("acyclic").Explore(modelcheck.Options{})
+	bmAssertNoViolation(t, checker, "acyclic")
 	for _, property := range properties {
-		if property.Expectation == ModelAlways && !slices.Contains(bmKnownDefects, property.Name) {
-			checker.AssertNoDiscovery(t, property.Name)
+		if property.invariant && !slices.Contains(bmKnownDefects, property.Name) {
+			bmAssertNoViolation(t, checker, property.Name)
 		}
 	}
 	for _, witness := range append(faults, bmRequiredWitnesses(name)...) {
-		if _, ok := checker.Discovery(witness); !ok {
+		if _, ok := checker.Witness(witness); !ok {
 			t.Errorf("scenario %s never reaches %s", name, witness)
 		}
 	}
-	t.Logf("%s: %d states, %d unique, %v", name, checker.StateCount(), checker.UniqueStateCount(), time.Since(started))
+	t.Logf("%s: %d states, %d unique, %v", name, checker.Edges, checker.States, time.Since(started))
 }
 
 // The model relies on the relay's recovery leaving an interrupted turn as a
@@ -2334,8 +2807,8 @@ func TestBorrowMachineMutants(t *testing.T) {
 		{bmMutantResumeSkipsGate, bmResume, "registration_excluded_from_repair"},
 		{bmMutantUpgradeFenceDropped, bmRegistration, "no_registration_during_upgrade"},
 	} {
-		checker := bmRun(c.scenario(c.mutant))
-		t.Logf("%v -> %s: %v", c.mutant, c.property, checker.AssertAnyDiscovery(t, c.property).IntoActions())
+		checker := bmFind(c.scenario(c.mutant), c.property)
+		bmAssertViolation(t, checker, c.property)
 	}
 }
 
@@ -2345,16 +2818,26 @@ func TestGuardsDroppedOnDisconnectMutant(t *testing.T) {
 	t.Parallel()
 	model := bmRepairScenario(bmMutantGuardsDroppedOnDisconnect)
 	model.budget.disconnect = 1
-	checker := bmRun(model)
-	t.Logf("GuardsDroppedOnDisconnect: %v", checker.AssertAnyDiscovery(t, "repair_fences_checkout").IntoActions())
+	checker := bmFind(model, "repair_fences_checkout")
+	bmAssertViolation(t, checker, "repair_fences_checkout")
 }
 
 // 8043956a3: an idle goal read as work stops the session being leased. The
 // property is a reachability witness, so the mutant makes it unreachable.
 func TestIdleGoalIsWorkMutant(t *testing.T) {
 	t.Parallel()
-	bmRun(bmRepairScenario(bmMutantIdleGoalIsWork)).AssertNoDiscovery(t, "goal_session_is_leasable")
-	bmRun(bmRepairScenario(bmMutantNone)).AssertAnyDiscovery(t, "goal_session_is_leasable")
+	mutant := bmRun(bmRepairScenario(bmMutantIdleGoalIsWork))
+	if mutant.Truncated {
+		t.Error("mutant exploration truncated")
+	}
+	bmAssertViolation(t, mutant, "goal_session_is_leasable")
+	normal := bmRun(bmRepairScenario(bmMutantNone))
+	if normal.Truncated {
+		t.Error("normal exploration truncated")
+	}
+	if _, ok := normal.Witness("goal_session_is_leasable"); !ok {
+		t.Error("goal session is not leasable")
+	}
 }
 
 // b8d19a95f at the verdict itself, for the harness whose provider state
@@ -2363,8 +2846,8 @@ func TestNativeTaskMutantForAntigravity(t *testing.T) {
 	t.Parallel()
 	model := bmRepairScenario(bmMutantNativeTaskIgnored)
 	model.harness = HarnessKindAntigravity
-	checker := bmRun(model)
-	t.Logf("NativeTaskIgnored (Antigravity): %v", checker.AssertAnyDiscovery(t, "lease_only_when_quiet").IntoActions())
+	checker := bmFind(model, "lease_only_when_quiet")
+	bmAssertViolation(t, checker, "lease_only_when_quiet")
 }
 
 // Known defect: a wake checks the live-worker cap against a separately loaded
@@ -2377,9 +2860,9 @@ func TestKnownDefectWakeCapRace(t *testing.T) {
 	model.budget.regs = 0
 	model.budget.parks = 0
 	fixed := *model
-	t.Logf("wake cap race: %v", bmRun(model).AssertAnyDiscovery(t, "wake_within_cap").IntoActions())
+	bmAssertViolation(t, bmFind(model, "wake_within_cap"), "wake_within_cap")
 	fixed.wakeCapInCommit = true
-	bmRun(&fixed).AssertNoDiscovery(t, "wake_within_cap")
+	bmAssertNoViolation(t, bmRun(&fixed), "wake_within_cap")
 }
 
 // Known defect: a repair never looks at its leases again after it holds them.
@@ -2394,7 +2877,7 @@ func TestKnownDefectConnectionDropUnfencesARepair(t *testing.T) {
 	model.budget.connDrop = 1
 	model.budget.wakes = 0
 	model.budget.replace = 0
-	t.Logf("connection drop during repair: %v", bmRun(model).AssertAnyDiscovery(t, "repair_fences_checkout").IntoActions())
+	bmAssertViolation(t, bmFind(model, "repair_fences_checkout"), "repair_fences_checkout")
 }
 
 // The upload polls its barrier every 250 ms, so it notices a lost barrier and
@@ -2406,7 +2889,7 @@ func TestKnownDefectConnectionDropOpensAWindowInAnUpload(t *testing.T) {
 	model.budget.connDrop = 1
 	model.budget.wakes = 0
 	model.budget.regs = 0
-	t.Logf("connection drop during upload: %v", bmRun(model).AssertAnyDiscovery(t, "upload_fences_its_target").IntoActions())
+	bmAssertViolation(t, bmFind(model, "upload_fences_its_target"), "upload_fences_its_target")
 }
 
 // Deeper budgets: a repair and an upload in one run, with a registration and a
@@ -2431,14 +2914,14 @@ func TestBorrowMachineModelDeep(t *testing.T) {
 	faults := model.faultWitnesses()
 	checker := bmRun(model)
 	for _, witness := range append(faults, "registration_commits", "upload_writes", "repair_edits") {
-		if _, ok := checker.Discovery(witness); !ok {
+		if _, ok := checker.Witness(witness); !ok {
 			t.Errorf("the deeper run never reaches %s", witness)
 		}
 	}
 	for _, property := range properties {
-		if property.Expectation == ModelAlways && !slices.Contains(bmKnownDefects, property.Name) {
-			checker.AssertNoDiscovery(t, property.Name)
+		if property.invariant && !slices.Contains(bmKnownDefects, property.Name) {
+			bmAssertNoViolation(t, checker, property.Name)
 		}
 	}
-	t.Logf("states: %d total, %d unique", checker.StateCount(), checker.UniqueStateCount())
+	t.Logf("states: %d total, %d unique", checker.Edges, checker.States)
 }
