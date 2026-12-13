@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -335,10 +336,36 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 	pending, err := json.Marshal(core.PendingInPlaceReload{OperationID: "move", ExpectedStoreID: "store", CandidateID: "candidate"})
 	workerLaunchMust(t, err)
 	workerLaunchMust(t, os.WriteFile(filepath.Join(root, core.PendingReloadFile), pending, 0600))
-	operation, err := worker.RollForwardPendingReloadIfAny(root)
-	workerLaunchMust(t, err)
-	if operation == nil || *operation != "move" {
-		t.Fatalf("rolled forward operation = %v", operation)
+	if previous := os.Getenv("MJ_FENCE_PREVIOUS_WORKER"); previous != "" {
+		// A missing working directory makes the old worker exit after replay
+		// without starting a harness.
+		var settings map[string]any
+		workerLaunchMust(t, json.Unmarshal(workerLaunchReadFile(t, filepath.Join(candidate, "launch.json")), &settings))
+		settings["cwd"] = filepath.Join(root, "missing-working-directory")
+		body, err := json.Marshal(settings)
+		workerLaunchMust(t, err)
+		workerLaunchMust(t, os.WriteFile(filepath.Join(candidate, "launch.json"), body, 0600))
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		output, err := core.RunWithInput(exec.CommandContext(ctx, previous, "worker", "run", "--root", root, "--config", filepath.Join(root, "launch.json")), nil)
+		workerLaunchMust(t, err)
+		if ctx.Err() != nil {
+			t.Fatalf("previous worker did not exit: %s", output.Stderr)
+		}
+		if _, err := os.Stat(filepath.Join(root, core.PendingReloadFile)); !os.IsNotExist(err) {
+			log, _ := os.ReadFile(filepath.Join(root, "worker.log"))
+			startup, _ := os.ReadFile(filepath.Join(root, core.WorkerStartupFile))
+			t.Fatalf("previous worker did not roll forward: pending=%v status=%v stdout=%s stderr=%s log=%s startup=%s", err, output.Status, output.Stdout, output.Stderr, log, startup)
+		}
+		if got := workerLaunchReadFile(t, filepath.Join(root, "launch.json")); !bytes.Equal(got, body) {
+			t.Fatalf("previous worker published settings %q, want %q", got, body)
+		}
+	} else {
+		operation, err := worker.RollForwardPendingReloadIfAny(root)
+		workerLaunchMust(t, err)
+		if operation == nil || *operation != "move" {
+			t.Fatalf("rolled forward operation = %v", operation)
+		}
 	}
 }
 
