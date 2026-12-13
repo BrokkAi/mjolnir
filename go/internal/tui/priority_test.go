@@ -4456,7 +4456,9 @@ func TestPriorityHeaderCollapseOrder(t *testing.T) {
 		space, rows, gap int
 		pad              bool
 	}{
-		{4, 3, 1, true}, {3, 3, 0, true}, {2, 2, 0, true}, {1, 1, 0, false},
+		// The spacer goes first, then the padding; two rows keep the
+		// heading and the decision preview.
+		{4, 3, 1, true}, {3, 3, 0, true}, {2, 2, 0, false}, {1, 1, 0, false},
 	} {
 		rows, gap, pad := priorityHeaderLayout(base+tc.space, 3, false, false, true, 1)
 		if rows != tc.rows || gap != tc.gap || pad != tc.pad {

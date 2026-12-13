@@ -1533,7 +1533,8 @@ func sessionsMinimumHeight(priorityRows int, hasSyncLine bool, hasSessions bool)
 }
 
 // priorityHeaderLayout drops the spacer below the band first, then the
-// preview, then the shaded top padding, before taking space from the list.
+// shaded top padding, then the decision preview, before taking space from
+// the list.
 // Minimized and stacked panes have neither padding nor preview.
 func priorityHeaderLayout(areaHeight, priorityRows int, minimized, hasSyncLine, hasSessions bool, emptyLines int) (drawnRows, spacing int, padded bool) {
 	if priorityRows == 0 {
@@ -1551,13 +1552,15 @@ func priorityHeaderLayout(areaHeight, priorityRows int, minimized, hasSyncLine, 
 	if priorityRows+spacing > available {
 		spacing = 0
 	}
-	if priorityRows > 2 && priorityRows > available {
-		priorityRows--
-	}
+	// The padding is decoration and goes before the decision preview, which
+	// is content.
 	padded = true
 	if priorityRows > available {
 		priorityRows--
 		padded = false
+	}
+	if priorityRows > 1 && priorityRows > available {
+		priorityRows--
 	}
 	return priorityRows, spacing, padded
 }
