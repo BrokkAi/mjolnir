@@ -576,7 +576,9 @@ func inPlaceFixture(destinationKind core.HarnessKind, sourceKind core.HarnessKin
 	// Nothing copies this file and nothing overwrites it: only removing the
 	// previous profile home can make it disappear.
 	fixturePanic(os.WriteFile(filepath.Join(workerRoot, "profile", "source-only.txt"), []byte("old harness state"), 0o666))
-	fixturePanic(os.WriteFile(filepath.Join(workerRoot, "launch.json"), []byte("{}"), 0o666))
+	layout, err := core.LocalWorkerRootLayout(workerRoot)
+	fixturePanic(err)
+	fixturePanic(os.WriteFile(filepath.Join(workerRoot, layout.Settings), []byte("{}"), 0o666))
 	ownership, err := core.SerdeJSON(map[string]any{"profile_id": InPlaceSourceProfile})
 	fixturePanic(err)
 	fixturePanic(os.WriteFile(filepath.Join(workerRoot, "ownership.json"), ownership, 0o666))
@@ -634,7 +636,7 @@ func inPlaceFixture(destinationKind core.HarnessKind, sourceKind core.HarnessKin
 	fixturePanic(err)
 	launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
 	fixturePanic(err)
-	fixturePanic(launch.Write(filepath.Join(workerRoot, "launch.json")))
+	fixturePanic(launch.Write(filepath.Join(workerRoot, layout.Settings)))
 	ownership, err = core.SerdeJSON(map[string]any{
 		"version":            3,
 		"session_id":         core.LatchRelaySession,

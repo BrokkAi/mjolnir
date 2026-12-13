@@ -242,6 +242,29 @@ func (c *parkContainer) answer(command *core.CommandSpec) (core.CommandOutput, b
 		return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, true
 	}
 	args := command.Args
+	if command.Purpose == "inspect worker launch state" || command.Purpose == "read worker launch state" {
+		if len(args) < 2 {
+			return done(nil, errors.New("missing launch state path"))
+		}
+		var root string
+		if command.Purpose == "inspect worker launch state" {
+			root = args[len(args)-2]
+		} else {
+			root = filepath.Dir(args[len(args)-1])
+		}
+		data, err := os.ReadFile(c.path(filepath.Join(root, core.WorkerLaunchStateFile)))
+		if errors.Is(err, fs.ErrNotExist) && command.Purpose == "inspect worker launch state" {
+			info, rootErr := os.Stat(c.path(root))
+			if rootErr != nil || !info.IsDir() {
+				return core.CommandOutput{Status: 2}, true
+			}
+			return core.CommandOutput{Status: 1}, true
+		}
+		if command.Purpose == "inspect worker launch state" && err == nil {
+			return done(nil, nil)
+		}
+		return done(data, err)
+	}
 	for i, arg := range args {
 		if arg == "read-launch" {
 			for j := i + 1; j+1 < len(args); j++ {

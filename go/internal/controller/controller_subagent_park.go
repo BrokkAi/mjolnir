@@ -30,6 +30,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -890,11 +891,10 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	}
 
 	// A wake can only use the evidence written by its own launch.
-	_, fenced, layoutErr := workerstaging.ReadWorkerRootFence(executor, backend, workerRoot)
+	layout, layoutErr := launchfence.ReadLayout(executor, backend, workerRoot)
 	if layoutErr != nil {
 		return fmt.Errorf("read the worker launch fence for evidence: %w", layoutErr)
 	}
-	layout := workerstaging.WorkerEvidenceLayout(fenced)
 	var exit workerstaging.WorkerExitRecord
 	var found bool
 	var exitErr error
@@ -902,7 +902,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		// Windows probes do not inspect records while the root is held.
 	} else if ok && !windows.Local() {
 		var output core.CommandOutput
-		output, exitErr = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, layout.WindowsExitMode)
+		output, exitErr = workerstaging.RunWindowsWorkerProbeWithLayout(executor, backend, workerRoot, "exit", layout, false)
 		if exitErr == nil && output.Status != 0 {
 			exitErr = fmt.Errorf("read fenced Windows worker exit: %s", output.Stderr)
 		}
@@ -914,7 +914,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			}
 		}
 	} else {
-		exit, found, exitErr = readWire[workerstaging.WorkerExitRecord](backend, sessionID, workerRoot, layout.ExitFile, executor)
+		exit, found, exitErr = readWire[workerstaging.WorkerExitRecord](backend, sessionID, workerRoot, layout.ExitEvidence, executor)
 	}
 	var matchingExit *workerstaging.WorkerExitRecord
 	if found && exitErr == nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -112,18 +113,8 @@ func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, f
 	return store.SaveMoveOperation(operation)
 }
 
-// pendingMoveReload selects the layout owned by the root's launch state.
-func pendingMoveReload(backend *core.TargetsTargetLocator, id, root string, executor core.CommandExecutor) (core.PendingInPlaceReload, bool, string, string, error) {
-	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, backend, root)
-	if err != nil {
-		return core.PendingInPlaceReload{}, false, "", "", err
-	}
-	marker, candidates, settings := core.PendingReloadFile, core.ReloadCandidatesDir, "launch.json"
-	if fenced {
-		marker, candidates, settings = core.FencedPendingReloadFile, core.FencedReloadCandidatesDir, core.FencedWorkerSettingsFile
-	}
-	pending, found, err := readWire[core.PendingInPlaceReload](backend, id, root, marker, executor)
-	return pending, found, candidates, settings, err
+func pendingMoveReload(backend *core.TargetsTargetLocator, id, root string, layout core.WorkerRootLayout, executor core.CommandExecutor) (core.PendingInPlaceReload, bool, error) {
+	return readWire[core.PendingInPlaceReload](backend, id, root, layout.PendingReload, executor)
 }
 
 func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, executor core.CommandExecutor) (core.WorkerLaunchConfig, bool, error) {
@@ -143,7 +134,16 @@ func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, execu
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
-	pending, found, candidates, settings, err := pendingMoveReload(&backend, id, root, executor)
+	layout, err := launchfence.ReadLayout(executor, &backend, root)
+	if err != nil {
+		return core.WorkerLaunchConfig{}, false, err
+	}
+	return committedInPlaceLaunchWithLayout(operation, &backend, root, layout, executor)
+}
+
+func committedInPlaceLaunchWithLayout(operation *core.MoveOperation, backend *core.TargetsTargetLocator, root string, layout core.WorkerRootLayout, executor core.CommandExecutor) (core.WorkerLaunchConfig, bool, error) {
+	id := operation.Selection.SessionID
+	pending, found, err := pendingMoveReload(backend, id, root, layout, executor)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
@@ -152,14 +152,14 @@ func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, execu
 			return core.WorkerLaunchConfig{}, false, err
 		}
 		return readWire[core.WorkerLaunchConfig](
-			&backend,
+			backend,
 			id,
 			root,
-			fmt.Sprintf("%s/%s/%s", candidates, pending.CandidateID, settings),
+			fmt.Sprintf("%s/%s/%s", layout.ReloadCandidates, pending.CandidateID, layout.Settings),
 			executor,
 		)
 	}
-	launch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, root, settings, executor)
+	launch, found, err := readWire[core.WorkerLaunchConfig](backend, id, root, layout.Settings, executor)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
@@ -186,18 +186,21 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	record, fenced, err := workerstaging.ReadWorkerRootFence(executor, &backend, root)
+	layout, err := launchfence.ReadLayout(executor, &backend, root)
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	layout := workerstaging.WorkerEvidenceLayout(fenced)
+	record, _, err := launchfence.ReadWorkerRootWithLayout(executor, &backend, root, layout)
+	if err != nil {
+		return committedReloadFailure{}, false, err
+	}
 	if layout.RequireLaunchID && (record.State != worker.LaunchAccepted || record.OperationID == "") {
 		return committedReloadFailure{}, false, nil
 	}
 	exit, found, err := readWire[struct {
 		LaunchID              string                            `json:"launch_id"`
 		HarnessStartupFailure *core.WorkerHarnessStartupFailure `json:"harness_startup_failure"`
-	}](&backend, id, root, layout.ExitFile, executor)
+	}](&backend, id, root, layout.ExitEvidence, executor)
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
@@ -215,7 +218,7 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) != "dead" {
 		return committedReloadFailure{}, false, nil
 	}
-	launch, found, err := c.committedInPlaceLaunch(operation, executor)
+	launch, found, err := committedInPlaceLaunchWithLayout(operation, &backend, root, layout, executor)
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
