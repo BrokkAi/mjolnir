@@ -107,7 +107,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 		}
 		data = output.Stdout
 	} else if !layout.RequireLaunchID {
-		reader := workerstaging.LegacyWorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot)
+		reader := workerstaging.WorkerExitRecordReadForLayout(&plan.LaunchLocator, plan.LaunchRoot, layout)
 		data, err = reader.Read(executor)
 	} else if exitRecord.LocalRoot != "" {
 		data, err = targets.LocalWorkerRecord(exitRecord.LocalRoot, layout.ExitFile)

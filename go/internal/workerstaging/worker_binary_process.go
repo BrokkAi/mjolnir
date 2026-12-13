@@ -466,12 +466,12 @@ func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, nam
 		WithPurpose("read the Mjolnir worker's exit record")
 }
 
-// LegacyWorkerExitRecordReadOf reads the exit record from an unfenced root.
-func LegacyWorkerExitRecordReadOf(locator *core.TargetsTargetLocator, root string) targets.WorkerExitRecordRead {
+// WorkerExitRecordReadForLayout reads the selected exit record.
+func WorkerExitRecordReadForLayout(locator *core.TargetsTargetLocator, root string, layout WorkerEvidence) targets.WorkerExitRecordRead {
 	if windows, ok := targets.WindowsTargetOf(locator); ok && windows.Local() {
 		return targets.WorkerExitRecordRead{LocalRoot: root}
 	}
-	command := workerExitRecordCommand(locator, root, core.WorkerExitFile)
+	command := workerExitRecordCommand(locator, root, layout.ExitFile)
 	return targets.WorkerExitRecordRead{Command: &command}
 }
 
@@ -1103,8 +1103,7 @@ func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocat
 }
 
 // ProbeLegacyWorker reads the evidence of a pre-fence launch during cutover.
-func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
-	layout := WorkerEvidenceLayout(false)
+func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, layout WorkerEvidence) (*WorkerProbe, error) {
 	if localWindows(locator) {
 		return localWindowsWorkerProbeRecords(workerRoot, layout.StartupFile, layout.ExitFile)
 	}
@@ -1137,7 +1136,7 @@ func DiagnoseWorkerEvidence(executor core.CommandExecutor, locator *core.Targets
 	}
 	layout := WorkerEvidenceLayout(fenced)
 	if !layout.RequireLaunchID {
-		return ProbeLegacyWorker(executor, locator, sessionID, root)
+		return ProbeLegacyWorker(executor, locator, sessionID, root, layout)
 	}
 	probe, err := DiagnoseWorkerReadOnly(executor, locator, root)
 	if err != nil {

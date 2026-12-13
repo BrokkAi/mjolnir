@@ -600,7 +600,7 @@ func (c *startingWorkerConnection[Relay]) inspect(ctx context.Context, cancelled
 	}
 	layout := workerstaging.WorkerEvidenceLayout(fenced)
 	if !layout.RequireLaunchID {
-		probe, err := workerstaging.ProbeLegacyWorker(executor, c.locator, c.sessionID, c.workerRoot)
+		probe, err := workerstaging.ProbeLegacyWorker(executor, c.locator, c.sessionID, c.workerRoot, layout)
 		if err != nil {
 			return workerstaging.WorkerProbe{}, err
 		}
