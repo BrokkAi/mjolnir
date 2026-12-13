@@ -533,6 +533,9 @@ func TestChildStartupFailureWaitsForConfirmedWorkerDeath(t *testing.T) {
 	}
 
 	// A legacy readiness failure can set Error with the worker still running.
+	// This fixture implements its own accepted launch state.
+	t.Setenv("MJ_TEST_FENCE_READ_WORKER", "")
+
 	hel := filepath.Join(root, "hel")
 	core.InstallScriptOnlyFake(filepath.Dir(hel), filepath.Base(hel), `#!/bin/sh
 if [ "$3" = --help ]; then exit 0; fi
