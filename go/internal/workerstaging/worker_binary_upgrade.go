@@ -485,13 +485,13 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	}
 	stagingRoot := workerRoot + "/" + id
 	stagingBinary := stagingRoot + "/hel"
-	stagingConfig := stagingRoot + "/launch.json"
+	stagingConfig := stagingRoot + "/settings.json"
 	staging, err := os.MkdirTemp("", ".tmp")
 	if err != nil {
 		return fmt.Errorf("create managed harness upgrade staging: %w", rustIOError(err))
 	}
 	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
-	localConfig := pathJoin(staging, "launch.json")
+	localConfig := pathJoin(staging, "settings.json")
 	if err := launch.Write(localConfig); err != nil {
 		return err
 	}
@@ -685,7 +685,7 @@ func prepareContainerHarnessForUpgrade(executor core.CommandExecutor, locator *c
 	}
 	stagingRoot := workerRoot + "/" + name
 	stagingBinary := stagingRoot + "/hel"
-	stagingConfig := stagingRoot + "/launch.json"
+	stagingConfig := stagingRoot + "/settings.json"
 
 	result := func() error {
 		if _, err := targets.ExecuteChecked(executor,

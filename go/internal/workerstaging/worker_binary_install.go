@@ -1235,7 +1235,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 	commands := []core.CommandSpec{
 		containerExec("mkdir", "-p", workerRoot, profileHome).
 			WithPurpose("create target worker directories"),
-		copyInto(stagedFile(launchConfig, "launch.json"), launchInstalled).
+		copyInto(stagedFile(launchConfig, "settings.json"), launchInstalled).
 			WithPurpose("upload worker launch configuration"),
 		copyInto(stagedFile(ownership, "ownership.json"), ownershipInstalled).
 			WithPurpose("upload worker ownership marker"),
@@ -1253,7 +1253,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		// command of their own and stay out of argv. The first step unpacks
 		// them into the staging the profile upload created.
 		workerFiles, err := workerFilesArchive([]workerFile{
-			{"launch.json", launchConfig},
+			{"settings.json", launchConfig},
 			{"ownership.json", ownership},
 			{"peer.json", peer},
 		})

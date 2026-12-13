@@ -80,10 +80,11 @@ type WorkerEvidence struct {
 
 // WorkerEvidenceLayout maps the root fence predicate to its evidence contract.
 func WorkerEvidenceLayout(fenced bool) WorkerEvidence {
+	layout := core.WorkerRootLayouts(fenced)
 	if fenced {
-		return WorkerEvidence{core.FencedWorkerStartupFile, core.FencedWorkerExitFile, "fenced-probe", "fenced-exit", true}
+		return WorkerEvidence{layout.StartupEvidence, layout.ExitEvidence, "fenced-probe", "fenced-exit", layout.RequireLaunchID}
 	}
-	return WorkerEvidence{core.WorkerStartupFile, core.WorkerExitFile, "probe", "exit", false}
+	return WorkerEvidence{layout.StartupEvidence, layout.ExitEvidence, "probe", "exit", layout.RequireLaunchID}
 }
 
 // FenceDeadWorker prevents an observed-dead launch from starting after its
