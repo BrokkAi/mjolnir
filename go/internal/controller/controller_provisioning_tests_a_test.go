@@ -32,6 +32,10 @@ type launchFixtureExecutor struct {
 
 func (e *launchFixtureExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	args := command.Args
+	if slices.Contains(args, "finish-cutover") {
+		e.steps = append(e.steps, "settle")
+		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
+	}
 	if slices.Contains(args, "build-id") {
 		e.steps = append(e.steps, "build")
 		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
@@ -669,7 +673,7 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 		if !slices.Contains(recorded(), "start detached Mjolnir worker") {
 			t.Fatalf("attempt 2 never issued the launch command: %q", recorded())
 		}
-		if want := []string{"build", "read", "publish", "read", "start"}; !slices.Equal(executor.steps, want) {
+		if want := []string{"build", "read", "publish", "read", "settle", "read", "start"}; !slices.Equal(executor.steps, want) {
 			t.Fatalf("launch ordering = %q, want %q", executor.steps, want)
 		}
 		return nil
