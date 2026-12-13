@@ -59,18 +59,11 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 	smRegisterWithRecoveryTarget(t)
 	relayRoot := t.TempDir()
 	restarted := filepath.Join(relayRoot, "worker-restarted")
-	target := sessiontypes.RelaySessionTarget{
-		SessionID: core.LeasedRelaySession,
-		Spec:      smRestartableRelaySpec(t, relayRoot, restarted),
-		WorkerRecovery: &sessiontypes.WorkerRecoveryPlan{
-			SourceTarget:  smRecoverySourceTarget(),
-			LivenessProbe: smControlPlan(core.NewCommandSpec("printf", []string{"alive\n"}).WithPurpose("probe test relay worker")),
-			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
-				Description: "restart test relay worker",
-				Commands:    []core.CommandSpec{smRestartPlanCommand(restarted)},
-			}),
-		},
-	}
+	target := smMissingWorkspaceTarget(t, "", restarted)
+	target.Spec = smRestartableRelaySpec(t, relayRoot, restarted)
+	target.WorkerRecovery.Workspace = nil
+	target.WorkerRecovery.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"alive\n"}).WithPurpose("probe test relay worker"))
+
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	_ = commandsTx
 	releases := async.NewUnbounded[ReturnedConnection]()
