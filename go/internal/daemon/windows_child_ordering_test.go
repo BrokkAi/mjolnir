@@ -17,6 +17,28 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// releaseFakeSSH runs before the test directory is removed, including on failure.
+func releaseFakeSSH(t *testing.T, release, entered, exited string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := os.WriteFile(release, nil, 0600); err != nil {
+			t.Errorf("release fake SSH: %v", err)
+			return
+		}
+		if _, err := os.Stat(entered); os.IsNotExist(err) {
+			return
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(exited); err == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Error("fake SSH did not exit after release")
+	})
+}
+
 func TestWindowsChildStartPublishesBeforeAdmission(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -30,11 +52,14 @@ func TestWindowsChildStartPublishesBeforeAdmission(t *testing.T) {
 	t.Setenv("MJ_TEST_CHILD_UPLOAD", marker)
 	release := filepath.Join(dir, "upload-release")
 	t.Setenv("MJ_TEST_CHILD_RELEASE", release)
+	exited := filepath.Join(dir, "upload-exited")
+	t.Setenv("MJ_TEST_CHILD_EXITED", exited)
+	releaseFakeSSH(t, release, marker, exited)
 	script := `#!/bin/sh
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *tar.exe*) cat >/dev/null; : > "$MJ_TEST_CHILD_UPLOAD"; while [ ! -e "$MJ_TEST_CHILD_RELEASE" ]; do sleep 1; done; exit 1;;
+ *tar.exe*) trap ': > "$MJ_TEST_CHILD_EXITED"' 0; : > "$MJ_TEST_CHILD_UPLOAD"; cat >/dev/null; while [ ! -e "$MJ_TEST_CHILD_RELEASE" ]; do sleep 1; done; exit 1;;
  *--hel-run*) exit 1;;
  *) exit 0;;
 esac
@@ -75,35 +100,49 @@ esac
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	replay, err := state.StartSubagentSession(t.Context(), sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: parent.ID, RequestKey: "replay"})
+	preflightCtx, preflightCancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer preflightCancel()
+	replay, err := state.StartSubagentSession(preflightCtx, sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: parent.ID, RequestKey: "replay"})
 	if err != nil || replay.ChildSessionID != completed.ID {
 		t.Fatalf("completed replay: %+v, %v", replay, err)
 	}
 	// An invalid profile stops registration after the report-free preflight.
-	_, _ = state.StartSubagentSession(t.Context(), sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindReviewer, ParentSessionID: parent.ID, RequestKey: "report-free", TaskName: "review", ProfileID: "missing", InitialPrompt: "review"})
+	_, _ = state.StartSubagentSession(preflightCtx, sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindReviewer, ParentSessionID: parent.ID, RequestKey: "report-free", TaskName: "review", ProfileID: "missing", InitialPrompt: "review"})
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("report-free request or replay prepared helper: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		if err := os.WriteFile(release, nil, 0600); err != nil {
+			t.Errorf("release child upload: %v", err)
+		}
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			cancel()
+			t.Error("child start did not finish after release")
+		}
+	})
 	go func() {
+		defer close(finished)
 		_, err := state.StartSubagentSession(ctx, sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: parent.ID, RequestKey: "start", TaskName: "task", ProfileID: "codex", InitialPrompt: "work"})
 		done <- err
 	}()
 	pollDaemonTest(t, daemonTestWait, "child helper upload", func() bool { _, err := os.Stat(marker); return err == nil })
 	labels := core.UpgradeGate().ActiveLabels()
-	cancel()
 	if err := os.WriteFile(release, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case err := <-done:
 		if err == nil {
-			t.Fatal("cancelled upload succeeded")
+			t.Fatal("failed upload succeeded")
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("upload did not cancel")
+		t.Fatal("upload did not finish after release")
 	}
 	if len(labels) != 0 {
 		t.Fatalf("upload held upgrade admission: %v", labels)
@@ -132,11 +171,14 @@ func TestWindowsChildCloseContinuesAfterPreparationFailure(t *testing.T) {
 	defer slog.SetDefault(previousLogger)
 	t.Setenv("MJ_TEST_CLOSE_PROBE", marker)
 	t.Setenv("MJ_TEST_CLOSE_RELEASE", release)
+	exited := filepath.Join(dir, "probe-exited")
+	t.Setenv("MJ_TEST_CLOSE_EXITED", exited)
+	releaseFakeSSH(t, release, marker, exited)
 	script := `#!/bin/sh
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *) : > "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done; exit 255;;
+ *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; : > "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done; exit 255;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
@@ -176,8 +218,35 @@ esac
 	state := testRuntimeStateLoadingTheStore(t)
 	reached, resume, remove := hookPair(&childCloseBeforeCommitTestHook)
 	defer remove()
+	closeCtx, closeCancel := context.WithCancel(t.Context())
+	defer closeCancel()
 	done := make(chan error, 1)
-	go func() { done <- state.CloseSubagentRequest(t.Context(), child.ID, parent.ID, "close") }()
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		if err := os.WriteFile(release, nil, 0600); err != nil {
+			t.Errorf("release close probe: %v", err)
+		}
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			if task := owner.lifecycle[child.ID]; task != nil {
+				task.control.RequestCancel("test cleanup")
+			}
+			return struct{}{}
+		})
+		select {
+		case resume <- struct{}{}:
+		default:
+		}
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			closeCancel()
+			t.Error("child close did not finish after release")
+		}
+	})
+	go func() {
+		defer close(finished)
+		done <- state.CloseSubagentRequest(closeCtx, child.ID, parent.ID, "close")
+	}()
 	pollDaemonTest(t, daemonTestWait, "close helper probe", func() bool { _, err := os.Stat(marker); return err == nil })
 	if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
 		t.Fatalf("close preparation held upgrade admission: %v", labels)
