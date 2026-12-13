@@ -53,7 +53,7 @@ func waitForLegacyRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerR
 		connect: func(ctx context.Context, spec core.CommandSpec, sessionID string) (*RelayClient, error) {
 			return ConnectRelayClient(ctx, &spec, sessionID)
 		},
-		spec: &spec, sessionID: id, locator: &plan.LaunchLocator, workerRoot: plan.LaunchRoot, legacy: true,
+		spec: &spec, sessionID: id, locator: &plan.LaunchLocator, workerRoot: plan.LaunchRoot,
 	}
 	waitCtx := ctx
 	if token, ok := ctx.Value(legacyRecoveryContextKey{}).(context.Context); ok {
@@ -78,7 +78,7 @@ func waitForLegacyRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerR
 }
 
 func legacyDeadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, id string, executor core.CommandExecutor) (*core.WorkerHarnessStartupFailure, error) {
-	probe, err := workerstaging.ProbeLegacyWorker(executor, &plan.LaunchLocator, id, plan.LaunchRoot)
+	probe, err := workerstaging.DiagnoseWorkerEvidence(executor, &plan.LaunchLocator, plan.LaunchRoot, id)
 	if err != nil {
 		return nil, err
 	}

@@ -890,6 +890,11 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	}
 
 	// A wake can only use the evidence written by its own launch.
+	_, fenced, layoutErr := workerstaging.ReadWorkerRootFence(executor, backend, workerRoot)
+	if layoutErr != nil {
+		return fmt.Errorf("read the worker launch fence for evidence: %w", layoutErr)
+	}
+	layout := workerstaging.WorkerEvidenceLayout(fenced)
 	var exit workerstaging.WorkerExitRecord
 	var found bool
 	var exitErr error
@@ -897,7 +902,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		// Windows probes do not inspect records while the root is held.
 	} else if ok && !windows.Local() {
 		var output core.CommandOutput
-		output, exitErr = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, "fenced-exit")
+		output, exitErr = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, layout.WindowsExitMode)
 		if exitErr == nil && output.Status != 0 {
 			exitErr = fmt.Errorf("read fenced Windows worker exit: %s", output.Stderr)
 		}
@@ -909,14 +914,18 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			}
 		}
 	} else {
-		exit, found, exitErr = readWire[workerstaging.WorkerExitRecord](backend, sessionID, workerRoot, core.FencedWorkerExitFile, executor)
+		exit, found, exitErr = readWire[workerstaging.WorkerExitRecord](backend, sessionID, workerRoot, layout.ExitFile, executor)
 	}
 	var matchingExit *workerstaging.WorkerExitRecord
 	if found && exitErr == nil {
-		var launchID string
-		launchID, exitErr = workerstaging.ExpectedWorkerLaunchID(executor, backend, workerRoot, sessionID)
-		if exitErr == nil && wakeExitMatchesLaunch(&exit, launchID) {
+		if !layout.RequireLaunchID {
 			matchingExit = &exit
+		} else {
+			var launchID string
+			launchID, exitErr = workerstaging.ExpectedWorkerLaunchID(executor, backend, workerRoot, sessionID)
+			if exitErr == nil && wakeExitMatchesLaunch(&exit, launchID) {
+				matchingExit = &exit
+			}
 		}
 	}
 

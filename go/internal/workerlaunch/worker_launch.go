@@ -832,7 +832,7 @@ func DiagnoseWorkerControlled(config *core.Config, state *core.StateState, sessi
 	}
 	binaryFailure, binaryFailed := workerstaging.WorkerBinaryProbeFailure(executor, &backend, workerRoot)
 	var probe string
-	if result, err := workerstaging.DiagnoseWorkerReadOnly(executor, &backend, workerRoot); err != nil {
+	if result, err := workerstaging.DiagnoseWorkerEvidence(executor, &backend, workerRoot, sessionID); err != nil {
 		probe = "the worker could not be probed: " + err.Error()
 	} else {
 		probe = result.String()
