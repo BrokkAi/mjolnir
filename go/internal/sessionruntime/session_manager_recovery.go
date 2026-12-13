@@ -597,8 +597,8 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	if record.OperationID == intent.OperationID {
 		switch record.State {
 		case worker.LaunchPending:
-			if liveness != "dead" {
-				if liveness == "alive" || liveness == "starting" {
+			if liveness != "dead" && liveness != "starting" {
+				if liveness == "alive" {
 					return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
 				}
 				return nil, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
