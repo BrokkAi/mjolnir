@@ -35,6 +35,8 @@ while [ "$i" -lt 12 ]; do
 done
 exit 75`
 
+type ec2ImdsWatcherKey struct{ target, operation string }
+
 type ec2ImdsWatcher struct {
 	operation string
 	cancel    context.CancelFunc
@@ -47,33 +49,55 @@ func (s *ec2ReplacementService) ensureImdsWatcher(name, operation string) {
 	if s.cfg.imdsExecutorFactory == nil || s.ctx.Err() != nil {
 		return
 	}
-	if current := s.imdsWatchers[name]; current != nil {
-		if current.operation == operation {
-			current.recheck = true
-			return
-		}
-		current.cancel()
+	key := ec2ImdsWatcherKey{target: name, operation: operation}
+	if current := s.imdsWatchers[key]; current != nil {
+		current.recheck = true
+		return
 	}
 	ctx, cancel := ec2DrainContext(s.ctx)
 	watcher := &ec2ImdsWatcher{operation: operation, cancel: cancel}
-	s.imdsWatchers[name] = watcher
+	s.imdsWatchers[key] = watcher
 	s.wg.Add(1)
 	go s.runImdsWatcher(ctx, name, watcher)
 }
 func (s *ec2ReplacementService) stopImdsWatcher(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if watcher := s.imdsWatchers[name]; watcher != nil {
-		watcher.cancel()
-		delete(s.imdsWatchers, name)
+	for key, watcher := range s.imdsWatchers {
+		if key.target == name {
+			watcher.cancel()
+			delete(s.imdsWatchers, key)
+		}
 	}
 }
 func (s *ec2ReplacementService) stopImdsWatcherForOperation(name, op string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if watcher := s.imdsWatchers[name]; watcher != nil && watcher.operation == op {
+	key := ec2ImdsWatcherKey{target: name, operation: op}
+	if watcher := s.imdsWatchers[key]; watcher != nil {
 		watcher.cancel()
-		delete(s.imdsWatchers, name)
+		delete(s.imdsWatchers, key)
+	}
+}
+func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
+	cfg := WithConfigOf(s.state, func(c *core.Config) core.Config { return *c })
+	for op, name := range ec2ConfiguredOperations(cfg, s.cfg.recordsRoot) {
+		if ctx.Err() != nil {
+			return
+		}
+		identity := filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")
+		if !ec2ClaimEIPConfig(cfg, name, identity) {
+			continue
+		}
+		rec, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
+		if err == nil && (!found || rec.State != controller.Ec2RecordStateActive || !rec.Spot || !rec.AutoReplace || rec.DestroyRequested || rec.InstanceTerminated || rec.LaunchSpec == nil || rec.LaunchSpec.Runtime != controller.Ec2Runtime("podman") || rec.InstanceID == nil) {
+			continue
+		}
+		row, err := store.LoadEc2HostReplacement(name)
+		if err == nil && row != nil && row.OldOperation == op {
+			continue
+		}
+		s.ensureImdsWatcher(name, op)
 	}
 }
 func (s *ec2ReplacementService) isInterruptionNoticed(op string) bool {
@@ -187,12 +211,13 @@ func ec2ImdsWait(ctx context.Context, delay time.Duration) bool {
 	}
 }
 func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string, watcher *ec2ImdsWatcher) {
+	key := ec2ImdsWatcherKey{target: name, operation: watcher.operation}
 	defer s.wg.Done()
 	defer watcher.cancel()
 	defer func() {
 		s.mu.Lock()
-		if s.imdsWatchers[name] == watcher {
-			delete(s.imdsWatchers, name)
+		if s.imdsWatchers[key] == watcher {
+			delete(s.imdsWatchers, key)
 		}
 		s.mu.Unlock()
 	}()
@@ -205,12 +230,12 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 	shouldRecheck := func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if ctx.Err() == nil && s.imdsWatchers[name] == watcher && watcher.recheck {
+		if ctx.Err() == nil && s.imdsWatchers[key] == watcher && watcher.recheck {
 			watcher.recheck = false
 			return true
 		}
-		if s.imdsWatchers[name] == watcher {
-			delete(s.imdsWatchers, name)
+		if s.imdsWatchers[key] == watcher {
+			delete(s.imdsWatchers, key)
 		}
 		return false
 	}
@@ -294,7 +319,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			}
 		}
 		s.mu.Lock()
-		if ctx.Err() != nil || s.imdsWatchers[name] != watcher {
+		if ctx.Err() != nil || s.imdsWatchers[key] != watcher {
 			s.mu.Unlock()
 			return
 		}

@@ -50,7 +50,7 @@ type ec2ReplacementService struct {
 	mu                  sync.Mutex
 	suppressed          map[string]struct{}
 	retryAttempts       map[string]int
-	imdsWatchers        map[string]*ec2ImdsWatcher
+	imdsWatchers        map[ec2ImdsWatcherKey]*ec2ImdsWatcher
 	interruptionNoticed map[string]struct{}
 	interruptionAt      map[string]time.Time
 }
@@ -105,8 +105,17 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 		}
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}, imdsWatchers: map[string]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, interruptionAt: map[string]time.Time{}}
+	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}, imdsWatchers: map[ec2ImdsWatcherKey]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, interruptionAt: map[string]time.Time{}}
 	s.wakes = newEc2ReplacementWakes(ctx, c.debounce, s.runTarget)
+	if r != nil && r.ec2ImdsReconcile != nil && c.imdsExecutorFactory != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			for r.ec2ImdsReconcile.Notified(s.ctx) == nil {
+				s.reconcileImdsWatchers(s.ctx)
+			}
+		}()
+	}
 	return s
 }
 func (s *ec2ReplacementService) stop() {
@@ -288,6 +297,22 @@ func (s *ec2ReplacementService) startStartupRecovery() {
 
 var ec2OperationPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+func ec2ConfiguredOperations(cfg core.Config, recordsRoot string) map[string]string {
+	configured := map[string]string{}
+	for name, m := range cfg.Machines {
+		ssh, ok := m.(core.MachineSsh)
+		if !ok || ssh.SSH.IdentityFile == nil {
+			continue
+		}
+		p := filepath.Clean(*ssh.SSH.IdentityFile)
+		op := filepath.Base(filepath.Dir(p))
+		if ec2OperationPattern.MatchString(op) && core.HostPathEqual(p, filepath.Join(recordsRoot, op, "id_ed25519")) {
+			configured[op] = string(name)
+		}
+	}
+	return configured
+}
+
 func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 	rows, err := store.ListInFlightEc2HostReplacements()
 	if err != nil {
@@ -323,18 +348,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 	} else if err != nil {
 		return err
 	}
-	configured := map[string]string{}
-	for name, m := range cfg.Machines {
-		ssh, ok := m.(core.MachineSsh)
-		if !ok || ssh.SSH.IdentityFile == nil {
-			continue
-		}
-		p := filepath.Clean(*ssh.SSH.IdentityFile)
-		op := filepath.Base(filepath.Dir(p))
-		if ec2OperationPattern.MatchString(op) && core.HostPathEqual(p, filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")) {
-			configured[op] = string(name)
-		}
-	}
+	configured := ec2ConfiguredOperations(cfg, s.cfg.recordsRoot)
 	if err := sweepUnreferencedEc2ReplacementTombstones(s.state, s.cfg.recordsRoot); err != nil {
 		slog.Warn("EC2 replacement tombstone sweep failed", "error", err)
 	}

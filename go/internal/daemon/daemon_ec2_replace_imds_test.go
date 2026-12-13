@@ -223,6 +223,7 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 	for len(wakes) > 0 {
 		<-wakes
 	}
+	s.stopImdsWatcherForOperation("spot", op1)
 	s.ensureImdsWatcher("spot", op2)
 	receiveCall()
 	if s.isInterruptionNoticed(op2) {
@@ -235,7 +236,11 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 	case <-time.After(30 * time.Millisecond):
 	}
 	core.UpgradeGate().BeginDraining()
-	pollDaemonTest(t, 3*time.Second, "IMDS watcher drain", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.imdsWatchers["spot"] == nil })
+	pollDaemonTest(t, 3*time.Second, "IMDS watcher drain", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: op2}] == nil
+	})
 	select {
 	case extra := <-notices:
 		t.Fatalf("duplicate notice: %s", extra)
@@ -274,7 +279,11 @@ func TestEc2ImdsWatcherEligibilityAndStop(t *testing.T) {
 	runAndExit := func() {
 		t.Helper()
 		s.ensureImdsWatcher("spot", op)
-		pollDaemonTest(t, 3*time.Second, "ineligible IMDS watcher exit", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.imdsWatchers["spot"] == nil })
+		pollDaemonTest(t, 3*time.Second, "ineligible IMDS watcher exit", func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: op}] == nil
+		})
 		select {
 		case <-calls:
 			t.Fatal("ineligible watcher ran SSH")
@@ -399,7 +408,11 @@ func TestEc2ImdsFallbackRetriesAfterDisconnectUntilClaimOrSuppression(t *testing
 					t.Fatalf("claim %v", err)
 				}
 			}
-			pollDaemonTest(t, 3*time.Second, "fallback watcher stop", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.imdsWatchers["spot"] == nil })
+			pollDaemonTest(t, 3*time.Second, "fallback watcher stop", func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: op}] == nil
+			})
 		})
 	}
 }
@@ -476,7 +489,7 @@ func TestEc2ImdsNewOperationDuringReplacementAndAfterCleanup(t *testing.T) {
 			f.waitProbe(t)
 			s.stopImdsWatcherForOperation("spot", f.oldOp)
 			s.mu.Lock()
-			watcher := s.imdsWatchers["spot"]
+			watcher := s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: f.newOp}]
 			s.mu.Unlock()
 			if watcher == nil || watcher.operation != f.newOp {
 				t.Fatal("old operation cancelled new watcher")
@@ -580,7 +593,7 @@ func TestEc2ImdsReconnectDuringIneligibleExitRechecks(t *testing.T) {
 		return err == nil
 	})
 	s.mu.Lock()
-	original := s.imdsWatchers["spot"]
+	original := s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: f.newOp}]
 	s.mu.Unlock()
 	if original == nil {
 		t.Fatal("watcher absent")
@@ -594,7 +607,7 @@ func TestEc2ImdsReconnectDuringIneligibleExitRechecks(t *testing.T) {
 	}
 	f.waitProbe(t)
 	s.mu.Lock()
-	current := s.imdsWatchers["spot"]
+	current := s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: f.newOp}]
 	s.mu.Unlock()
 	if current != original {
 		t.Fatal("original watcher did not recheck")
@@ -710,5 +723,93 @@ func TestEc2ImdsWatcherStalledFlushDoesNotBlockOtherSessionsOrFallbackWake(t *te
 	}
 	if stalledNotices != 1 {
 		t.Fatalf("wanted one stalled notice, got %d", stalledNotices)
+	}
+}
+
+func TestEc2ImdsStaleEnsureDoesNotCancelCurrentWatcher(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), f.config())
+	defer s.stop()
+	s.ensureImdsWatcher("spot", f.newOp)
+	f.waitProbe(t)
+	currentKey := ec2ImdsWatcherKey{target: "spot", operation: f.newOp}
+	staleKey := ec2ImdsWatcherKey{target: "spot", operation: f.oldOp}
+	s.mu.Lock()
+	current := s.imdsWatchers[currentKey]
+	s.mu.Unlock()
+	if current == nil {
+		t.Fatal("missing current watcher")
+	}
+	s.ensureImdsWatcher("spot", f.oldOp)
+	pollDaemonTest(t, 3*time.Second, "stale watcher exit", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.imdsWatchers[staleKey] == nil })
+	s.mu.Lock()
+	still := s.imdsWatchers[currentKey]
+	s.mu.Unlock()
+	if still != current {
+		t.Fatal("stale ensure cancelled current watcher")
+	}
+	f.responses <- 75
+	f.waitProbe(t)
+	s.mu.Lock()
+	still = s.imdsWatchers[currentKey]
+	s.mu.Unlock()
+	if still != current {
+		t.Fatal("current watcher did not continue")
+	}
+}
+
+func TestEc2ImdsReenableTargetRearmsWatcherWithoutReconnect(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeStateLoadingTheStore(t)
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), f.config())
+	defer s.stop()
+	s.ensureImdsWatcher("spot", f.newOp)
+	f.waitProbe(t)
+	key := ec2ImdsWatcherKey{target: "spot", operation: f.newOp}
+	for _, path := range []string{"reload", "install"} {
+		t.Run(path, func(t *testing.T) {
+			update := func(disabled bool) {
+				t.Helper()
+				cfg, _, err := core.ConfigUpdate(func(c *core.Config) (struct{}, error) {
+					if disabled {
+						c.DisabledTargets["spot"] = struct{}{}
+					} else {
+						delete(c.DisabledTargets, "spot")
+					}
+					return struct{}{}, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if path == "reload" {
+					if err := r.ReloadController(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					withOwner(r, func(o *runtimeStateOwner) struct{} { o.installConfig(cfg); return struct{}{} })
+				}
+			}
+			update(true)
+			f.responses <- 75
+			pollDaemonTest(t, 5*time.Second, "disabled watcher exit", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.imdsWatchers[key] == nil })
+			update(false)
+			f.waitProbe(t)
+			record, err := store.ReadDurableSessionRecord(f.session.ID)
+			if err != nil || record == nil || record.State != core.SessionStateRunning {
+				t.Fatalf("session changed: %+v %v", record, err)
+			}
+		})
 	}
 }
