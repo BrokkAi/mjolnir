@@ -728,6 +728,9 @@ type windowsLaunchHost struct {
 }
 
 func (h *windowsLaunchHost) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "inspect worker launch state" {
+		return core.CommandOutput{Status: 1}, nil
+	}
 	// The controller host's Keychain is not the fake target. Answer a login
 	// read as an absent item (security's exit status 44) so staging takes the
 	// no-login path instead of failing on whatever the machine running the

@@ -1093,7 +1093,7 @@ type StagedWorkerProfile struct {
 // InstallWorkerFiles verifies the worker build, installs the staged launch
 // configuration, ownership marker and profile, then the worker binary as
 // `hel`.
-func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, profileHome string, worker WorkerInstall, launchConfig string, ownership string, profileStage string, sharedLogin *SharedLogin, sharedPaths []string) error {
+func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, profileHome string, worker WorkerInstall, launchConfig string, ownership string, profileStage string, sharedLogin *SharedLogin, sharedPaths []string, layout core.WorkerRootLayout) error {
 	if binary, ok := worker.HostBinary(); ok {
 		if err := core.VerifyWorkerBuild(binary); err != nil {
 			return err
@@ -1112,7 +1112,7 @@ func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTarg
 		Profile:     profileStage,
 		SharedLogin: sharedLogin,
 		SharedPaths: sharedPaths,
-	}, core.WorkerRootLayouts(false)); err != nil {
+	}, layout); err != nil {
 		return err
 	}
 	if WindowsHost(locator) != nil {

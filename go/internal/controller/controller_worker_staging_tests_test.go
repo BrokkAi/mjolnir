@@ -265,7 +265,7 @@ func TestAContainerRunsItsImagesWorkerThroughTheHelLink(t *testing.T) {
 			return err
 		}
 		if err := workerstaging.InstallWorkerFiles(core.ProcessExecutor{}, &locator, session, root, root+"/profile",
-			workerstaging.WorkerInstallImage{}, fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil); err != nil {
+			workerstaging.WorkerInstallImage{}, fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil, core.WorkerRootLayouts(false)); err != nil {
 			return err
 		}
 		if err := asRoot("test ! -e " + unused); err != nil {

@@ -97,6 +97,24 @@ func ReadInstalled(executor core.CommandExecutor, locator *core.TargetsTargetLoc
 	return record, true, nil
 }
 
+// A new root is legacy. Walk to an accessible ancestor before treating a
+// failed lookup as absence, so an inaccessible root remains an error.
+const posixLayoutProbe = `if test -e "$1/$2" || test -L "$1/$2"; then exit 0; fi
+p=$1
+while :; do
+    if test -d "$p"; then
+        test -x "$p" && test -r "$p" || exit 2
+        exit 1
+    fi
+    if test -e "$p" || test -L "$p"; then exit 2; fi
+    case "$p" in
+        */*) next=${p%/*}; test -n "$next" || next=/ ;;
+        *) next=. ;;
+    esac
+    test "$next" != "$p" || exit 2
+    p=$next
+done`
+
 // ReadLayout selects the root layout solely from the persisted launch record.
 func ReadLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (core.WorkerRootLayout, error) {
 	if locator.Kind == core.TargetsTargetLocatorLocalBare {
@@ -106,7 +124,7 @@ func ReadLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocato
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
 		command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, []string{"where.exe", "/Q", root + ":" + core.WorkerLaunchStateFile})
 	} else {
-		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", `if test -e "$1/$2"; then exit 0; fi; if test -d "$1" && test -x "$1"; then exit 1; fi; exit 2`, "sh", root, core.WorkerLaunchStateFile})
+		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", posixLayoutProbe, "sh", root, core.WorkerLaunchStateFile})
 	}
 	command.Purpose = "inspect worker launch state"
 	output, err := executor.Execute(&command)

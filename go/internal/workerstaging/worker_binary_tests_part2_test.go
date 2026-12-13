@@ -1155,7 +1155,7 @@ func installOnSSHHost(t *testing.T, executor *sshHostExecutor, fixture *PodmanIn
 		t.Fatal(err)
 	}
 	if err := InstallWorkerFiles(executor, locator, session, root, root+"/profile", WorkerInstallHost{Path: fixture.WorkerBinary},
-		fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil); err != nil {
+		fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil, core.WorkerRootLayouts(false)); err != nil {
 		t.Fatal(err)
 	}
 	return renderedCommands(executor.recorder.take())
@@ -1337,7 +1337,7 @@ func TestDockerUploadsAndReplacementsAreUsableByTheNonRootWorker(t *testing.T) {
 			return err
 		}
 		if err := InstallWorkerFiles(process, &locator, session, root, profile, WorkerInstallHost{Path: fixture.WorkerBinary},
-			fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil); err != nil {
+			fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil, core.WorkerRootLayouts(false)); err != nil {
 			return err
 		}
 		owner, err := store.WorkerTestPermit(context.Background(), session, "test binary replacement")

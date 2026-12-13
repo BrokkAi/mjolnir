@@ -631,6 +631,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err != nil {
 		return fail(err)
 	}
+	layout, err := launchfence.ReadLayout(executor, backend, workerRoot)
+	if err != nil {
+		return fail(err)
+	}
 	if err := workerstaging.InstallWorkerFiles(
 		executor,
 		backend,
@@ -643,6 +647,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		profileStage,
 		sharedLogin,
 		sharedPaths,
+		layout,
 	); err != nil {
 		return fail(err)
 	}
