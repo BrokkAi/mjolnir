@@ -15,13 +15,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-const ec2ImdsWatchScript = `t=$(curl -fsS --max-time 2 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 120') || exit 76
+const ec2ImdsWatchScript = `t=$(curl --noproxy '*' -fsS --max-time 2 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 120') || exit 76
 [ -n "$t" ] || exit 76
 i=0
 while [ "$i" -lt 12 ]; do
-  code=$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' -H "X-aws-ec2-metadata-token: $t" http://169.254.169.254/latest/meta-data/spot/instance-action) || exit 76
+  code=$(curl --noproxy '*' -sS --max-time 2 -o /dev/null -w '%{http_code}' -H "X-aws-ec2-metadata-token: $t" http://169.254.169.254/latest/meta-data/spot/instance-action) || exit 76
   if [ "$code" = "200" ]; then
-    curl -sS --max-time 2 -H "X-aws-ec2-metadata-token: $t" http://169.254.169.254/latest/meta-data/spot/instance-action || true
+    curl --noproxy '*' -sS --max-time 2 -H "X-aws-ec2-metadata-token: $t" http://169.254.169.254/latest/meta-data/spot/instance-action || true
     exit 0
   fi
   if [ "$code" != "404" ]; then

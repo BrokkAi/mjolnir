@@ -62,6 +62,7 @@ func ConfirmSpotInterruption(ctx context.Context, record *Ec2Record, cloud *Ec2C
 	if err != nil && !Ec2AwsErrorCode(err, "InvalidInstanceID.NotFound") {
 		return nil, err
 	}
+	instanceReasonCode := ""
 	if err == nil {
 		encoded, err := jsonvalue.Marshal(response)
 		if err != nil {
@@ -81,9 +82,10 @@ func ConfirmSpotInterruption(ctx context.Context, record *Ec2Record, cloud *Ec2C
 			if code == "Server.SpotInstanceTermination" {
 				return ConfirmedSpot{ReasonCode: code}, nil
 			}
-			if code != "" {
+			if code != "" && (code != "Client.UserInitiatedShutdown" || record.SpotRequestID == nil || *record.SpotRequestID == "") {
 				return UserOrOtherTermination{ReasonCode: code}, nil
 			}
+			instanceReasonCode = code
 		default:
 			return nil, fmt.Errorf("unknown EC2 instance state %q", state)
 		}
@@ -100,24 +102,30 @@ func ConfirmSpotInterruption(ctx context.Context, record *Ec2Record, cloud *Ec2C
 		return AuthFailed{Code: "AccountMismatch", Err: errors.New("AWS caller account does not match EC2 host record")}, nil
 	}
 	if record.SpotRequestID == nil || *record.SpotRequestID == "" {
-		return UserOrOtherTermination{}, nil
+		return UserOrOtherTermination{ReasonCode: instanceReasonCode}, nil
 	}
 	requests, verdict, err := call("ec2", "describe-spot-instance-requests", Ec2Object("SpotInstanceRequestIds", []any{*record.SpotRequestID}))
 	if verdict != nil {
 		return verdict, nil
+	}
+	if Ec2AwsErrorCode(err, "InvalidSpotInstanceRequestID.NotFound") {
+		return UserOrOtherTermination{ReasonCode: instanceReasonCode}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	listed, ok := ValueArray(ValueMember(requests, "SpotInstanceRequests"))
 	if !ok || len(listed) != 1 {
-		return UserOrOtherTermination{}, nil
+		return UserOrOtherTermination{ReasonCode: instanceReasonCode}, nil
 	}
 	request := listed[0]
 	code, _ := ValueString(ValueMember(ValueMember(request, "Status"), "Code"))
 	state, _ := ValueString(ValueMember(request, "State"))
-	if ValueIs(ValueMember(request, "SpotInstanceRequestId"), *record.SpotRequestID) && ValueIs(ValueMember(request, "InstanceId"), *record.InstanceID) && (state == "closed" || state == "cancelled") && (code == "instance-terminated-no-capacity" || code == "instance-terminated-by-price") {
+	if ValueIs(ValueMember(request, "SpotInstanceRequestId"), *record.SpotRequestID) && ValueIs(ValueMember(request, "InstanceId"), *record.InstanceID) && (state == "closed" || state == "cancelled") && (code == "instance-terminated-no-capacity" || code == "instance-terminated-by-price" || code == "instance-terminated-by-experiment") {
 		return ConfirmedSpot{ReasonCode: code}, nil
+	}
+	if code == "" {
+		code = instanceReasonCode
 	}
 	return UserOrOtherTermination{ReasonCode: code}, nil
 }

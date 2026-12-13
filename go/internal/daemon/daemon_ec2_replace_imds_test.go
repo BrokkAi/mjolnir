@@ -24,7 +24,7 @@ type imdsFixtureExecutor struct {
 
 func (e *imdsFixtureExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
 	args := strings.Join(cmd.Args, " ")
-	if cmd.Program != "ssh" || !strings.Contains(args, "169.254.169.254") || !strings.Contains(args, "BatchMode=yes") {
+	if cmd.Program != "ssh" || !strings.Contains(args, "169.254.169.254") || !strings.Contains(args, "BatchMode=yes") || strings.Count(args, "--noproxy") != 3 || strings.Count(ec2ImdsWatchScript, "--noproxy '*'") != 3 {
 		return core.CommandOutput{}, fmt.Errorf("unexpected probe %s %s", cmd.Program, args)
 	}
 	select {
