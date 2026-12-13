@@ -111,7 +111,7 @@ func TestWindowsProbeSettingsSelectsRootState(t *testing.T) {
 	}
 	for _, want := range []string{"legacy", "fenced"} {
 		if want == "fenced" {
-			if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{}`), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"accepted","operation_id":"op","build_id":"build","boot_inputs":"boot"}`), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -132,6 +132,26 @@ func TestWindowsProbeSettingsSelectsRootState(t *testing.T) {
 		}
 	}
 
+}
+
+func TestWindowsProbeSettingsFinishesCutover(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "launch.json"), []byte("legacy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "-test.run=^TestWindowsProbeNativeHelper$")
+	cmd.Env = append(os.Environ(), "MJ_TEST_COHERENT_ROOT="+root, "MJ_TEST_COHERENT_MODE=settings")
+	out, err := core.RunWithInput(cmd, nil)
+	if err != nil || !out.Status.Success() || string(out.Stdout) != "legacy" {
+		t.Fatalf("stdout=%q stderr=%q err=%v", out.Stdout, out.Stderr, err)
+	}
 }
 
 func TestWindowsProbePausedLaunchAndDeniedAccess(t *testing.T) {
