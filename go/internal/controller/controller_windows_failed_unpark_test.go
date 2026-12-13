@@ -35,6 +35,9 @@ func (e *failedWakeReadOnlyExecutor) Execute(command *core.CommandSpec) (core.Co
 		e.platforms++
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 	case "":
+		if strings.Contains(strings.Join(command.Args, " "), "read-launch") {
+			return core.CommandOutput{Status: 2, Stderr: []byte("error: unrecognized subcommand 'read-launch'")}, nil
+		}
 		if !strings.Contains(strings.Join(command.Args, " "), "windows-probe") {
 			return core.CommandOutput{}, fmt.Errorf("unexpected command: %v", command.Args)
 		}
@@ -123,6 +126,9 @@ func (truncatedWakeEvidenceExecutor) Execute(command *core.CommandSpec) (core.Co
 	case "read the Mjolnir worker's exit record":
 		return core.CommandOutput{Stdout: []byte(`{"reason":"truncated`)}, nil
 	default:
+		if strings.Contains(strings.Join(command.Args, " "), "read-launch") {
+			return core.CommandOutput{Status: 2, Stderr: []byte("error: unrecognized subcommand 'read-launch'")}, nil
+		}
 		return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
 	}
 }
