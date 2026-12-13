@@ -887,7 +887,10 @@ func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.
 		// Rust's permit is a statement temporary, released once
 		// start_worker returns; the next start takes a fresh one.
 		permit := workerPermitFor(t, id, "test start")
-		err = StartWorker(permit, executor, &locator, root, &github)
+		err = AdmitWorkerStart(permit, executor, &locator, root, &github)
+		if err == nil {
+			_, err = targets.ExecuteChecked(executor, StartFencedWorkerCommand(&locator, root, "boot.json", "test-id", 1))
+		}
 		permit.Release()
 		if err != nil {
 			t.Fatal(err)
@@ -932,7 +935,7 @@ func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.
 			t.Fatal(err)
 		}
 		permit = workerPermitFor(t, session.ID, "credential-free start")
-		err = StartWorker(permit, executor, &locator, root, &github)
+		err = AdmitWorkerStart(permit, executor, &locator, root, &github)
 		permit.Release()
 		if err != nil {
 			t.Fatal(err)
@@ -1416,7 +1419,7 @@ func TestPodmanWorkerStartAndUpgradeUseEachContainersRecordedIdentity(t *testing
 		{"local", core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: localName}},
 		{"ssh", core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshPodman, SSH: ssh, ContainerID: localName}},
 	} {
-		start := StartWorkerCommand(&entry.locator, "/var/lib/hel/workers/session")
+		start := StartFencedWorkerCommand(&entry.locator, "/var/lib/hel/workers/session", "boot.json", "test-id", 1)
 		startText := start.Program + " " + strings.Join(start.Args, " ")
 		if strings.Contains(startText, "--user") {
 			t.Fatalf("%s worker start must inherit the configured container user: %s", entry.kind, startText)

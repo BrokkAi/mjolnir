@@ -37,18 +37,6 @@ func WindowsWorkerCommand(class core.SshTrafficClass, ssh *core.SshTarget, worke
 	return core.SSHWindowsDirectCommandInHome(class, ssh, argv)
 }
 
-// WindowsWorkerLaunchCommand is the detached start: `hel.exe worker launch`
-// starts the worker outside the SSH session's job and returns at once.
-func WindowsWorkerLaunchCommand(ssh *core.SshTarget, workerRoot string) core.CommandSpec {
-	return WindowsWorkerCommand(
-		core.SshTrafficClassControl,
-		ssh,
-		workerRoot,
-		[]string{"launch", "--root", workerRoot, "--config", WindowsWorkerFile(workerRoot, "launch.json")},
-	).WithPurpose("start detached Mjolnir worker").
-		WithStage(core.ProvisionStage{Kind: core.ProvisionStageStarting})
-}
-
 // WindowsWorkerControlCommand is one control subcommand of a worker:
 // `liveness`, `holder`, `stop` or `stop --kill`.
 func WindowsWorkerControlCommand(ssh *core.SshTarget, workerRoot, subcommand string, kill bool) core.CommandSpec {

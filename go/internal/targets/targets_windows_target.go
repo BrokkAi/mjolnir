@@ -87,23 +87,6 @@ func (w WindowsTarget) WorkerCommand(class core.SshTrafficClass, workerRoot stri
 	return core.NewCommandSpec(w.WorkerBinary(workerRoot), append([]string{"worker"}, arguments...))
 }
 
-// LaunchCommand is the detached start: `hel.exe worker launch` starts
-// `worker run` outside the caller's job and console and returns at once.
-func (w WindowsTarget) LaunchCommand(workerRoot string) core.CommandSpec {
-	if !w.Local() {
-		return WindowsWorkerLaunchCommand(w.SSH, workerRoot)
-	}
-	command := w.WorkerCommand(core.SshTrafficClassControl, workerRoot,
-		[]string{"launch", "--root", workerRoot, "--config", w.workerFile(workerRoot, "launch.json"),
-			"--accept-enclosing-job"})
-	// The worker outlives the launch, so the launch gets no job that would
-	// end it. A job around the daemon itself is shared with the worker when it
-	// does not allow breakaway: the daemon ends with that job too.
-	command.Detaches = true
-	return command.WithPurpose("start detached Mjolnir worker").
-		WithStage(core.ProvisionStage{Kind: core.ProvisionStageStarting})
-}
-
 // ControlCommand is one control subcommand of a worker: `liveness`,
 // `holder`, `stop` or `stop --kill`.
 func (w WindowsTarget) ControlCommand(workerRoot, subcommand string, kill bool) core.CommandSpec {

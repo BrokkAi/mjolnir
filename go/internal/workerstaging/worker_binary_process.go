@@ -500,14 +500,6 @@ func ReadWorkerExitRecord(output []byte) (*WorkerExitRecord, error) {
 	return record, nil
 }
 
-func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
-	if err := AdmitWorkerStart(owner, executor, locator, workerRoot, github); err != nil {
-		return err
-	}
-	_, err := targets.ExecuteChecked(executor, StartWorkerCommand(locator, workerRoot))
-	return err
-}
-
 // AdmitWorkerStart verifies placement and installs credentials before dispatch.
 func AdmitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
 	root, err := core.WorkerRoot(locator, owner.SessionID())
@@ -729,20 +721,11 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	return err
 }
 
-func StartWorkerCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
-	return startWorkerCommand(locator, workerRoot, workerRoot+"/launch.json", nil)
-}
-
 // StartFencedWorkerCommand carries the published identity to the detached worker.
 func StartFencedWorkerCommand(locator *core.TargetsTargetLocator, workerRoot, bootInputs, operationID string, revision uint64) core.CommandSpec {
-	return startWorkerCommand(locator, workerRoot, bootInputs, []string{"--launch-id", operationID, "--launch-revision", strconv.FormatUint(revision, 10)})
-}
-
-func startWorkerCommand(locator *core.TargetsTargetLocator, workerRoot, config string, identity []string) core.CommandSpec {
+	config := bootInputs
+	identity := []string{"--launch-id", operationID, "--launch-revision", strconv.FormatUint(revision, 10)}
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
-		if len(identity) == 0 {
-			return windows.LaunchCommand(workerRoot)
-		}
 		args := append([]string{"launch", "--root", workerRoot, "--config", config}, identity...)
 		if windows.Local() {
 			args = append(args, "--accept-enclosing-job")
