@@ -241,6 +241,17 @@ func (c *parkContainer) answer(command *core.CommandSpec) (core.CommandOutput, b
 		return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, true
 	}
 	args := command.Args
+	if _, rest, ok := strings.Cut(strings.Join(args, " "), "mj-read-suspend-records"); ok {
+		fields := strings.Fields(rest)
+		root := strings.Trim(fields[0], "'")
+		return batchedSuspendProbeAnswer(command, func(name string) ([]byte, bool) {
+			data, err := os.ReadFile(c.path(filepath.Join(root, name)))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				c.t.Errorf("read container fixture %s: %v", name, err)
+			}
+			return data, err == nil
+		}, func() bool { return false }, "")
+	}
 	last := args[len(args)-1]
 	if args[0] == "cp" && len(args) == 3 {
 		_, destination, found := strings.Cut(args[2], ":")

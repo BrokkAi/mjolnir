@@ -112,6 +112,20 @@ func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, f
 	return store.SaveMoveOperation(operation)
 }
 
+// pendingMoveReload selects the layout owned by the root's launch state.
+func pendingMoveReload(backend *core.TargetsTargetLocator, id, root string, executor core.CommandExecutor) (core.PendingInPlaceReload, bool, string, string, error) {
+	_, fenced, err := readWire[worker.LaunchRecord](backend, id, root, worker.WorkerLaunchStateFile, executor)
+	if err != nil {
+		return core.PendingInPlaceReload{}, false, "", "", err
+	}
+	marker, candidates, settings := core.PendingReloadFile, core.ReloadCandidatesDir, "launch.json"
+	if fenced {
+		marker, candidates, settings = core.FencedPendingReloadFile, core.FencedReloadCandidatesDir, core.FencedWorkerSettingsFile
+	}
+	pending, found, err := readWire[core.PendingInPlaceReload](backend, id, root, marker, executor)
+	return pending, found, candidates, settings, err
+}
+
 func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, executor core.CommandExecutor) (core.WorkerLaunchConfig, bool, error) {
 	id := operation.Selection.SessionID
 	session := c.State.Sessions.GetShared(id)
@@ -129,7 +143,7 @@ func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, execu
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
-	pending, found, err := readWire[core.PendingInPlaceReload](&backend, id, root, core.PendingReloadFile, executor)
+	pending, found, candidates, settings, err := pendingMoveReload(&backend, id, root, executor)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
@@ -141,11 +155,11 @@ func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, execu
 			&backend,
 			id,
 			root,
-			fmt.Sprintf("%s/%s/%s", core.FencedReloadCandidatesDir, pending.CandidateID, core.FencedWorkerSettingsFile),
+			fmt.Sprintf("%s/%s/%s", candidates, pending.CandidateID, settings),
 			executor,
 		)
 	}
-	launch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, root, core.FencedWorkerSettingsFile, executor)
+	launch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, root, settings, executor)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
