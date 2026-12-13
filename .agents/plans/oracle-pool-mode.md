@@ -20,7 +20,7 @@ To see it working: configure two oracle choices and `oracle_mode = "pool"` in an
 - [x] Milestone 1: the `oracle_mode` setting (config, Settings schema and page, l10n, docs).
 - [x] Milestone 2: compatible revision 198 (renumbered from 197 when an upstream EC2 migration took 197), durable round operations, combined mailbox rendering and report hold point.
 - [x] Milestone 3: pool dispatch, retry, balance isolation and serialized registration admission. Member dispatch runs concurrently; failures settle independently, and balance-oracle context checks use one store snapshot.
-- [x] Milestone 4: stop/loss settlement, startup reconciliation and stop-notice suppression.
+- [x] Milestone 4: stop/loss settlement and stop-notice suppression. (Startup reconciliation was built, then removed after review round 3; see the Decision Log.)
 - [x] Focused store, daemon, core and worker tests, migration compatibility, changed-file formatting, vet and cross-platform vet; repository-wide gofmt has unrelated baseline failures; isolated end-to-end remains Milestone 5.
 - [x] (2026-12-13) Milestone 5: isolated end-to-end check passed (one combined message, follow-up reuses both oracles, second question refused, balance switch starts a fresh oracle); two review rounds; pushed.
 
@@ -109,7 +109,7 @@ To see it working: configure two oracle choices and `oracle_mode = "pool"` in an
 - Decision: the migration adds two tables only and is classified compatible. Reason to record beside it: older builds have no pool mode and never read or write these tables; if an older daemon ever runs against a store with an open round (downgrade is unsupported), it delivers each pooled oracle's finish singly through its ordinary path, so no answer is lost.
   Date: 2026-12-13
 
-- Decision: no automatic re-dispatch after a daemon crash between recording a round and sending its questions. Startup reconciliation settles any member that has neither a bound child nor a recorded dispatch as "could not answer: Mjolnir restarted before the question was sent".
+- Decision (superseded below): no automatic re-dispatch after a daemon crash between recording a round and sending its questions. Startup reconciliation settles any member that has neither a bound child nor a recorded dispatch as "could not answer: Mjolnir restarted before the question was sent".
   Rationale: the outer delegation machinery caches completed tool calls and finalizes errors (`go/internal/daemon/server_runtime_api.go` 1181-1282), so a resumable dispatcher would be new daemon-owned background work. The crash window is short and the honest outcome is visible to the agent, which can ask again.
   Date: 2026-12-13
 
@@ -117,6 +117,10 @@ To see it working: configure two oracle choices and `oracle_mode = "pool"` in an
   Rationale: user decision. Those cases are rare for a read-only oracle and their worst result is a stale section or one extra singular message, not lost data; covering them needed several more settlement rules. An unfinished implementation of that correlation was discarded.
   Date: 2026-12-13
 
+
+- Decision: no startup reconciliation. The asking session's worker keeps each `ask_oracle` request in its saved queue until the daemon records a result (`go/internal/worker/worker_runtime_subagents_feed.go` around 109), so a daemon that stops mid-dispatch has the call re-run by the next daemon with the same request ID; dispatch keys make that resend skip oracles that already accepted the question. A failure to save one member's failure is returned as a retryable error that keeps the request queued (the mechanism handback already used), so a question cannot stay open because of it.
+  Rationale: user decision after review round 3. Startup reconciliation guessed at a state the worker queue already resolves, and it raced the re-run. One owner (the worker's saved request) now decides whether a dispatch finished.
+  Date: 2026-12-13
 
 ## Outcomes & Retrospective
 
@@ -210,7 +214,7 @@ Update the `ask_oracle` tool description in `go/internal/workermcp/subagent_mcp.
 
 Milestone 4, members that will never answer. Use the store's existing child-state-write hook (`go/internal/store/database_mailbox.go` around 1590-1634, called from `go/internal/store/database_state_io.go` around 1364 and `go/internal/store/database_sessions.go` around 2436 and 3779) and the session deletion transaction (before `DELETE FROM sessions`, `go/internal/store/database_sessions.go` around 4000-4016): when a pool member child with an unsettled member moves to a state that cannot answer without a new question (the cases that hook and `core/state.go` around 1254 already classify as committed loss, failed startup, or error with no recorded handback) or is deleted, settle the member as "could not answer: the oracle stopped" in that same transaction. A reversible park, plain close for idle, or disconnection is not a loss; do not settle on it. If a handback answer is already recorded for that turn, settle it as an answer in the same transaction; otherwise settle it as stopped. A pooled finish with no unsettled member is delivered singly only when completed with output; mark unmatched failures reported without a separate outbox row. Suppress the singular "The oracle was stopped..." notice (`core.StoppedOracleLine`, written in `go/internal/daemon/daemon_close.go` around 1118-1135) for children that are pool members; the combined message reports them.
 
-Startup reconciliation: at daemon startup, for every open round, settle members with neither a matching request-key relation nor durable delivery acceptance ("Mjolnir restarted before the question was sent") and members whose bound child no longer exists or is in a loss state ("the oracle stopped"). Run it in the same place other startup recovery for sub-agents runs; it is bounded by the number of open rounds.
+No startup reconciliation: an interrupted dispatch is finished by the worker re-running the queued `ask_oracle` request (see the Decision Log).
 
 Milestone 5, validation and delivery (see Validation).
 
@@ -235,7 +239,7 @@ Check that each `-run` filter ran tests (no `[no tests to run]`). Run every `go 
 
 Tests to add, following AGENTS.md "Which tests to add" (tricky conditions and integration, next to existing oracle tests such as `go/internal/daemon/server_runtime_api_oracle_lifecycle_test.go`):
 
-A two-member pool where one oracle answers and the other is deleted before answering yields exactly one wake outbox event naming both, and no singular oracle event. A retried `ask_oracle` with the same request ID after the round was recorded produces no second dispatch and no second round. A second, different question while a round is open is refused with the documented text. A failed-delivery notice for round A's member that arrives after round A is delivered and round B is open does not settle B's member. A child that finishes before `BindOraclePoolMember` (match by request key) is still held. A daemon restart with one member answered and one undispatched delivers the combined message after startup reconciliation. The first question uses the derived dispatch key through a real worker command ID path (`core.ValidCommandID` accepts it). Migration test: the existing migration compatibility tests pass and the new revision is classified.
+A two-member pool where one oracle answers and the other is deleted before answering yields exactly one wake outbox event naming both, and no singular oracle event. A retried `ask_oracle` with the same request ID after the round was recorded produces no second dispatch and no second round. A second, different question while a round is open is refused with the documented text. A failed-delivery notice for round A's member that arrives after round A is delivered and round B is open does not settle B's member. A child that finishes before `BindOraclePoolMember` (match by request key) is still held. A daemon restart with one member answered and one undispatched delivers the combined message once the queued request is re-run. The first question uses the derived dispatch key through a real worker command ID path (`core.ValidCommandID` accepts it). Migration test: the existing migration compatibility tests pass and the new revision is classified.
 
 End to end in an isolated instance (never the default instance):
 

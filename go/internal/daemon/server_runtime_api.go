@@ -1274,11 +1274,10 @@ func (a *ApiBackend) executeSubagentToolDurableWithPeer(ctx context.Context, par
 		}
 		result, outcomeErr = a.executeSubagentToolPreparedOutcome(ctx, parent, prepared.Request, &prepared, handbackReview, peerAccepted, peerEventKey)
 	}
-	// The child's worker may have kept the report while its answer was
-	// lost; storing the error would fix a wrong answer for good. As with an
-	// unknown review, this is a task failure the dispatcher retries.
-	var unsettled *handbackWorkerUnavailable
-	if errors.As(outcomeErr, &unsettled) {
+	// A retryable execution has no durable answer yet. Leave the request
+	// queued so the dispatcher resumes the same effect with backoff.
+	var retryable *retryableDelegationError
+	if errors.As(outcomeErr, &retryable) {
 		return delegationResult{}, outcomeErr
 	}
 	// Rust's task is dropped at the await a cancellation interrupts, so a
@@ -1432,6 +1431,12 @@ func (a *ApiBackend) executeSubagentToolPrepared(ctx context.Context, parentSess
 	result, _ := a.executeSubagentToolPreparedOutcome(ctx, parentSessionID, request, prepared, handbackReview, peerAccepted, peerEventKey)
 	return result
 }
+
+// retryableDelegationError leaves a durable request queued for another attempt.
+type retryableDelegationError struct{ err error }
+
+func (e *retryableDelegationError) Error() string { return e.err.Error() }
+func (e *retryableDelegationError) Unwrap() error { return e.err }
 
 // executeSubagentToolPreparedOutcome is executeSubagentToolPrepared that also
 // returns the action's own error, so a durable caller can tell an answer

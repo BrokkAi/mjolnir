@@ -553,7 +553,7 @@ func (s *sweepInterval) fired() {
 // Retry durable events when they are enqueued and periodically after workers
 // attach. This service holds no upgrade admission: every accepted command has
 // a stable id and stays pending until the worker acknowledges it.
-func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, stop context.Context, startupRounds []store.OraclePoolRound) error {
+func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, stop context.Context) error {
 	wakeCtx, wakeCancel := context.WithCancel(ctx)
 	stopWake := context.AfterFunc(stop, wakeCancel)
 	wakes := newMailboxWakeRunner(wakeCtx, time.Now)
@@ -567,9 +567,6 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 	_ = store.DrainSubagentQuestionsChanged()
 	startup := func() {
 		err := reconcileDurableState(ctx, state, stop)
-		if err == nil {
-			err = recoverOraclePoolRounds(ctx, startupRounds)
-		}
 		if err != nil && ctx.Err() == nil && stop.Err() == nil {
 			slog.Warn("mailbox startup reconciliation failed; retrying", "error", errorChainText(err))
 			state.mailboxWake.scheduleStartupRetry(workerSweep)

@@ -1274,7 +1274,7 @@ func sessionMessageTitle(event *core.MailboxEvent) (string, error) {
 	return "", errors.New("session message is missing its sender")
 }
 
-// parentInputAcceptance owns the durable route evidence used by retries and pool recovery.
+// parentInputAcceptance owns the durable route evidence used by retries.
 func parentInputAcceptance(ctx context.Context, child, requestID string) (bool, uint64, bool, error) {
 	mailbox, err := apiBlocking(ctx, "check existing parent-message route", func() (bool, error) {
 		return store.MailboxEventExists(core.ParentMessageEventKey(requestID))

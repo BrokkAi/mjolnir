@@ -1217,11 +1217,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	clientTasks := async.NewJoinSet[struct{}]()
 	var delegationOutcome async.Result[struct{}]
 	delegationCollected := false
-	startupRounds, err := apiBlocking(ctx, "list startup oracle pool rounds", store.OpenOraclePoolRounds)
-	if err != nil {
-		return fmt.Errorf("list startup oracle pool rounds: %w", err)
-	}
-	mailboxTask := resultTask(func() error { return mailboxDeliveryRun(ctx, state, managerControl, cancellation, startupRounds) })
+	mailboxTask := resultTask(func() error { return mailboxDeliveryRun(ctx, state, managerControl, cancellation) })
 	githubWatchTask := resultTask(func() error { return githubwatch.Run(cancellation, state) })
 	alertTask := resultTask(func() error { return runAlerts(ctx, state, cancellation) })
 	var alertOutcome, mailboxOutcome, githubWatchOutcome async.Result[struct{}]

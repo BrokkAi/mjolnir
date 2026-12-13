@@ -326,61 +326,6 @@ AND (m.child_session_id=?1 OR s.request_key='oracle:' || m.dispatch_key)`, child
 	return err
 }
 
-func OpenOraclePoolRounds() ([]OraclePoolRound, error) {
-	connection, done, err := openReadSnapshot(DatabasePath())
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	type identity struct{ owner, request string }
-	rows, err := connection.Query("SELECT owner_session_id, request_id FROM oracle_pool_rounds WHERE delivered_event_key IS NULL ORDER BY created_at_ms")
-	if err != nil {
-		return nil, err
-	}
-	var ids []identity
-	for rows.Next() {
-		var id identity
-		if err := rows.Scan(&id.owner, &id.request); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	var rounds []OraclePoolRound
-	for _, id := range ids {
-		round, found, err := readOraclePoolRound(connection, id.owner, id.request)
-		if err != nil {
-			return nil, err
-		}
-		if found {
-			rounds = append(rounds, round)
-		}
-	}
-	return rounds, nil
-}
-
-func SettleOraclePoolLoss(childID string) error {
-	_, err := submitDatabaseWrite("settle stopped oracle pool member", func(connection *Connection) (unitResult, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
-		if err != nil {
-			return unitResult{}, err
-		}
-		defer tx.Rollback()
-		if err := oraclePoolLossWith(tx, childID); err != nil {
-			return unitResult{}, err
-		}
-		return unitResult{}, tx.Commit()
-	})
-	return err
-}
-
 // balanceOraclePredicate uses s as the subagent relation alias.
 const balanceOraclePredicate = `s.request_key LIKE 'oracle:%' AND NOT EXISTS
 (SELECT 1 FROM oracle_pool_members m WHERE m.owner_session_id=s.parent_session_id AND s.request_key='oracle:' || m.dispatch_key)`

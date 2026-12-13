@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -292,34 +293,6 @@ func TestOraclePoolRetryAndConcurrentQuestionRefusal(t *testing.T) {
 	}
 }
 
-func TestOraclePoolRestartSettlesUnsentMember(t *testing.T) {
-	if !isolatedTestStore(t, apiTestsModule) {
-		return
-	}
-	parent := apiParentRecord("parent-1", "parent")
-	if err := store.SaveSession(&parent); err != nil {
-		t.Fatal(err)
-	}
-	round, _, err := store.OpenOraclePoolRound(parent.ID, "restart-round", []core.SubagentChoice{{Model: "luna"}, {Model: "nova"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SettleOraclePoolMember(round.Members[0].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "first answer"}); err != nil {
-		t.Fatal(err)
-	}
-	rounds, err := store.OpenOraclePoolRounds()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := recoverOraclePoolRounds(t.Context(), rounds); err != nil {
-		t.Fatal(err)
-	}
-	pending, err := store.PendingMailboxEvents(10)
-	if err != nil || len(pending) != 1 || !strings.Contains(pending[0].EventJSON, "Mjolnir restarted before the question was sent") || !strings.Contains(pending[0].EventJSON, "first answer") {
-		t.Fatalf("pending = %+v, %v", pending, err)
-	}
-}
-
 func TestOraclePoolFollowupReusesAnsweredChild(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
@@ -461,5 +434,81 @@ func TestOraclePoolParallelFailureSettlesOnlyItsMember(t *testing.T) {
 	pending, err := store.PendingMailboxEvents(10)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("early answer = %+v, %v", pending, err)
+	}
+}
+
+// A store failure must leave the request replayable without repeating accepted dispatches.
+func TestOraclePoolRetryAfterPartialDispatchAndSettlementFailure(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	exports.mu.Lock()
+	primary := exports.records[parent.ID]
+	primary.OracleChoice = nil
+	exports.records[parent.ID] = primary
+	exports.mu.Unlock()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	config.Oracle = []core.SubagentChoice{{Model: "luna"}, {Model: "nova"}, {Model: "flash"}}
+	exports.config = &config
+	exports.failModel = "nova"
+	backend := oracleTestBackend(t, exports)
+	request := askOracleRequest("partial-retry", "Question?")
+	round, _, err := store.OpenOraclePoolRound(parent.ID, request.RequestID, config.Oracle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SettleOraclePoolMember(round.Members[2].DispatchKey, core.OraclePoolOutcome{State: "failed", Failure: "already failed"}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	trigger := fmt.Sprintf(`CREATE TRIGGER fail_pool_outcome BEFORE UPDATE OF outcome_json ON oracle_pool_members WHEN OLD.dispatch_key = '%s' BEGIN SELECT RAISE(ABORT, 'injected pool write failure'); END`, round.Members[1].DispatchKey)
+	if _, err := conn.Exec(trigger); err != nil {
+		t.Fatal(err)
+	}
+	_, err = backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+	var retryable *retryableDelegationError
+	if !errors.As(err, &retryable) {
+		t.Fatalf("expected retryable error, got %v", err)
+	}
+	prepared, stored, err := store.LoadDelegation(parent.ID, request.RequestID)
+	if err != nil || prepared == nil || stored != nil {
+		t.Fatalf("delegation after failure = %+v, %+v, %v", prepared, stored, err)
+	}
+	if len(exports.captured()) != 1 {
+		t.Fatalf("initial successful dispatches = %+v", exports.captured())
+	}
+	if _, err := conn.Exec("DROP TRIGGER fail_pool_outcome"); err != nil {
+		t.Fatal(err)
+	}
+	exports.failModel = ""
+	reply, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+	if err != nil || reply.result.IsError {
+		t.Fatalf("retry = %+v, %v", reply, err)
+	}
+	requests := exports.captured()
+	if len(requests) != 2 || requests[0].RequestKey == requests[1].RequestKey {
+		t.Fatalf("retry repeated an accepted dispatch: %+v", requests)
+	}
+	for _, child := range oracleTestChildren(t, parent.ID) {
+		output := "answer " + child.ChildSessionID
+		identity := core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTurn, State: "completed", StartPosition: 1, CompletedOrdinal: 2}
+		report := core.SubagentFinishedReport{Oracle: true, ChildSessionID: child.ChildSessionID, State: "completed", Finished: true, Output: &output}
+		if err := store.EnqueueSubagentReports(parent.ID, []store.SubagentFinishReport{{Identity: identity, Report: report}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending, err := store.PendingMailboxEvents(10)
+	if err != nil || len(pending) != 1 || !strings.Contains(pending[0].EventJSON, "already failed") {
+		t.Fatalf("combined answer = %+v, %v", pending, err)
 	}
 }

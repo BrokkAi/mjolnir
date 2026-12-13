@@ -60,7 +60,7 @@ func (a *ApiBackend) askOraclePool(ctx context.Context, owner, profile string, r
 			}
 		}
 		if err := errors.Join(settlementErrors...); err != nil {
-			return nil, err
+			return nil, &retryableDelegationError{fmt.Errorf("store oracle pool failure: %w", err)}
 		}
 	}
 	reply := jsonvalue.Object{
@@ -154,76 +154,4 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 		return struct{}{}, store.BindOraclePoolMember(member.DispatchKey, relation.ChildSessionID)
 	})
 	return earlier, err
-}
-
-// recoverOraclePoolRounds acts only on the rounds captured at daemon startup.
-func recoverOraclePoolRounds(ctx context.Context, rounds []store.OraclePoolRound) error {
-	for _, round := range rounds {
-		children, err := apiBlocking(ctx, "list pooled oracles for recovery", func() ([]store.OraclePoolChild, error) { return store.OraclePoolChildren(round.OwnerSessionID) })
-		if err != nil {
-			return err
-		}
-		for _, member := range round.Members {
-			if member.OutcomeJSON != nil {
-				continue
-			}
-			childID := member.ChildSessionID
-			registered := false
-			for _, child := range children {
-				if child.Relation.RequestKey == member.DispatchKey {
-					id := child.Relation.ChildSessionID
-					childID, registered = &id, true
-					if _, err := apiBlocking(ctx, "bind recovered oracle pool member", func() (struct{}, error) { return struct{}{}, store.BindOraclePoolMember(member.DispatchKey, id) }); err != nil {
-						var settled store.OraclePoolMemberSettled
-						if errors.As(err, &settled) {
-							childID = nil
-							break
-						}
-						return err
-					}
-					break
-				}
-			}
-			if childID == nil {
-				if _, err := apiBlocking(ctx, "settle unsent oracle pool question", func() (struct{}, error) {
-					return struct{}{}, store.SettleOraclePoolMember(member.DispatchKey, core.OraclePoolOutcome{State: "failed", Failure: "Mjolnir restarted before the question was sent"})
-				}); err != nil {
-					return err
-				}
-				continue
-			}
-			record, err := apiBlocking(ctx, "read recovered oracle", func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(*childID) })
-			if err != nil {
-				return err
-			}
-			if record == nil {
-				if _, err := apiBlocking(ctx, "settle missing oracle pool child", func() (struct{}, error) {
-					return struct{}{}, store.SettleOraclePoolMember(member.DispatchKey, core.OraclePoolOutcome{State: "failed", Failure: "the oracle stopped"})
-				}); err != nil {
-					return err
-				}
-				continue
-			}
-			if record.State == core.SessionStateLost || record.State == core.SessionStateError || record.State == core.SessionStateDestroyedWithDataLoss {
-				if _, err := apiBlocking(ctx, "settle stopped oracle pool child", func() (struct{}, error) { return struct{}{}, store.SettleOraclePoolLoss(*childID) }); err != nil {
-					return err
-				}
-				continue
-			}
-			if !registered {
-				mailbox, _, accepted, err := parentInputAcceptance(ctx, *childID, member.DispatchKey)
-				if err != nil {
-					return err
-				}
-				if !mailbox && !accepted {
-					if _, err := apiBlocking(ctx, "settle unsent oracle pool question", func() (struct{}, error) {
-						return struct{}{}, store.SettleOraclePoolMember(member.DispatchKey, core.OraclePoolOutcome{State: "failed", Failure: "Mjolnir restarted before the question was sent"})
-					}); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	}
-	return nil
 }
