@@ -1124,6 +1124,7 @@ func collectCheckpointRepositories(workspaceRoot string, specifications []Checkp
 		UntrackedFilesInclude, &CaptureConsent{})
 }
 
+// Worker callers have accepted a completed cutover; standalone callers settle first.
 func verifyOriginDeltaCaptureScope(relayRoot string, workspaceRoot string, sessionID string, repositories []CheckpointRepositorySpec, git GitCommandRunner) error {
 	path, err := launchfence.LocalSettingsPath(relayRoot)
 	if err != nil {
@@ -1635,6 +1636,7 @@ func collectCheckpointNativeArtifactsWithReports(session *core.SessionManifest, 
 // CollectCheckpointSupplementalArtifacts collects launch-scoped attachments,
 // reports and project memory with the same selection and safety checks used
 // by checkpoint archives.
+// Worker callers have accepted a completed cutover; standalone callers settle first.
 func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string, workspaceRoot string, reportDirectories *[]string) ([]core.NativeArtifact, CheckpointReportOmissions, error) {
 	attachments := core.AttachmentStoreWorker(relayRoot)
 	artifacts, err := attachments.ArchiveArtifacts()
