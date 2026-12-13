@@ -389,8 +389,8 @@ func resetWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, worke
 	return workerstaging.ResetWorkerRoot(&syncing, backend, workerRoot, mode, profile)
 }
 
-// A compatible native Move keeps its executable and native home: only the
-// worker's profile and the relay continuation seed are replaced.
+// A compatible native Move keeps its native home while replacing the
+// worker profile and relay continuation seed.
 func (c *Controller) stageRetainedNativeRestore(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, canonicalSession *core.CanonicalSessionSnapshot, queuePolicy checkpoint.QueueRestorePolicy, executor core.CommandExecutor) (*workerlaunch.StagedWorkerProfile, error) {
 	syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	defer syncing.End()
