@@ -252,9 +252,7 @@ for line in sys.stdin:
 	// Stage both the running worker and this build's lifecycle control
 	// worker.
 	stageWorkers(t, root)
-	command := core.NewCommandSpec(workerExecutable, []string{
-		"worker", "run", "--root", root, "--config", config,
-	})
+	command := core.NewCommandSpec(workerExecutable, publishTestLaunch(t, root, config))
 	command.Env = map[string]string{"MJ_INSTANCE": "wrong-launcher-instance"}
 	// Leave time for both the observation and the subsequent stop.
 	running := executeInBackground(command, ioTimeout*2)
@@ -500,12 +498,10 @@ for line in sys.stdin:
 		},
 	})
 
-	command := core.NewCommandSpec(workerExecutable, []string{
-		"worker", "run", "--root", root, "--config", config,
-	})
 	// The first run exits through dispatch. The second finds the persisted
 	// refusal while opening the relay and must never reach the bridge.
 	for range 2 {
+		command := core.NewCommandSpec(workerExecutable, publishTestLaunch(t, root, config))
 		output, err := core.NewBoundedProcessExecutor(ioTimeout).Execute(&command)
 		if err != nil {
 			t.Fatal(err)
@@ -513,7 +509,7 @@ for line in sys.stdin:
 		if output.Status == 0 {
 			t.Fatalf("the worker succeeded: %s", output.Stderr)
 		}
-		data, err := os.ReadFile(filepath.Join(root, core.WorkerExitFile))
+		data, err := os.ReadFile(filepath.Join(root, core.FencedWorkerExitFile))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -597,7 +593,7 @@ for line in sys.stdin:
 	// process tree (worker + bridge) before the temp directory is removed on
 	// any exit path.
 	stageWorkers(t, root)
-	child := exec.Command(workerExecutable, "worker", "run", "--root", root, "--config", config)
+	child := exec.Command(workerExecutable, publishTestLaunch(t, root, config)...)
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
@@ -643,7 +639,7 @@ for line in sys.stdin:
 	// the worker closes the connection. Nothing may be awaited after that.
 	var byteBuffer [1]byte
 	_, closed := client.Read(byteBuffer[:])
-	record, recordErr := os.ReadFile(filepath.Join(root, core.WorkerExitFile))
+	record, recordErr := os.ReadFile(filepath.Join(root, core.FencedWorkerExitFile))
 	stopTree()
 	if closed == nil || !(errors.Is(closed, io.EOF) || errors.Is(closed, syscall.ECONNRESET)) {
 		t.Fatalf("the worker did not close its client: %v", closed)
