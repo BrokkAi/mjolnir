@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -47,6 +49,9 @@ func newFencedRestartExecutor(live bool) *fencedRestartExecutor {
 		case strings.Contains(strings.Join(c.Args, " "), "build-id"):
 			e.commands = append(e.commands, "build-id")
 			return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+		case strings.Contains(strings.Join(c.Args, " "), "revoke-launch"):
+			e.commands = append(e.commands, "revoke-launch")
+			return core.CommandOutput{Stdout: []byte(worker.LaunchAlreadyAccepted)}, nil
 		case c.Purpose == "start detached Mjolnir worker":
 			if !strings.Contains(strings.Join(c.Args, " "), e.record.OperationID) || !strings.Contains(strings.Join(c.Args, " "), "--launch-revision") {
 				return core.CommandOutput{}, fmt.Errorf("missing launch identity: %v", c.Args)
@@ -110,7 +115,12 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 		t.Fatal("the leased relay session is not registered")
 	}
 	record := *stored
-	record.Target = smRecoverySourceTarget()
+	root := filepath.Join(t.TempDir(), core.LeasedRelaySession)
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := core.TargetLocatorLocalBare{WorkerRoot: root}
+	record.Target = target
 	record.State = core.SessionStateRunning
 	prior := "prior-native"
 	record.NativeSessionID = &prior
@@ -118,14 +128,17 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 		t.Fatal(err)
 	}
 	plan := probeAndRestartPlan()
-	root := smRecoverySourceTarget().(core.TargetLocatorLocalBare).WorkerRoot
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"replacement","state":"accepted"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan.SourceTarget = target
 	plan.LaunchRoot = root
 	plan.LaunchLocator = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	plan.LaunchRefresh = &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte("{}")}
 	id := record.ID
 	intent := store.WorkerRestartIntent{
 		OperationID:  "replacement",
-		Target:       smRecoverySourceTarget(),
+		Target:       target,
 		DesiredBuild: core.WorkerBuildID(),
 	}
 	runBlocking := func(work func(ctx context.Context) error) error {
@@ -157,9 +170,6 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 			t.Fatalf("outcome = %+v", outcome)
 		}
 		wantCommands := []string{"probe"}
-		if phase != nil && *phase == awaiting {
-			wantCommands = append(wantCommands, "read-launch")
-		}
 		if got, want := executor.commands, wantCommands; !reflect.DeepEqual(got, want) {
 			t.Fatalf("commands = %v, want %v", got, want)
 		}
@@ -177,7 +187,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	if outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
 		t.Fatalf("outcome = %+v", outcome)
 	}
-	if got, want := executor.commands, []string{"probe", "read-launch", "read-launch", "build-id", "read-launch", "publish-launch", "read-launch", "start"}; !reflect.DeepEqual(got, want) {
+	if got, want := executor.commands, []string{"probe", "revoke-launch", "read-launch", "revoke-launch", "build-id", "read-launch", "publish-launch", "read-launch", "start"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("commands = %v, want %v", got, want)
 	}
 	stale := intent
