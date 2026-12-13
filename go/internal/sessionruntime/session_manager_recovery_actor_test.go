@@ -149,6 +149,9 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	restarted := filepath.Join(relayRoot, "worker-restarted")
 	workerRoot := filepath.Join(relayRoot, "worker")
 	smWriteFenceWorker(t, workerRoot, restarted)
+	if err := os.WriteFile(filepath.Join(workerRoot, "record"), []byte(`{"revision":1,"operation_id":"full-disk-launch","state":"accepted"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// Run this synthetic SSH target locally, mapping its worker root into the fixture.
 	sshDir := t.TempDir()
 	remoteRoot := ".local/share/hel/workers/" + core.LeasedRelaySession
@@ -174,7 +177,7 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	stoppedAt := time.Now().UTC().Add(-60 * time.Second)
-	exitRecord := fmt.Sprintf(`{"reason":"relay coordinator failed: No space left on device (os error 28)","at":"%s"}`,
+	exitRecord := fmt.Sprintf(`{"launch_id":"full-disk-launch","reason":"relay coordinator failed: No space left on device (os error 28)","at":"%s"}`,
 		stoppedAt.Format("2006-01-02T15:04:05Z"))
 	target := sessiontypes.RelaySessionTarget{
 		SessionID: core.LeasedRelaySession,
