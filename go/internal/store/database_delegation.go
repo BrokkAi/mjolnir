@@ -713,6 +713,8 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 						return false, err
 					}
 					inserted = inserted || enqueued
+				}
+				if err == nil || finished.Report.State != "completed" || finished.Report.Output == nil {
 					relation.ReportedFinish = &identity
 					encoded, err := databaseMarshalJSON(relation)
 					if err != nil {

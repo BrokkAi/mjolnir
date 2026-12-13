@@ -277,8 +277,8 @@ func OraclePoolChildren(owner string) ([]OraclePoolChild, error) {
 }
 
 // oraclePoolLossWith runs inside the child's state or deletion transaction.
-// Deletion preserves an identifiable handback before its rows disappear.
-func oraclePoolLossWith(tx Queryer, childID string, deleting bool) error {
+// An identifiable handback settles as an answer before the child is lost.
+func oraclePoolLossWith(tx Queryer, childID string) error {
 	var key string
 	err := tx.QueryRow(`SELECT m.dispatch_key FROM oracle_pool_members m
 JOIN oracle_pool_rounds r ON r.owner_session_id=m.owner_session_id AND r.request_id=m.request_id
@@ -314,9 +314,6 @@ AND (m.child_session_id=?1 OR s.request_key='oracle:' || m.dispatch_key)`, child
 			}
 			current = !earlier
 		}
-	}
-	if current && !deleting {
-		return nil
 	}
 	outcome := core.OraclePoolOutcome{State: "failed", Failure: "the oracle stopped"}
 	if current {
@@ -376,7 +373,7 @@ func SettleOraclePoolLoss(childID string) error {
 			return unitResult{}, err
 		}
 		defer tx.Rollback()
-		if err := oraclePoolLossWith(tx, childID, false); err != nil {
+		if err := oraclePoolLossWith(tx, childID); err != nil {
 			return unitResult{}, err
 		}
 		return unitResult{}, tx.Commit()

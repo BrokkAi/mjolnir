@@ -51,7 +51,11 @@ To see it working: configure two oracle choices and `oracle_mode = "pool"` in an
 
 ## Decision Log
 
-- Decision: superseding the earlier late-answer suppression decisions, a pooled child finish with no unsettled member takes the ordinary singular oracle delivery path. A failed notice still settles the member and retires the child; a later answer is delivered separately.
+- Decision: on state loss or deletion, settle the member in that same transaction with its identifiable current handback, or as stopped when none exists. An unmatched pooled finish is delivered singly only when it is completed and carries output; unmatched failures are marked reported without an outbox row.
+  Rationale: stopped children may never reconcile, and the combined failure must not be followed by a duplicate singular failure. A genuine late answer remains visible.
+  Date: 2026-12-13
+
+- Decision (unmatched failures superseded above): superseding the earlier late-answer suppression decisions, a pooled child finish with no unsettled member takes the ordinary singular oracle delivery path. A failed notice still settles the member and retires the child; a later answer is delivered separately.
   Rationale: a mailbox attempt can be accepted after a failure and the oracle’s answer should not be lost.
   Date: 2026-12-13
 
@@ -78,7 +82,7 @@ To see it working: configure two oracle choices and `oracle_mode = "pool"` in an
   Rationale: startup must distinguish an unsent question from an accepted question using durable facts.
   Date: 2026-12-13
 
-- Decision: derive dispatch from the registered child relation or the reused child’s durable delivery acceptance; remove the `dispatched` flag. Hold matching finishes regardless of dispatch mark, including before binding. A pooled finish without an unsettled member follows ordinary singular delivery. Startup binds a registered unbound child, settles unsent or lost members, and leaves the remaining members for reconciliation.
+- Decision: derive dispatch from the registered child relation or the reused child’s durable delivery acceptance; remove the `dispatched` flag. Hold matching finishes regardless of dispatch mark, including before binding. A pooled finish without an unsettled member follows ordinary singular delivery only when completed with output; unmatched failures are marked reported. Startup binds a registered unbound child, settles unsent or lost members, and leaves the remaining members for reconciliation.
   Rationale: one owner per fact; the flag could not be written atomically with the spawn or delivery it described.
   Date: 2026-12-13
 
@@ -200,7 +204,7 @@ Balance path: `liveOracle` skips relations whose request keys occur in pool memb
 
 Update the `ask_oracle` tool description in `go/internal/workermcp/subagent_mcp.go` (around 1196) only where it would now be false: "The oracle remembers your earlier questions" stays true in both modes. No change needed unless the implementer finds a false statement.
 
-Milestone 4, members that will never answer. Use the store's existing child-state-write hook (`go/internal/store/database_mailbox.go` around 1590-1634, called from `go/internal/store/database_state_io.go` around 1364 and `go/internal/store/database_sessions.go` around 2436 and 3779) and the session deletion transaction (before `DELETE FROM sessions`, `go/internal/store/database_sessions.go` around 4000-4016): when a pool member child with an unsettled member moves to a state that cannot answer without a new question (the cases that hook and `core/state.go` around 1254 already classify as committed loss, failed startup, or error with no recorded handback) or is deleted, settle the member as "could not answer: the oracle stopped" in that same transaction. A reversible park, plain close for idle, or disconnection is not a loss; do not settle on it. If a handback answer is already recorded for that turn, let reconciliation deliver it first: skip settlement when the hook can see a recorded but unreconciled report. Suppress the singular "The oracle was stopped..." notice (`core.StoppedOracleLine`, written in `go/internal/daemon/daemon_close.go` around 1118-1135) for children that are pool members; the combined message reports them.
+Milestone 4, members that will never answer. Use the store's existing child-state-write hook (`go/internal/store/database_mailbox.go` around 1590-1634, called from `go/internal/store/database_state_io.go` around 1364 and `go/internal/store/database_sessions.go` around 2436 and 3779) and the session deletion transaction (before `DELETE FROM sessions`, `go/internal/store/database_sessions.go` around 4000-4016): when a pool member child with an unsettled member moves to a state that cannot answer without a new question (the cases that hook and `core/state.go` around 1254 already classify as committed loss, failed startup, or error with no recorded handback) or is deleted, settle the member as "could not answer: the oracle stopped" in that same transaction. A reversible park, plain close for idle, or disconnection is not a loss; do not settle on it. If a handback answer is already recorded for that turn, settle it as an answer in the same transaction; otherwise settle it as stopped. A pooled finish with no unsettled member is delivered singly only when completed with output; mark unmatched failures reported without a separate outbox row. Suppress the singular "The oracle was stopped..." notice (`core.StoppedOracleLine`, written in `go/internal/daemon/daemon_close.go` around 1118-1135) for children that are pool members; the combined message reports them.
 
 Startup reconciliation: at daemon startup, for every open round, settle members with neither a matching request-key relation nor durable delivery acceptance ("Mjolnir restarted before the question was sent") and members whose bound child no longer exists or is in a loss state ("the oracle stopped"). Run it in the same place other startup recovery for sub-agents runs; it is bounded by the number of open rounds.
 
