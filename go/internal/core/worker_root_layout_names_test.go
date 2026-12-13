@@ -39,7 +39,7 @@ func TestWorkerRootLayoutNames(t *testing.T) {
 		}
 		fs := token.NewFileSet()
 		var allowed [][2]int
-		if strings.HasSuffix(slash, "/core/worker_launch.go") || strings.HasSuffix(slash, "/core/relay.go") || strings.HasSuffix(slash, "/worker/worker_runtime_root_owner.go") {
+		if strings.HasSuffix(slash, "/core/worker_launch.go") || strings.HasSuffix(slash, "/core/relay.go") || strings.HasSuffix(slash, "/worker/worker_runtime_root_owner.go") || strings.HasSuffix(slash, "/targets/targets_worker_daemon.go") {
 			parsed, parseErr := parser.ParseFile(token.NewFileSet(), path, data, 0)
 			if parseErr != nil {
 				return parseErr
@@ -48,7 +48,8 @@ func TestWorkerRootLayoutNames(t *testing.T) {
 				switch d := decl.(type) {
 				case *ast.FuncDecl:
 					// Frozen holder/stop/liveness controls read the legacy identity record.
-					if (strings.HasSuffix(slash, "/core/worker_launch.go") && d.Name.Name == "WorkerRootLayouts") || (strings.HasSuffix(slash, "/worker/worker_runtime_root_owner.go") && d.Name.Name == "WriteControlIdentity") {
+					// Root reset removes legacy inputs regardless of the current layout.
+					if (strings.HasSuffix(slash, "/core/worker_launch.go") && d.Name.Name == "WorkerRootLayouts") || (strings.HasSuffix(slash, "/worker/worker_runtime_root_owner.go") && d.Name.Name == "WriteControlIdentity") || (strings.HasSuffix(slash, "/targets/targets_worker_daemon.go") && d.Name.Name == "workerResetPlan") {
 						allowed = append(allowed, [2]int{int(d.Pos()) - 1, int(d.End()) - 1})
 					}
 				case *ast.GenDecl:
