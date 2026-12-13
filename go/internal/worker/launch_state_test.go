@@ -253,6 +253,37 @@ func TestSettingsChangesSerializeRevisionAdvances(t *testing.T) {
 	}
 }
 
+func TestAcceptedLaunchWritesFrozenControlIdentity(t *testing.T) {
+	root := t.TempDir()
+	input := launchTestSettings("fixture")
+	result, err := publishFixture(root, 0, "", "worker-owner-control", "build-a", input)
+	if err != nil || result != LaunchPublished {
+		t.Fatalf("publish = %s, %v", result, err)
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	if result, err := owner.AcceptLaunch(record.Revision, record.OperationID, record.BuildID, record.BootInputs); err != nil || result != LaunchDidAccept {
+		t.Fatalf("accept = %s, %v", result, err)
+	}
+	if err := owner.WriteControlIdentity(); err != nil {
+		t.Fatal(err)
+	}
+	pid, birth, ok := rawStartupRecord(root)
+	if !ok || pid != uint32(os.Getpid()) {
+		t.Fatalf("control identity = %d / %q / %v", pid, birth, ok)
+	}
+	if actual, err := core.ProcessBirthIdentity(pid); err != nil || birth != actual {
+		t.Fatalf("control process birth = %q, actual %q, %v", birth, actual, err)
+	}
+}
+
 func TestLaunchStateCAS(t *testing.T) {
 	root := t.TempDir()
 	input := launchTestSettings("fixture")

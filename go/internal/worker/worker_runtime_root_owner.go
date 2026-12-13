@@ -6,6 +6,7 @@
 package worker
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -232,6 +233,30 @@ func (o *WorkerRootOwner) Attempt() string { return o.attempt }
 // ExitGate is the exit-record gate shared by this worker run's panic hook
 // and clean shutdown, beside RecordExitError.
 func (o *WorkerRootOwner) ExitGate() ExitRecordGate { return o.exitGate }
+
+// WriteControlIdentity preserves the frozen older holder/stop interface.
+// The caller has accepted the launch and, on Windows, created its job.
+func (o *WorkerRootOwner) WriteControlIdentity() error {
+	if o.file == nil {
+		return errors.New("worker root lock not held")
+	}
+	pid := uint32(os.Getpid())
+	birth, err := core.ProcessBirthIdentity(pid)
+	if err != nil {
+		return fmt.Errorf("identify worker process: %w", err)
+	}
+	body, err := json.Marshal(struct {
+		PID          uint32 `json:"pid"`
+		ProcessBirth string `json:"process_birth"`
+	}{PID: pid, ProcessBirth: birth})
+	if err != nil {
+		return err
+	}
+	if err := core.AtomicWriteExisting(filepath.Join(o.root, core.WorkerStartupFile), body); err != nil {
+		return fmt.Errorf("write worker control identity: %w", err)
+	}
+	return nil
+}
 
 // RecordExitError records err as this worker's exit, unless an exit was
 // already recorded, and reports whether this call wrote it.
