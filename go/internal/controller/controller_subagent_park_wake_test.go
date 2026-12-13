@@ -148,6 +148,18 @@ func (w *wakeTarget) ExecuteWithStdin(command *core.CommandSpec, input io.Reader
 	})
 	if result == worker.LaunchPublished {
 		w.settings.With(func(current *[]byte) { *current = data })
+		root := arg("--root")
+		if w.container != nil {
+			root = w.container.path(root)
+		}
+		var record []byte
+		w.launch.With(func(r *worker.LaunchRecord) { record, _ = json.Marshal(r) })
+		if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), record, 0600); err != nil {
+			return core.CommandOutput{}, err
+		}
+		if err := os.WriteFile(filepath.Join(root, core.FencedWorkerSettingsFile), data, 0600); err != nil {
+			return core.CommandOutput{}, err
+		}
 	}
 	return core.CommandOutput{Stdout: []byte(result)}, nil
 }
@@ -1249,11 +1261,11 @@ func TestSlowUnparkReleasesHandoffAndItsNextActorPreservesTheLiveBoot(t *testing
 		}
 		target := LatchRelayTarget(root, nil, ReleaseSupportSupported, false)
 		livenessProbe := core.NewCommandSpec("printf", []string{"alive\n"}).WithPurpose("probe Mjolnir worker daemon liveness")
-		backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+		backend, workerRoot, err := controller.workerPlacement(ctx, core.LatchRelaySession)
 		requireNoError(t, err)
 		plan := sessiontypes.WorkerRecoveryPlan{
 			LaunchLocator: backend,
-			LaunchRoot:    root,
+			LaunchRoot:    workerRoot,
 			SourceTarget:  sourceTarget,
 			Target:        nil,
 			Workspace:     nil,

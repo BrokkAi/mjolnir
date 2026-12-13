@@ -60,6 +60,12 @@ func TestRemoteWindowsReadLaunchConfigUsesNativeProbe(t *testing.T) {
 				return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 			}
 			line := strings.Join(command.Args, " ")
+			if command.Purpose == "inspect worker launch state" {
+				if id == "fenced" {
+					return core.CommandOutput{}, nil
+				}
+				return core.CommandOutput{Status: 1}, nil
+			}
 			if strings.Contains(line, "read-launch") {
 				record := `{"revision":0}`
 				if id == "fenced" {
