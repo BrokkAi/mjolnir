@@ -99,6 +99,9 @@ type WorkerRecoveryPlan struct {
 	// paired. Configuration bytes travel through redacted stdin only when
 	// their digest is stale.
 	LaunchRefresh *WorkerLaunchRefreshPlan
+	// LaunchLocator and LaunchRoot identify the target fence for recovery.
+	LaunchLocator core.TargetsTargetLocator
+	LaunchRoot    string
 	Restart       targets.WorkerControlPlan
 }
 

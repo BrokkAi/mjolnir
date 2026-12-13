@@ -923,6 +923,8 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 		WindowsProbeRoot: workerRoot,
 		BinaryRefresh:    binaryRefresh,
 		LaunchRefresh:    &launchRefresh,
+		LaunchLocator:    backend,
+		LaunchRoot:       workerRoot,
 		Restart:          restart,
 	}, nil
 }
