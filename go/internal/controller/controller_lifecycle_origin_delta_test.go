@@ -598,7 +598,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 			},
 		})
 		seed.Shutdown()
-		controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateRunning, false)
+		controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, false)
 		root := filepath.Join(data, "remote-worker")
 		requireNoError(t, os.MkdirAll(root, 0o755))
 		core.InstallScriptOnlyFake(root, "hel", "case \"$1 $2\" in 'worker identity-alive'|'worker liveness') echo alive;; *) exit 1;; esac\n")
@@ -622,6 +622,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 		lease, err := handle.LeaseConnection(ctx, &admission)
 		requireNoError(t, err)
 		var held controllerRelayLease = controllerRelayLeaseManaged{handle: *handle, lease: lease}
+		defer dropHeldRelay(&held)
 		cancelled := &originDeltaCancelProbe{}
 		mode, present, err := attempt.liveWorkerMode(cancelled)
 		requireNoError(t, err)

@@ -544,11 +544,17 @@ const priorityRowClickIndex = -1
 
 // handlePriorityRowClick shows Priority, and a second click on the row within
 // the double-click interval hands the keyboard to the deck, as Enter does.
-func (d *DashboardState) handlePriorityRowClick() DashboardAction {
+// showPriorityFromBand is what any click on the Sessions pane's Priority band
+// does first: Priority becomes the main view with the keyboard on Sessions.
+func (d *DashboardState) showPriorityFromBand() {
 	d.recenterOnSelection = nil
 	d.focus = FocusSessions
 	d.setSessionActionFocus(nil)
 	d.ShowPriority()
+}
+
+func (d *DashboardState) handlePriorityRowClick() DashboardAction {
+	d.showPriorityFromBand()
 	now := time.Now()
 	last := d.lastRowClick
 	if last != nil && last.focus == FocusSessions && last.index == priorityRowClickIndex &&

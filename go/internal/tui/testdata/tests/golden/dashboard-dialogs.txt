@@ -4,14 +4,14 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   O                                                                                       │
-│○ Priority                                                                                        │
-│             ╭ × Suspension could not complete ─────────────────────────────────────╮  on.        │
-│hel ───────  │Session: ACP pretty name                                              │             │
-│› · ACP pre  │                                                                      │             │
-│  Idle  pod  │Suspension failed: archive unavailable                                │             │
-│  │ No mess  │                                                                      │             │
-│  │          │c Cancel  ·  r Retry suspension  ·  s Suspend without checkpoint…     │             │
-│             │                                                                      │             │
+│                                                                                                  │
+│  Priority   ╭ × Suspension could not complete ─────────────────────────────────────╮  on.        │
+│             │Session: ACP pretty name                                              │             │
+│hel ───────  │                                                                      │             │
+│› · ACP pre  │Suspension failed: archive unavailable                                │             │
+│  Idle  pod  │                                                                      │             │
+│  │ No mess  │c Cancel  ·  r Retry suspension  ·  s Suspend without checkpoint…     │             │
+│  │          │                                                                      │             │
 │             │                                                                      │  ───────────╯
 │             │                                                                      │  ───────────╮
 │             │                                                                      │             │
@@ -35,14 +35,14 @@ action: Suspend { session_id: "session-1", consent: SuspendConsent { interrupt: 
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
-│             │Save a recovery copy and release the environment.                     │  on.        │
-│hel ───────  │You can resume this session later.                                    │             │
-│› · ACP pre  │7 untracked files will not be kept (ignored files are never kept):    │             │
-│  Idle  pod  │  scratch-1.txt                                                       │             │
-│  │ No mess  │  scratch-2.txt                                                       │             │
-│  │          │  scratch-3.txt                                                       │             │
-│             │  scratch-4.txt                                                       │             │
+│             │Session: session-1                                                    │             │
+│  Priority   │Save a recovery copy and release the environment.                     │  on.        │
+│             │You can resume this session later.                                    │             │
+│hel ───────  │7 untracked files will not be kept (ignored files are never kept):    │             │
+│› · ACP pre  │  scratch-1.txt                                                       │             │
+│  Idle  pod  │  scratch-2.txt                                                       │             │
+│  │ No mess  │  scratch-3.txt                                                       │             │
+│  │          │  scratch-4.txt                                                       │             │
 │             │  scratch-5.txt                                                       │  ───────────╯
 │             │  and 2 more (v to view all)                                          │  ───────────╮
 │             │                                                                      │             │
@@ -65,14 +65,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
-│             │Save a recovery copy and release the environment.                     │  on.        │
-│hel ───────  │You can resume this session later.                                    │             │
-│› · ACP pre  │In-progress Git operation (rebase) will be aborted, discarding        │             │
-│  Idle  pod  │conflict resolution.                                                  │             │
-│  │ No mess  │                                                                      │             │
-│  │          │c Cancel  ·  a Continue anyway                                        │             │
-│             │                                                                      │             │
+│             │Session: session-1                                                    │             │
+│  Priority   │Save a recovery copy and release the environment.                     │  on.        │
+│             │You can resume this session later.                                    │             │
+│hel ───────  │In-progress Git operation (rebase) will be aborted, discarding        │             │
+│› · ACP pre  │conflict resolution.                                                  │             │
+│  Idle  pod  │                                                                      │             │
+│  │ No mess  │c Cancel  ·  a Continue anyway                                        │             │
+│  │          │                                                                      │             │
 │             │                                                                      │  ───────────╯
 │             │                                                                      │  ───────────╮
 │             │                                                                      │             │
@@ -95,14 +95,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
-│             │Save a recovery copy and release the environment.                     │  on.        │
-│hel ───────  │You can resume this session later.                                    │             │
-│› · ACP pre  │Raw checkout is kept in place; untracked files do not travel with the │             │
-│  Idle  pod  │snapshot.                                                             │             │
-│  │ No mess  │7 untracked files stay in the raw checkout:                           │             │
-│  │          │  scratch-1.txt                                                       │             │
-│             │  scratch-2.txt                                                       │             │
+│             │Session: session-1                                                    │             │
+│  Priority   │Save a recovery copy and release the environment.                     │  on.        │
+│             │You can resume this session later.                                    │             │
+│hel ───────  │Raw checkout is kept in place; untracked files do not travel with the │             │
+│› · ACP pre  │snapshot.                                                             │             │
+│  Idle  pod  │7 untracked files stay in the raw checkout:                           │             │
+│  │ No mess  │  scratch-1.txt                                                       │             │
+│  │          │  scratch-2.txt                                                       │             │
 │             │  scratch-3.txt                                                       │  ───────────╯
 │             │  scratch-4.txt                                                       │  ───────────╮
 │             │  scratch-5.txt                                                       │             │
@@ -125,14 +125,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
-│             │Save a recovery copy and release the environment.                     │  on.        │
-│hel ───────  │You can resume this session later.                                    │             │
-│› · ACP pre  │Raw checkout is kept in place; untracked files do not travel with the │             │
-│  Idle  pod  │snapshot.                                                             │             │
-│  │ No mess  │7 untracked files stay in the raw checkout:                           │             │
-│  │          │  scratch-1.txt                                                       │             │
-│             │  scratch-2.txt                                                       │             │
+│             │Session: session-1                                                    │             │
+│  Priority   │Save a recovery copy and release the environment.                     │  on.        │
+│             │You can resume this session later.                                    │             │
+│hel ───────  │Raw checkout is kept in place; untracked files do not travel with the │             │
+│› · ACP pre  │snapshot.                                                             │             │
+│  Idle  pod  │7 untracked files stay in the raw checkout:                           │             │
+│  │ No mess  │  scratch-1.txt                                                       │             │
+│  │          │  scratch-2.txt                                                       │             │
 │             │  scratch-3.txt                                                       │  ───────────╯
 │             │  scratch-4.txt                                                       │  ───────────╮
 │             │  scratch-5.txt                                                       │             │
@@ -155,14 +155,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
 │ Create   O  │Session: session-1                                                    │             │
-│○ Priority   │Cannot suspend until these blockers are resolved:                     │             │
-│             │1. Hidden tracked edits (7 items)                                     │  on.        │
-│hel ───────  │  - linked/file-1.txt                                                 │             │
-│› · ACP pre  │  - linked/file-2.txt                                                 │             │
-│  Idle  pod  │  - linked/file-3.txt                                                 │             │
-│  │ No mess  │  - linked/file-4.txt                                                 │             │
-│  │          │  - linked/file-5.txt                                                 │             │
-│             │  and 2 more (v to view all)                                          │             │
+│             │Cannot suspend until these blockers are resolved:                     │             │
+│  Priority   │1. Hidden tracked edits (7 items)                                     │  on.        │
+│             │  - linked/file-1.txt                                                 │             │
+│hel ───────  │  - linked/file-2.txt                                                 │             │
+│› · ACP pre  │  - linked/file-3.txt                                                 │             │
+│  Idle  pod  │  - linked/file-4.txt                                                 │             │
+│  │ No mess  │  - linked/file-5.txt                                                 │             │
+│  │          │  and 2 more (v to view all)                                          │             │
 │             │  Fix: Clear index flags in the linked checkout before suspending.    │  ───────────╯
 │             │                                                                      │  ───────────╮
 │             │c Cancel  ·  f Fix safe blockers  ·  a Ask session to fix  ·  s       │             │
@@ -185,14 +185,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
 │ Create   O  │Session: session-1                                                    │             │
-│○ Priority   │Cannot suspend until these blockers are resolved:                     │             │
-│             │1. Hidden tracked edits (7 items)                                     │  on.        │
-│hel ───────  │  - linked/file-1.txt                                                 │             │
-│› · ACP pre  │  - linked/file-2.txt                                                 │             │
-│  Idle  pod  │  - linked/file-3.txt                                                 │             │
-│  │ No mess  │  - linked/file-4.txt                                                 │             │
-│  │          │  - linked/file-5.txt                                                 │             │
-│             │  - linked/file-6.txt                                                 │             │
+│             │Cannot suspend until these blockers are resolved:                     │             │
+│  Priority   │1. Hidden tracked edits (7 items)                                     │  on.        │
+│             │  - linked/file-1.txt                                                 │             │
+│hel ───────  │  - linked/file-2.txt                                                 │             │
+│› · ACP pre  │  - linked/file-3.txt                                                 │             │
+│  Idle  pod  │  - linked/file-4.txt                                                 │             │
+│  │ No mess  │  - linked/file-5.txt                                                 │             │
+│  │          │  - linked/file-6.txt                                                 │             │
 │             │  - linked/file-7.txt                                                 │  ───────────╯
 │             │  Fix: Clear index flags in the linked checkout before suspending.    │  ───────────╮
 │             │                                                                      │             │
@@ -215,14 +215,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
-│             │Discard workspace Git changes and save session history only?          │  on.        │
-│hel ───────  │Resuming will start from a fresh checkout with your conversation      │             │
-│› · ACP pre  │history intact.                                                       │             │
-│  Idle  pod  │Removing the clone removes its shared .git directory, invalidating    │             │
-│  │ No mess  │linked worktrees outside the clone (including locked ones) and        │             │
-│  │          │discarding their unpushed commits and staged changes.                 │             │
-│             │                                                                      │             │
+│             │Session: session-1                                                    │             │
+│  Priority   │Discard workspace Git changes and save session history only?          │  on.        │
+│             │Resuming will start from a fresh checkout with your conversation      │             │
+│hel ───────  │history intact.                                                       │             │
+│› · ACP pre  │Removing the clone removes its shared .git directory, invalidating    │             │
+│  Idle  pod  │linked worktrees outside the clone (including locked ones) and        │             │
+│  │ No mess  │discarding their unpushed commits and staged changes.                 │             │
+│  │          │                                                                      │             │
 │             │b Back  ·  s Suspend with history only                                │  ───────────╯
 │             │                                                                      │  ───────────╮
 │             │                                                                      │             │
@@ -245,14 +245,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│○ Priority   │Session: session-1                                                    │             │
-│             │Save a recovery copy and release the environment.                     │  on.        │
-│hel ───────  │You can resume this session later.                                    │             │
-│› · ACP pre  │A turn is currently running; suspend will ask before interrupting.    │             │
-│  Idle  pod  │Sub-agent "native-child" has not handed back; suspending stops it.    │             │
-│  │ No mess  │                                                                      │             │
-│  │          │c Cancel  ·  a Continue anyway                                        │             │
-│             │                                                                      │             │
+│             │Session: session-1                                                    │             │
+│  Priority   │Save a recovery copy and release the environment.                     │  on.        │
+│             │You can resume this session later.                                    │             │
+│hel ───────  │A turn is currently running; suspend will ask before interrupting.    │             │
+│› · ACP pre  │Sub-agent "native-child" has not handed back; suspending stops it.    │             │
+│  Idle  pod  │                                                                      │             │
+│  │ No mess  │c Cancel  ·  a Continue anyway                                        │             │
+│  │          │                                                                      │             │
 │             │                                                                      │  ───────────╯
 │             │                                                                      │  ───────────╮
 │             │                                                                      │             │
@@ -276,14 +276,14 @@ action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
 │                                      ││                                                                              │
-│hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
-│› · ACP pretty name                 ⋯ ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty                                                                                                        │
 │  Idle  podman                                                                                                        │
-│  │ No message                                                                                                        │
-│  │             ╭ × Target actions ──────────────────────────────────────────────────────────────────╮                │
-│                │podman                   local Podman                                               │                │
+│  │ No message  ╭ × Target actions ──────────────────────────────────────────────────────────────────╮                │
+│  │             │podman                   local Podman                                               │                │
 │                │                                                                                    │                │
 │                │                                                                                    │                │
 │                │                                                                                    │                │
@@ -313,14 +313,14 @@ action: TestTarget { target_id: "podman" }
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
 │                                      ││                                                                              │
-│hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
-│› · ACP pretty name                 ⋯ ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty                                                                                                        │
 │  Idle  podman                                                                                                        │
-│  │ No message                                                                                                        │
-│  │             ╭ × Target actions ──────────────────────────────────────────────────────────────────╮                │
-│                │podman                   local Podman                                               │                │
+│  │ No message  ╭ × Target actions ──────────────────────────────────────────────────────────────────╮                │
+│  │             │podman                   local Podman                                               │                │
 │                │                                                                                    │                │
 │                │podman: ready                                                                       │                │
 │                │                                                                                    │                │
@@ -349,14 +349,14 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
 │                                      ││                                                                              │
-│hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
-│› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                  Select a session to open its conversation.                  │
-│  │ No messages yet                   ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty name                 ⋯ ││                  Select a session to open its conversation.                  │
+│  Idle  podman  codex-1               ││                                                                              │
+│  │ No messages yet                                                                                                   │
 │  │                                                                                                                   │
-│                                                                                                                      │
 │                       ╭ × Rename target ID ──────────────────────────────────────────────────╮                       │
 │                       │Current target ID: podman                                             │                       │
 │                       │                                                                      │                       │
@@ -385,14 +385,14 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
 │                                      ││                                                                              │
-│hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
-│› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                  Select a session to open its conversation.                  │
-│  │ No messages yet                   ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty name                 ⋯ ││                  Select a session to open its conversation.                  │
+│  Idle  podman  codex-1               ││                                                                              │
+│  │ No messages yet                                                                                                   │
 │  │                                                                                                                   │
-│                                                                                                                      │
 │                       ╭ × Rename target ID ──────────────────────────────────────────────────╮                       │
 │                       │Current target ID: podman                                             │                       │
 │                       │                                                                      │                       │
@@ -424,14 +424,14 @@ action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
 │                                      ││                                                                              │
-│hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
-│› · ACP pretty name                 ⋯ ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty                                                                                                        │
 │  Idle  podman                                                                                                        │
-│  │ No message                                                                                                        │
-│  │             ╭ × Target actions ──────────────────────────────────────────────────────────────────╮                │
-│                │podman                   local Podman                                               │                │
+│  │ No message  ╭ × Target actions ──────────────────────────────────────────────────────────────────╮                │
+│  │             │podman                   local Podman                                               │                │
 │                │                                                                                    │                │
 │                │                                                                                    │                │
 │                │                                                                                    │                │
@@ -461,14 +461,14 @@ action: ProbeGitStatus { session_id: "session-1" }
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││        Select a session to open its conversation.        │
-│○ Prior                                                                                           │
 │                                                                                                  │
-│hel ───  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
-│› · ACP  │Reading the checkout…                                                         │         │
-│  Idle   │                                                                              │  ───────╯
-│  │ No   │                                                                              │  ───────╮
-│  │      │                                                                              │         │
-│         │                                                                              │  en.    │
+│  Prior                                                                                           │
+│         ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
+│hel ───  │Reading the checkout…                                                         │         │
+│› · ACP  │                                                                              │  ───────╯
+│  Idle   │                                                                              │  ───────╮
+│  │ No   │                                                                              │         │
+│  │      │                                                                              │  en.    │
 ╰───────  │                                                                              │  ───────╯
 ╭ Target  │  Refresh (r)     Close                                                       │   ▁   ▄ ╮
 │  Host   ╰──────────────────────────────────────────────────────────────────────────────╯  achine │
@@ -487,14 +487,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
 ╭ Sessio  │⎇ feature/dialogs ↑3 ↓1 ±36   36 files · +666 −630                            │         │
 │ Create  │                                                                              │         │
-│○ Prior  │modified src/module-00.rs         +1 −0                                       │         │
-│         │modified src/module-01.rs         +2 −1                                      ▐│         │
-│hel ───  │modified src/module-02.rs         +3 −2                                      ▐│         │
-│› · ACP  │modified src/module-03.rs         +4 −3                                      ▐│         │
-│  Idle   │modified src/module-04.rs         +5 −4                                      ▐│  ───────╯
-│  │ No   │modified src/module-05.rs         +6 −5                                      ││  ───────╮
-│  │      │modified src/module-06.rs         +7 −6                                      ││         │
-│         │modified src/module-07.rs         +8 −7                                      ││  en.    │
+│         │modified src/module-00.rs         +1 −0                                       │         │
+│  Prior  │modified src/module-01.rs         +2 −1                                      ▐│         │
+│         │modified src/module-02.rs         +3 −2                                      ▐│         │
+│hel ───  │modified src/module-03.rs         +4 −3                                      ▐│         │
+│› · ACP  │modified src/module-04.rs         +5 −4                                      ▐│  ───────╯
+│  Idle   │modified src/module-05.rs         +6 −5                                      ││  ───────╮
+│  │ No   │modified src/module-06.rs         +7 −6                                      ││         │
+│  │      │modified src/module-07.rs         +8 −7                                      ││  en.    │
 ╰───────  │modified src/module-08.rs         +9 −8                                      ││  ───────╯
 ╭ Target  │modified src/module-09.rs        +10 −9                                      ││   ▁   ▄ ╮
 │  Host   │modified src/module-10.rs       +11 −10                                      ││  achine │
@@ -513,14 +513,14 @@ Enter op
 ╰───────  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
 ╭ Sessio  │⎇ feature/dialogs ↑3 ↓1 ±36   36 files · +666 −630                            │         │
 │ Create  │                                                                              │         │
-│○ Prior  │modified src/module-10.rs       +11 −10                                       │         │
-│         │modified src/module-11.rs       +12 −11                                      ││         │
-│hel ───  │modified src/module-12.rs       +13 −12                                      ││         │
-│› · ACP  │modified src/module-13.rs       +14 −13                                      ││         │
-│  Idle   │modified src/module-14.rs       +15 −14                                      ▐│  ───────╯
-│  │ No   │modified src/module-15.rs       +16 −15                                      ▐│  ───────╮
-│  │      │modified src/module-16.rs       +17 −16                                      ▐│         │
-│         │modified src/module-17.rs       +18 −17                                      ▐│  en.    │
+│         │modified src/module-10.rs       +11 −10                                       │         │
+│  Prior  │modified src/module-11.rs       +12 −11                                      ││         │
+│         │modified src/module-12.rs       +13 −12                                      ││         │
+│hel ───  │modified src/module-13.rs       +14 −13                                      ││         │
+│› · ACP  │modified src/module-14.rs       +15 −14                                      ▐│  ───────╯
+│  Idle   │modified src/module-15.rs       +16 −15                                      ▐│  ───────╮
+│  │ No   │modified src/module-16.rs       +17 −16                                      ▐│         │
+│  │      │modified src/module-17.rs       +18 −17                                      ▐│  en.    │
 ╰───────  │modified src/module-18.rs       +19 −18                                      ││  ───────╯
 ╭ Target  │modified src/module-19.rs       +20 −19                                      ││   ▁   ▄ ╮
 │  Host   │modified src/module-20.rs       +21 −20                                      ││  achine │
@@ -541,14 +541,14 @@ action: None
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││        Select a session to open its conversation.        │
-│○ Priority                            ││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
 │                                      ││                                                          │
 │hel ──────────────────────────────────││                                                          │
-│› · ACP pretty name  ⎇ featur…logs  ⋯ ││                                                          │
-│  Idle  podman  codex-1               │╰──────────────────────────────────────────────────────────╯
-│  │ No messages yet                   │╭ No conversation open ────────────────────────────────────╮
-│  │                                   ││No conversation open.                                     │
-│                                      ││Press Tab for Sessions, then Enter on the one to open.    │
+│› · ACP pretty name  ⎇ featur…logs  ⋯ │╰──────────────────────────────────────────────────────────╯
+│  Idle  podman  codex-1               │╭ No conversation open ────────────────────────────────────╮
+│  │ No messages yet                   ││No conversation open.                                     │
+│  │                                   ││Press Tab for Sessions, then Enter on the one to open.    │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                     Add machine │
@@ -567,14 +567,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                     ✦  M J O L N I R                     │
-│○ Priority                            ││                                                          │
-│                                      ││        Select a session to open its conversation.        │
-│hel ──────────────────────────────────││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││        Select a session to open its conversation.        │
+│                                      ││                                                          │
+│hel ───────                                                                                       │
 │› · ACP pre                                                                                       │
-│  Idle  pod                                                                                       │
-│  │ No mess  ╭ × ✦ Commands ───────────────────────────────────────────── 1 command ╮             │
-│  │          │Recent messages                                                       │             │
-│             │  Anywhere  ────────────────────────────────────────────────────────  │             │
+│  Idle  pod  ╭ × ✦ Commands ───────────────────────────────────────────── 1 command ╮             │
+│  │ No mess  │Recent messages                                                       │             │
+│  │          │  Anywhere  ────────────────────────────────────────────────────────  │             │
 │             │› Recent messages                                                     │  ───────────╯
 │             │Show the last notices the footer reported, newest first, including    │  ───────────╮
 │             │failures that replaced each other.                                    │             │
@@ -598,14 +598,14 @@ action: None
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
-│○ Prior  ╭ × Recent messages ───────────────────────────────────────────────────────────╮         │
-│         ????? ago Build step 11 failed: the remote worker could not start its checkout or│         │
-│hel ───  │load the requested profile                                                    │         │
-│› · ACP  ????? ago Build step 10 failed: the remote worker could not start its checkout or│         │
-│  Idle   │load the requested profile                                                    │         │
-│  │ No   ????? ago Build step 09 failed: the remote worker could not start its checkout or│         │
-│  │      │load the requested profile                                                    │         │
-│         ????? ago Build step 08 failed: the remote worker could not start its checkout or│         │
+│         ╭ × Recent messages ───────────────────────────────────────────────────────────╮         │
+│  Prior  ????? ago Build step 11 failed: the remote worker could not start its checkout or│         │
+│         │load the requested profile                                                    │         │
+│hel ───  ????? ago Build step 10 failed: the remote worker could not start its checkout or│         │
+│› · ACP  │load the requested profile                                                    │         │
+│  Idle   ????? ago Build step 09 failed: the remote worker could not start its checkout or│         │
+│  │ No   │load the requested profile                                                    │         │
+│  │      ????? ago Build step 08 failed: the remote worker could not start its checkout or│         │
 │         │load the requested profile                                                    │  ───────╯
 │         ????? ago Build step 07 failed: the remote worker could not start its checkout or│  ───────╮
 │         │load the requested profile                                                    │         │
@@ -628,14 +628,14 @@ action: None
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
-│○ Prior  ╭ × Recent messages ───────────────────────────────────────────────────────────╮         │
-│         ????? ago Build step 06 failed: the remote worker could not start its checkout or│         │
-│hel ───  │load the requested profile                                                    │         │
-│› · ACP  ????? ago Build step 05 failed: the remote worker could not start its checkout or│         │
-│  Idle   │load the requested profile                                                    │         │
-│  │ No   ????? ago Build step 04 failed: the remote worker could not start its checkout or│         │
-│  │      │load the requested profile                                                    │         │
-│         ????? ago Build step 03 failed: the remote worker could not start its checkout or│         │
+│         ╭ × Recent messages ───────────────────────────────────────────────────────────╮         │
+│  Prior  ????? ago Build step 06 failed: the remote worker could not start its checkout or│         │
+│         │load the requested profile                                                    │         │
+│hel ───  ????? ago Build step 05 failed: the remote worker could not start its checkout or│         │
+│› · ACP  │load the requested profile                                                    │         │
+│  Idle   ????? ago Build step 04 failed: the remote worker could not start its checkout or│         │
+│  │ No   │load the requested profile                                                    │         │
+│  │      ????? ago Build step 03 failed: the remote worker could not start its checkout or│         │
 │         │load the requested profile                                                    │  ───────╯
 │         ????? ago Build step 02 failed: the remote worker could not start its checkout or│  ───────╮
 │         │load the requested profile                                                    │         │
@@ -659,35 +659,35 @@ action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
 │                                      ││                                                                              │
-│  · CPU session 06             11%  ⋯ ││                                                                              │
-│  Idle  podman [5]  codex-1           ││                               ✦  M J O L N I R                               │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ▐│                  Select a session to open its conversation.                  │
-│                                      ▐│                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
+│                                      ││                                                                              │
+│  · CPU session 06             11%  ⋯ ││                               ✦  M J O L N I R                               │
+│  Idle  podman [5]  codex-1           ││                                                                              │
+│  │ No messages yet                   ▐│                  Select a session to open its conversation.                  │
+│  │                                   ▐│                                                                              │
+│                                                                                                                      │
 │  · CPU sessio                                                                                                        │
-│  Idle  podman                                                                                                        │
-│  │ No message  ╭ × ✦ Commands ─────────────────────────────────────────────────────────── 1 command ╮                │
-│  │             │CPU by session                                                                      │                │
-│                │  Anywhere  ──────────────────────────────────────────────────────────────────────  │                │
-│  · CPU sessio  │› CPU by session                                                                    │                │
-│  Idle  podman  │Show live sessions grouped by machine, with each session's CPU share over about the │                │
-│  │ No message  │last hour, highest first.                                                           │                │
-│  │             │  Run                                                                               │                │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
-│  · CPU sessio                                                                                          ──────────────╮
-│  Idle  podman                                                                                                        │
-│  │ No messages yet                   ││Press Tab for Sessions, then Enter on the one to open.                        │
-│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│› · ACP pretty name            23%  ⋯ ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
-│  Idle  podman [9]  codex-1           │╰──────────────────────────────────────────────────────────────────────────────╯
-│  │ No messages yet                   │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
-│  │                                   ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
-│  · CPU session 10             11%  ⋯ ││OPENAI                                                                        │
-│  Idle  podman [10]  codex-1          ││ + 2 refreshing…                                                              │
+│  Idle  podman  ╭ × ✦ Commands ─────────────────────────────────────────────────────────── 1 command ╮                │
+│  │ No message  │CPU by session                                                                      │                │
+│  │             │  Anywhere  ──────────────────────────────────────────────────────────────────────  │                │
+│                │› CPU by session                                                                    │                │
+│  · CPU sessio  │Show live sessions grouped by machine, with each session's CPU share over about the │                │
+│  Idle  podman  │last hour, highest first.                                                           │                │
+│  │ No message  │  Run                                                                               │                │
+│  │             ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
+│                                                                                                        ──────────────╮
+│  · CPU sessio                                                                                                        │
+│  Idle  podman [8]  codex-1           ││Press Tab for Sessions, then Enter on the one to open.                        │
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│› · ACP pretty name            23%  ⋯ │╰──────────────────────────────────────────────────────────────────────────────╯
+│  Idle  podman [9]  codex-1           │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│  │ No messages yet                   ││ANTHROPIC                                                                     │
+│  │                                   ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│  · CPU session 10             11%  ⋯ ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 action: None
@@ -698,35 +698,35 @@ action: None
 ╰─────────                                                                                                             │
 ╭ Sessions  ╭ × CPU by session ────────────────────────────────────────────────────────────────────────────╮           │
 │ Create    │  podman · 171% hourly                                                                        │           │
-│○ Priorit  │                                                                                              │           │
-│           │  ACP pretty name  [codex-1]  18% hourly (process tree)                             ✓ Hourly  │           │
-│  · CPU s  │                                                                                      Recent  │           │
-│  Idle  p  │  CPU session 18  [codex-1]  9.8% hourly (process tree)                                       │           │
-│  │ No me  │                                                                                              │           │
-│  │        │  CPU session 17  [codex-1]  9.7% hourly (process tree)                                       │           │
 │           │                                                                                              │           │
-│  · CPU s  │  CPU session 16  [codex-1]  9.6% hourly (process tree)                                       │           │
+│  Priorit  │  ACP pretty name  [codex-1]  18% hourly (process tree)                             ✓ Hourly  │           │
+│           │                                                                                      Recent  │           │
+│  · CPU s  │  CPU session 18  [codex-1]  9.8% hourly (process tree)                                       │           │
 │  Idle  p  │                                                                                              │           │
-│  │ No me  │  CPU session 15  [codex-1]  9.5% hourly (process tree)                                       │           │
+│  │ No me  │  CPU session 17  [codex-1]  9.7% hourly (process tree)                                       │           │
 │  │        │                                                                                              │           │
-│           │  CPU session 14  [codex-1]  9.4% hourly (process tree)                                       │           │
+│           │  CPU session 16  [codex-1]  9.6% hourly (process tree)                                       │           │
 │  · CPU s  │                                                                                              │           │
-│  Idle  p  │  CPU session 13  [codex-1]  9.3% hourly (process tree)                                       │           │
+│  Idle  p  │  CPU session 15  [codex-1]  9.5% hourly (process tree)                                       │           │
 │  │ No me  │                                                                                              │           │
-│  │        │  CPU session 12  [codex-1]  9.2% hourly (process tree)                                       │           │
-│           │                                                                                              │  ─────────╯
-│  · CPU s  │  CPU session 11  [codex-1]  9.1% hourly (process tree)                                       │  ─────────╮
+│  │        │  CPU session 14  [codex-1]  9.4% hourly (process tree)                                       │           │
+│           │                                                                                              │           │
+│  · CPU s  │  CPU session 13  [codex-1]  9.3% hourly (process tree)                                       │           │
 │  Idle  p  │                                                                                              │           │
-│  │ No me  │  CPU session 10  [codex-1]  9.0% hourly (process tree)                                       │           │
+│  │ No me  │  CPU session 12  [codex-1]  9.2% hourly (process tree)                                       │           │
 │  │        │                                                                                              │  ─────────╯
-│           │  CPU session 09  [codex-1]  8.9% hourly (process tree)                                       │  ── ▁   ▄ ╮
-│› · ACP p  │                                                                                              │   machine │
-│  Idle  p  │  CPU session 08  [codex-1]  8.8% hourly (process tree)                                       │  ─────────╯
-│  │ No me  │                                                                                              │  ── ▁   ▄ ╮
-│  │        │←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes                                            │           │
-│           │  Close                                                                                       │           │
-│  · CPU s  ╰──────────────────────────────────────────────────────────────────────────────────────────────╯           │
-│  Idle  p                                                                                                             │
+│           │  CPU session 11  [codex-1]  9.1% hourly (process tree)                                       │  ─────────╮
+│  · CPU s  │                                                                                              │           │
+│  Idle  p  │  CPU session 10  [codex-1]  9.0% hourly (process tree)                                       │           │
+│  │ No me  │                                                                                              │  ─────────╯
+│  │        │  CPU session 09  [codex-1]  8.9% hourly (process tree)                                       │  ── ▁   ▄ ╮
+│           │                                                                                              │   machine │
+│› · ACP p  │  CPU session 08  [codex-1]  8.8% hourly (process tree)                                       │  ─────────╯
+│  Idle  p  │                                                                                              │  ── ▁   ▄ ╮
+│  │ No me  │←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes                                            │           │
+│  │        │  Close                                                                                       │           │
+│           ╰──────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│  · CPU s                                                                                                             │
 ╰─────────                                                                                                    ─────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 
@@ -736,35 +736,35 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────                                                                                                             │
 ╭ Sessions  ╭ × CPU by session ────────────────────────────────────────────────────────────────────────────╮           │
 │ Create    │  podman · 171% hourly                                                                        │           │
-│○ Priorit  │                                                                                              │           │
-│           │  CPU session 15  [codex-1]  9.5% hourly (process tree)                             ✓ Hourly  │           │
-│  · CPU s  │                                                                                      Recent  │           │
-│  Idle  p  │  CPU session 14  [codex-1]  9.4% hourly (process tree)                                       │           │
-│  │ No me  │                                                                                              │           │
-│  │        │  CPU session 13  [codex-1]  9.3% hourly (process tree)                                       │           │
 │           │                                                                                              │           │
-│  · CPU s  │  CPU session 12  [codex-1]  9.2% hourly (process tree)                                       │           │
+│  Priorit  │  CPU session 15  [codex-1]  9.5% hourly (process tree)                             ✓ Hourly  │           │
+│           │                                                                                      Recent  │           │
+│  · CPU s  │  CPU session 14  [codex-1]  9.4% hourly (process tree)                                       │           │
 │  Idle  p  │                                                                                              │           │
-│  │ No me  │  CPU session 11  [codex-1]  9.1% hourly (process tree)                                       │           │
+│  │ No me  │  CPU session 13  [codex-1]  9.3% hourly (process tree)                                       │           │
 │  │        │                                                                                              │           │
-│           │  CPU session 10  [codex-1]  9.0% hourly (process tree)                                       │           │
+│           │  CPU session 12  [codex-1]  9.2% hourly (process tree)                                       │           │
 │  · CPU s  │                                                                                              │           │
-│  Idle  p  │  CPU session 09  [codex-1]  8.9% hourly (process tree)                                       │           │
+│  Idle  p  │  CPU session 11  [codex-1]  9.1% hourly (process tree)                                       │           │
 │  │ No me  │                                                                                              │           │
-│  │        │  CPU session 08  [codex-1]  8.8% hourly (process tree)                                       │           │
-│           │                                                                                              │  ─────────╯
-│  · CPU s  │  CPU session 07  [codex-1]  8.7% hourly (process tree)                                       │  ─────────╮
+│  │        │  CPU session 10  [codex-1]  9.0% hourly (process tree)                                       │           │
+│           │                                                                                              │           │
+│  · CPU s  │  CPU session 09  [codex-1]  8.9% hourly (process tree)                                       │           │
 │  Idle  p  │                                                                                              │           │
-│  │ No me  │  CPU session 06  [codex-1]  8.6% hourly (process tree)                                       │           │
+│  │ No me  │  CPU session 08  [codex-1]  8.8% hourly (process tree)                                       │           │
 │  │        │                                                                                              │  ─────────╯
-│           │  CPU session 05  [codex-1]  8.5% hourly (process tree)                                       │  ── ▁   ▄ ╮
-│› · ACP p  │                                                                                              │   machine │
-│  Idle  p  │  CPU session 04  [codex-1]  8.4% hourly (process tree)                                       │  ─────────╯
-│  │ No me  │                                                                                              │  ── ▁   ▄ ╮
-│  │        │←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes                                            │           │
-│           │  Close                                                                                       │           │
-│  · CPU s  ╰──────────────────────────────────────────────────────────────────────────────────────────────╯           │
-│  Idle  p                                                                                                             │
+│           │  CPU session 07  [codex-1]  8.7% hourly (process tree)                                       │  ─────────╮
+│  · CPU s  │                                                                                              │           │
+│  Idle  p  │  CPU session 06  [codex-1]  8.6% hourly (process tree)                                       │           │
+│  │ No me  │                                                                                              │  ─────────╯
+│  │        │  CPU session 05  [codex-1]  8.5% hourly (process tree)                                       │  ── ▁   ▄ ╮
+│           │                                                                                              │   machine │
+│› · ACP p  │  CPU session 04  [codex-1]  8.4% hourly (process tree)                                       │  ─────────╯
+│  Idle  p  │                                                                                              │  ── ▁   ▄ ╮
+│  │ No me  │←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes                                            │           │
+│  │        │  Close                                                                                       │           │
+│           ╰──────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│  · CPU s                                                                                                             │
 ╰─────────                                                                                                    ─────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 action: None
@@ -775,14 +775,14 @@ action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
 │                                      ││                                                                              │
-│hel ──────────────────────────────────││                                                                              │
-│› · ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
-│  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                  Select a session to open its conversation.                  │
+│  Priority — nothing needs you        ││                                                                              │
+│                                      ││                                                                              │
+│hel ──────────────────────────────────││                               ✦  M J O L N I R                               │
+│› · ACP pretty name                 ⋯ ││                                                                              │
+│  Idle  podman  codex-1               ││                  Select a session to open its conversation.                  │
+│  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                     ╭Profiles──────────────────────────────────╮                                     │
@@ -1623,14 +1623,14 @@ notice while the check runs: Some("Still checking the Git identity on this host�
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open                                                                   ersation.        │
-│○ Priority                                                                                        │
-│                   ╭ × Set up Git identity ───────────────────────────────────╮                   │
-│hel ─────────────  │Git on this host has no commit author, so sessions cannot │                   │
-│› · ACP pretty na  │commit. Mjolnir saves this to your global Git             │                   │
-│  Idle  podman  c  │configuration.                                            │  ─────────────────╯
-│  │ No messages y  │                                                          │  ─────────────────╮
-│  │                │Name:  Ada Lovelace                                       │                   │
-│                   │Email: ada.example.com                                    │   one to open.    │
+│                                                                                                  │
+│  Priority — noth  ╭ × Set up Git identity ───────────────────────────────────╮                   │
+│                   │Git on this host has no commit author, so sessions cannot │                   │
+│hel ─────────────  │commit. Mjolnir saves this to your global Git             │                   │
+│› · ACP pretty na  │configuration.                                            │  ─────────────────╯
+│  Idle  podman  c  │                                                          │  ─────────────────╮
+│  │ No messages y  │Name:  Ada Lovelace                                       │                   │
+│  │                │Email: ada.example.com                                    │   one to open.    │
 ╰─────────────────  │                                                          │  ─────────────────╯
 ╭ Targets ▾ ──────  │                                                          │  ────────── ▁   ▄ ╮
 │  Host / fleet  T  │                                                          │       Add machine │
@@ -1651,14 +1651,14 @@ escape while saving: None
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open                                                                   ersation.        │
-│○ Priority                                                                                        │
-│                   ╭ × Set up Git identity ───────────────────────────────────╮                   │
-│hel ─────────────  │Git on this host has no commit author, so sessions cannot │                   │
-│› · ACP pretty na  │commit. Mjolnir saves this to your global Git             │                   │
-│  Idle  podman  c  │configuration.                                            │  ─────────────────╯
-│  │ No messages y  │                                                          │  ─────────────────╮
-│  │                │Name:  Ada Lovelace                                       │                   │
-│                   │Email: ada.example.com                                    │   one to open.    │
+│                                                                                                  │
+│  Priority — noth  ╭ × Set up Git identity ───────────────────────────────────╮                   │
+│                   │Git on this host has no commit author, so sessions cannot │                   │
+│hel ─────────────  │commit. Mjolnir saves this to your global Git             │                   │
+│› · ACP pretty na  │configuration.                                            │  ─────────────────╯
+│  Idle  podman  c  │                                                          │  ─────────────────╮
+│  │ No messages y  │Name:  Ada Lovelace                                       │                   │
+│  │                │Email: ada.example.com                                    │   one to open.    │
 ╰─────────────────  │                                                          │  ─────────────────╯
 ╭ Targets ▾ ──────  │Saving Git identity…                                      │  ────────── ▁   ▄ ╮
 │  Host / fleet  T  │                                                          │       Add machine │
@@ -1677,14 +1677,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open                                                                   ersation.        │
-│○ Priority                                                                                        │
-│                   ╭ × Set up Git identity ───────────────────────────────────╮                   │
-│hel ─────────────  │Git on this host has no commit author, so sessions cannot │                   │
-│› · ACP pretty na  │commit. Mjolnir saves this to your global Git             │                   │
-│  Idle  podman  c  │configuration.                                            │  ─────────────────╯
-│  │ No messages y  │                                                          │  ─────────────────╮
-│  │                │Name:  Ada Lovelace                                       │                   │
-│                   │Email: ada.example.com                                    │   one to open.    │
+│                                                                                                  │
+│  Priority — noth  ╭ × Set up Git identity ───────────────────────────────────╮                   │
+│                   │Git on this host has no commit author, so sessions cannot │                   │
+│hel ─────────────  │commit. Mjolnir saves this to your global Git             │                   │
+│› · ACP pretty na  │configuration.                                            │  ─────────────────╯
+│  Idle  podman  c  │                                                          │  ─────────────────╮
+│  │ No messages y  │Name:  Ada Lovelace                                       │                   │
+│  │                │Email: ada.example.com                                    │   one to open.    │
 ╰─────────────────  │                                                          │  ─────────────────╯
 ╭ Targets ▾ ──────  │Git email "ada.example.com" needs an @                    │  ────────── ▁   ▄ ╮
 │  Host / fleet  T  │                                                          │       Add machine │

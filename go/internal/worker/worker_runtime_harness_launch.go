@@ -155,7 +155,9 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	if spec.Environment == nil {
 		spec.Environment = map[string]string{}
 	}
-	removeEnvKey(spec.Environment, core.FastinoKeyEnvironment)
+	for _, name := range []string{core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent} {
+		removeEnvKey(spec.Environment, name)
+	}
 	environment, err := launchEnvironment(ctx, spec.Environment)
 	if err != nil {
 		return nil, err
@@ -165,7 +167,9 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		removeEnvKey(spec.Environment, name)
 	}
 	applyEnvOverrides(environment, spec.Environment)
-	removeEnvKey(environment, core.FastinoKeyEnvironment)
+	for _, name := range []string{core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent} {
+		removeEnvKey(environment, name)
+	}
 	for _, name := range spec.ExcludedEnvironment {
 		removeEnvKey(environment, name)
 	}

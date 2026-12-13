@@ -26,6 +26,7 @@ var RootGroups = []struct {
 	{"Sessions", []string{"guardian", "review", "subagents", "mcp", "sessionwiki", "phone"}},
 	{"Display", []string{"interface", "notify", "advanced"}},
 	{"Privacy", []string{"jev"}},
+	{"Privacy", []string{"telemetry"}},
 }
 
 // PageRow is a row of a settings page. The first page puts a heading above

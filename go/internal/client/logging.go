@@ -34,6 +34,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/logfmt"
+	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 )
 
 // RetainedLogs is the minimum number of logs retained per kind.
@@ -351,7 +352,11 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 	if !controllerLogInstalled.CompareAndSwap(false, true) {
 		return nil, errors.New("install Mjolnir log subscriber: a global default trace dispatcher has already been set")
 	}
-	slog.SetDefault(slog.New(handler))
+	var finalHandler slog.Handler = handler
+	if kind == ProcessKindDaemon {
+		finalHandler = telemetry.NewHandler(handler, telemetry.QueueActive, core.BuildIdentity{BuildID: core.BuildID()})
+	}
+	slog.SetDefault(slog.New(finalHandler))
 	// Preserve existing RUST_LOG filters after moving this module to
 	// mj-client.
 	slog.Info("Mjolnir started",
@@ -829,4 +834,31 @@ func RemoveFile(path string) error {
 		return &fs.PathError{Op: "remove", Path: path, Err: err}
 	}
 	return nil
+}
+
+// OldestRetainedDaemonLog reads the files left by the shared log pruner.
+func OldestRetainedDaemonLog(directory string) (time.Time, error) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var oldest time.Time
+	for _, entry := range entries {
+		kind, _, ok := parseLogFilename(entry.Name())
+		if !ok || kind != ProcessKindDaemon {
+			continue
+		}
+		parsed := core.ParseLogName(entry.Name())
+		if parsed == nil {
+			continue
+		}
+		started, ok := daemonLogStarted(parsed.Started)
+		if !ok {
+			continue
+		}
+		if oldest.IsZero() || started.Before(oldest) {
+			oldest = started
+		}
+	}
+	return oldest, nil
 }

@@ -266,9 +266,6 @@
       "signaled (unknown signal)": "arrêtée par un signal (signal inconnu)",
       "timed out": "délai dépassé"
     },
-    "short age": {
-      "now": "maintenant"
-    },
     "short refreshing status": {
       "check": "vérif",
       "refresh": "actu"
@@ -499,6 +496,10 @@
       "one": "il y a %d jour",
       "other": "il y a %d jours"
     },
+    "%d decision": {
+      "one": "%d décision",
+      "other": "%d décisions"
+    },
     "%d draft": {
       "one": "%d brouillon",
       "other": "%d brouillons"
@@ -573,10 +574,6 @@
       "other": "%d activées"
     },
     "%d on %s": "%d dans %s",
-    "%d open": {
-      "one": "%d ouverte",
-      "other": "%d ouvertes"
-    },
     "%d queued": {
       "one": "%d en file",
       "other": "%d en file"
@@ -597,7 +594,6 @@
       "other": "%d relectures · Local %d %% · Étape 2 %d %% · %s"
     },
     "%d seconds since the Unix epoch": "%d secondes depuis l'époque Unix",
-    "%d sess": "%d sess",
     "%d session": {
       "one": "%d session",
       "other": "%d sessions"
@@ -657,6 +653,10 @@
     "%d untracked file will not be kept (ignored files are never kept):": {
       "one": "%d fichier non suivi ne sera pas conservé (les fichiers ignorés ne le sont jamais) :",
       "other": "%d fichiers non suivis ne seront pas conservés (les fichiers ignorés ne le sont jamais) :"
+    },
+    "%d update": {
+      "one": "%d nouveauté",
+      "other": "%d nouveautés"
     },
     "%d waiting": {
       "one": "%d en attente",
@@ -1375,6 +1375,7 @@
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Codex uniquement : le nom d'un fichier de profil dans le répertoire du compte, par exemple ds pour ds.config.toml, appliqué par-dessus config.toml comme codex -p ds.",
     "Codex profile": "Profil Codex",
     "Codex with a custom provider: newest-flash, session (the session's model), or a model name. Blank: newest-flash.": "Codex avec un fournisseur personnalisé : newest-flash, session (le modèle de la session) ou un nom de modèle. Vide : newest-flash.",
+    "Collect error reports. Changes take effect when the daemon restarts.": "Collecter des rapports d’erreur. Les changements prennent effet au redémarrage du démon.",
     "Column %d": "Colonne %d",
     "Command": "Commande",
     "Command palette": "Palette de commandes",
@@ -3570,6 +3571,7 @@
     "Targets pane": "Volet Cibles",
     "Targets pane menu": "Menu du volet Cibles",
     "Tasks (%d)": "Tâches (%d)",
+    "Telemetry": "Télémétrie",
     "Tell agents the operator is away until this window is closed.": "Indiquer aux agents que l'opérateur est absent jusqu'à la fermeture de cette fenêtre.",
     "Template version": "Version du modèle",
     "Terminal": "Terminal",
@@ -4618,6 +4620,7 @@
       "other": "remarque : %d workers créés par d'autres instances ou par des instances inconnues n'ont pas été listés ; passez --all-instances pour les inclure"
     },
     "note: %s": "note : %s",
+    "nothing needs you": "rien ne demande votre attention",
     "nothing to recover": "rien à récupérer",
     "nothing to recover for this instance": "rien à récupérer pour cette instance",
     "notification card not found": "carte de notification introuvable",

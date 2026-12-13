@@ -4,14 +4,14 @@
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
-│› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
-│  Stopped  podman    │ Native tool cache directory       Default                                                    │                     │
-│  │ No messages yet  │ Total cache budget (GB)           25                                                         │                     │
-│  │                  │   Compile scheduling              2 settings  ›                                              │                     │
-│                     │                                                                                              │                     │
+│                     │ Bazel.                                                                                       │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Enabled                           Default (on) ▾                                             │                     │
+│hel ───────────────  │ Cache directory                   Resolving…                                                 │                     │
+│› ■ ACP pretty name  │ Native tool cache directory       Default                                                    │                     │
+│  Stopped  podman    │ Total cache budget (GB)           25                                                         │                     │
+│  │ No messages yet  │   Compile scheduling              2 settings  ›                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -36,14 +36,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
-│› ■ ACP pretty name  │ Cache directory                   Default                                                    │                     │
-│  Stopped  podman    │ Native tool cache directory       Default                                                    │                     │
-│  │ No messages yet  │ Total cache budget (GB)           107                                                        │                     │
-│  │                  │   Compile scheduling              2 settings  ›                                              │                     │
-│                     │                                                                                              │                     │
+│                     │ Bazel.                                                                                       │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Enabled                           Default (on) ▾                                             │                     │
+│hel ───────────────  │ Cache directory                   Default                                                    │                     │
+│› ■ ACP pretty name  │ Native tool cache directory       Default                                                    │                     │
+│  Stopped  podman    │ Total cache budget (GB)           107                                                        │                     │
+│  │ No messages yet  │   Compile scheduling              2 settings  ›                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -69,14 +69,14 @@ editor value: 107
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
-│› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
-│  Stopped  podman    │ Native tool cache directory       Default                                                    │                     │
-│  │ No messages yet  │ Total cache budget (GB)           10GiB                                                      │                     │
-│  │                  │ Enter a whole number of gigabytes.                                                           │                     │
-│                     │   Compile scheduling              2 settings  ›                                              │                     │
+│                     │ Bazel.                                                                                       │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Enabled                           Default (on) ▾                                             │                     │
+│hel ───────────────  │ Cache directory                   Resolving…                                                 │                     │
+│› ■ ACP pretty name  │ Native tool cache directory       Default                                                    │                     │
+│  Stopped  podman    │ Total cache budget (GB)           10GiB                                                      │                     │
+│  │ No messages yet  │ Enter a whole number of gigabytes.                                                           │                     │
+│  │                  │   Compile scheduling              2 settings  ›                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -102,14 +102,14 @@ stored size after rejection: "100GiB"
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
-│› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
-│  Stopped  podman    │ Native tool cache directory       Default                                                    │                     │
-│  │ No messages yet  │ Total cache budget (GB)           0                                                          │                     │
-│  │                  │ Enter at least 1 GB, or clear the field to use the default.                                  │                     │
-│                     │   Compile scheduling              2 settings  ›                                              │                     │
+│                     │ Bazel.                                                                                       │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Enabled                           Default (on) ▾                                             │                     │
+│hel ───────────────  │ Cache directory                   Resolving…                                                 │                     │
+│› ■ ACP pretty name  │ Native tool cache directory       Default                                                    │                     │
+│  Stopped  podman    │ Total cache budget (GB)           0                                                          │                     │
+│  │ No messages yet  │ Enter at least 1 GB, or clear the field to use the default.                                  │                     │
+│  │                  │   Compile scheduling              2 settings  ›                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -136,14 +136,14 @@ saved machine.local: {"kind":"local","build_cache":{"max_total_size":"12GB"}}
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
-│› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
-│  Stopped  podman    │ Native tool cache directory       Default                                                    │                     │
-│  │ No messages yet  │ Total cache budget (GB)           12                                                         │                     │
-│  │                  │   Compile scheduling              2 settings  ›                                              │                     │
-│                     │                                                                                              │                     │
+│                     │ Bazel.                                                                                       │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Enabled                           Default (on) ▾                                             │                     │
+│hel ───────────────  │ Cache directory                   Resolving…                                                 │                     │
+│› ■ ACP pretty name  │ Native tool cache directory       Default                                                    │                     │
+│  Stopped  podman    │ Total cache budget (GB)           12                                                         │                     │
+│  │ No messages yet  │   Compile scheduling              2 settings  ›                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -168,14 +168,14 @@ Settings saved. New
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
-│› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
-│  Stopped  podman    │ Native tool cache directory       Default                                                    │                     │
-│  │ No messages yet  │ Total cache budget (GB)           12                                                         │                     │
-│  │                  │   Compile scheduling              2 settings  ›                                              │                     │
-│                     │                                                                                              │                     │
+│                     │ Bazel.                                                                                       │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Enabled                           Default (on) ▾                                             │                     │
+│hel ───────────────  │ Cache directory                   Resolving…                                                 │                     │
+│› ■ ACP pretty name  │ Native tool cache directory       Default                                                    │                     │
+│  Stopped  podman    │ Total cache budget (GB)           12                                                         │                     │
+│  │ No messages yet  │   Compile scheduling              2 settings  ›                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -201,14 +201,14 @@ budget after Use default: null
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches › Compile scheduling                              │                     │
 │ Create   Open   Fi  │ mbx shares this scheduler across all builds on the machine. Blank fields keep mbx's          │                     │
-│○ Priority           │ defaults.                                                                                    │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Concurrent compile permits        Default                                                    │                     │
-│› ■ ACP pretty name  │ Compile admission budget          Default                                                    │                     │
+│                     │ defaults.                                                                                    │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Concurrent compile permits        Default                                                    │                     │
+│hel ───────────────  │ Compile admission budget          Default                                                    │                     │
+│› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
-│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -233,14 +233,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches › Compile scheduling                              │                     │
 │ Create   Open   Fi  │ mbx shares this scheduler across all builds on the machine. Blank fields keep mbx's          │                     │
-│○ Priority           │ defaults.                                                                                    │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Concurrent compile permits        12                                                         │                     │
-│› ■ ACP pretty name  │ Compile admission budget          6GiB                                                       │                     │
+│                     │ defaults.                                                                                    │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Concurrent compile permits        12                                                         │                     │
+│hel ───────────────  │ Compile admission budget          6GiB                                                       │                     │
+│› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
-│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -266,14 +266,14 @@ saved scheduler: {"cpus":12,"memory":"6GiB"}
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
-│› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
-│  Stopped  podman    │ Native tool cache directory       Default                                                    │                     │
-│  │ No messages yet  │ Total cache budget (GB)           Resolving…                                                 │                     │
-│  │                  │   Compile scheduling              2 settings  ›                                              │                     │
-│                     │                                                                                              │                     │
+│                     │ Bazel.                                                                                       │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Enabled                           Default (on) ▾                                             │                     │
+│hel ───────────────  │ Cache directory                   Resolving…                                                 │                     │
+│› ■ ACP pretty name  │ Native tool cache directory       Default                                                    │                     │
+│  Stopped  podman    │ Total cache budget (GB)           Resolving…                                                 │                     │
+│  │ No messages yet  │   Compile scheduling              2 settings  ›                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -298,14 +298,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
-│› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
-│  Stopped  podman    │ Native tool cache directory       Default                                                    │                     │
-│  │ No messages yet  │ Total cache budget (GB)           Resolving…                                                 │                     │
-│  │                  │   Compile scheduling              2 settings  ›                                              │                     │
-│                     │                                                                                              │                     │
+│                     │ Bazel.                                                                                       │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Enabled                           Default (on) ▾                                             │                     │
+│hel ───────────────  │ Cache directory                   Resolving…                                                 │                     │
+│› ■ ACP pretty name  │ Native tool cache directory       Default                                                    │                     │
+│  Stopped  podman    │ Total cache budget (GB)           Resolving…                                                 │                     │
+│  │ No messages yet  │   Compile scheduling              2 settings  ›                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -331,14 +331,14 @@ Tab-reached Save action: true
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
-│› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
-│  Stopped  podman    │ Native tool cache directory       Default                                                    │                     │
-│  │ No messages yet  │ Total cache budget (GB)           Resolving…                                                 │                     │
-│  │                  │   Compile scheduling              2 settings  ›                                              │                     │
-│                     │                                                                                              │                     │
+│                     │ Bazel.                                                                                       │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Enabled                           Default (on) ▾                                             │                     │
+│hel ───────────────  │ Cache directory                   Resolving…                                                 │                     │
+│› ■ ACP pretty name  │ Native tool cache directory       Default                                                    │                     │
+│  Stopped  podman    │ Total cache budget (GB)           Resolving…                                                 │                     │
+│  │ No messages yet  │   Compile scheduling              2 settings  ›                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -363,14 +363,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local                                                                  │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
-│○ Priority           │                                                                                              │                     │
 │                     │                                                                                              │                     │
-│hel ───────────────  │   Build caches                    Enabled by default · automatic budget  ›          Remove   │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │   Build caches                    Enabled by default · automatic budget  ›          Remove   │                     │
+│hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
-│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -395,14 +395,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
 │ Create   Open   Fi  │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                     │
-│○ Priority           │ Bazel.                                                                                       │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ Enabled                           Default (on) ▾                                             │                     │
-│› ■ ACP pretty name  │ Cache directory                   Resolving…                                                 │                     │
-│  Stopped  podman    │ Native tool cache directory       Default                                                    │                     │
-│  │ No messages yet  │ Total cache budget (GB)           250                                                        │                     │
-│  │                  │   Compile scheduling              2 settings  ›                                              │                     │
-│                     │                                                                                              │                     │
+│                     │ Bazel.                                                                                       │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Enabled                           Default (on) ▾                                             │                     │
+│hel ───────────────  │ Cache directory                   Resolving…                                                 │                     │
+│› ■ ACP pretty name  │ Native tool cache directory       Default                                                    │                     │
+│  Stopped  podman    │ Total cache budget (GB)           250                                                        │                     │
+│  │ No messages yet  │   Compile scheduling              2 settings  ›                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -427,14 +427,14 @@ Enter open · / searc                                                           
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local                                                                  │                               │
-│○ Priority                     │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│                               │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│  Priority — nothing needs yo  │                                                                                              │                               │
 │                               │                                                                                              │                               │
-│hel ─────────────────────────  │                                                                                              │                               │
-│› ■ ACP pretty name            │   Build caches                    Enabled by default · automatic budget  ›          Remove   │                               │
+│hel ─────────────────────────  │   Build caches                    Enabled by default · automatic budget  ›          Remove   │                               │
+│› ■ ACP pretty name            │                                                                                              │                               │
 │  Stopped  podman  codex-1     │                                                                                              │                               │
 │  │ No messages yet            │                                                                                              │                               │
 │  │                            │                                                                                              │                               │
-│                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
@@ -469,14 +469,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local › Build caches                                                   │                               │
-│○ Priority                     │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                               │
-│                               │ Bazel.                                                                                       │                               │
-│hel ─────────────────────────  │                                                                                              │                               │
-│› ■ ACP pretty name            │ Enabled                           Default (on) ▾                                             │                               │
-│  Stopped  podman  codex-1     │ Cache directory                   Resolving…                                                 │                               │
-│  │ No messages yet            │ Native tool cache directory       Default                                                    │                               │
-│  │                            │ Total cache budget (GB)           Resolving…                                                 │                               │
-│                               │   Compile scheduling              2 settings  ›                                              │                               │
+│                               │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                               │
+│  Priority — nothing needs yo  │ Bazel.                                                                                       │                               │
+│                               │                                                                                              │                               │
+│hel ─────────────────────────  │ Enabled                           Default (on) ▾                                             │                               │
+│› ■ ACP pretty name            │ Cache directory                   Resolving…                                                 │                               │
+│  Stopped  podman  codex-1     │ Native tool cache directory       Default                                                    │                               │
+│  │ No messages yet            │ Total cache budget (GB)           Resolving…                                                 │                               │
+│  │                            │   Compile scheduling              2 settings  ›                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
@@ -511,14 +511,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local                                                                  │                               │
-│○ Priority                     │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│                               │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│  Priority — nothing needs yo  │                                                                                              │                               │
 │                               │                                                                                              │                               │
-│hel ─────────────────────────  │                                                                                              │                               │
-│› ■ ACP pretty name            │   Build caches                    Disabled · 100 GB budget  ›                       Remove   │                               │
+│hel ─────────────────────────  │   Build caches                    Disabled · 100 GB budget  ›                       Remove   │                               │
+│› ■ ACP pretty name            │                                                                                              │                               │
 │  Stopped  podman  codex-1     │                                                                                              │                               │
 │  │ No messages yet            │                                                                                              │                               │
 │  │                            │                                                                                              │                               │
-│                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
@@ -554,14 +554,14 @@ summary contains changed state: true
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local                                                                  │                               │
-│○ Priority                     │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│                               │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│  Priority — nothing needs yo  │                                                                                              │                               │
 │                               │                                                                                              │                               │
-│hel ─────────────────────────  │                                                                                              │                               │
-│› ■ ACP pretty name            │   Build caches                    Enabled by default · automatic budget  ›          Remove   │                               │
+│hel ─────────────────────────  │   Build caches                    Enabled by default · automatic budget  ›          Remove   │                               │
+│› ■ ACP pretty name            │                                                                                              │                               │
 │  Stopped  podman  codex-1     │                                                                                              │                               │
 │  │ No messages yet            │                                                                                              │                               │
 │  │                            │                                                                                              │                               │
-│                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
@@ -596,14 +596,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local › Build caches                                                   │                               │
-│○ Priority                     │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                               │
-│                               │ Bazel.                                                                                       │                               │
-│hel ─────────────────────────  │                                                                                              │                               │
-│› ■ ACP pretty name            │ Enabled                           Default (on) ▾                                             │                               │
-│  Stopped  podman  codex-1     │ Cache directory                   Resolving…                                                 │                               │
-│  │ No messages yet            │ Native tool cache directory       Default                                                    │                               │
-│  │                            │ Total cache budget (GB)           Resolving…                                                 │                               │
-│                               │   Compile scheduling              2 settings  ›                                              │                               │
+│                               │ Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and │                               │
+│  Priority — nothing needs yo  │ Bazel.                                                                                       │                               │
+│                               │                                                                                              │                               │
+│hel ─────────────────────────  │ Enabled                           Default (on) ▾                                             │                               │
+│› ■ ACP pretty name            │ Cache directory                   Resolving…                                                 │                               │
+│  Stopped  podman  codex-1     │ Native tool cache directory       Default                                                    │                               │
+│  │ No messages yet            │ Total cache budget (GB)           Resolving…                                                 │                               │
+│  │                            │   Compile scheduling              2 settings  ›                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
@@ -638,14 +638,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
 │ Create   Open   Filter: ____  │ Settings › Machines › local                                                                  │                               │
-│○ Priority                     │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│                               │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                               │
+│  Priority — nothing needs yo  │                                                                                              │                               │
 │                               │                                                                                              │                               │
-│hel ─────────────────────────  │                                                                                              │                               │
-│› ■ ACP pretty name            │   Build caches                    Disabled · 100 GB budget  ›                       Remove   │                               │
+│hel ─────────────────────────  │   Build caches                    Disabled · 100 GB budget  ›                       Remove   │                               │
+│› ■ ACP pretty name            │                                                                                              │                               │
 │  Stopped  podman  codex-1     │                                                                                              │                               │
 │  │ No messages yet            │                                                                                              │                               │
 │  │                            │                                                                                              │                               │
-│                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │
 │                               │                                                                                              │                               │

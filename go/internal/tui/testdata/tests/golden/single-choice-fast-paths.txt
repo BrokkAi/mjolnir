@@ -4,11 +4,11 @@
 ╰─────                                                                                             │
 ╭ Sess  ╭ × New session · 1/1 local project ───────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
-│○ Pri  │ Absolute project directory on this machine:                                      │       │
+│       │ Absolute project directory on this machine:                                      │       │
+│  Pri  │                                                                                  │       │
 │       │                                                                                  │       │
 │No se  │                                                                                  │       │
-│Creat  │                                                                                  │       │
-│       │ Runs on local, the only runtime available. Choose Add machine… to run sessions   │       │
+│Creat  │ Runs on local, the only runtime available. Choose Add machine… to run sessions   │       │
 │       │ on another computer.                                                             │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
@@ -36,11 +36,11 @@ action: ValidateProjectDirectory { target_template_id: "local", directory: "/wor
 ╰─────                                                                                             │
 ╭ Sess  ╭ × Creating session ──────────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
-│○ Pri  │ Checking prerequisites…                                                          │       │
+│       │ Checking prerequisites…                                                          │       │
+│  Pri  │                                                                                  │       │
 │       │                                                                                  │       │
 │No se  │                                                                                  │       │
 │Creat  │                                                                                  │       │
-│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
@@ -68,11 +68,11 @@ action: CreateSession with managed worktree enabled
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 1/3 target ──────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│○ Priority       │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                 │
-│                 │   podman  local Podman  4       8                                                │                 │
-│No sessions yet  │ ☐ Save as default sizing                                                         │                 │
-│Create new work  │ Host totals unavailable; resource limits cannot be checked.                      │                 │
-│                 │                                                                                  │                 │
+│                 │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                 │
+│  Priority — no  │   podman  local Podman  4       8                                                │                 │
+│                 │ ☐ Save as default sizing                                                         │                 │
+│No sessions yet  │ Host totals unavailable; resource limits cannot be checked.                      │                 │
+│Create new work  │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -100,11 +100,11 @@ action: None
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 2/3 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│○ Priority       │ hel  BrokkAi/hel                                                        Add…     │                 │
-│                 │                                                                         Remove   │                 │
-│No sessions yet  │ hel · 1 repository                                                               │                 │
-│Create new work  │                                                                                  │                 │
-│                 │   BrokkAi/hel                                                                    │                 │
+│                 │ hel  BrokkAi/hel                                                        Add…     │                 │
+│  Priority — no  │                                                                         Remove   │                 │
+│                 │ hel · 1 repository                                                               │                 │
+│No sessions yet  │                                                                                  │                 │
+│Create new work  │   BrokkAi/hel                                                                    │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -131,11 +131,11 @@ action: None
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/3 review ──────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│○ Priority       │ Profile: claude-1                                                                │                 │
-│                 │ Project: hel                                                                     │                 │
-│No sessions yet  │ Target: podman (local Podman)                                                    │                 │
-│Create new work  │ Compute: 4 CPU / 8.0G                                                            │                 │
-│                 │                                                                                  │                 │
+│                 │ Profile: claude-1                                                                │                 │
+│  Priority — no  │ Project: hel                                                                     │                 │
+│                 │ Target: podman (local Podman)                                                    │                 │
+│No sessions yet  │ Compute: 4 CPU / 8.0G                                                            │                 │
+│Create new work  │                                                                                  │                 │
 │                 │ Attached directories: 0                                                          │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -163,14 +163,14 @@ action: PreflightResumeRepositories
 ╰─────                                                                                             │
 ╭ Sess  ╭ × Opening session ───────────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
-│○ Pri  │ Checking prerequisites…                                                          │       │
+│       │ Checking prerequisites…                                                          │       │
+│  Pri  │                                                                                  │       │
 │       │                                                                                  │       │
 │proje  │                                                                                  │       │
 │› ■ A  │                                                                                  │       │
 │  Sto  │                                                                                  │       │
 │  │ N  │                                                                                  │       │
 │  │    │                                                                                  │       │
-│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
@@ -194,11 +194,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰─────                                                                                             │
 ╭ Sess  ╭ × New session · 1/1 local project ───────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
-│○ Pri  │ Absolute project directory on this machine:                                      │       │
+│       │ Absolute project directory on this machine:                                      │       │
+│  Pri  │                                                                                  │       │
 │       │                                                                                  │       │
 │No se  │                                                                                  │       │
-│Creat  │                                                                                  │       │
-│       │ Runs on local, the only runtime available. Choose Add machine… to run sessions   │       │
+│Creat  │ Runs on local, the only runtime available. Choose Add machine… to run sessions   │       │
 │       │ on another computer.                                                             │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
@@ -257,11 +257,11 @@ action: None
 ╰─────                                                                                             │
 ╭ Sess  ╭ × New session · 1/3 target ──────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
-│○ Pri  │   TARGET  KIND       CPU     MEM (GiB)     STATUS                                │       │
-│       │   local   localhost  —       —                                                   │       │
+│       │   TARGET  KIND       CPU     MEM (GiB)     STATUS                                │       │
+│  Pri  │   local   localhost  —       —                                                   │       │
+│       │                                                                                  │       │
 │No se  │                                                                                  │       │
 │Creat  │                                                                                  │       │
-│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
@@ -288,11 +288,11 @@ Saved. builder runs builder.
 ╰─────                                                                                             │
 ╭ Sess  ╭ × New session · 1/3 target ──────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
-│○ Pri  │   TARGET   KIND               CPU     MEM (GiB)     STATUS                       │       │
-│       │   builder  named SSH machine  —       —                                          │       │
-│No se  │   local    localhost          —       —                                          │       │
+│       │   TARGET   KIND               CPU     MEM (GiB)     STATUS                       │       │
+│  Pri  │   builder  named SSH machine  —       —                                          │       │
+│       │   local    localhost          —       —                                          │       │
+│No se  │                                                                                  │       │
 │Creat  │                                                                                  │       │
-│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │

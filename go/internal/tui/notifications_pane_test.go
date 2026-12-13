@@ -1487,7 +1487,13 @@ func TestDraggingAnAnswerRowSelectsItsDrawnTextAndAClickStillAnswers(t *testing.
 	}
 
 	// The question's own text can start a selection too.
-	textAt := point(lines[form.Min.Y:], "Choose a path")
+	formLines := make([]string, len(lines)-form.Min.Y)
+	for i, line := range lines[form.Min.Y:] {
+		runes := []rune(line)
+		formLines[i] = string(runes[min(form.Min.X, len(runes)):])
+	}
+	textAt := point(formLines, "Choose a path")
+	textAt.X += form.Min.X
 	textY := form.Min.Y + textAt.Y
 	switch hit := surfaces.SurfaceAt(textAt.X, textY); {
 	case hit == nil:

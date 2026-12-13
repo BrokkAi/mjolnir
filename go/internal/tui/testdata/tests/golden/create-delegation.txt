@@ -4,14 +4,14 @@
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Profile: codex-1                                                                 │                           │
-│  │                        │ Project: hel                                                                     │                           │
-│                           │ Target: podman (local Podman)                                                    │                           │
+│hel ─────────────────────  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
+│  │ No messages yet        │ Project: hel                                                                     │                           │
+│  │                        │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
@@ -45,14 +45,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Profile: codex-1                                                                 │                           │
-│  │                        │ Project: hel                                                                     │                           │
-│                           │ Target: podman (local Podman)                                                    │                           │
+│hel ─────────────────────  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
+│  │ No messages yet        │ Project: hel                                                                     │                           │
+│  │                        │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
@@ -87,14 +87,14 @@ action: CreateSession { remember_container_size: false, create_managed_worktree:
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Profile: codex-1                                                                 │                           │
-│  │                        │ Project: hel                                                                     │                           │
-│                           │ Target: podman (local Podman)                                                    │                           │
+│hel ─────────────────────  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
+│  │ No messages yet        │ Project: hel                                                                     │                           │
+│  │                        │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
@@ -128,14 +128,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Profile: codex-1                                                                 │                           │
-│  │                        │ Project: hel                                                                     │                           │
-│                           │ Target: podman (local Podman)                                                    │                           │
+│hel ─────────────────────  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
+│  │ No messages yet        │ Project: hel                                                                     │                           │
+│  │                        │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
@@ -169,14 +169,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Profile: codex-1                                                                 │                           │
-│  │                        │ Project: hel                                                                     │                           │
-│                           │ Target: podman (local Podman)                                                    │                           │
+│hel ─────────────────────  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
+│  │ No messages yet        │ Project: hel                                                                     │                           │
+│  │                        │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
@@ -211,14 +211,14 @@ action: CreateSession { remember_container_size: false, create_managed_worktree:
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Profile: codex-1                                                                 │                           │
-│  │                        │ Project: hel                                                                     │                           │
-│                           │ Target: podman (local Podman)                                                    │                           │
+│hel ─────────────────────  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
+│  │ No messages yet        │ Project: hel                                                                     │                           │
+│  │                        │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
@@ -252,14 +252,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Profile: codex-1                                                                 │                           │
-│  │                        │ Project: hel                                                                     │                           │
-│                           │ Target: podman (local Podman)                                                    │                           │
+│hel ─────────────────────  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
+│  │ No messages yet        │ Project: hel                                                                     │                           │
+│  │                        │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
@@ -293,14 +293,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› ■ ACP pretty name        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  Stopped  podman  codex-  │                                                                                  │                           │
-│  │ No messages yet        │ Profile: codex-1                                                                 │                           │
-│  │                        │ Project: hel                                                                     │                           │
-│                           │ Target: podman (local Podman)                                                    │                           │
+│hel ─────────────────────  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
+│› ■ ACP pretty name        │                                                                                  │                           │
+│  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
+│  │ No messages yet        │ Project: hel                                                                     │                           │
+│  │                        │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │

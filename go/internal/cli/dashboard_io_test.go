@@ -519,7 +519,7 @@ func TestSetupSaveRefusesToRemoveAnActiveSessionsTargetWithoutWriting(t *testing
 	updated := setupTestClone(original)
 	updated.Targets = map[string]core.TargetTemplate{}
 	_, err = client.SaveAt(path, setupTestJSON(t, original), setupTestJSON(t, updated), &state)
-	if err == nil || !strings.Contains(err.Error(), "running session") {
+	if err == nil || !strings.Contains(err.Error(), "a live session still uses") {
 		t.Fatalf("removal error %v", err)
 	}
 	after, err := os.ReadFile(path)

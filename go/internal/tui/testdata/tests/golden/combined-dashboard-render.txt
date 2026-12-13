@@ -4,8 +4,8 @@
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                                                                                         │
-│? Priority                                1 session││                                                                                                         │
-│  <age>     ACP pretty name                        ││                                                                                                         │
+│                                                   ││                                                                                                         │
+│  Priority  1 update                               ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │hel ───────────────────────────────────────────────││                                                                                                         │
 │› ? ACP pretty name                              ⋯ ││                                                                                                         │
@@ -107,8 +107,8 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 96 }; transcript=Rect { x
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                            ✦  M J O L N I R                                             │
-│? Priority                                1 session││                                                                                                         │
-│  <age>     ACP pretty name                        ││                               Select a session to open its conversation.                                │
+│                                                   ││                                                                                                         │
+│  Priority  1 update                               ││                               Select a session to open its conversation.                                │
 │                                                   ││                                                                                                         │
 │hel ───────────────────────────────────────────────││                                                                                                         │
 │› ? ACP pretty name                              ⋯ ││                                                                                                         │
@@ -141,8 +141,8 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 27 }; transcript=Rect { x
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                                                        ▐
 │ Create   Open   Filter: ________________________  ││┃ Question line 1                                                                                        ▐
-│› ? Priority                              1 session││┃ Question line 2                                                                                        ▐
-│  <age>     ACP pretty name                        ││┃ Question line 3                                                                                        ▐
+│                                                   ││┃ Question line 2                                                                                        ▐
+│› Priority  1 update                               ││┃ Question line 3                                                                                        ▐
 │                                                   ││┃ Question line 4                                                                                        ▐
 │hel ───────────────────────────────────────────────││┃ Question line 5                                                                                        ▐
 │  ? ACP pretty name                              ⋯ ││┃ Question line 6                                                                                        ▐
@@ -175,11 +175,11 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 27 }; priority=Rect { x: 
 ╰──────────────────────────────────────╯│Operation: Resuming                                       │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Current stage: waiting                                    │
 │ Create   Open   Filter: _____________││Elapsed: 0s · Profile: codex-1                            │
-│○ Priority                            ││                                                          │
-│                                      ││Select another session to keep working.                   │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││Select another session to keep working.                   │
+│                                      ││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │› ↻ ACP pretty name Resuming · wai… ⋯ ││                                                          │
-│                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
@@ -218,11 +218,11 @@ layout: sessions=Rect { x: 0, y: 3, width: 40, height: 27 }; transcript=Rect { x
 ╰──────────────────────────────────────╯│Operation: Suspending                                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Current stage: waiting                                    │
 │ Create   Open   Filter: _____________││Elapsed: 0s · Profile: codex-1                            │
-│○ Priority                            ││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
 │                                      ││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │› ↓ ACP pretty name Suspending · w… ⋯ ││                                                          │
-│                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
@@ -261,11 +261,11 @@ layout: sessions=Rect { x: 0, y: 3, width: 40, height: 27 }; transcript=Rect { x
 ╰──────────────────────────────────────╯│Operation: Starting                                       │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Current stage: waiting                                    │
 │ Create   Open   Filter: _____________││Elapsed: 0s · Profile: codex-1                            │
-│○ Priority                            ││                                                          │
-│                                      ││Select another session to keep working.                   │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││Select another session to keep working.                   │
+│                                      ││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │› ↑ ACP pretty name Starting · wai… ⋯ ││                                                          │
-│                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
@@ -306,11 +306,11 @@ standby prompt during suspension: false
 ╰──────────────────────────────────────╯│Operation: Starting                                       │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Current stage: waiting                                    │
 │ Create   Open   Filter: _____________││Elapsed: 0s · Profile: codex-1                            │
-│○ Priority                            ││                                                          │
-│                                      ││Select another session to keep working.                   │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││Select another session to keep working.                   │
+│                                      ││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │› ↑ ACP pretty name Starting · wai… ⋯ ││                                                          │
-│                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
@@ -350,7 +350,7 @@ layout allocation: prompt=6; targets=15; sessions=10; quota=5; transcript=3
 ╰──────────────────╯│                                                                         │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                         │
 │ Create   Open    ││                                                                         │
-│○ Priority        ││                                                                         │
+│  Priority — noth…││                                                                         │
 │hel ──────────────││                                                                         │
 │› · ACP pretty na…││                                                                         │
 │  Idle            ││                                                                         │
@@ -393,7 +393,7 @@ layout: sessions=Rect { x: 0, y: 3, width: 20, height: 27 }; transcript=Rect { x
 ╰──────────────────╯│                                                                          │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                          │
 │ Create   Open    ││                                                                          │
-│○ Priority        ││                                                                          │
+│  Priority — noth…││                                                                          │
 │hel ──────────────││                                                                          │
 │› · ACP pretty na…││                                                                          │
 │  Idle            ││                                                                          │
@@ -436,7 +436,7 @@ layout: sessions=Rect { x: 0, y: 3, width: 20, height: 36 }; transcript=Rect { x
 ╰──────────────────╯│                                                          │
 ╭ Sessions ─ ▁   ▄ ╮│                                                          │
 │ Create   Open    ││                                                          │
-│○ Priority        ││                                                          │
+│  Priority — noth…││                                                          │
 │hel ──────────────││                                                          │
 │› · ACP pretty na…││                                                          │
 │  Idle            ││                                                          │
@@ -479,7 +479,7 @@ layout: sessions=Rect { x: 0, y: 3, width: 20, height: 27 }; transcript=Rect { x
 ╰──────────────────╯│                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 │ Create   Open    ││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
-│○ Priority        ││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
+│  Priority — noth…││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 │hel ──────────────││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 │› · ACP pretty na…││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 │  Idle            ││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
@@ -522,14 +522,14 @@ layout: sessions=Rect { x: 0, y: 3, width: 20, height: 36 }; transcript=Rect { x
 ╰──────────────────────────────────────╯│                                                                         │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                         │
 │ Create   Open   Filter: _____________││                                                                         │
-│○ Priority                            ││                                                                         │
+│                                      ││                                                                         │
+│  Priority — nothing needs you        ││                                                                         │
 │                                      ││                                                                         │
 │hel ──────────────────────────────────││                                                                         │
 │› · ACP pretty name                 ⋯ ││                                                                         │
-│  Idle  podman  codex-1               ││                                                                         │
-│  │ No messages yet                   ││                            ✦  M J O L N I R                             │
-│  │                                   ││                                                                         │
-│                                      ││               Select a session to open its conversation.                │
+│  Idle  podman  codex-1               ││                            ✦  M J O L N I R                             │
+│  │ No messages yet                   ││                                                                         │
+│  │                                   ││               Select a session to open its conversation.                │
 │                                      ││                                                                         │
 │                                      ││                                                                         │
 │                                      ││                                                                         │
@@ -565,14 +565,14 @@ layout: sessions=Rect { x: 0, y: 3, width: 40, height: 27 }; transcript=Rect { x
 ╰──────────────────────────────────────╯│                                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                          │
 │ Create   Open   Filter: _____________││                                                                          │
-│○ Priority                            ││                                                                          │
+│                                      ││                                                                          │
+│  Priority — nothing needs you        ││                                                                          │
 │                                      ││                                                                          │
 │hel ──────────────────────────────────││                                                                          │
 │› · ACP pretty name                 ⋯ ││                                                                          │
-│  Idle  podman  codex-1               ││                                                                          │
-│  │ No messages yet                   ││                             ✦  M J O L N I R                             │
-│  │                                   ││                                                                          │
-│                                      ││                Select a session to open its conversation.                │
+│  Idle  podman  codex-1               ││                             ✦  M J O L N I R                             │
+│  │ No messages yet                   ││                                                                          │
+│  │                                   ││                Select a session to open its conversation.                │
 │                                      ││                                                                          │
 │                                      ││                                                                          │
 │                                      ││                                                                          │
@@ -608,14 +608,14 @@ layout: sessions=Rect { x: 0, y: 3, width: 40, height: 36 }; transcript=Rect { x
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││                                      │
+│                                      ││                                      │
+│  Priority — nothing needs you        ││                                      │
 │                                      ││                                      │
 │hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
-│  Idle  podman  codex-1               ││                                      │
-│  │ No messages yet                   ││           ✦  M J O L N I R           │
-│  │                                   ││                                      │
-│                                      ││Select a session to open its conversat│
+│  Idle  podman  codex-1               ││           ✦  M J O L N I R           │
+│  │ No messages yet                   ││                                      │
+│  │                                   ││Select a session to open its conversat│
 │                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
@@ -651,14 +651,14 @@ layout: sessions=Rect { x: 0, y: 3, width: 40, height: 27 }; transcript=Rect { x
 ╰──────────────────────────────────────────────────────────────────────────────╯│                                                                                                                                                                                                                                                                                                                                                                                                              │
 ╭ Sessions ───────────────────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                                                                                                                                                                                                                                                                                              │
 │ Create   Open   Filter: ________________________                             ││                                                                                                                                                                                                                                                                                                                                                                                                              │
-│○ Priority                                                                    ││                                                                                                                                                                                                                                                                                                                                                                                                              │
+│                                                                              ││                                                                                                                                                                                                                                                                                                                                                                                                              │
+│  Priority — nothing needs you                                                ││                                                                                                                                                                                                                                                                                                                                                                                                              │
 │                                                                              ││                                                                                                                                                                                                                                                                                                                                                                                                              │
 │hel ──────────────────────────────────────────────────────────────────────────││                                                                                                                                                                                                                                                                                                                                                                                                              │
 │› · ACP pretty name                                                         ⋯ ││                                                                                                                                                                                                                                                                                                                                                                                                              │
-│  Idle  podman  codex-1                                                       ││                                                                                                                                                                                                                                                                                                                                                                                                              │
-│  │ No messages yet                                                           ││                                                                                                                                                                                               ✦  M J O L N I R                                                                                                                                                                                               │
-│  │                                                                           ││                                                                                                                                                                                                                                                                                                                                                                                                              │
-│                                                                              ││                                                                                                                                                                                  Select a session to open its conversation.                                                                                                                                                                                  │
+│  Idle  podman  codex-1                                                       ││                                                                                                                                                                                               ✦  M J O L N I R                                                                                                                                                                                               │
+│  │ No messages yet                                                           ││                                                                                                                                                                                                                                                                                                                                                                                                              │
+│  │                                                                           ││                                                                                                                                                                                  Select a session to open its conversation.                                                                                                                                                                                  │
 │                                                                              ││                                                                                                                                                                                                                                                                                                                                                                                                              │
 │                                                                              ││                                                                                                                                                                                                                                                                                                                                                                                                              │
 │                                                                              ││                                                                                                                                                                                                                                                                                                                                                                                                              │
@@ -694,14 +694,14 @@ layout: sessions=Rect { x: 0, y: 3, width: 80, height: 36 }; transcript=Rect { x
 ╰─────────────────────────────────────────────────────────────────────────╯│                                                                         │
 ╭ Sessions ──────────────────────────────────────────────────── ▁   ▄   □ ╮│                                                                         │
 │ Create   Open   Filter: ________________________                        ││                                                                         │
-│○ Priority                                                               ││                                                                         │
+│                                                                         ││                                                                         │
+│  Priority — nothing needs you                                           ││                                                                         │
 │                                                                         ││                                                                         │
 │hel ─────────────────────────────────────────────────────────────────────││                                                                         │
 │› · ACP pretty name                                                    ⋯ ││                                                                         │
-│  Idle  podman  codex-1                                                  ││                                                                         │
-│  │ No messages yet                                                      ││                            ✦  M J O L N I R                             │
-│  │                                                                      ││                                                                         │
-│                                                                         ││               Select a session to open its conversation.                │
+│  Idle  podman  codex-1                                                  ││                            ✦  M J O L N I R                             │
+│  │ No messages yet                                                      ││                                                                         │
+│  │                                                                      ││               Select a session to open its conversation.                │
 │                                                                         ││                                                                         │
 │                                                                         ││                                                                         │
 │                                                                         ││                                                                         │
@@ -737,14 +737,14 @@ layout: sessions=Rect { x: 0, y: 3, width: 75, height: 27 }; transcript=Rect { x
 ╰─────────────────────────────────────────────────────────────────────────╯│                                                                          │
 ╭ Sessions ──────────────────────────────────────────────────── ▁   ▄   □ ╮│                                                                          │
 │ Create   Open   Filter: ________________________                        ││                                                                          │
-│○ Priority                                                               ││                                                                          │
+│                                                                         ││                                                                          │
+│  Priority — nothing needs you                                           ││                                                                          │
 │                                                                         ││                                                                          │
 │hel ─────────────────────────────────────────────────────────────────────││                                                                          │
 │› · ACP pretty name                                                    ⋯ ││                                                                          │
-│  Idle  podman  codex-1                                                  ││                                                                          │
-│  │ No messages yet                                                      ││                             ✦  M J O L N I R                             │
-│  │                                                                      ││                                                                          │
-│                                                                         ││                Select a session to open its conversation.                │
+│  Idle  podman  codex-1                                                  ││                             ✦  M J O L N I R                             │
+│  │ No messages yet                                                      ││                                                                          │
+│  │                                                                      ││                Select a session to open its conversation.                │
 │                                                                         ││                                                                          │
 │                                                                         ││                                                                          │
 │                                                                         ││                                                                          │
@@ -780,14 +780,14 @@ layout: sessions=Rect { x: 0, y: 3, width: 75, height: 36 }; transcript=Rect { x
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││                                      │
+│                                      ││                                      │
+│  Priority — nothing needs you        ││                                      │
 │                                      ││                                      │
 │hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
-│  Idle  podman  codex-1               ││                                      │
-│  │ No messages yet                   ││           ✦  M J O L N I R           │
-│  │                                   ││                                      │
-│                                      ││Select a session to open its conversat│
+│  Idle  podman  codex-1               ││           ✦  M J O L N I R           │
+│  │ No messages yet                   ││                                      │
+│  │                                   ││Select a session to open its conversat│
 │                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
@@ -823,14 +823,14 @@ layout: sessions=Rect { x: 0, y: 3, width: 40, height: 27 }; transcript=Rect { x
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯│                                                                                                                                                                                                                                                                                                                                                                                          │
 ╭ Sessions ───────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                                                                                                                                                                                                                                                                          │
 │ Create   Open   Filter: ________________________                                                 ││                                                                                                                                                                                                                                                                                                                                                                                          │
-│○ Priority                                                                                        ││                                                                                                                                                                                                                                                                                                                                                                                          │
+│                                                                                                  ││                                                                                                                                                                                                                                                                                                                                                                                          │
+│  Priority — nothing needs you                                                                    ││                                                                                                                                                                                                                                                                                                                                                                                          │
 │                                                                                                  ││                                                                                                                                                                                                                                                                                                                                                                                          │
 │hel ──────────────────────────────────────────────────────────────────────────────────────────────││                                                                                                                                                                                                                                                                                                                                                                                          │
 │› · ACP pretty name                                                                             ⋯ ││                                                                                                                                                                                                                                                                                                                                                                                          │
-│  Idle  podman  codex-1                                                                           ││                                                                                                                                                                                                                                                                                                                                                                                          │
-│  │ No messages yet                                                                               ││                                                                                                                                                                                     ✦  M J O L N I R                                                                                                                                                                                     │
-│  │                                                                                               ││                                                                                                                                                                                                                                                                                                                                                                                          │
-│                                                                                                  ││                                                                                                                                                                        Select a session to open its conversation.                                                                                                                                                                        │
+│  Idle  podman  codex-1                                                                           ││                                                                                                                                                                                     ✦  M J O L N I R                                                                                                                                                                                     │
+│  │ No messages yet                                                                               ││                                                                                                                                                                                                                                                                                                                                                                                          │
+│  │                                                                                               ││                                                                                                                                                                        Select a session to open its conversation.                                                                                                                                                                        │
 │                                                                                                  ││                                                                                                                                                                                                                                                                                                                                                                                          │
 │                                                                                                  ││                                                                                                                                                                                                                                                                                                                                                                                          │
 │                                                                                                  ││                                                                                                                                                                                                                                                                                                                                                                                          │
@@ -866,7 +866,7 @@ layout: sessions=Rect { x: 0, y: 3, width: 100, height: 36 }; transcript=Rect { 
 │                                                                         │╰──────────────────╯
 │                                                                         │╭Sessi…─ ▁   ▄   □ ╮
 │                                                                         ││ Create   Open    │
-│                                                                         ││○ Priority        │
+│                                                                         ││  Priority — noth…│
 │                                                                         ││hel ──────────────│
 │                                                                         ││› · ACP pretty na…│
 │                                                                         ││  Idle            │
@@ -909,7 +909,7 @@ layout: sessions=Rect { x: 75, y: 3, width: 20, height: 27 }; transcript=Rect { 
 │                                                                          │╰──────────────────╯
 │                                                                          │╭Sessi…─ ▁   ▄   □ ╮
 │                                                                          ││ Create   Open    │
-│                                                                          ││○ Priority        │
+│                                                                          ││  Priority — noth…│
 │                                                                          ││hel ──────────────│
 │                                                                          ││› · ACP pretty na…│
 │                                                                          ││  Idle            │
@@ -952,7 +952,7 @@ layout: sessions=Rect { x: 76, y: 3, width: 20, height: 36 }; transcript=Rect { 
 │                                                          │╰──────────────────╯
 │                                                          │╭ Sessions ─ ▁   ▄ ╮
 │                                                          ││ Create   Open    │
-│                                                          ││○ Priority        │
+│                                                          ││  Priority — noth…│
 │                                                          ││hel ──────────────│
 │                                                          ││› · ACP pretty na…│
 │                                                          ││  Idle            │
@@ -995,7 +995,7 @@ layout: sessions=Rect { x: 60, y: 3, width: 20, height: 27 }; transcript=Rect { 
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │╰──────────────────╯
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │╭Sessi…─ ▁   ▄   □ ╮
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││ Create   Open    │
-│                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││○ Priority        │
+│                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││  Priority — noth…│
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││hel ──────────────│
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││› · ACP pretty na…│
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││  Idle            │
@@ -1038,14 +1038,14 @@ layout: sessions=Rect { x: 460, y: 3, width: 20, height: 36 }; transcript=Rect {
 │                                                                         │╰──────────────────────────────────────╯
 │                                                                         │╭ Sessions ───────────────── ▁   ▄   □ ╮
 │                                                                         ││ Create   Open   Filter: _____________│
-│                                                                         ││○ Priority                            │
+│                                                                         ││                                      │
+│                                                                         ││  Priority — nothing needs you        │
 │                                                                         ││                                      │
 │                                                                         ││hel ──────────────────────────────────│
 │                                                                         ││› · ACP pretty name                 ⋯ │
-│                                                                         ││  Idle  podman  codex-1               │
-│                            ✦  M J O L N I R                             ││  │ No messages yet                   │
-│                                                                         ││  │                                   │
-│               Select a session to open its conversation.                ││                                      │
+│                            ✦  M J O L N I R                             ││  Idle  podman  codex-1               │
+│                                                                         ││  │ No messages yet                   │
+│               Select a session to open its conversation.                ││  │                                   │
 │                                                                         ││                                      │
 │                                                                         ││                                      │
 │                                                                         ││                                      │
@@ -1081,14 +1081,14 @@ layout: sessions=Rect { x: 75, y: 3, width: 40, height: 27 }; transcript=Rect { 
 │                                                                          │╰──────────────────────────────────────╯
 │                                                                          │╭ Sessions ───────────────── ▁   ▄   □ ╮
 │                                                                          ││ Create   Open   Filter: _____________│
-│                                                                          ││○ Priority                            │
+│                                                                          ││                                      │
+│                                                                          ││  Priority — nothing needs you        │
 │                                                                          ││                                      │
 │                                                                          ││hel ──────────────────────────────────│
 │                                                                          ││› · ACP pretty name                 ⋯ │
-│                                                                          ││  Idle  podman  codex-1               │
-│                             ✦  M J O L N I R                             ││  │ No messages yet                   │
-│                                                                          ││  │                                   │
-│                Select a session to open its conversation.                ││                                      │
+│                             ✦  M J O L N I R                             ││  Idle  podman  codex-1               │
+│                                                                          ││  │ No messages yet                   │
+│                Select a session to open its conversation.                ││  │                                   │
 │                                                                          ││                                      │
 │                                                                          ││                                      │
 │                                                                          ││                                      │
@@ -1124,14 +1124,14 @@ layout: sessions=Rect { x: 76, y: 3, width: 40, height: 36 }; transcript=Rect { 
 │                                      │╰──────────────────────────────────────╯
 │                                      │╭ Sessions ───────────────────── ▁   ▄ ╮
 │                                      ││ Create   Open   Filter: _____________│
-│                                      ││○ Priority                            │
+│                                      ││                                      │
+│                                      ││  Priority — nothing needs you        │
 │                                      ││                                      │
 │                                      ││hel ──────────────────────────────────│
 │                                      ││› · ACP pretty name                 ⋯ │
-│                                      ││  Idle  podman  codex-1               │
-│           ✦  M J O L N I R           ││  │ No messages yet                   │
-│                                      ││  │                                   │
-│Select a session to open its conversat││                                      │
+│           ✦  M J O L N I R           ││  Idle  podman  codex-1               │
+│                                      ││  │ No messages yet                   │
+│Select a session to open its conversat││  │                                   │
 │                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
@@ -1167,14 +1167,14 @@ layout: sessions=Rect { x: 40, y: 3, width: 40, height: 27 }; transcript=Rect { 
 │                                                                                                                                                                                                                                                                                                                                                                                                              │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                                                                                                                                                                                                                                                                                                                                                                                              │╭ Sessions ───────────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                                                                                                                                                                                                                                                                                                                                                                              ││ Create   Open   Filter: ________________________                             │
-│                                                                                                                                                                                                                                                                                                                                                                                                              ││○ Priority                                                                    │
+│                                                                                                                                                                                                                                                                                                                                                                                                              ││                                                                              │
+│                                                                                                                                                                                                                                                                                                                                                                                                              ││  Priority — nothing needs you                                                │
 │                                                                                                                                                                                                                                                                                                                                                                                                              ││                                                                              │
 │                                                                                                                                                                                                                                                                                                                                                                                                              ││hel ──────────────────────────────────────────────────────────────────────────│
 │                                                                                                                                                                                                                                                                                                                                                                                                              ││› · ACP pretty name                                                         ⋯ │
-│                                                                                                                                                                                                                                                                                                                                                                                                              ││  Idle  podman  codex-1                                                       │
-│                                                                                                                                                                                               ✦  M J O L N I R                                                                                                                                                                                               ││  │ No messages yet                                                           │
-│                                                                                                                                                                                                                                                                                                                                                                                                              ││  │                                                                           │
-│                                                                                                                                                                                  Select a session to open its conversation.                                                                                                                                                                                  ││                                                                              │
+│                                                                                                                                                                                               ✦  M J O L N I R                                                                                                                                                                                               ││  Idle  podman  codex-1                                                       │
+│                                                                                                                                                                                                                                                                                                                                                                                                              ││  │ No messages yet                                                           │
+│                                                                                                                                                                                  Select a session to open its conversation.                                                                                                                                                                                  ││  │                                                                           │
 │                                                                                                                                                                                                                                                                                                                                                                                                              ││                                                                              │
 │                                                                                                                                                                                                                                                                                                                                                                                                              ││                                                                              │
 │                                                                                                                                                                                                                                                                                                                                                                                                              ││                                                                              │
@@ -1210,14 +1210,14 @@ layout: sessions=Rect { x: 400, y: 3, width: 80, height: 36 }; transcript=Rect {
 │                                                                         │╰─────────────────────────────────────────────────────────────────────────╯
 │                                                                         │╭ Sessions ──────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                                         ││ Create   Open   Filter: ________________________                        │
-│                                                                         ││○ Priority                                                               │
+│                                                                         ││                                                                         │
+│                                                                         ││  Priority — nothing needs you                                           │
 │                                                                         ││                                                                         │
 │                                                                         ││hel ─────────────────────────────────────────────────────────────────────│
 │                                                                         ││› · ACP pretty name                                                    ⋯ │
-│                                                                         ││  Idle  podman  codex-1                                                  │
-│                            ✦  M J O L N I R                             ││  │ No messages yet                                                      │
-│                                                                         ││  │                                                                      │
-│               Select a session to open its conversation.                ││                                                                         │
+│                            ✦  M J O L N I R                             ││  Idle  podman  codex-1                                                  │
+│                                                                         ││  │ No messages yet                                                      │
+│               Select a session to open its conversation.                ││  │                                                                      │
 │                                                                         ││                                                                         │
 │                                                                         ││                                                                         │
 │                                                                         ││                                                                         │
@@ -1253,14 +1253,14 @@ layout: sessions=Rect { x: 75, y: 3, width: 75, height: 27 }; transcript=Rect { 
 │                                                                          │╰─────────────────────────────────────────────────────────────────────────╯
 │                                                                          │╭ Sessions ──────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                                          ││ Create   Open   Filter: ________________________                        │
-│                                                                          ││○ Priority                                                               │
+│                                                                          ││                                                                         │
+│                                                                          ││  Priority — nothing needs you                                           │
 │                                                                          ││                                                                         │
 │                                                                          ││hel ─────────────────────────────────────────────────────────────────────│
 │                                                                          ││› · ACP pretty name                                                    ⋯ │
-│                                                                          ││  Idle  podman  codex-1                                                  │
-│                             ✦  M J O L N I R                             ││  │ No messages yet                                                      │
-│                                                                          ││  │                                                                      │
-│                Select a session to open its conversation.                ││                                                                         │
+│                             ✦  M J O L N I R                             ││  Idle  podman  codex-1                                                  │
+│                                                                          ││  │ No messages yet                                                      │
+│                Select a session to open its conversation.                ││  │                                                                      │
 │                                                                          ││                                                                         │
 │                                                                          ││                                                                         │
 │                                                                          ││                                                                         │
@@ -1296,14 +1296,14 @@ layout: sessions=Rect { x: 76, y: 3, width: 75, height: 36 }; transcript=Rect { 
 │                                      │╰──────────────────────────────────────╯
 │                                      │╭ Sessions ───────────────────── ▁   ▄ ╮
 │                                      ││ Create   Open   Filter: _____________│
-│                                      ││○ Priority                            │
+│                                      ││                                      │
+│                                      ││  Priority — nothing needs you        │
 │                                      ││                                      │
 │                                      ││hel ──────────────────────────────────│
 │                                      ││› · ACP pretty name                 ⋯ │
-│                                      ││  Idle  podman  codex-1               │
-│           ✦  M J O L N I R           ││  │ No messages yet                   │
-│                                      ││  │                                   │
-│Select a session to open its conversat││                                      │
+│           ✦  M J O L N I R           ││  Idle  podman  codex-1               │
+│                                      ││  │ No messages yet                   │
+│Select a session to open its conversat││  │                                   │
 │                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
@@ -1339,14 +1339,14 @@ layout: sessions=Rect { x: 40, y: 3, width: 40, height: 27 }; transcript=Rect { 
 │                                                                                                                                                                                                                                                                                                                                                                                          │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                                                                                                                                                                                                                                                                                                                                                          │╭ Sessions ───────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                                                                                                                                                                                                                                                                                                                                                          ││ Create   Open   Filter: ________________________                                                 │
-│                                                                                                                                                                                                                                                                                                                                                                                          ││○ Priority                                                                                        │
+│                                                                                                                                                                                                                                                                                                                                                                                          ││                                                                                                  │
+│                                                                                                                                                                                                                                                                                                                                                                                          ││  Priority — nothing needs you                                                                    │
 │                                                                                                                                                                                                                                                                                                                                                                                          ││                                                                                                  │
 │                                                                                                                                                                                                                                                                                                                                                                                          ││hel ──────────────────────────────────────────────────────────────────────────────────────────────│
 │                                                                                                                                                                                                                                                                                                                                                                                          ││› · ACP pretty name                                                                             ⋯ │
-│                                                                                                                                                                                                                                                                                                                                                                                          ││  Idle  podman  codex-1                                                                           │
-│                                                                                                                                                                                     ✦  M J O L N I R                                                                                                                                                                                     ││  │ No messages yet                                                                               │
-│                                                                                                                                                                                                                                                                                                                                                                                          ││  │                                                                                               │
-│                                                                                                                                                                        Select a session to open its conversation.                                                                                                                                                                        ││                                                                                                  │
+│                                                                                                                                                                                     ✦  M J O L N I R                                                                                                                                                                                     ││  Idle  podman  codex-1                                                                           │
+│                                                                                                                                                                                                                                                                                                                                                                                          ││  │ No messages yet                                                                               │
+│                                                                                                                                                                        Select a session to open its conversation.                                                                                                                                                                        ││  │                                                                                               │
 │                                                                                                                                                                                                                                                                                                                                                                                          ││                                                                                                  │
 │                                                                                                                                                                                                                                                                                                                                                                                          ││                                                                                                  │
 │                                                                                                                                                                                                                                                                                                                                                                                          ││                                                                                                  │
@@ -1385,7 +1385,7 @@ layout: sessions=Rect { x: 380, y: 3, width: 100, height: 36 }; transcript=Rect 
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ─────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                      │
-│○ Priority                                                          │
+│  Priority — nothing needs you                                      │
 │No sessions yet                                                     │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Conversation ──────────────────────────────────────────────────────╮
@@ -1410,7 +1410,7 @@ layout: sessions=Rect { x: 0, y: 6, width: 70, height: 5 }; transcript=Rect { x:
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮╰──────────────────────────────────────╯
 │ Create   Open   Filter: _____________│╭ No live session ─────────────────────╮
-│○ Priority                            ││No live session in this workspace.    │
+│  Priority — nothing needs you        ││No live session in this workspace.    │
 │No sessions yet                       ││Press ctrl+b c to create a session or │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
@@ -1435,7 +1435,7 @@ layout: sessions=Rect { x: 0, y: 3, width: 40, height: 5 }; transcript=Rect { x:
 ╰───────────────────────────────────────────────────╯╭ Targets ▾ ─────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│  Host / fleet  Targets  CPU  RAM                                                            Add machine │
 │ Create   Open   Filter: ________________________  │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-│○ Priority                                         │╭ Profiles ▾ (not refreshed)─────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
+│  Priority — nothing needs you                     │╭ Profiles ▾ (not refreshed)─────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
 │No sessions yet                                    ││ANTHROPIC                                                                                                ▐
 │Create new work or open a session.                 ││ + refreshing…                                                                                           │
 ╰───────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -1451,14 +1451,14 @@ Working: /actual/checkout · branch: feature-x · shared folder
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ New   Menu   Filter: ______________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing needs you              ││                                                                                            │
 │                                            ││                                                                                            │
 │checkout ───────────────────────────────────││                                                                                            │
 │› · Conversation 1                        ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
-│  │ No messages yet                         ││                                                                                            │
-│  │                                         ││                                      ✦  M J O L N I R                                      │
-│                                            ││                                                                                            │
+│  │ No messages yet                         ││                                      ✦  M J O L N I R                                      │
+│  │                                         ││                                                                                            │
 │                                            ││                         Select a session to open its conversation.                         │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -1496,8 +1496,8 @@ action: GoLaunch { recipe: GoRecipe { profile_id: "codex-1", target_id: "podman"
 ╰──────────────────────────────────────╯│Operation: Destroying                                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Current stage: waiting                                    │
 │ Create   Open   Filter: _____________││Elapsed: 0s · Profile: codex-1                            │
-│? Priority                   1 session││                                                          │
-│  just now  ACP pretty name           ││                                                          │
+│                                      ││                                                          │
+│  Priority  1 update                  ││                                                          │
 │                                      ││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │› × ACP pretty name Destroying · w… ⋯ ││                                                          │
@@ -1538,15 +1538,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 │ Create   Open   Filter: _____________││┃ Loading form…                                                               │
-│› ? Priority                 1 session││┃ Choose a path                                                               │
-│  <age>     ACP pretty name  1 open   ││┃  Go to Session                                                              │
+│                                      ││┃ Choose a path                                                               │
+│› Priority  1 decision                ││┃  Go to Session                                                              │
+│  <age>     Choose a path             ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
 │  Question  podman  codex-1           ││                                                                              │
 │  │ Choose a path                     ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1594,15 +1594,15 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 │ Create   Open   Filter: _____________││┃ Could not load form: Worker unavailable. Use Go to Session to answer it     │
-│› ? Priority                 1 session││┃ there.                                                                      │
-│  <age>     ACP pretty name  1 open   ││┃ Choose a path                                                               │
-│                                      ││┃  Go to Session                                                              │
+│                                      ││┃ there.                                                                      │
+│› Priority  1 decision                ││┃ Choose a path                                                               │
+│  <age>     Choose a path             ││┃  Go to Session                                                              │
+│                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
 │  Question  podman  codex-1           ││                                                                              │
 │  │ Choose a path                     ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1650,15 +1650,15 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 │ Create   Open   Filter: _____________││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
-│› ? Priority                 1 session││┃ │ QUESTION  Question                                                      │ │
-│  <age>     ACP pretty name  1 open   ││┃ │Which deployment path should be used?                                    │ │
-│                                      ││┃ │Keep the question visible on short terminals.                            │ │
-│hel ──────────────────────────────────││┃ │                                                                         │ │
-│  ? ACP pretty name                 ⋯ ││┃ │Choose a path                                                            │ │
-│  Question  podman  codex-1           ││┃ │                                                                         │ │
-│  │ Choose a path                     ││┃ │>                                                                        │ │
-│  │                                   ││┃ │  Confirm     Decline     Cancel                                         │ │
-│                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
+│                                      ││┃ │ QUESTION  Question                                                      │ │
+│› Priority  1 decision                ││┃ │Which deployment path should be used?                                    │ │
+│  <age>     Choose a path             ││┃ │Keep the question visible on short terminals.                            │ │
+│                                      ││┃ │                                                                         │ │
+│hel ──────────────────────────────────││┃ │Choose a path                                                            │ │
+│  ? ACP pretty name                 ⋯ ││┃ │                                                                         │ │
+│  Question  podman  codex-1           ││┃ │>                                                                        │ │
+│  │ Choose a path                     ││┃ │  Confirm     Decline     Cancel                                         │ │
+│  │                                   ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session                                                              │
 │                                      ││                                                                              │
@@ -1696,15 +1696,15 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · age unknown                2 of 2 Previous  Next  │
 │ Create   Open   Filter: _____________││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
-│› ? Priority                 1 session││┃ │ QUESTION  Question                                                      │ │
-│  <age>       ACP pretty name  1 open ││┃ │Which deployment path should be used?                                    │ │
-│                                      ││┃ │Keep the question visible on short terminals.                            │ │
-│hel ──────────────────────────────────││┃ │                                                                         │ │
-│  ? ACP pretty name                 ⋯ ││┃ │Choose a path                                                            │ │
-│  Question  podman  codex-1           ││┃ │                                                                         │ │
-│  │ Choose a path                     ││┃ │>                                                                        │ │
-│  │                                   ││┃ │  Confirm     Decline     Cancel                                         │ │
-│                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
+│                                      ││┃ │ QUESTION  Question                                                      │ │
+│› Priority  1 decision                ││┃ │Which deployment path should be used?                                    │ │
+│  <age>       Choose a path           ││┃ │Keep the question visible on short terminals.                            │ │
+│                                      ││┃ │                                                                         │ │
+│hel ──────────────────────────────────││┃ │Choose a path                                                            │ │
+│  ? ACP pretty name                 ⋯ ││┃ │                                                                         │ │
+│  Question  podman  codex-1           ││┃ │>                                                                        │ │
+│  │ Choose a path                     ││┃ │  Confirm     Decline     Cancel                                         │ │
+│  │                                   ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session                                                              │
 │                                      ││                                                                              │
@@ -1742,15 +1742,15 @@ Could not dismiss 1 notification: permission denied
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 │ Create   Open   Filter: _____________││┃ ╭ × QUESTION · Question · Question 1/1 · 1 unanswered ────────────────────╮ │
-│› ? Priority                 1 session││┃ │Which deployment path should be used?                                    │ │
-│  <age>     ACP pretty name  1 open   ││┃ │>                                                                        │ │
-│                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│hel ──────────────────────────────────││┃  Go to Session                                                              │
+│                                      ││┃ │Which deployment path should be used?                                    │ │
+│› Priority  1 decision                ││┃ │>                                                                        │ │
+│  <age>     Choose a path             ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
+│                                      ││┃  Go to Session                                                              │
+│hel ──────────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
-│  Question  podman  codex-1           ││                                                                              │
-│  │ Choose a path                     │╰──────────────────────────────────────────────────────────────────────────────╯
-│  │                                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│  Question  podman  codex-1           │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │ Choose a path                     │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  │                                   ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────── ▁   ▄   □ ╮
 │                                      ││ANTHROPIC                                                                     ▐
@@ -1765,15 +1765,15 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 │ Create   Open   Filter: _____________││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
-│› ? Priority                 1 session││┃ │ QUESTION  Question                                                      │ │
-│  <age>     ACP pretty name  1 open   ││┃ │Which deployment path should be used?                                    │ │
-│                                      ││┃ │>                                                                        │ │
-│hel ──────────────────────────────────││┃ │  Confirm     Decline     Cancel                                         │ │
-│  ? ACP pretty name                 ⋯ ││┃ │Text 1–1/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
-│  Question  podman  codex-1           ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│  │ Choose a path                     ││┃  Go to Session                                                              │
+│                                      ││┃ │ QUESTION  Question                                                      │ │
+│› Priority  1 decision                ││┃ │Which deployment path should be used?                                    │ │
+│  <age>     Choose a path             ││┃ │>                                                                        │ │
+│                                      ││┃ │  Confirm     Decline     Cancel                                         │ │
+│hel ──────────────────────────────────││┃ │Text 1–1/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
+│  ? ACP pretty name                 ⋯ ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
+│  Question  podman  codex-1           ││┃  Go to Session                                                              │
+│  │ Choose a path                     ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -1792,15 +1792,15 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 │ Create   Open   Filter: _____________││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
-│› ? Priority                 1 session││┃ │ QUESTION  Question                                                      │ │
-│  <age>     ACP pretty name  1 open   ││┃ │Which deployment path should be used?                                    │ │
-│                                      ││┃ │Keep the question visible on short terminals.                            │ │
-│hel ──────────────────────────────────││┃ │                                                                         │ │
-│  ? ACP pretty name                 ⋯ ││┃ │Choose a path                                                            │ │
-│  Question  podman  codex-1           ││┃ │                                                                         │ │
-│  │ Choose a path                     ││┃ │>                                                                        │ │
-│  │                                   ││┃ │  Confirm     Decline     Cancel                                         │ │
-│                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
+│                                      ││┃ │ QUESTION  Question                                                      │ │
+│› Priority  1 decision                ││┃ │Which deployment path should be used?                                    │ │
+│  <age>     Choose a path             ││┃ │Keep the question visible on short terminals.                            │ │
+│                                      ││┃ │                                                                         │ │
+│hel ──────────────────────────────────││┃ │Choose a path                                                            │ │
+│  ? ACP pretty name                 ⋯ ││┃ │                                                                         │ │
+│  Question  podman  codex-1           ││┃ │>                                                                        │ │
+│  │ Choose a path                     ││┃ │  Confirm     Decline     Cancel                                         │ │
+│  │                                   ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session                                                              │
 │                                      ││                                                                              │
@@ -1825,15 +1825,15 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 │ Create   Open   Filter: _____________││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
-│› ? Priority                 1 session││┃ │ QUESTION  Question                                                      │ │
-│  <age>     ACP pretty name  1 open   ││┃ │Which deployment path should be used?                                    │ │
-│                                      ││┃ │Keep the question visible on short terminals.                            │ │
-│hel ──────────────────────────────────││┃ │                                                                         │ │
-│  ? ACP pretty name                 ⋯ ││┃ │Choose a path                                                            │ │
-│  Question  podman  codex-1           ││┃ │                                                                         │ │
-│  │ Choose a path                     ││┃ │>                                                                        │ │
-│  │                                   ││┃ │  Confirm     Decline     Cancel                                         │ │
-│                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
+│                                      ││┃ │ QUESTION  Question                                                      │ │
+│› Priority  1 decision                ││┃ │Which deployment path should be used?                                    │ │
+│  <age>     Choose a path             ││┃ │Keep the question visible on short terminals.                            │ │
+│                                      ││┃ │                                                                         │ │
+│hel ──────────────────────────────────││┃ │Choose a path                                                            │ │
+│  ? ACP pretty name                 ⋯ ││┃ │                                                                         │ │
+│  Question  podman  codex-1           ││┃ │>                                                                        │ │
+│  │ Choose a path                     ││┃ │  Confirm     Decline     Cancel                                         │ │
+│  │                                   ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session                                                              │
 │                                      ││                                                                              │
