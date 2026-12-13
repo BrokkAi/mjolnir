@@ -778,24 +778,32 @@ func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core
 			config = filepath.Join(workerRoot, id)
 		}
 		write := windows.WorkerCommand(core.SshTrafficClassBulk, workerRoot, []string{"write-private-file", "--path", config, "--size", strconv.Itoa(len(settings))}).WithSensitiveStdin(settings)
-		if _, err := targets.ExecuteChecked(executor, write.WithPurpose("stage private managed harness configuration")); err != nil {
-			return err
+		_, prepared := targets.ExecuteChecked(executor, write.WithPurpose("stage private managed harness configuration"))
+		if prepared == nil {
+			command := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"prepare-harness", "--config", config})
+			_, prepared = targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
 		}
-		command := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"prepare-harness", "--config", config})
-		if _, err := targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup")); err != nil {
-			return err
-		}
+		// The settings can hold credentials, so they are removed whether or
+		// not preparation succeeded; a failed write may have left part of them.
 		cleanup := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"windows-store", "--operation", "remove-pin", "--store", workerRoot, "--root", config})
-		_, err = targets.ExecuteChecked(executor, cleanup.WithPurpose("remove private managed harness configuration"))
-		return err
+		_, removed := targets.ExecuteChecked(executor, cleanup.WithPurpose("remove private managed harness configuration"))
+		if prepared != nil {
+			if removed != nil {
+				slog.Warn("could not remove the private managed harness configuration after a failed preparation", "path", config, "error", removed.Error())
+			}
+			return prepared
+		}
+		return removed
 	}
 	if err := targets.EnsureRoomFor(locator, []string{targets.HarnessCachePath(locator), launch.HarnessHome}, func() (uint64, error) { return 0, nil }, "install the managed harness"); err != nil {
 		return err
 	}
 	// The input is private to this preparation and cannot be replaced by a reload.
+	// The settings can hold credentials, so the trap removes them on every exit.
 	script := "umask 077; config=$(mktemp " + core.PosixQuote(workerRoot+"/harness-config.XXXXXXXX") + ") || exit $?; " +
+		"trap 'rm -f -- \"$config\"' EXIT; " +
 		"cat > \"$config\" || exit $?; " + core.JoinRemoteCommand([]string{workerRoot + "/hel", "worker", "prepare-harness", "--config"}) +
-		" \"$config\" || exit $?; rm -f -- \"$config\""
+		" \"$config\""
 	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithSensitiveStdin(settings).
 		WithPurpose("prepare exact managed harness before worker startup")
 	_, err := targets.ExecuteChecked(executor, command)
