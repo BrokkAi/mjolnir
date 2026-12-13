@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -112,5 +113,31 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 	}
 	if _, _, blocked := targets.WorkerRestartProblem(plan.SourceTarget, id, nil); !blocked {
 		t.Fatal("matching exit did not mark storage full")
+	}
+}
+
+func TestRecoveryLegacyExitEvidence(t *testing.T) {
+	root := t.TempDir()
+	id := "legacy"
+	data := []byte(`{"reason":"crash","harness_startup_failure":{"message":"legacy startup failed"}}`)
+	if err := os.WriteFile(filepath.Join(root, core.WorkerExitFile), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	plan := sessiontypes.WorkerRecoveryPlan{
+		SourceTarget:  core.TargetLocatorLocalBare{WorkerRoot: root},
+		LaunchRoot:    root,
+		LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root},
+		ExitRecord:    &targets.WorkerExitRecordRead{LocalRoot: root},
+	}
+	executor := &ctExecutor{}
+	executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if strings.Contains(strings.Join(cmd.Args, " "), "read-launch") {
+			return core.CommandOutput{Stdout: []byte(`{"revision":0}`)}, nil
+		}
+		return (core.ProcessExecutor{}).Execute(cmd)
+	}
+	failure, err := deadWorkerStartupFailure(&plan, &id, executor)
+	if err != nil || failure == nil || failure.Message != "legacy startup failed" {
+		t.Fatalf("failure = %+v, error = %v", failure, err)
 	}
 }

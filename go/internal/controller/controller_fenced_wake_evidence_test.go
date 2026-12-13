@@ -113,3 +113,29 @@ func TestFailedWakeAcceptedHeldRemainsRunning(t *testing.T) {
 		t.Fatalf("state = %v (known %v), want running", state, known)
 	}
 }
+
+func TestFailedWakeLegacyExit(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv(subagentParkPlacementKey, string(parkOnLocalBare))
+	controller := wakingController(t, t.TempDir(), 0)
+	backend, root, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "legacy wake evidence")
+	requireNoError(t, err)
+	defer owner.Release()
+	ctx := owner.ScopeBlocking(context.Background())
+	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
+	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
+	data := []byte(`{"reason":"startup failed","harness_startup_failure":{"message":"workspace disappeared","kind":"working_directory_unavailable"}}`)
+	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerExitFile), data, 0600))
+	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})
+	_ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, &backend, root)
+	state, known, err := store.LoadSessionState(core.LatchRelaySession)
+	requireNoError(t, err)
+	if !known || state != core.SessionStateError {
+		t.Fatalf("state = %v (known %v), want error", state, known)
+	}
+}
