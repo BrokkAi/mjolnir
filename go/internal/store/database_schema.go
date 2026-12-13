@@ -5973,6 +5973,47 @@ PRAGMA user_version=%[1]d;`, sessionFailureWordsRevision))
 		}
 	}
 
+	// Compatible: the new table and suppression marker are ignored by older builds.
+	if version < ec2HostReplacementsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			present, err := tableHasColumn(tx, "subagent_sessions", "parked_host_loss_suppressed")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.Exec("ALTER TABLE subagent_sessions ADD COLUMN parked_host_loss_suppressed INTEGER NOT NULL DEFAULT 0"); err != nil {
+					return err
+				}
+			}
+			_, err = tx.Exec(`CREATE TABLE IF NOT EXISTS ec2_host_replacements (
+ target_name TEXT PRIMARY KEY, replacement_id TEXT NOT NULL, old_operation TEXT NOT NULL,
+ old_instance_id TEXT NOT NULL, region TEXT NOT NULL, account TEXT NOT NULL, aws_profile TEXT,
+ completed_new_operation TEXT, current_attempt_index INTEGER NOT NULL DEFAULT 0,
+ current_attempt_operation TEXT, current_attempt_disposition TEXT, phase TEXT NOT NULL,
+ started_at TEXT NOT NULL, updated_at TEXT NOT NULL, placements_json TEXT NOT NULL,
+ sessions_to_resume_json TEXT NOT NULL, resumed_sessions_json TEXT NOT NULL,
+ reap_timestamps_json TEXT NOT NULL, last_error TEXT
+);
+CREATE TRIGGER IF NOT EXISTS clear_parked_host_loss_suppression AFTER UPDATE OF state ON sessions
+ WHEN NEW.state != 'lost' BEGIN
+ UPDATE subagent_sessions SET parked_host_loss_suppressed=0 WHERE child_session_id=NEW.session_id AND parked_host_loss_suppressed != 0;
+END;
+INSERT INTO schema_migrations(version, applied_at) VALUES (197, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+PRAGMA user_version=197;`)
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	// Compatible: older builds never read or write these additive tables.
 	// An older daemon delivers pooled finishes singly, preserving the answers.
 	if version < oraclePoolRevision {

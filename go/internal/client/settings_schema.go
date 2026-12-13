@@ -74,6 +74,7 @@ func Defaults(path []string, value any) any {
 			{Key: "github", Value: jsonvalue.Object{}},
 			{Key: "guardian", Value: jsonvalue.Object{}},
 			{Key: "jev", Value: jsonvalue.Object{}},
+			{Key: "telemetry", Value: jsonvalue.Object{}},
 			{Key: "daemon", Value: jsonvalue.Object{}},
 			{Key: "sessionwiki", Value: jsonvalue.Object{}},
 			{Key: "subagents", Value: jsonvalue.Object{}},
@@ -130,6 +131,8 @@ func Defaults(path []string, value any) any {
 			{Key: "interval_seconds", Value: watch.IntervalSeconds},
 			{Key: "api_base", Value: watch.APIBase},
 		}
+	case first == "telemetry" && len(path) == 1:
+		return jsonvalue.Object{{Key: "enabled", Value: core.DefaultTelemetryEnabled}}
 	case first == "jev" && len(path) == 1:
 		return jsonvalue.Object{{Key: "enabled", Value: true}, {Key: "fastino_key", Value: nil}}
 	case first == "daemon":
@@ -440,6 +443,7 @@ var settingsLabels = map[string]l10n.Text{
 	"review":                             "Code Review",
 	"watch":                              "Watcher",
 	"jev":                                "Jev (hosted service)",
+	"telemetry":                          "Telemetry",
 	"fastino_key":                        "Fastino key",
 	"daemon":                             "Daemon",
 	"mounts":                             "Extra host directories",
@@ -1228,6 +1232,8 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 		return s.loc.T("Size of /dev/shm inside the container (for example \"16g\" or \"2048m\"). Useful for multi-GPU PyTorch/NCCL workloads; leave blank for the engine default."), true
 	case settingsPathIs(path, "targets", "*", "memory_hard_limit"):
 		return s.loc.T("Refuse container launches that ask for more RAM than the host has left or when the RAM left is unknown. Turn off to allow RAM overcommit."), true
+	case settingsPathIs(path, "telemetry"), settingsPathIs(path, "telemetry", "enabled"):
+		return s.loc.T("Collect error reports. Changes take effect when the daemon restarts."), true
 	case settingsPathIs(path, "guardian"):
 		return s.loc.T("Review permission requests using the local classifier and utility/ACP review path."), true
 	case settingsPathIs(path, "guardian", "enabled"):

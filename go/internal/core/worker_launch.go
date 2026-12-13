@@ -282,6 +282,11 @@ func (i *WorkerPeerInfo) UnmarshalJSON(data []byte) error {
 	return SerdeDecodeStruct(data, (*plain)(i), false)
 }
 
+// Worker-only launch directives use the existing environment map so older
+// workers can decode the configuration. Older workers pass them to harnesses.
+const WorkerTelemetryCapture = "MJ_TELEMETRY_CAPTURE"
+const WorkerTelemetryConsent = "MJ_TELEMETRY_CONSENT"
+
 // WorkerLaunchConfig is serialized with deny_unknown_fields; see its
 // MarshalJSON and UnmarshalJSON for the defaults, aliases and omissions.
 type WorkerLaunchConfig struct {

@@ -199,11 +199,11 @@ func TestOraclePoolLateAnswerAfterFailureUsesOrdinaryDelivery(t *testing.T) {
 	}
 }
 
-func TestOraclePoolMigrationIsCompatibleWithRevision196(t *testing.T) {
+func TestOraclePoolMigrationIsCompatibleWithRevision197(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite")
 	db, err := open(path)
 	schemaTestMust(t, err)
-	schemaTestExec(t, db, "DROP TABLE oracle_pool_members; DROP TABLE oracle_pool_rounds; DELETE FROM schema_migrations WHERE version>=197; PRAGMA user_version=196;")
+	schemaTestExec(t, db, "DROP TABLE oracle_pool_members; DROP TABLE oracle_pool_rounds; DELETE FROM schema_migrations WHERE version>=198; PRAGMA user_version=197;")
 	schemaTestMust(t, db.Close())
 	forgetVerifiedSchema(path)
 	db, err = open(path)
@@ -211,7 +211,7 @@ func TestOraclePoolMigrationIsCompatibleWithRevision196(t *testing.T) {
 	defer db.Close()
 	state := schemaTestState(t, db)
 	schemaTestExpectState(t, state, oraclePoolRevision, minimumCompatibleVersion)
-	schemaTestMust(t, state.ensureSupportedBy(sessionFailureWordsRevision))
+	schemaTestMust(t, state.ensureSupportedBy(ec2HostReplacementsRevision))
 }
 
 func TestOraclePoolStoppedAfterHandbackDeliversAndAllowsNextQuestion(t *testing.T) {

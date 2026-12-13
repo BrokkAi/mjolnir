@@ -36,7 +36,14 @@ import time
 import urllib.error
 import urllib.request
 
-from reliability_lab import TIMEOUT, TIMEOUT_SCALE, Lab, ScenarioFailure, process_is_running
+from reliability_lab import (
+    MANAGED_CODEX_INSTALL_ID,
+    TIMEOUT,
+    TIMEOUT_SCALE,
+    Lab,
+    ScenarioFailure,
+    process_is_running,
+)
 
 # The daemon's upgrade coordinator looks at quiet sessions every second and
 # gives one worker swap at most WORKER_UPGRADE_TIMEOUT, 15 minutes
@@ -75,19 +82,41 @@ class SwitchLab(Lab):
 
     def prepare(self) -> int:
         port = super().prepare()
-        # The fixture seeds the managed Codex install the Rust build pins.
-        # Seed the Go build's pin too: a different pin would only make the Go
-        # worker download that harness, which is an ordinary upgrade, not a
-        # switching defect, and this check has no network to spare for it.
-        go_pins = (self.repo_root / "go/internal/core/harness_runtime.go").read_text()
-        go_install = re.search(r'InstallID: "(brokkai-codex-acp-[^"]+)"', go_pins).group(1)
-        managed = self.runtime_root / "cache/mjolnir/harnesses/codex"
-        rust_install = next(managed.iterdir())
-        if go_install != rust_install.name:
-            shutil.copytree(rust_install, managed / go_install, symlinks=True)
-            manifest = managed / go_install / "mj-harness.json"
-            manifest.write_text(manifest.read_text().replace(rust_install.name, go_install))
+        # The lab seeds one managed Codex install, under the Go build's pin.
+        # Each build needs its own pin's install, or its worker installs the
+        # harness with npm, which the lab only fakes; and a build's daemon
+        # collects every managed install but its own pin's. Keep the seeded
+        # install as a template and seed each build's pin before it runs.
+        self.codex_template = self.runtime_root / "codex-install-template"
+        shutil.copytree(self.managed_codex / MANAGED_CODEX_INSTALL_ID, self.codex_template, symlinks=True)
+        self.seed_codex_install("rust")
         return port
+
+    @property
+    def managed_codex(self) -> pathlib.Path:
+        return self.runtime_root / "cache/mjolnir/harnesses/codex"
+
+    def seed_codex_install(self, name: str) -> None:
+        """Seed the managed Codex install the `name` build pins, unless it is there."""
+        install = self.pinned_codex_install(name)
+        target = self.managed_codex / install
+        if target.exists():
+            return
+        shutil.copytree(self.codex_template, target, symlinks=True)
+        manifest = target / "mj-harness.json"
+        manifest.write_text(manifest.read_text().replace(MANAGED_CODEX_INSTALL_ID, install))
+
+    def pinned_codex_install(self, name: str) -> str:
+        """The managed Codex install id the `name` build was compiled with."""
+        found: set[str] = set()
+        for binary in self.bundles[name].iterdir():
+            found.update(
+                match.decode()
+                for match in re.findall(rb"brokkai-codex-acp-[0-9.]+_codex-[0-9.]+_pkg[0-9]+", binary.read_bytes())
+            )
+        if len(found) != 1:
+            raise ScenarioFailure(f"the {name} build names {len(found)} managed Codex installs: {sorted(found)}")
+        return found.pop()
 
     def install(self, name: str) -> None:
         """Make `name` the build installed last, as installing it in place does."""
@@ -209,6 +238,9 @@ def refused(lab: SwitchLab, old: str, new: str, pid: int, when: str) -> None:
 def switch(lab: SwitchLab, port: int, session: str, old: str, new: str) -> None:
     """Install `new` over `old`, as the update check does, and check the one-way handoff."""
     previous = lab.daemon_pid
+    # The old build's daemon collected the new build's managed install, as it
+    # collects every install but its own; an upgrade would download it again.
+    lab.seed_codex_install(new)
     lab.install(new)
     lab.listed(new, session)
     pid = lab.expect_daemon(new, replacing=previous)

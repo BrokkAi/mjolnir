@@ -111,7 +111,8 @@ type ec2CommandCreate struct {
 	// storage.
 	zfsCache bool
 	// spot requests a one-time Spot instance, terminated on interruption.
-	spot bool
+	spot        bool
+	autoReplace bool
 	// spotMaxPrice is the maximum Spot price in USD per hour. Omitted caps
 	// at the On-Demand price. Requires spot.
 	spotMaxPrice *string
@@ -187,6 +188,7 @@ func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 	createClap.option("disk_iops", "EBS gp3 provisioned IOPS for the `--disk-gib` volume. Omitted uses the AWS default", storeU32(&create.diskIops, 0))
 	createClap.flag(&create.zfsCache, "zfs_cache", "Require local NVMe storage (used automatically when available). ZFS/lz4 holds Podman and mbx; stop/start clears this storage")
 	createClap.flag(&create.spot, "spot", "Request a one-time Spot instance, terminated on interruption")
+	createClap.flag(&create.autoReplace, "auto_replace", "Automatically replace an interrupted Podman Spot host")
 	createClap.option("spot_max_price", "Maximum Spot price in USD per hour. Omitted caps at the On-Demand price", storeOptional(&create.spotMaxPrice), requires("spot"))
 	createClap.flag(&create.json, "json", "Print the created host as JSON. Progress still goes to stderr")
 	leaf(createCmd, func() error {
@@ -243,11 +245,11 @@ func runEc2(ctx context.Context, args ec2Args) error {
 		root := core.Ec2RecordsDir()
 		switch command := args.command.(type) {
 		case ec2CommandCreate:
-			return ec2Create(command, root)
+			return ec2CreateContext(ctx, command, root)
 		case ec2CommandList:
 			return ec2List(command, root)
 		case ec2CommandDestroy:
-			return ec2Destroy(command, root)
+			return ec2DestroyContext(ctx, command, root)
 		case ec2CommandTune:
 			return ec2Tune(command)
 		}

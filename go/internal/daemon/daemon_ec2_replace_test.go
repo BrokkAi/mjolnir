@@ -1,0 +1,589 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func TestEc2ReplacementUnreachableActorAndSpotHintTrigger(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	r := testRuntimeState(t)
+	key := filepath.Join(core.Ec2RecordsDir(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "id_ed25519")
+	withOwner(r, func(o *runtimeStateOwner) struct{} {
+		c := o.controller()
+		ssh := core.SshConnection{IdentityFile: &key}
+		c.Config.Machines["spot"] = core.MachineSsh{SSH: ssh}
+		c.Config.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh}
+		session := runtimeTestSession("session", "workspace", core.SessionStateRunning)
+		session.TargetTemplateID = "spot"
+		rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+		rt.Connection = core.TargetConnectionSsh{SSH: ssh}
+		session.TargetRuntime = &rt
+		c.State.Sessions.Insert(session.ID, session)
+		return struct{}{}
+	})
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{debounce: 80 * time.Millisecond})
+	s.wakes.stop()
+	ch := make(chan bool, 2)
+	s.wakes = newEc2ReplacementWakes(s.ctx, 80*time.Millisecond, func(_ context.Context, _ string, hint bool) { ch <- hint })
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	r.NotifySessionUnreachable("session")
+	time.Sleep(20 * time.Millisecond)
+	r.NotifySessionReconnected("session")
+	select {
+	case <-ch:
+		t.Fatal("reconnected session woke replacement")
+	case <-time.After(120 * time.Millisecond):
+	}
+	r.NotifySessionUnreachable("session")
+	select {
+	case hint := <-ch:
+		if hint {
+			t.Fatal("unexpected hint")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing unreachable wake")
+	}
+	r.NotifySessionUnreachable("session")
+	r.NotifySpotInterruptionHint("spot")
+	select {
+	case hint := <-ch:
+		if !hint {
+			t.Fatal("missing hint")
+		}
+	case <-time.After(60 * time.Millisecond):
+		t.Fatal("hint did not bypass debounce")
+	}
+}
+
+func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	config := core.DefaultConfig()
+	r := testRuntimeState(t)
+	configuredOp := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	attemptOp := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	orphanOp := "cccccccccccccccccccccccccccccccc"
+	cleanOp := "dddddddddddddddddddddddddddddddd"
+	oldOp := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	identity := filepath.Join(root, configuredOp, "id_ed25519")
+	ssh := core.SshConnection{Host: "example", IdentityFile: &identity}
+	config.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	config.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	attentionOp := "ffffffffffffffffffffffffffffffff"
+	attentionKey := filepath.Join(root, attentionOp, "id_ed25519")
+	config.Machines["attention"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &attentionKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	staleKey := filepath.Join(root, "22222222222222222222222222222222", "id_ed25519")
+	config.Machines["stale"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &staleKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := config.SaveTo(configPath); err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []controller.Ec2Record{{Operation: configuredOp, Target: "spot", Region: "region", State: controller.Ec2RecordStateActive, Spot: true, AutoReplace: true, InstanceTerminated: true, ReplacementTombstone: true, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman"}}, {Operation: attemptOp, Target: "other", Region: "region", State: controller.Ec2RecordStateActive}, {Operation: orphanOp, Target: "orphan", Region: "region", State: controller.Ec2RecordStateActive}, {Operation: cleanOp, Target: "clean", Region: "region", State: controller.Ec2RecordStateCleanedUp, ReplacementTombstone: true}} {
+		if err := os.MkdirAll(filepath.Join(root, rec.Operation), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Save(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	corrupt := filepath.Join(root, strings.Repeat("9", 32))
+	if err := os.MkdirAll(corrupt, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corrupt, "resources.json"), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	row := core.Ec2HostReplacementRecord{TargetName: "other", ReplacementID: "replacement", OldOperation: oldOp, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, ok, err := store.UpdateEc2HostReplacementCAS("other", "replacement", row.Phase, func(r *core.Ec2HostReplacementRecord) error { r.CurrentAttemptOperation = &attemptOp; return nil }); err != nil || !ok {
+		t.Fatalf("attempt: %v", err)
+	}
+	for _, a := range []struct{ target, op, message string }{{"attention", attentionOp, "visible attention"}, {"stale", "11111111111111111111111111111111", "stale attention"}} {
+		row := core.Ec2HostReplacementRecord{TargetName: a.target, ReplacementID: "r", OldOperation: a.op, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+		if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+			t.Fatalf("attention claim: %v", err)
+		}
+		if _, ok, err := store.UpdateEc2HostReplacementCAS(a.target, "r", row.Phase, func(row *core.Ec2HostReplacementRecord) error {
+			row.Phase = core.Ec2ReplacementPhasePaused
+			row.LastError = &a.message
+			return nil
+		}); err != nil || !ok {
+			t.Fatalf("attention pause: %v", err)
+		}
+	}
+	completedOld := "33333333333333333333333333333333"
+	completedNew := "44444444444444444444444444444444"
+	completedKey := filepath.Join(root, completedNew, "id_ed25519")
+	config.Machines["completed"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &completedKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	if err := config.SaveTo(configPath); err != nil {
+		t.Fatal(err)
+	}
+	oldRecord := controller.Ec2Record{Operation: completedOld, Target: "completed", Region: "region", State: controller.Ec2RecordStateActive}
+	if err := oldRecord.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	warning := "old host cleanup failed"
+	completed := core.Ec2HostReplacementRecord{TargetName: "completed", ReplacementID: "completed-id", OldOperation: completedOld, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := store.ClaimEc2HostReplacement(completed); err != nil || !ok {
+		t.Fatalf("completed claim: %v", err)
+	}
+	if _, ok, err := store.UpdateEc2HostReplacementCAS("completed", "completed-id", completed.Phase, func(row *core.Ec2HostReplacementRecord) error {
+		row.Phase = core.Ec2ReplacementPhaseCompleted
+		row.CompletedNewOperation = &completedNew
+		row.LastError = &warning
+		return nil
+	}); err != nil || !ok {
+		t.Fatalf("complete: %v", err)
+	}
+
+	var notices []string
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{recordsRoot: root, configPath: configPath, notify: func(msg string) { notices = append(notices, msg) }})
+	s.wakes.stop()
+	woken := make(chan string, 4)
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Second, func(_ context.Context, name string, _ bool) { woken <- name })
+	defer s.stop()
+	if err := s.runStartupRecovery(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for range 2 {
+		select {
+		case name := <-woken:
+			got[name] = true
+		case <-time.After(time.Second):
+			t.Fatal("missing startup wake")
+		}
+	}
+	if !got["spot"] || !got["other"] {
+		t.Fatalf("wakes: %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, cleanOp)); !os.IsNotExist(err) {
+		t.Fatalf("tombstone still present: %v", err)
+	}
+	joined := strings.Join(notices, "\n")
+	if len(notices) != 3 || !strings.Contains(joined, warning) || strings.Contains(joined, "mj ec2 destroy "+completedOld) || !strings.Contains(joined, "mj ec2 destroy "+orphanOp+" --region region") || !strings.Contains(joined, "visible attention") || strings.Contains(joined, "stale attention") {
+		t.Fatalf("notices: %v", notices)
+	}
+	notices = nil
+	oldRecord.State = controller.Ec2RecordStateCleanedUp
+	if err := oldRecord.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runStartupRecovery(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(notices, "\n"), warning) {
+		t.Fatalf("resolved warning remains: %v", notices)
+	}
+
+	// Drain the wakes emitted by the second successful scan before checking the error path.
+	for range 2 {
+		select {
+		case <-woken:
+		case <-time.After(time.Second):
+			t.Fatal("missing second wake")
+		}
+	}
+	if err := os.WriteFile(configPath, []byte("invalid = ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runStartupRecovery(t.Context()); err == nil {
+		t.Fatal("invalid config accepted")
+	}
+	select {
+	case name := <-woken:
+		if name != "other" {
+			t.Fatalf("unexpected error-path wake %s", name)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("in-flight row was not woken on config error")
+	}
+
+}
+
+type ec2FiveEIPExecutor struct {
+	core.ProcessExecutor
+	mu                                                        sync.Mutex
+	oldOp                                                     string
+	allocated, peak                                           int
+	released, allocatedAfterRelease, deletedGroup, deletedKey bool
+	transientConfirm                                          bool
+	confirmAttempts                                           int
+}
+
+func (e *ec2FiveEIPExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	args := strings.Join(cmd.Args, " ")
+	output := func(s string) (core.CommandOutput, error) { return core.CommandOutput{Stdout: []byte(s)}, nil }
+	switch {
+	case strings.Contains(args, "get-caller-identity"):
+		return output(`{"Account":"123"}`)
+	case strings.Contains(args, "describe-instances"):
+		if !e.released {
+			e.confirmAttempts++
+			if e.transientConfirm && e.confirmAttempts == 1 {
+				return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (RequestLimitExceeded) when calling Test: retry")}, nil
+			}
+		}
+		if !e.released {
+			return output(`{"Reservations":[{"Instances":[{"InstanceId":"i-old","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`)
+		}
+		return output(`{"Reservations":[]}`)
+	case strings.Contains(args, "describe-spot-instance-requests"):
+		return output(`{"SpotInstanceRequests":[]}`)
+	case strings.Contains(args, "describe-addresses"):
+		if strings.Contains(args, e.oldOp) && !e.released {
+			return output(fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-old","AssociationId":"eipassoc-old","InstanceId":"i-old","Tags":[{"Key":"mj:managed-by","Value":"mj-ec2"},{"Key":"mj:operation","Value":%q}]}]}`, e.oldOp))
+		}
+		return output(`{"Addresses":[]}`)
+	case strings.Contains(args, "disassociate-address"):
+		return output(`{}`)
+	case strings.Contains(args, "release-address"):
+		e.released = true
+		e.allocated--
+		return output(`{}`)
+	case strings.Contains(args, "allocate-address"):
+		if e.allocated >= 5 {
+			return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (AddressLimitExceeded) when calling AllocateAddress: limit")}, nil
+		}
+		e.allocated++
+		if e.allocated > e.peak {
+			e.peak = e.allocated
+		}
+		e.allocatedAfterRelease = e.released
+		return output(`{"AllocationId":"eipalloc-new","PublicIp":"203.0.113.10"}`)
+	case strings.Contains(args, "describe-security-groups"):
+		return output(`{"SecurityGroups":[{"GroupId":"sg-old"}]}`)
+	case strings.Contains(args, "delete-security-group"):
+		e.deletedGroup = true
+		return output(`{}`)
+	case strings.Contains(args, "describe-key-pairs"):
+		return output(`{"KeyPairs":[{"KeyPairId":"key-old"}]}`)
+	case strings.Contains(args, "delete-key-pair"):
+		e.deletedKey = true
+		return output(`{}`)
+	}
+	return core.CommandOutput{}, fmt.Errorf("unexpected AWS command %v", cmd.Args)
+}
+
+func TestEc2ReplacementEndToEndAndFiveEipLimit(t *testing.T) {
+	testEc2ReplacementEndToEnd(t, false, "")
+}
+func TestEc2ReplacementRetriesRecoverablePhaseErrorAfterFencing(t *testing.T) {
+	testEc2ReplacementEndToEnd(t, true, "")
+}
+func TestEc2ReplacementServiceRetriesTransientClaim(t *testing.T) {
+	for _, mode := range []string{"unreachable", "hint"} {
+		t.Run(mode, func(t *testing.T) { testEc2ReplacementEndToEnd(t, false, mode) })
+	}
+}
+func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode string) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	oldOp := strings.Repeat("a", 32)
+	newOp := strings.Repeat("b", 32)
+	replacementID := strings.Repeat("c", 32)
+	key := filepath.Join(root, oldOp, "id_ed25519")
+	id := "i-old"
+	ssh := core.SshConnection{Host: "old.example", IdentityFile: &key}
+	cfg := core.DefaultConfig()
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "custom/my-image:v2", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rec := controller.Ec2Record{Operation: oldOp, Target: "spot", Region: "us-east-1", Account: "123", InstanceID: &id, Spot: true, AutoReplace: true, State: controller.Ec2RecordStateActive, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman", CreatedZone: "us-east-1a", Zones: []string{"us-east-1a", "us-east-1b"}, InstanceTypes: []string{"c8id.xlarge"}, CPUs: 2, MemoryGiB: 4, DiskGiB: 40}}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	sessions := []struct {
+		id     string
+		state  core.SessionState
+		mirror bool
+	}{{"mirrored", core.SessionStateRunning, true}, {"unmirrored", core.SessionStateRunning, false}, {"stopped", core.SessionStateStopped, false}}
+	if claimMode == "hint" {
+		sessions = nil
+	}
+	for _, v := range sessions {
+		session := runtimeTestSession(v.id, core.DefaultWorkspaceID, v.state)
+		session.TargetTemplateID = "spot"
+		session.Target = core.TargetLocatorSshBare{Host: "old.example", Workspace: "/work/" + v.id}
+		rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+		rt.Kind = core.LocatorKindName(session.Target)
+		rt.Connection = core.TargetConnectionSsh{SSH: ssh}
+		session.TargetRuntime = &rt
+		if v.state == core.SessionStateStopped {
+			session.Target = nil
+			session.TargetRuntime = nil
+		}
+		if v.mirror {
+			m := int64(1)
+			session.PublishedMirrorAtMs = &m
+		}
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sessions) > 0 {
+		if _, err := store.PublishGeneration("mirrored", 1, 1, "build", "{}", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := testRuntimeStateLoadingTheStore(t)
+	fake := &ec2FiveEIPExecutor{oldOp: oldOp, allocated: 5, peak: 5, transientConfirm: claimMode != ""}
+	limitResult, err := fake.Execute(&core.CommandSpec{Args: []string{"allocate-address"}})
+	if err != nil || limitResult.Status == 0 || !strings.Contains(string(limitResult.Stderr), "AddressLimitExceeded") {
+		t.Fatalf("EIP ceiling not enforced: %+v %v", limitResult, err)
+	}
+	var ids atomic.Int32
+	var resumeCh = make(chan core.Ec2ResumeCandidate, 1)
+	prestage := make(chan struct{}, 1)
+	notices := make(chan string, 10)
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: 200 * time.Millisecond, retryMaxBackoff: 200 * time.Millisecond, debounce: 10 * time.Millisecond, executorFactory: func(context.Context) core.CommandExecutor { return fake }, isAttached: func(context.Context, string) (bool, error) { return false, nil }, newID: func() (string, error) {
+		if ids.Add(1) == 1 {
+			return replacementID, nil
+		}
+		return newOp, nil
+	}, notify: func(msg string) { notices <- msg }, prestageFunc: func(context.Context, core.Ec2HostReplacementRecord) { prestage <- struct{}{} }, resumeFunc: func(_ context.Context, c core.Ec2ResumeCandidate, target, rep, op string) (ec2HostResumeOutcome, error) {
+		if target != "spot" || rep != replacementID || op != newOp {
+			return "", fmt.Errorf("unexpected resume origin %s %s %s", target, rep, op)
+		}
+		resumeCh <- c
+		return "resumed", nil
+	}, provisionLocked: func(_ context.Context, root string, cloud *controller.Ec2Cloud, _ core.CommandExecutor, opts controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {
+		if opts.Zone != "us-east-1b" || opts.OperationID != newOp {
+			return controller.Ec2Record{}, fmt.Errorf("unexpected placement %+v", opts)
+		}
+		rec, found, err := controller.LoadEc2Record(root, opts.OperationID)
+		if err != nil || !found {
+			return controller.Ec2Record{}, fmt.Errorf("load attempt: %v", err)
+		}
+		if _, _, err = controller.Ec2AllocateAddressLocked(cloud, rec, root); err != nil {
+			return *rec, err
+		}
+		newID, platform := "i-new", "linux/amd64"
+		rec.InstanceID = &newID
+		rec.Platform = &platform
+		rec.HostReady = true
+		rec.State = controller.Ec2RecordStateActive
+		if err := rec.Save(root); err != nil {
+			return *rec, err
+		}
+		if failSwap {
+			configBytes, err := os.ReadFile(core.ConfigPath())
+			if err != nil {
+				return *rec, err
+			}
+			if err := os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0600); err != nil {
+				return *rec, err
+			}
+			go func() {
+				for {
+					sReady := r.ec2Replacement.Load()
+					if sReady != nil {
+						sReady.wakes.mu.Lock()
+						target := sReady.wakes.targets["spot"]
+						scheduled := target != nil && target.retryTimer != nil
+						sReady.wakes.mu.Unlock()
+						if scheduled {
+							if err := os.WriteFile(core.ConfigPath(), configBytes, 0600); err != nil {
+								t.Errorf("restore config: %v", err)
+							}
+							r.NotifySessionReconnected("mirrored")
+							sReady.notifyTargetReconnected("spot")
+							return
+						}
+					}
+					select {
+					case <-t.Context().Done():
+						return
+					case <-time.After(time.Millisecond):
+					}
+				}
+			}()
+		}
+		return *rec, nil
+	}})
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	if claimMode == "unreachable" {
+		r.NotifySessionUnreachable("mirrored")
+	} else {
+		r.NotifySpotInterruptionHint("spot")
+	}
+	var row *core.Ec2HostReplacementRecord
+	pollDaemonTest(t, 10*time.Second, "replacement completion", func() bool {
+		var err error
+		row, err = store.LoadEc2HostReplacement("spot")
+		return err == nil && row != nil && row.Phase == core.Ec2ReplacementPhaseCompleted
+	})
+	s.stop()
+	r.setEc2ReplacementService(nil)
+	fake.mu.Lock()
+	if claimMode != "" && fake.confirmAttempts < 2 {
+		t.Errorf("transient confirmation was not retried: %d", fake.confirmAttempts)
+	}
+	if fake.peak != 5 || !fake.allocatedAfterRelease || !fake.deletedGroup || !fake.deletedKey {
+		t.Errorf("AWS state: %+v", fake)
+	}
+	fake.mu.Unlock()
+	updated, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := updated.Machines["spot"].(core.MachineSsh)
+	target := updated.Targets["spot"].(core.TargetTemplateSshPodman)
+	if machine.SSH.IdentityFile == nil || *machine.SSH.IdentityFile != filepath.Join(root, newOp, "id_ed25519") || machine.SSH.Host != "203.0.113.10" || target.ContainerTemplate.Image != "custom/my-image:v2" {
+		t.Fatalf("swap: %+v %+v", machine, target)
+	}
+	withOwner(r, func(o *runtimeStateOwner) struct{} {
+		if _, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(key)]; ok {
+			t.Error("old identity remains blocked")
+		}
+		return struct{}{}
+	})
+	release, err := r.acquireEc2AdmissionGuard(&updated, "spot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if len(sessions) > 0 {
+		select {
+		case c := <-resumeCh:
+			mirrored, err := store.ReadDurableSessionRecord("mirrored")
+			if err != nil || mirrored == nil || c.SessionID != "mirrored" || c.ExpectedUpdatedAt != mirrored.UpdatedAt || row.ResumedSessions[c.SessionID] != "resumed" {
+				t.Fatalf("candidate %+v row %+v", c, row)
+			}
+		default:
+			t.Fatal("resume missing")
+		}
+		for _, v := range []struct {
+			id    string
+			state core.SessionState
+		}{{"unmirrored", core.SessionStateLost}, {"stopped", core.SessionStateStopped}} {
+			record, err := store.ReadDurableSessionRecord(v.id)
+			if err != nil || record == nil || record.State != v.state || (v.id == "unmirrored" && record.Target != nil) {
+				t.Fatalf("session %s: %+v %v", v.id, record, err)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, oldOp)); !os.IsNotExist(err) {
+		for _, id := range []string{"mirrored", "unmirrored", "stopped"} {
+			session, _ := store.ReadDurableSessionRecord(id)
+			env, _ := store.SessionEnvironment(id)
+			t.Logf("session %s: %+v env=%+v", id, session, env)
+		}
+		refs, _ := store.HasActionableReferencesToEc2Identity(key)
+		entries, _ := os.ReadDir(filepath.Join(root, oldOp))
+		t.Fatalf("old dir: %v refs=%v entries=%v row=%+v", err, refs, entries, row)
+	}
+	select {
+	case <-prestage:
+	default:
+		t.Fatal("prestage missing")
+	}
+	found := false
+	close(notices)
+	for n := range notices {
+		if strings.Contains(n, "Replaced Spot host") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("summary missing")
+	}
+}
+
+type ec2RetryVerdictExecutor struct {
+	core.ProcessExecutor
+	attempts atomic.Int32
+}
+
+func (e *ec2RetryVerdictExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	if strings.Contains(strings.Join(cmd.Args, " "), "describe-instances") {
+		if e.attempts.Add(1) == 1 {
+			return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (InternalError) when calling Test: retry")}, nil
+		}
+		return core.CommandOutput{Stdout: []byte(`{"Reservations":[{"Instances":[{"InstanceId":"i-old","State":{"Name":"running"}}]}]}`)}, nil
+	}
+	return core.CommandOutput{}, fmt.Errorf("unexpected AWS command %v", cmd.Args)
+}
+func TestEc2ReplacementServiceStopsRetryAfterHealthyVerdict(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	op := strings.Repeat("a", 32)
+	key := filepath.Join(root, op, "id_ed25519")
+	id := "i-old"
+	ssh := core.SshConnection{Host: "old", IdentityFile: &key}
+	cfg := core.DefaultConfig()
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rec := controller.Ec2Record{Operation: op, Target: "spot", Region: "region", Account: "123", InstanceID: &id, Spot: true, AutoReplace: true, State: controller.Ec2RecordStateActive, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman", InstanceTypes: []string{"m5"}, Zones: []string{"z"}}}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeState(t)
+	fake := &ec2RetryVerdictExecutor{}
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: 20 * time.Millisecond, retryMaxBackoff: 20 * time.Millisecond, executorFactory: func(context.Context) core.CommandExecutor { return fake }, isAttached: func(context.Context, string) (bool, error) { return false, nil }})
+	defer s.stop()
+	s.notifySpotHint("spot")
+	pollDaemonTest(t, 5*time.Second, "healthy verdict after retry", func() bool {
+		if fake.attempts.Load() != 2 {
+			return false
+		}
+		s.wakes.mu.Lock()
+		target := s.wakes.targets["spot"]
+		idle := target != nil && !target.running && target.retryTimer == nil
+		s.wakes.mu.Unlock()
+		return idle
+	})
+	s.mu.Lock()
+	attempts := s.retryAttempts["spot"]
+	s.mu.Unlock()
+	if attempts != 0 {
+		t.Fatalf("retry attempts not reset: %d", attempts)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := fake.attempts.Load(); got != 2 {
+		t.Fatalf("continued retrying healthy host: %d", got)
+	}
+	row, err := store.LoadEc2HostReplacement("spot")
+	if err != nil || row != nil {
+		t.Fatalf("unexpected row %+v %v", row, err)
+	}
+}

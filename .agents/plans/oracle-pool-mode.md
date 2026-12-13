@@ -18,7 +18,7 @@ To see it working: configure two oracle choices and `oracle_mode = "pool"` in an
 
 - [x] (2026-12-13) Fallibility reminder in the oracle answer wrapper (`go/internal/core/mailbox.go`), pushed separately as 6797ae5c3. The combined message must keep the same sentence.
 - [x] Milestone 1: the `oracle_mode` setting (config, Settings schema and page, l10n, docs).
-- [x] Milestone 2: compatible revision 197, durable round operations, combined mailbox rendering and report hold point.
+- [x] Milestone 2: compatible revision 198 (renumbered from 197 when an upstream EC2 migration took 197), durable round operations, combined mailbox rendering and report hold point.
 - [x] Milestone 3: pool dispatch, retry, balance isolation and serialized registration admission. Member dispatch runs concurrently; failures settle independently, and balance-oracle context checks use one store snapshot.
 - [x] Milestone 4: stop/loss settlement, startup reconciliation and stop-notice suppression.
 - [x] Focused store, daemon, core and worker tests, migration compatibility, changed-file formatting, vet and cross-platform vet; repository-wide gofmt has unrelated baseline failures; isolated end-to-end remains Milestone 5.

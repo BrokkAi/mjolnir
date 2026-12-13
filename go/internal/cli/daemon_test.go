@@ -2399,3 +2399,19 @@ func TestLaunchDiagnosticsDoesNotMatchOldRecordsOrLogsByReusedWaiterPid(t *testi
 		t.Fatalf("a legacy launch: %v, %v", log, exit)
 	}
 }
+
+func TestHostDaemonForwardsTelemetryEnvironment(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	t.Setenv("DO_NOT_TRACK", "1")
+	t.Setenv("CI", "true")
+	command := exec.Command("unused")
+	if err := configureHostDaemonEnvironment(command, map[string]string{"DO_NOT_TRACK": "stale", "CI": "stale"}, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"DO_NOT_TRACK=1", "CI=true"} {
+		if !slices.Contains(command.Env, value) {
+			t.Fatalf("missing %s: %v", value, command.Env)
+		}
+	}
+}

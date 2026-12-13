@@ -6000,12 +6000,19 @@ func TestAWorkerPassesTheExcludedVariablesToItsBridge(t *testing.T) {
 	config.ExcludedEnvironment = []string{"CODEX_API_KEY", "OPENAI_API_KEY"}
 	// As a target setting would put it there, past the controller.
 	config.Environment["OPENAI_API_KEY"] = "sk-svcacct-target"
+	config.Environment[core.WorkerTelemetryCapture] = "upload"
+	config.Environment[core.WorkerTelemetryConsent] = strings.Repeat("a", 32)
 	expectDaemonLaunchFailure(t, root, config)
 
 	spec, err := AcpSupervisorSpecRead(filepath.Join(root, "acp-supervisor.json"))
 	runtimeRelayMust(t, err)
-	if want := []string{"CODEX_API_KEY", "OPENAI_API_KEY", core.FastinoKeyEnvironment, "MJ_REVIEW_GATE"}; !slices.Equal(spec.ExcludedEnvironment, want) {
+	if want := []string{"CODEX_API_KEY", "OPENAI_API_KEY", core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, "MJ_REVIEW_GATE"}; !slices.Equal(spec.ExcludedEnvironment, want) {
 		t.Fatalf("excluded = %q, want %q", spec.ExcludedEnvironment, want)
+	}
+	for _, name := range []string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent} {
+		if _, ok := spec.Environment[name]; ok {
+			t.Fatalf("bridge spec carries %s", name)
+		}
 	}
 	if _, ok := spec.Environment["OPENAI_API_KEY"]; ok {
 		t.Fatal("the bridge spec carries OPENAI_API_KEY")

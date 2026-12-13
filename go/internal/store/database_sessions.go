@@ -4163,9 +4163,10 @@ func DismissRecordedFailure(sessionID string, failure core.FailureIdentity) erro
 // SessionResumeOptions is what a resume may change about the session it
 // restarts. A nil AdditionalMounts or ResourceAllocation is no request.
 type SessionResumeOptions struct {
-	AdditionalMounts   *[]core.AdditionalMount
-	ResourceAllocation core.SessionResourceAllocation
-	DiscardQueue       bool
+	RequireVerifiedMirror bool
+	AdditionalMounts      *[]core.AdditionalMount
+	ResourceAllocation    core.SessionResourceAllocation
+	DiscardQueue          bool
 }
 
 func clearSubagentAutoSuspendAndParkedAt(tx Queryer, sessionID string) error {

@@ -162,6 +162,7 @@ func runPrepareScript(t *testing.T, directory string, excludeIn *string) string 
 // A bare project's report root is inside the project, so the script
 // lists it in the repository's `info/exclude` exactly once and the
 // project's `git status` stays clean.
+// Hard-won: #2105: Windows shell paths may use short directory names.
 func TestTheReportDirectoryScriptCreatesTheDirectoryAndKeepsGitStatusClean(t *testing.T) {
 	temp := t.TempDir()
 	project := filepath.Join(temp, "project")
@@ -173,6 +174,8 @@ func TestTheReportDirectoryScriptCreatesTheDirectoryAndKeepsGitStatusClean(t *te
 	requireNoError(t, os.WriteFile(filepath.Join(project, ".git/info/exclude"), []byte("*.tmp"), 0o644))
 	root := filepath.Join(project, core.ProjectReportRootDir)
 	printed := runPrepareScript(t, root, &project)
+	printed, err := core.EvalSymlinks(printed)
+	requireNoError(t, err)
 	canonical, err := core.EvalSymlinks(root)
 	requireNoError(t, err)
 	if printed != canonical {

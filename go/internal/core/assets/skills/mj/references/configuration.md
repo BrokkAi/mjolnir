@@ -1463,3 +1463,12 @@ its path and describes the `MEMORY.md` index convention.
 Do not hand-edit the database or daemon files. Use the TUI, viewer, and commands
 in the [CLI reference](/cli-reference/). See [Durability and recovery](/durability/)
 before moving or deleting session archives.
+
+## Telemetry `[telemetry]`
+
+```toml
+[telemetry]
+enabled = false
+```
+
+Error report collection is off by default. Changes take effect when the daemon restarts. `DO_NOT_TRACK` and `CI` can also disable collection.

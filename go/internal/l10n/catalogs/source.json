@@ -2609,12 +2609,12 @@
     },
     "%s does not support Nitro Enclaves": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "%s exited with %s: %s%s": {
       "in": [
-        "internal/cli/ec2_aws.go"
+        "internal/controller/ec2_aws.go"
       ]
     },
     "%s fable cap": {
@@ -2654,12 +2654,12 @@
     },
     "%s has no default subnet; trying the next placement": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "%s has no local NVMe instance storage for --zfs-cache": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "%s has no sub-agents of its own, so Native delegation does nothing for it; choose Mjolnir or None": {
@@ -2764,7 +2764,7 @@
     },
     "%s is not offered in %s": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "%s is not one of %s": {
@@ -3366,6 +3366,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "--auto-replace requires --spot and --runtime podman": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "--bundle ID or --project-directory PATH": {
       "in": [
         "internal/cli/api_commands.go"
@@ -3459,7 +3464,7 @@
     },
     "--subnet is outside --zone": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "--subnet requires exactly one --zone in one region": {
@@ -3660,6 +3665,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "AWS account %s differs from expected account %s": {
+      "in": [
+        "internal/controller/ec2_create.go"
+      ]
+    },
     "AWS account %s differs from the host's account %s; select its original credentials": {
       "in": [
         "internal/cli/ec2_destroy.go"
@@ -3668,6 +3678,11 @@
     "AWS account profile": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "AWS caller account does not match EC2 host record": {
+      "in": [
+        "internal/controller/ec2_create.go"
       ]
     },
     "AWS credentials for profile %s": {
@@ -3682,12 +3697,12 @@
     },
     "AWS identity has no ARN partition": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "AWS launch response omitted the Spot request ID; retain the operation for recovery": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "AWS region": {
@@ -3712,7 +3727,7 @@
     },
     "AWS returned no instance type": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": {
@@ -4119,6 +4134,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "Another operation remains; clean it up with mj ec2 destroy %s --region %s.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Answer failed: %s": {
       "in": [
         "internal/daemon/server_runtime_phone_actions.go"
@@ -4442,9 +4462,39 @@
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
+    "Automatic replacement of %s paused in %s with profile %s: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
+    "Automatic replacement of %s stopped in %s with profile %s: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
+    "Automatic replacement of %s stopped: AWS authentication failed in %s with profile %s (%s).": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
+    "Automatic replacement of %s stopped: instance termination was not a Spot interruption (%s).": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go"
+      ]
+    },
+    "Automatic resume failed: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_resume.go"
+      ]
+    },
     "Automatic review is off; /review reviews commits": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "Automatically replace an interrupted Podman Spot host": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "Available logical CPUs": {
@@ -5223,6 +5273,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Cleanup of old EC2 operation %s failed: %v; retry with mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_swap_clean.go"
+      ]
+    },
     "Cleanup of retained container upgrade resources failed during Destroy for session %s. Resources may remain; details are in the daemon logs.": {
       "in": [
         "internal/daemon/daemon_lifecycle.go"
@@ -5398,6 +5453,11 @@
       ]
     },
     "Codex with a custom provider: newest-flash, session (the session's model), or a model name. Blank: newest-flash.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "Collect error reports. Changes take effect when the daemon restarts.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -6967,7 +7027,7 @@
     },
     "Destroying %s and its sessions, disks, and owned cloud resources.": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "Destroy…": {
@@ -7431,14 +7491,29 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "EC2 host %s record %s could not be read: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_admission.go"
+      ]
+    },
+    "EC2 host fencing skipped because another operation owns these sessions: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_fence.go"
+      ]
+    },
     "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "EC2 launch template": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "EC2 operation %s (%s) in region %s is not configured and requires manual cleanup: mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace.go"
       ]
     },
     "EC2 provisioning task failed: %w": {
@@ -7448,7 +7523,33 @@
     },
     "EC2 record has mismatched operation ID": {
       "in": [
-        "internal/cli/ec2_record.go"
+        "internal/controller/ec2_record.go"
+      ]
+    },
+    "EC2 replacement attempt %s in account %s, region %s needs attention. Run mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_provision.go"
+      ]
+    },
+    "EC2 replacement for %s in account %s, region %s has an invalid placement index": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_provision.go"
+      ]
+    },
+    "EC2 replacement for %s in region %s failed": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_provision.go"
+      ]
+    },
+    "EC2 replacement for %s in region %s failed: %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_claim_eip.go",
+        "internal/daemon/daemon_ec2_replace_provision.go"
+      ]
+    },
+    "EC2 replacement for %s paused: limit of 2 replacements per hour reached; run mj ec2 destroy %s to clean up the old host": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_fencing.go"
       ]
     },
     "EC2 selector changed targets while waiting for its lock": {
@@ -7540,6 +7641,11 @@
     "Elapsed: %s · Profile: %s": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "Elastic IP allocation outcome is uncertain for operation %s; inspect AWS before cleanup": {
+      "in": [
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "Email:": {
@@ -8197,7 +8303,7 @@
     },
     "Forgot %d snapshot cache copy on the destroyed host.": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ],
       "other": "Forgot %d snapshot cache copies on the destroyed host."
     },
@@ -8596,12 +8702,12 @@
     },
     "IAM instance profile %s has an unexpected role": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "IAM role %s already exists for a different purpose": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "ID": {
@@ -9021,7 +9127,7 @@
     },
     "Installing mj's pinned mbx on the new host.": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Instance types in preference order (comma-separated). Also accepts --type": {
@@ -9255,7 +9361,7 @@
     },
     "Launched %s; waiting for EC2 running state and cloud-init.": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Launching %s…": {
@@ -11712,7 +11818,7 @@
     },
     "Podman did not report rootless overlay operation": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Podman image for target %s": {
@@ -12641,7 +12747,7 @@
     },
     "Rebooting %s to reserve the Nitro Enclaves memory pool.": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Receive activity on watched GitHub issues and pull requests. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.": {
@@ -12856,12 +12962,12 @@
     },
     "Remote cache is off for this host. AWS denied IAM profile setup (%s). Grant iam:%s to the EC2 provisioning identity.": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Remote cache is off for this host. AWS denied launch with IAM instance profile %s. Grant iam:PassRole on the role %s to the EC2 provisioning identity: %s": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "Remote rootless Podman %s is available via %s, but %s": {
@@ -13113,9 +13219,19 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Replaced Spot host %s (%s -> %s) and resumed %d of %d sessions.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_swap_clean.go"
+      ]
+    },
     "Replaced an earlier fence to %s.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Replacement operation %s in account %s, region %s requires manual cleanup: mj ec2 destroy %s --region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_swap_clean.go"
       ]
     },
     "Replay events after this sequence; omit to follow new events only": {
@@ -15225,6 +15341,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Spot capacity exhausted for %s in region %s": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_provision.go"
+      ]
+    },
     "Stable SSH destination that the new host can use to reach this host": {
       "in": [
         "internal/cli/migrate.go"
@@ -16001,6 +16122,11 @@
         "internal/chat/chat_active_render.go"
       ]
     },
+    "Telemetry": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Tell agents the operator is away until this window is closed.": {
       "in": [
         "internal/tui/actions.go"
@@ -16096,6 +16222,16 @@
     "The Apple container check exited with status %d: %s": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "The EC2 host was interrupted.": {
+      "in": [
+        "internal/daemon/daemon_ec2_fence.go"
+      ]
+    },
+    "The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.": {
+      "in": [
+        "internal/daemon/daemon_ec2_fence.go"
       ]
     },
     "The EC2 instance will be created and checked after you confirm Move.": {
@@ -17712,7 +17848,7 @@
     },
     "Warning: could not forget the destroyed host's snapshot cache copies: %s": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.": {
@@ -19466,7 +19602,7 @@
     },
     "decode AWS CLI JSON response: %w": {
       "in": [
-        "internal/cli/ec2_aws.go"
+        "internal/controller/ec2_aws.go"
       ]
     },
     "decode blocker remediation result: %w": {
@@ -19576,7 +19712,7 @@
     },
     "discover controller public IPv4; alternatively pass --ssh-cidr: %w": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "disk full": {
@@ -19865,7 +20001,7 @@
     },
     "generate EC2 operation ID: %w": {
       "in": [
-        "internal/cli/ec2_record.go"
+        "internal/controller/ec2_record.go"
       ]
     },
     "generate the daemon token: %v": {
@@ -19986,7 +20122,7 @@
     },
     "image is not published by Canonical": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "image mime type must start with image/": {
@@ -20133,12 +20269,12 @@
     },
     "instance ownership does not match provisioning record": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "instance type does not support Ubuntu amd64 or arm64": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "instruction": {
@@ -20193,7 +20329,7 @@
     },
     "invalid managed EC2 operation ID %s": {
       "in": [
-        "internal/cli/ec2_record.go"
+        "internal/controller/ec2_record.go"
       ]
     },
     "invalid project_directory: %v": {
@@ -20300,22 +20436,22 @@
     },
     "launch outcome is uncertain; instance client-token and operation tags and spot request operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "launch outcome is uncertain; instance client-token and operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "launch outcome is uncertain; no spot request was found by operation tags. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "launch with IAM instance profile %s was denied: %s: %w": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "leading ! is reserved for shell commands": {
@@ -20488,7 +20624,7 @@
     },
     "machine or target %s was added concurrently; the VM is retained": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_register.go"
       ]
     },
     "machine request cancelled": {
@@ -21119,7 +21255,7 @@
     },
     "no unique default subnet in %s; pass --subnet": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "no usage history is recorded for that session": {
@@ -21305,9 +21441,14 @@
         "internal/tui/actions.go"
       ]
     },
+    "operation %s owns more than one Elastic IP; inspect its AWS tags": {
+      "in": [
+        "internal/controller/ec2_address.go"
+      ]
+    },
     "operation %s owns more than one VM; inspect its AWS tags before destroying it": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "operation cancelled": {
@@ -21796,7 +21937,7 @@
     "read %s: %w": {
       "in": [
         "internal/cli/app_command.go",
-        "internal/cli/ec2_record.go"
+        "internal/controller/ec2_record.go"
       ]
     },
     "read attachment %s: %s": {
@@ -22024,7 +22165,7 @@
     },
     "remove local EC2 keys %s: %w": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "remove stale daemon admission %s: %w": {
@@ -22357,19 +22498,24 @@
         "internal/cli/go.go"
       ]
     },
+    "saved Elastic IP allocation %s is not visible; retry later": {
+      "in": [
+        "internal/controller/ec2_address.go"
+      ]
+    },
     "saved instance %s exists without expected ownership tags; restore its tags before destroying it": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "saved instance %s is not visible in EC2; a recent launch can be absent from inventory briefly. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "saved instance %s matched more than one EC2 instance; inspect its AWS tags before destroying it": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "saving container settings for %s": {
@@ -22748,7 +22894,7 @@
     },
     "spot request has an unknown state; retain the operation for inspection": {
       "in": [
-        "internal/cli/ec2_destroy.go"
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "ssh reported \"Host key verification failed\": the machine's host key is not in %s, and its ssh options require a known key. Add the host key (for example with `ssh-keyscan`, after checking the fingerprint), or put `-o StrictHostKeyChecking=accept-new` in the machine's extra_args, and try again.": {
@@ -23304,7 +23450,7 @@
     },
     "the host did not report its boot ID": {
       "in": [
-        "internal/cli/ec2_create.go"
+        "internal/controller/ec2_create.go"
       ]
     },
     "the image attachment is unavailable": {

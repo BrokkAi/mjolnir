@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -284,23 +285,69 @@ func ec2List(args ec2CommandList, root string) error {
 	return nil
 }
 
+// ec2ExactRecord bypasses unrelated records only for a present operation ID.
+func ec2ExactRecord(root, host string) (*ec2Record, bool, error) {
+	probe := ec2Record{Operation: host}
+	dir, err := probe.Directory(root)
+	if err != nil {
+		return nil, false, nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, "resources.json")); err != nil {
+		return nil, false, nil
+	}
+	record, found, err := controller.LoadEc2Record(root, host)
+	return record, found, err
+}
+
 // ec2FindRecord is the one record the selector names.
 func ec2FindRecord(root, host string) (*ec2Record, error) {
+	if record, found, err := ec2ExactRecord(root, host); err != nil || found {
+		return record, err
+	}
 	saved, err := ec2Records(root)
 	if err != nil {
 		return nil, err
 	}
-	var found *ec2Record
 	for index := range saved {
-		if !saved[index].matchesSelector(host) {
+		if saved[index].Operation == host {
+			return &saved[index], nil
+		}
+	}
+	var matches []*ec2Record
+	for index := range saved {
+		if !saved[index].MatchesSelector(host) {
 			continue
 		}
-		if found != nil {
-			return nil, l10n.Errorf("multiple provisioning records match %s; use an operation ID", host)
-		}
-		found = &saved[index]
+		matches = append(matches, &saved[index])
 	}
-	return found, nil
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	config, err := core.ConfigLoad()
+	if err != nil {
+		return nil, err
+	}
+	machine, ok := config.Machines[core.MachineID(host)].(core.MachineSsh)
+	if ok && machine.SSH.IdentityFile != nil {
+		for _, record := range matches {
+			directory, err := record.Directory(root)
+			if err != nil {
+				return nil, err
+			}
+			if record.Target == host && core.HostPathEqual(*machine.SSH.IdentityFile, filepath.Join(directory, "id_ed25519")) {
+				for _, other := range matches {
+					if other != record && other.State != ec2RecordStateCleanedUp {
+						fmt.Fprintln(os.Stderr, l10n.F("Another operation remains; clean it up with mj ec2 destroy %s --region %s.", other.Operation, other.Region))
+					}
+				}
+				return record, nil
+			}
+		}
+	}
+	return nil, l10n.Errorf("multiple provisioning records match %s; use an operation ID", host)
 }
 
 // ec2HostLocation is what destroy learns about its selector before it waits
@@ -314,13 +361,23 @@ type ec2HostLocation struct {
 }
 
 func ec2LocateHost(args ec2CommandDestroy, root string) (ec2HostLocation, error) {
+	if record, found, err := ec2ExactRecord(root, args.host); err != nil {
+		return ec2HostLocation{}, err
+	} else if found {
+		return ec2HostLocation{target: record.Target}, nil
+	}
 	saved, err := ec2Records(root)
 	if err != nil {
 		return ec2HostLocation{}, err
 	}
+	for index := range saved {
+		if saved[index].Operation == args.host {
+			return ec2HostLocation{target: saved[index].Target}, nil
+		}
+	}
 	var matched []*ec2Record
 	for index := range saved {
-		if saved[index].matchesSelector(args.host) {
+		if saved[index].MatchesSelector(args.host) {
 			matched = append(matched, &saved[index])
 		}
 	}
@@ -368,17 +425,25 @@ func ec2LocateHost(args ec2CommandDestroy, root string) (ec2HostLocation, error)
 }
 
 func ec2Destroy(args ec2CommandDestroy, root string) error {
+	return ec2DestroyContext(context.Background(), args, root)
+}
+
+func ec2DestroyContext(ctx context.Context, args ec2CommandDestroy, root string) error {
 	location, err := ec2LocateHost(args, root)
 	if err != nil {
 		return err
 	}
-	return ec2DestroyLocated(args, root, location)
+	return ec2DestroyLocatedContext(ctx, args, root, location)
 }
 
 func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLocation) error {
+	return ec2DestroyLocatedContext(context.Background(), args, root, location)
+}
+
+func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root string, location ec2HostLocation) error {
 	// Only the owner of this lock chooses which operation the selector means.
 	// A capacity search can replace its record while destroy waits for it.
-	lock, err := ec2LockTarget(root, location.target)
+	lock, err := ec2LockTargetContext(ctx, root, location.target)
 	if err != nil {
 		return err
 	}
@@ -397,7 +462,7 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 		if saved == nil {
 			return l10n.Errorf("--forget-uncertain requires a local record")
 		}
-		if !saved.LaunchUncertain && !saved.InstanceMissing {
+		if !saved.LaunchUncertain && !saved.InstanceMissing && !saved.EipAllocationPending {
 			return l10n.Errorf("--forget-uncertain applies only to an uncertain launch or an instance EC2 did not list")
 		}
 		if saved.InstanceMissing && !saved.LaunchUncertain {
@@ -413,19 +478,39 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 		} else {
 			fmt.Println(l10n.F("Forgot local operation %s and its keys; AWS resources and configuration were not checked or deleted.", saved.Operation))
 		}
-		directory, err := saved.directory(root)
+		saved.DestroyRequested = true
+		if err := saved.Save(root); err != nil {
+			return err
+		}
+		directory, err := saved.Directory(root)
 		if err != nil {
 			return err
+		}
+		if saved.ReplacementTombstone {
+			return ec2RemoveLocalKeys(directory)
 		}
 		return os.RemoveAll(directory)
 	}
 	if saved != nil && saved.State != ec2RecordStateActive {
-		directory, err := saved.directory(root)
+		if (args.aws.region != nil && *args.aws.region != saved.Region) || (args.aws.awsProfile != nil && !ec2SameProfile(args.aws.awsProfile, saved.AwsProfile)) {
+			return l10n.Errorf("AWS region/profile differs from the saved host; use the recorded region/profile")
+		}
+		saved.DestroyRequested = true
+		if err := saved.Save(root); err != nil {
+			return err
+		}
+		directory, err := saved.Directory(root)
 		if err != nil {
 			return err
 		}
-		if err := os.RemoveAll(directory); err != nil {
-			return err
+		if saved.ReplacementTombstone {
+			if err := ec2RemoveLocalKeys(directory); err != nil {
+				return err
+			}
+		} else {
+			if err := os.RemoveAll(directory); err != nil {
+				return err
+			}
 		}
 		fmt.Println(l10n.Fc("EC2 host", "Destroyed %s.", saved.Target))
 		return nil
@@ -455,6 +540,10 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 	if saved != nil {
 		if saved.Account != account {
 			return l10n.Errorf("AWS account %s differs from the host's account %s; select its original credentials", account, saved.Account)
+		}
+		saved.DestroyRequested = true
+		if err := saved.Save(root); err != nil {
+			return err
 		}
 		record = *saved
 	} else {
@@ -486,7 +575,7 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 			record.SpotRequestID = &requestID
 		}
 	}
-	if err := ec2CleanupRecord(cloud, &record, root); err != nil {
+	if err := ec2CleanupRecordContext(ctx, cloud, &record, root); err != nil {
 		return err
 	}
 	fmt.Println(l10n.Fc("EC2 host", "Destroyed %s.", record.Target))
@@ -546,318 +635,11 @@ func ec2EnsureInstanceNotRunning(record *ec2Record, args ec2AwsArgs) error {
 	return nil
 }
 
-// ec2DescribeListed is the instances a describe-instances call with the
-// filters lists, or an error when its answer lacks a list.
-func ec2DescribeListed(cloud *ec2Cloud, filters []any) ([]any, error) {
-	response, err := cloud.ec2("describe-instances", ec2Object("Filters", filters))
-	if err != nil {
-		return nil, err
-	}
-	reservations, err := requiredArray(valueMember(response, "Reservations"), "AWS returned no Reservations")
-	if err != nil {
-		return nil, err
-	}
-	var listed []any
-	for _, reservation := range reservations {
-		instances, err := requiredArray(valueMember(reservation, "Instances"), "AWS returned no Instances")
-		if err != nil {
-			return nil, err
-		}
-		listed = append(listed, instances...)
-	}
-	return listed, nil
+func ec2CleanupRecordContext(ctx context.Context, cloud *ec2Cloud, record *ec2Record, root string) error {
+	return controller.Ec2CleanupReplacedRecordLocked(ctx, root, core.ConfigPath(), cloud.cloud(), record, record.ReplacementTombstone)
 }
 
-// ec2CleanupRecord deletes everything the record owns. The caller owns the
-// target lock. Keys and configuration disappear only after cloud cleanup.
-func ec2CleanupRecord(cloud *ec2Cloud, record *ec2Record, root string) error {
-	directory, err := record.directory(root)
-	if err != nil {
-		return err
-	}
-	spotRequestResolved := record.SpotRequestResolved
-	if record.Spot && record.SpotRequestID == nil {
-		answer, err := cloud.ec2("describe-spot-instance-requests", ec2Object("Filters", ec2ManagedFilters(&record.Operation)))
-		if err != nil {
-			return err
-		}
-		requests, err := requiredArray(valueMember(answer, "SpotInstanceRequests"), "AWS returned no SpotInstanceRequests")
-		if err != nil {
-			return err
-		}
-		for _, request := range requests {
-			state, _ := valueString(valueMember(request, "State"))
-			switch state {
-			case "open", "active", "closed", "cancelled", "failed":
-			default:
-				return l10n.Errorf("spot request has an unknown state; retain the operation for inspection")
-			}
-		}
-		var ids []any
-		for _, request := range requests {
-			if valueIs(valueMember(request, "State"), "open") || valueIs(valueMember(request, "State"), "active") {
-				id, err := requiredString(valueMember(request, "SpotInstanceRequestId"), "spot request has no ID")
-				if err != nil {
-					return err
-				}
-				ids = append(ids, id)
-			}
-		}
-		if len(ids) > 0 {
-			if _, err := cloud.ec2("cancel-spot-instance-requests", ec2Object("SpotInstanceRequestIds", ids)); err != nil {
-				return err
-			}
-		}
-		if record.LaunchUncertain && len(requests) != 0 && !spotRequestResolved {
-			updated := *record
-			updated.SpotRequestResolved = true
-			if err := updated.save(root); err != nil {
-				return err
-			}
-			spotRequestResolved = true
-		}
-	}
-	instances, err := cloud.instances()
-	if err != nil {
-		return err
-	}
-	if record.LaunchUncertain {
-		listed, err := ec2DescribeListed(cloud, []any{ec2Object("Name", "client-token", "Values", []any{record.Operation})})
-		if err != nil {
-			return err
-		}
-		for _, instance := range listed {
-			if !slices.ContainsFunc(instances, func(known any) bool {
-				return jsonvalue.Equal(valueMember(known, "InstanceId"), valueMember(instance, "InstanceId"))
-			}) {
-				instances = append(instances, instance)
-			}
-		}
-	}
-	var matches []any
-	for _, instance := range instances {
-		if operation, ok := ec2Tag(instance, "mj:operation"); ok && operation == record.Operation ||
-			record.LaunchUncertain && valueIs(valueMember(instance, "ClientToken"), record.Operation) {
-			matches = append(matches, instance)
-		}
-	}
-	if len(matches) > 1 {
-		return l10n.Errorf("operation %s owns more than one VM; inspect its AWS tags before destroying it", record.Operation)
-	}
-	fmt.Fprintln(os.Stderr, l10n.F("Destroying %s and its sessions, disks, and owned cloud resources.", record.Target))
-	// A discovered spot instance names its own request, so cancelling that ID
-	// resolves the request even when request tags are missing or not visible.
-	progress := *record
-	if record.LaunchUncertain && record.Spot && !spotRequestResolved && len(matches) > 0 {
-		if id, ok := valueString(valueMember(matches[0], "SpotInstanceRequestId")); ok {
-			progress.SpotRequestID = &id
-			progress.SpotRequestResolved = true
-			if err := progress.save(root); err != nil {
-				return err
-			}
-			spotRequestResolved = true
-		}
-	}
-	if record.LaunchUncertain && record.Spot && !spotRequestResolved {
-		return l10n.Errorf("launch outcome is uncertain; no spot request was found by operation tags. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys")
-	}
-	if record.LaunchUncertain && len(matches) == 0 {
-		if record.Spot {
-			return l10n.Errorf("launch outcome is uncertain; instance client-token and operation tags and spot request operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys")
-		}
-		return l10n.Errorf("launch outcome is uncertain; instance client-token and operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys")
-	}
-	if len(matches) > 0 {
-		instance := matches[0]
-		if operation, ok := ec2Tag(instance, "mj:operation"); !(ok && operation == record.Operation ||
-			record.LaunchUncertain && valueIs(valueMember(instance, "ClientToken"), record.Operation)) {
-			return l10n.Errorf("instance ownership does not match provisioning record")
-		}
-		if err := ec2TerminateRecord(cloud, record, &progress, instance, spotRequestResolved, root); err != nil {
-			return err
-		}
-	} else if record.InstanceID != nil {
-		id := *record.InstanceID
-		// A saved ID disappearing from tagged inventory does not authorize
-		// deleting its key or config while an untagged VM might still run.
-		// A terminated VM cannot run, so it does not block cleanup.
-		listed, err := ec2DescribeListed(cloud, []any{ec2Object("Name", "instance-id", "Values", []any{id})})
-		if err != nil {
-			return err
-		}
-		if len(listed) == 0 {
-			// EC2's instance inventory is eventually consistent, so a launch
-			// this build acknowledged can be absent for a short time. Older
-			// records and discovered hosts never had that window: their launch
-			// predates this check, so an empty result means EC2 has forgotten
-			// a terminated VM and cleanup may finish.
-			if (record.LaunchAcknowledged || record.InstanceMissing) && !record.InstanceTerminated {
-				if !record.InstanceMissing {
-					progress.InstanceMissing = true
-					if err := progress.save(root); err != nil {
-						return err
-					}
-				}
-				return l10n.Errorf("saved instance %s is not visible in EC2; a recent launch can be absent from inventory briefly. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys", id)
-			}
-		} else {
-			// EC2 lists the instance, so it is no longer missing even if its
-			// operation tags need attention before cleanup can proceed.
-			if record.InstanceMissing {
-				progress.InstanceMissing = false
-				if err := progress.save(root); err != nil {
-					return err
-				}
-			}
-			if len(listed) != 1 {
-				return l10n.Errorf("saved instance %s matched more than one EC2 instance; inspect its AWS tags before destroying it", id)
-			}
-			instance := listed[0]
-			if operation, ok := ec2Tag(instance, "mj:operation"); !ok || operation != record.Operation {
-				return l10n.Errorf("saved instance %s exists without expected ownership tags; restore its tags before destroying it", id)
-			}
-			if err := ec2TerminateRecord(cloud, record, &progress, instance, spotRequestResolved, root); err != nil {
-				return err
-			}
-		}
-	}
-	if progress.SpotRequestID != nil {
-		_, err := cloud.ec2("cancel-spot-instance-requests", ec2Object("SpotInstanceRequestIds", []any{*progress.SpotRequestID}))
-		if err != nil && !ec2AwsErrorCode(err, "InvalidSpotInstanceRequestID.NotFound") && !ec2AwsErrorCode(err, "IncorrectState") {
-			return err
-		}
-	}
-	addresses, err := cloud.ec2("describe-addresses", ec2Object("Filters", ec2ManagedFilters(&record.Operation)))
-	if err != nil {
-		return err
-	}
-	listedAddresses, err := requiredArray(valueMember(addresses, "Addresses"), "AWS returned no Addresses")
-	if err != nil {
-		return err
-	}
-	for _, address := range listedAddresses {
-		if association, ok := valueString(valueMember(address, "AssociationId")); ok {
-			if _, err := cloud.ec2("disassociate-address", ec2Object("AssociationId", association)); err != nil {
-				return err
-			}
-		}
-		if _, err := cloud.ec2("release-address", ec2Object("AllocationId", valueMember(address, "AllocationId"))); err != nil {
-			return err
-		}
-	}
-	groups, err := cloud.ec2("describe-security-groups", ec2Object("Filters", ec2ManagedFilters(&record.Operation)))
-	if err != nil {
-		return err
-	}
-	listedGroups, err := requiredArray(valueMember(groups, "SecurityGroups"), "AWS returned no SecurityGroups")
-	if err != nil {
-		return err
-	}
-	for _, group := range listedGroups {
-		if _, err := cloud.ec2("delete-security-group", ec2Object("GroupId", valueMember(group, "GroupId"))); err != nil {
-			return err
-		}
-	}
-	keys, err := cloud.ec2("describe-key-pairs", ec2Object("Filters", ec2ManagedFilters(&record.Operation)))
-	if err != nil {
-		return err
-	}
-	listedKeys, err := requiredArray(valueMember(keys, "KeyPairs"), "AWS returned no KeyPairs")
-	if err != nil {
-		return err
-	}
-	for _, key := range listedKeys {
-		if _, err := cloud.ec2("delete-key-pair", ec2Object("KeyPairId", valueMember(key, "KeyPairId"))); err != nil {
-			return err
-		}
-	}
-	ec2RetireHostSnapshotCache(filepath.Join(directory, "id_ed25519"))
-	if err := ec2RemoveConfiguration(record, root, core.ConfigPath()); err != nil {
-		return err
-	}
-	if _, err := os.Stat(directory); err == nil {
-		if err := os.RemoveAll(directory); err != nil {
-			return l10n.Errorf("remove local EC2 keys %s: %w", directory, err)
-		}
-	}
-	return nil
-}
-
-// ec2TerminateRecord terminates an instance the record owns. The confirmed
-// termination is saved so a retry never depends on EC2 still listing a
-// terminated VM, and a stale missing-inventory observation cannot authorize
-// --forget-uncertain.
-func ec2TerminateRecord(cloud *ec2Cloud, record, progress *ec2Record, instance any, spotRequestResolved bool, root string) error {
-	if !valueIs(valueMember(valueMember(instance, "State"), "Name"), "terminated") {
-		instanceIDs := []any{valueMember(instance, "InstanceId")}
-		if _, err := cloud.ec2("terminate-instances", ec2Object("InstanceIds", instanceIDs)); err != nil {
-			return err
-		}
-		if _, err := cloud.call("ec2", []string{"wait", "instance-terminated"}, ec2Object("InstanceIds", instanceIDs)); err != nil {
-			return err
-		}
-	}
-	if record.LaunchUncertain || !record.InstanceTerminated || record.InstanceMissing {
-		progress.LaunchUncertain = false
-		progress.SpotRequestResolved = spotRequestResolved
-		progress.InstanceID = nil
-		if id, ok := valueString(valueMember(instance, "InstanceId")); ok {
-			progress.InstanceID = &id
-		}
-		progress.InstanceTerminated = true
-		progress.InstanceMissing = false
-		return progress.save(root)
-	}
-	return nil
-}
-
-// ec2RetireHostSnapshotCache forgets the snapshot cache copies of a
-// destroyed VM: they died with it, and the rows would otherwise retry its
-// address until they expire. It never fails the destroy: the rows stay for
-// the expiry sweep, which backs off the dead host.
-func ec2RetireHostSnapshotCache(key string) {
-	dataDirectory := core.CurrentDataLayout().Root()
-	if err := core.EnsureMayControlStore(dataDirectory, "retire host snapshot cache"); err != nil {
-		return
-	}
-	retired, err := controller.RetireHostSnapshotCacheForSSHIdentity(key)
-	switch {
-	case err != nil:
-		fmt.Fprintln(os.Stderr, l10n.F("Warning: could not forget the destroyed host's snapshot cache copies: %s", err))
-	case retired != 0:
-		fmt.Fprintln(os.Stderr, l10n.Count(retired, "Forgot %d snapshot cache copy on the destroyed host.", "Forgot %d snapshot cache copies on the destroyed host.", retired))
-	}
-}
-
-// ec2RemoveConfiguration removes the machine and the targets the record
-// created, when they are still the ones its keys reach.
-func ec2RemoveConfiguration(record *ec2Record, root, path string) error {
-	directory, err := record.directory(root)
-	if err != nil {
-		return err
-	}
-	key := filepath.Join(directory, "id_ed25519")
-	machineID, err := core.NewMachineID(record.Target)
-	if err != nil {
-		return err
-	}
-	_, _, err = core.ConfigUpdateTo(path, func(config *core.Config) (struct{}, error) {
-		machine, ok := config.Machines[machineID].(core.MachineSsh)
-		if ok && machine.SSH.IdentityFile != nil && core.HostPathEqual(*machine.SSH.IdentityFile, key) {
-			var runtimes []string
-			for id := range config.MachineRuntimes(machineID) {
-				runtimes = append(runtimes, id)
-			}
-			for _, id := range runtimes {
-				delete(config.Targets, id)
-				delete(config.DisabledTargets, id)
-			}
-			delete(config.Machines, machineID)
-		}
-		return struct{}{}, nil
-	})
-	return err
-}
+var ec2RemoveLocalKeys = controller.Ec2RemoveLocalKeys
 
 // ec2Tune re-applies the tuning the bootstrap installs to a host that
 // already exists: the kernel limits land from the same script, over SSH,

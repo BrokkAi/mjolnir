@@ -200,3 +200,19 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestConfigLoadFromMissingAndUnreadable(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "missing.toml")
+	config, err := ConfigLoadFrom(missing)
+	if err != nil || !ValueEqual(config, DefaultConfig()) {
+		t.Fatalf("missing defaults: %v", err)
+	}
+	directory := filepath.Join(root, "config.toml")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConfigLoadFrom(directory); err == nil || !strings.Contains(err.Error(), directory) {
+		t.Fatalf("read error missing path: %v", err)
+	}
+}

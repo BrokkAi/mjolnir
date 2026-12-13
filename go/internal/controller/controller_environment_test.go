@@ -862,3 +862,76 @@ func retirementDrainsAnAdmittedChildChild(t *testing.T) {
 		t.Fatal("the refused child was recorded")
 	}
 }
+
+func TestRecordedEc2TombstoneSettlesStoppedCleanupOnReusedIP(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_RECORDED_EC2_TOMBSTONE") {
+		return
+	}
+	installIsolatedWriter(t)
+	records := core.Ec2RecordsDir()
+	oldDir := filepath.Join(records, "old-operation")
+	requireNoError(t, os.MkdirAll(oldDir, 0o777))
+	oldKey := filepath.Join(oldDir, "id_ed25519")
+	newKey := filepath.Join(records, "new-operation", "id_ed25519")
+	configPath := filepath.Join(filepath.Dir(records), "config.toml")
+	requireNoError(t, os.WriteFile(configPath, []byte(fmt.Sprintf("version = 1\n[machines.box]\nkind = \"ssh\"\nhost = \"box.example.test\"\nidentity_file = %s\n[targets.box]\nkind = \"bare\"\nmachine = \"box\"\n", tomlBasicString(newKey))), 0o666))
+	config, err := core.ConfigLoadFrom(configPath)
+	requireNoError(t, err)
+	session := boxSession(t)
+	session.State = core.SessionStateStopped
+	session.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{IdentityFile: &oldKey}}, ExecutionPolicy: core.ExecutionPolicyUnconstrained}
+	requireNoError(t, store.SaveSession(&session))
+	controller := &Controller{Config: config}
+	controller.State.Sessions.Insert(session.ID, session)
+	executor := newControlledExecutor(nil, false)
+	for _, state := range []string{"active", "cleaned_up"} {
+		body := fmt.Sprintf(`{"operation":"old-operation","region":"us-east-1","instance_id":"i-old","instance_terminated":true,"state":%q}`, state)
+		requireNoError(t, os.WriteFile(filepath.Join(oldDir, "resources.json"), []byte(body), 0o666))
+		classification, err := ClassifyTargetLoss(controller, session.ID, executor)
+		requireNoError(t, err)
+		loss, ok := classification.(TargetLossClassificationLost)
+		if !ok {
+			t.Fatalf("got %T", classification)
+		}
+		if !loss.Value.StillMatches(&session, &config) {
+			t.Fatal("loss did not match recorded placement")
+		}
+	}
+	permit, err := store.WorkerTestPermit(context.Background(), session.ID, "ec2 tombstone")
+	requireNoError(t, err)
+	defer permit.Release()
+	ctx := permit.ScopeBlocking(context.Background())
+	_, err = store.WorkerTestRunBlocking(ctx, session.ID, "ec2 tombstone", executor, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, session.ID, executor, func(*core.SessionRecord) error { return nil })
+	})
+	requireNoError(t, err)
+	if got := controller.State.Sessions.GetShared(session.ID); got.Target != nil || got.State != core.SessionStateStopped {
+		t.Fatalf("not settled: %+v", got)
+	}
+	if calls := executor.recorded(); len(calls) != 0 {
+		t.Fatalf("unexpected subprocesses: %v", calls)
+	}
+	environment, err := store.SessionEnvironment(session.ID)
+	requireNoError(t, err)
+	if environment == nil || environment.Phase != store.EnvironmentPhaseReclaimed {
+		t.Fatalf("environment not reclaimed: %+v", environment)
+	}
+}
+
+func TestRecordedPlacementLossRotatedIdentity(t *testing.T) {
+	old := filepath.Join(t.TempDir(), "id_old")
+	newKey := filepath.Join(t.TempDir(), "id_new")
+	session := boxSession(t)
+	session.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{IdentityFile: &old}}}
+	config := core.DefaultConfig()
+	config.Machines[*session.MachineID] = core.MachineSsh{SSH: core.SshConnection{IdentityFile: &newKey}}
+	loss, err := recordedPlacementLoss(&session, &config, newControlledExecutor(nil, false))
+	if loss != nil || err != nil {
+		t.Fatalf("ordinary key rotation: %v %v", loss, err)
+	}
+	old = filepath.Join(core.Ec2RecordsDir(), "missing-operation", "id_ed25519")
+	loss, err = recordedPlacementLoss(&session, &config, newControlledExecutor(nil, false))
+	if loss != nil || err == nil {
+		t.Fatalf("managed key rotation: %v %v", loss, err)
+	}
+}
