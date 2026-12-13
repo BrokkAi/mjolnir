@@ -90,6 +90,12 @@ func TestFenceAcceptedProcessKeepsRoot(t *testing.T) {
 		}
 		startup, _ := os.ReadFile(filepath.Join(root, core.FencedWorkerStartupFile))
 		if held && current.State == worker.LaunchAccepted && bytes.Contains(startup, []byte(`"step": "runtime"`)) {
+			if !bytes.Contains(startup, []byte(`"launch_id": "worker-owner-live"`)) {
+				t.Fatalf("startup missing launch identity: %s", startup)
+			}
+			if runtime.GOOS != "windows" && bytes.Count(startup, []byte(`"step": "start"`)) < 2 {
+				t.Fatalf("startup did not preserve re-exec history: %s", startup)
+			}
 			result, err = worker.PublishSettingsLaunch(root, current.Revision, current.State, "worker-owner-next", core.WorkerBuildID(), settings, hex.EncodeToString(digest[:]))
 			if err != nil || result != worker.LaunchOccupied {
 				log, _ := os.ReadFile(filepath.Join(root, "worker.log"))
