@@ -827,25 +827,24 @@ type patternBody struct {
 	chunk, total int
 	fill         func(index int) byte
 	hash         io.Writer
-	index        int
 	sent         int
-	pending      []byte
 }
 
+// Read fills p itself, so the body allocates nothing per chunk and the
+// upload's memory is the server's alone.
 func (b *patternBody) Read(p []byte) (int, error) {
-	if len(b.pending) == 0 {
-		if b.sent >= b.total {
-			return 0, io.EOF
-		}
-		b.pending = bytes.Repeat([]byte{b.fill(b.index)}, b.chunk)
-		if b.hash != nil {
-			_, _ = b.hash.Write(b.pending) // a hash's Write never fails
-		}
-		b.index++
-		b.sent += b.chunk
+	if b.sent >= b.total {
+		return 0, io.EOF
 	}
-	count := copy(p, b.pending)
-	b.pending = b.pending[count:]
+	value := b.fill(b.sent / b.chunk)
+	count := min(len(p), b.chunk-b.sent%b.chunk, b.total-b.sent)
+	for i := range count {
+		p[i] = value
+	}
+	if b.hash != nil {
+		_, _ = b.hash.Write(p[:count]) // a hash's Write never fails
+	}
+	b.sent += count
 	return count, nil
 }
 
@@ -881,6 +880,13 @@ func TestStreamingFileUploadHandles200MibBoundedRssAndTruncationSafety(t *testin
 	const chunkSize = 64 * 1024
 	expectedHash := sha256.New()
 	body := &patternBody{chunk: chunkSize, total: totalBytes, fill: func(index int) byte { return byte((index * 31) % 251) }, hash: expectedHash}
+	// A first request loads what every request uses once (the interface
+	// catalogs, about 16 MB of allocations); measure from after it, so the
+	// growth is the large upload's own.
+	warm := serveWithin(t, app, putRequest("/api/v1/sessions/session-1/files?path=warm.bin", strings.NewReader("warm")), within, "the warm-up upload did not finish")
+	if warm.Code != http.StatusOK {
+		t.Fatalf("warm-up status = %d: %s", warm.Code, warm.Body.String())
+	}
 	rssBefore, haveRSS := currentVMRSSKiB()
 
 	upload := putRequest("/api/v1/sessions/session-1/files?path=big/200mib.bin", body)
