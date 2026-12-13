@@ -373,11 +373,7 @@ func TestManagerUpdatesRecoveryPlanWithoutReplacingConnectedActor(t *testing.T) 
 	probe := core.NewCommandSpec("sh", []string{"-c", `touch "$PROBED"; printf starting`})
 	probe.Env["PROBED"] = probed
 	plan.LivenessProbe = smControlPlan(probe)
-	plan.LaunchRefresh = &sessiontypes.WorkerLaunchRefreshPlan{
-		ExpectedSHA256:  "new-digest",
-		InstalledDigest: core.NewCommandSpec("printf", []string{"old-digest"}),
-		Replace:         core.CommandPlan{Description: "updated launch", Commands: []core.CommandSpec{}},
-	}
+	plan.LaunchRefresh = &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte(`{}`)}
 	target.WorkerRecovery = &plan
 	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
 	same, err := manager.Control.WaitForSession(ctx, core.LeasedRelaySession, 5*time.Second)

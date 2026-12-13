@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -42,7 +41,7 @@ func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer, s
 	if err != nil {
 		return fmt.Errorf("read local worker launch configuration: %w", err)
 	}
-	if err := ApplyWorkerLaunchReplacement(nil, &sessiontypes.WorkerLaunchRefreshPlan{LocalPath: filepath.Join(workerRoot, settingsName), Settings: launchBody}); err != nil {
+	if err := core.AtomicWriteExisting(filepath.Join(workerRoot, settingsName), launchBody); err != nil {
 		return fmt.Errorf("install local worker launch configuration: %w", err)
 	}
 	for _, file := range []struct{ source, name, what string }{

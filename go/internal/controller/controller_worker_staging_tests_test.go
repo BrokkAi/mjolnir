@@ -7,8 +7,6 @@ package controller
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -751,22 +749,13 @@ func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *t
 		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 		binaryRefresh, err := workerstaging.WorkerBinaryRefreshPlan(&locator, sessionID)
 		requireNoError(t, err)
-		digest := sha256.Sum256(settings)
 		plan := sessiontypes.WorkerRecoveryPlan{
 			SourceTarget:  core.TargetLocatorLocalBare{WorkerRoot: root},
 			LaunchLocator: locator,
 			LaunchRoot:    root,
 			LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("printf", []string{"dead\n"})),
 			BinaryRefresh: binaryRefresh,
-			LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{
-				Settings:        settings,
-				ExpectedSHA256:  hex.EncodeToString(digest[:]),
-				InstalledDigest: workerstaging.InstalledFileDigestCommand(&locator, launch, "identify test launch config"),
-				Replace: core.CommandPlan{
-					Description: "install new launch schema",
-					Commands:    []core.CommandSpec{},
-				},
-			},
+			LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{Settings: settings},
 			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
 				Description: "restart test worker",
 				Commands:    []core.CommandSpec{core.NewCommandSpec("touch", []string{restarted})},

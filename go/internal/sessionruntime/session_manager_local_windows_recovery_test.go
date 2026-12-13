@@ -4,7 +4,6 @@ package sessionruntime
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -283,63 +282,4 @@ func TestLocalWindowsRecoveryUsesOnlyAdmittedObservation(t *testing.T) {
 			}
 		})
 	}
-}
-
-// The SSH launch refresh supplies the selected store to an older launch file.
-func TestWindowsRecoveryRefreshPersistsSelectedStore(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "workers", "test-session")
-	if err := os.MkdirAll(root, 0700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(root, "launch.json")
-	legacy := core.WorkerLaunchConfig{
-		SessionID: "test-session", CPUAccounting: core.CpuAccountingModeProcessTree,
-		Subagents: core.SubagentPolicy{Mode: core.SubagentPolicyNative}, ReviewTrigger: core.ReviewTriggerOff,
-		RunMode: core.WorkerRunModeHarness, Harness: core.HarnessKindCodex, HarnessHome: root,
-		HarnessRuntime: core.HarnessRuntimePolicyAmbient, ExecutionPolicy: core.ExecutionPolicyUnconstrained,
-		ClaudePermissionMode: core.ClaudePermissionModeAuto,
-	}
-	if err := legacy.Write(path); err != nil {
-		t.Fatal(err)
-	}
-	updated := legacy
-	updated.WindowsWorkerStore = `C:\selected\worker-binaries`
-	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}, Workspace: `C:\workspace\test-session`}
-	plan, err := workerstaging.WorkerLaunchRefreshPlan(locator, legacy.SessionID, &updated)
-	if err != nil {
-		t.Fatal(err)
-	}
-	executor := &launchRefreshTestExecutor{path: path}
-	if err := RefreshWorkerLaunchIfStale(executor, &plan); err != nil {
-		t.Fatal(err)
-	}
-	if !executor.replaced {
-		t.Fatal("stale launch was not refreshed")
-	}
-	actual, err := core.WorkerLaunchConfigRead(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if actual.WindowsWorkerStore != updated.WindowsWorkerStore {
-		t.Fatalf("store=%q want=%q", actual.WindowsWorkerStore, updated.WindowsWorkerStore)
-	}
-}
-
-type launchRefreshTestExecutor struct {
-	core.ProcessExecutor
-	path     string
-	replaced bool
-}
-
-func (e *launchRefreshTestExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
-	if data, ok := command.SensitiveStdin(); ok {
-		e.replaced = true
-		return core.CommandOutput{}, os.WriteFile(e.path, data, 0600)
-	}
-	data, err := os.ReadFile(e.path)
-	if err != nil {
-		return core.CommandOutput{}, err
-	}
-	digest := sha256.Sum256(data)
-	return core.CommandOutput{Stdout: []byte(fmt.Sprintf("%x\n", digest))}, nil
 }

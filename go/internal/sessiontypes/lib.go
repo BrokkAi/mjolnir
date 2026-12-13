@@ -149,11 +149,7 @@ type DeferredWorkerBinaryRefresh struct {
 }
 
 type WorkerLaunchRefreshPlan struct {
-	Settings        []byte
-	LocalPath       string
-	ExpectedSHA256  string
-	InstalledDigest core.CommandSpec
-	Replace         core.CommandPlan
+	Settings []byte
 }
 
 // HarnessPreparationFailure is a harness that could not be prepared for a

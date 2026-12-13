@@ -648,10 +648,6 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 		return nil, fmt.Errorf("%s: %w", restartForUpgrade.Stop, err)
 	}
 	slog.Debug("worker restart confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
-	// Old workers reject unknown launch fields and may reread on stop.
-	if err := workerstaging.ReplaceInstalledWorkerLaunchConfig(ctx, executor, &backend, sessionID, &launch); err != nil {
-		return nil, withWorkerRestartLeftNoWorker(fmt.Errorf("install the worker launch configuration under its idle reservation: %w", err))
-	}
 	settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
 	if err != nil {
 		return nil, err
@@ -885,9 +881,6 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restartForUpgrade.Stop, err))
 		}
 		slog.Info("suspend worker upgrade confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
-		if err := workerstaging.ReplaceInstalledWorkerLaunchConfig(ctx, executor, &backend, sessionID, &launch); err != nil {
-			return withWorkerRestartLeftNoWorker(fmt.Errorf("install the worker launch configuration under its idle reservation: %w", err))
-		}
 		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
 		if err != nil {
 			return err
@@ -1132,7 +1125,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 					return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
 				}
 				if restart.Launch != nil {
-					if err := c.installLaunchConfig(ctx, sessionID, restart.Backend, restart.Launch, executor); err != nil {
+					if err := c.prepareLaunchConfig(ctx, sessionID, restart.Backend, restart.Launch, executor); err != nil {
 						return err
 					}
 				}
