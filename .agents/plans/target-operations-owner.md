@@ -22,6 +22,7 @@ To see it working, run the live scenario in `Validation and Acceptance` in an is
 - [x] (2026-12-12) Plan reviewed by the oracle (report: `.mj/agents/e0380c68280085514dfe01bbce558607` in the planning session's clone). Its findings are folded in: wake and direct child close also need preparation, spawn preparation must fail visibly, and the fence gates only the lifting of the refusal.
 - [ ] Milestone 1a: child report steps and the parked-child notice through the owner on both platforms; helper preparation before admission for child start, wake and direct close. All behind the #2051 refusal, so it can land while the fence is still in progress.
 - [x] (2026-12-13) Prerequisite for Milestone 1b: the launch fence (#1981) landed in 09564fc26. Milestone 1a starts after it, not alongside it as the owner had approved; the approval was missed while the fence was in review.
+- [ ] Prerequisite for Milestone 1b: every operation that can remove a Windows session's reports prepares the pinned helper before its admission. Phone/web destroy and orphan destroy do not yet (#2117); CLI destroy, startup cleanup, create rollback and (with step 4) child close do.
 - [ ] Milestone 1b: #2051 refusal lifted, the Windows session notice updated, live acceptance.
 - [ ] Milestone 2: private file writes and profile clearing through the owner; per-call-site Windows branches added by #1798 removed.
 - [ ] Milestone 3 (of this plan): owned-folder cleanup, launch-record removal and rollback through the owner; per-operation Windows helper preparation in create, Retry Launch, interrupted-create replay and Destroy reduced to calls of the one preparation function; the prepared-target overlay that existed only for it removed.
@@ -102,6 +103,10 @@ To see it working, run the live scenario in `Validation and Acceptance` in an is
 
 - Decision: step 4 (preparation before admission) lands together with Milestone 1b, not behind the refusal. After steps 1–3 land, the step-4 branch merges `master`, adds the wake's notice removal, removes the refusal (step 5), and tests start, wake and close ordering through the production entry points (`StartSubagentSession`, `UnparkSubagent`, `CloseSubagentRequest`); the live acceptance (step 6) runs before that push. No test-only path around the refusal.
   Rationale: the refusal runs first in both entry points, so behind it no test can drive a real Windows start or wake through preparation, settlement, promotion and start; a test-only bypass would be a second way in. Landing step 4 behind the refusal was only needed while the launch fence was in review, and the fence has landed.
+  Date/Author: 2026-12-13, parent.
+
+- Decision: Milestone 1b waits for #2117. Report removal on remote Windows runs through the daemon's pinned helper read-only, and two destroy paths reach it without preparing that helper first: phone/web destroy (accepted under its destroy hold; its comment says a missing helper is prepared after the hold, but nothing does) and orphan destroy. Neither is reachable for reports before the refusal is lifted, and both gaps affect every helper-dependent Windows cleanup step, so they are fixed on their own rather than inside step 1–3's commits.
+  Rationale: review finding on Milestone 1a's report removal; map of reclamation paths by the implementer (`report-reclamation-paths.md` in its report directory, not checked in).
   Date/Author: 2026-12-13, parent.
 
 - Decision: the launch fence (#1981) gates only the lifting of the #2051 refusal (Milestone 1b), not the owner work (Milestone 1a).
