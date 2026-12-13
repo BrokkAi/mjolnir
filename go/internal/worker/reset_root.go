@@ -78,6 +78,9 @@ func (o *WorkerRootOwner) finishRootReset() error {
 	if err != nil {
 		return err
 	}
+	if record.Revision == 0 {
+		record.State = LaunchCutover
+	}
 	if record.State == LaunchPending {
 		record.State = LaunchRevoked
 	}

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -114,7 +113,7 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 		}
 	}
 	if push, ok := command.(workerCommandPushBranch); ok {
-		launch, err := core.WorkerLaunchConfigRead(filepath.Join(push.root, core.FencedWorkerSettingsFile))
+		launch, err := branchExportSettings(push.root)
 		if err != nil {
 			return fmt.Errorf("load branch export target settings; %s: %w", worker.SessionSetupGuidance, err)
 		}
@@ -176,4 +175,12 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 		}
 	}
 	return fmt.Errorf("start worker with target login environment: %w", execErr)
+}
+
+func branchExportSettings(root string) (core.WorkerLaunchConfig, error) {
+	path, err := core.CurrentLocalWorkerSettingsPath(root)
+	if err != nil {
+		return core.WorkerLaunchConfig{}, err
+	}
+	return core.WorkerLaunchConfigRead(path)
 }

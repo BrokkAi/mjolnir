@@ -16,11 +16,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-const WorkerLaunchStateFile = "worker-launch-state.json"
+const WorkerLaunchStateFile = core.WorkerLaunchStateFile
 
 type LaunchState string
 
 const (
+	LaunchCutover  LaunchState = "cutover"
 	LaunchPending  LaunchState = "pending"
 	LaunchAccepted LaunchState = "accepted"
 	LaunchRevoked  LaunchState = "revoked"
@@ -73,6 +74,8 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 				return LaunchAlreadyAccepted, nil
 			case LaunchRevoked:
 				return LaunchAlreadyRevoked, nil
+			case LaunchCutover:
+				return "", errors.New("cutover has a launch identity")
 			}
 		}
 		if record.State == LaunchPending {
@@ -82,7 +85,14 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 			return "", errors.New("launch revision exhausted")
 		}
 		settings := filepath.Join(o.root, core.FencedWorkerSettingsFile)
-		if record.OperationID == "" {
+		if record.Revision == 0 {
+			record.State = LaunchCutover
+			if err := o.writeLaunchRecord(record); err != nil {
+				return "", err
+			}
+			record.Revision++
+		}
+		if record.State == LaunchCutover {
 			if err := cutoverLegacyLaunch(o.root); err != nil {
 				return "", err
 			}
@@ -307,9 +317,7 @@ func ReadLaunchRecord(root string) (LaunchRecord, error) {
 	if record.Revision == 0 {
 		return record, errors.New("invalid launch state")
 	}
-	// A reset may advance an empty root before its first publication. The
-	// empty identity still requires legacy cutover at the first launch.
-	if record.OperationID == "" && record.State == "" && record.BuildID == "" && record.BootInputs == "" {
+	if record.OperationID == "" && record.State == LaunchCutover && record.BuildID == "" && record.BootInputs == "" {
 		return record, nil
 	}
 	if record.OperationID == "" || (record.State != LaunchPending && record.State != LaunchAccepted && record.State != LaunchRevoked) || record.BuildID == "" || record.BootInputs == "" {
@@ -389,7 +397,8 @@ func RevokeLaunch(root string, expectedRevision uint64, expectedState LaunchStat
 		case LaunchPending:
 			record.State = LaunchRevoked
 			result = LaunchDidRevoke
-		case "":
+		case "", LaunchCutover:
+			record.State = LaunchCutover
 			result = LaunchDidRevoke
 		default:
 			return LaunchUnexpectedRevision, nil

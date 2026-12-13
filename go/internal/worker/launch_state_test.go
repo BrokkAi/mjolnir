@@ -67,17 +67,17 @@ func TestPendingLaunchMustBeRevokedBeforeSupersession(t *testing.T) {
 	if err != nil || result != LaunchPublished {
 		t.Fatalf("publish first = %s, %v", result, err)
 	}
-	result, err = publishFixture(root, 1, LaunchPending, "worker-owner-second", "build-b", second)
+	result, err = publishFixture(root, 2, LaunchPending, "worker-owner-second", "build-b", second)
 	if err != nil || result != LaunchNeedsRevocation {
 		t.Fatalf("publish successor = %s, %v", result, err)
 	}
 	if data, err := os.ReadFile(filepath.Join(root, core.FencedWorkerSettingsFile)); err != nil || string(data) != string(first) {
 		t.Fatalf("current settings changed: %q %v", data, err)
 	}
-	if result, err = RevokeLaunch(root, 1, LaunchPending, "worker-owner-first"); err != nil || result != LaunchDidRevoke {
+	if result, err = RevokeLaunch(root, 2, LaunchPending, "worker-owner-first"); err != nil || result != LaunchDidRevoke {
 		t.Fatalf("revoke = %s, %v", result, err)
 	}
-	if result, err = publishFixture(root, 2, LaunchRevoked, "worker-owner-second", "build-b", second); err != nil || result != LaunchPublished {
+	if result, err = publishFixture(root, 3, LaunchRevoked, "worker-owner-second", "build-b", second); err != nil || result != LaunchPublished {
 		t.Fatalf("publish revoked successor = %s, %v", result, err)
 	}
 }
@@ -170,7 +170,7 @@ func TestEmptyRevisionBarrierStillRunsCutover(t *testing.T) {
 	if _, err := os.Stat(legacy); err != nil {
 		t.Fatalf("delayed publication changed legacy settings: %v", err)
 	}
-	result, err = publishFixture(root, 1, "", "worker-owner-first", "build-a", launchTestSettings("desired"))
+	result, err = publishFixture(root, 1, LaunchCutover, "worker-owner-first", "build-a", launchTestSettings("desired"))
 	if err != nil || result != LaunchPublished {
 		t.Fatalf("publish = %s, %v", result, err)
 	}
@@ -307,27 +307,27 @@ func TestLaunchStateCAS(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	r, e = owner.AcceptLaunch(1, "worker-owner-wrong", "digest", record.BootInputs)
+	r, e = owner.AcceptLaunch(2, "worker-owner-wrong", "digest", record.BootInputs)
 	check(r, e, LaunchUnexpectedRevision)
-	r, e = owner.AcceptLaunch(1, firstID, "digest", "wrong")
+	r, e = owner.AcceptLaunch(2, firstID, "digest", "wrong")
 	check(r, e, LaunchUnexpectedRevision)
-	r, e = owner.AcceptLaunch(1, firstID, "digest", record.BootInputs)
+	r, e = owner.AcceptLaunch(2, firstID, "digest", record.BootInputs)
 	check(r, e, LaunchDidAccept)
 	owner.Release()
-	r, e = publishFixture(root, 2, LaunchAccepted, firstID, "digest", input)
+	r, e = publishFixture(root, 3, LaunchAccepted, firstID, "digest", input)
 	check(r, e, LaunchAlreadyAccepted)
-	r, e = publishFixture(root, 2, LaunchAccepted, secondID, "digest", input)
+	r, e = publishFixture(root, 3, LaunchAccepted, secondID, "digest", input)
 	check(r, e, LaunchPublished)
-	r, e = publishFixture(root, 2, LaunchAccepted, "worker-owner-stale", "digest", input)
+	r, e = publishFixture(root, 3, LaunchAccepted, "worker-owner-stale", "digest", input)
 	check(r, e, LaunchUnexpectedRevision)
-	r, e = RevokeLaunch(root, 3, LaunchPending, secondID)
+	r, e = RevokeLaunch(root, 4, LaunchPending, secondID)
 	check(r, e, LaunchDidRevoke)
-	r, e = publishFixture(root, 2, LaunchAccepted, "worker-owner-c", "digest", input)
+	r, e = publishFixture(root, 3, LaunchAccepted, "worker-owner-c", "digest", input)
 	check(r, e, LaunchUnexpectedRevision)
-	r, e = publishFixture(root, 4, LaunchRevoked, secondID, "digest", input)
+	r, e = publishFixture(root, 5, LaunchRevoked, secondID, "digest", input)
 	check(r, e, LaunchAlreadyRevoked)
 	rec, e := ReadLaunchRecord(root)
-	if e != nil || rec.State != LaunchRevoked || rec.Revision != 4 {
+	if e != nil || rec.State != LaunchRevoked || rec.Revision != 5 {
 		t.Fatalf("record: %+v %v", rec, e)
 	}
 }
@@ -550,7 +550,7 @@ func TestLaunchStateConcurrentReader(t *testing.T) {
 			t.Errorf("read launch state: %v", err)
 		}
 	}()
-	revision := uint64(1)
+	revision := uint64(2)
 	id := "worker-owner-initial"
 	for i := range 100 {
 		result, err = RevokeLaunch(root, revision, LaunchPending, id)
@@ -564,5 +564,45 @@ func TestLaunchStateConcurrentReader(t *testing.T) {
 			t.Fatalf("publish %d: %s %v", i, result, err)
 		}
 		revision++
+	}
+}
+
+func TestCutoverStateResumesPublication(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("moved=%t", moved), func(t *testing.T) {
+			root := t.TempDir()
+			input := launchTestSettings("legacy")
+			if err := os.WriteFile(filepath.Join(root, "launch.json"), input, 0600); err != nil {
+				t.Fatal(err)
+			}
+			owner, err := WorkerRootOwnerAcquire(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := owner.writeLaunchRecord(LaunchRecord{State: LaunchCutover}); err != nil {
+				t.Fatal(err)
+			}
+			result, err := owner.AcceptLaunch(1, "worker-owner-a", "build", "boot")
+			if err != nil || result != LaunchUnexpectedRevision {
+				t.Fatalf("accept = %s %v", result, err)
+			}
+			owner.Release()
+			if moved {
+				if err := cutoverLegacyLaunch(root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path, err := core.CurrentLocalWorkerSettingsPath(root)
+			if err != nil || path != filepath.Join(root, core.FencedWorkerSettingsFile) {
+				t.Fatalf("settings path = %s %v", path, err)
+			}
+			result, err = publishFixture(root, 1, LaunchCutover, "worker-owner-a", "build", input)
+			if err != nil || result != LaunchPublished {
+				t.Fatalf("publication = %s %v", result, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "launch.json")); !os.IsNotExist(err) {
+				t.Fatalf("legacy settings: %v", err)
+			}
+		})
 	}
 }

@@ -675,6 +675,8 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 			return nil, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
 		case worker.LaunchRevoked:
 			return nil, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+		case worker.LaunchCutover:
+			return nil, errors.New("cutover has a launch identity")
 		}
 	}
 	if record.State == worker.LaunchPending {
