@@ -100,6 +100,10 @@ To see it working, run the live scenario in `Validation and Acceptance` in an is
   Rationale: a parked child has no running worker, so nothing writes a new notice while it is parked, and any notice present at wake is stale. Park cannot always remove it on a Windows computer: across a daemon upgrade the new daemon's pinned helper may not be published there yet, and park only logs a WARN. The wake already prepares the helper before its permit, so removing it there holds for every way park can miss it (an upgrade, an unreachable computer, a crash between stop and removal). Review finding on Milestone 1a's first commit.
   Date/Author: 2026-12-13, parent.
 
+- Decision: step 4 (preparation before admission) lands together with Milestone 1b, not behind the refusal. After steps 1–3 land, the step-4 branch merges `master`, adds the wake's notice removal, removes the refusal (step 5), and tests start, wake and close ordering through the production entry points (`StartSubagentSession`, `UnparkSubagent`, `CloseSubagentRequest`); the live acceptance (step 6) runs before that push. No test-only path around the refusal.
+  Rationale: the refusal runs first in both entry points, so behind it no test can drive a real Windows start or wake through preparation, settlement, promotion and start; a test-only bypass would be a second way in. Landing step 4 behind the refusal was only needed while the launch fence was in review, and the fence has landed.
+  Date/Author: 2026-12-13, parent.
+
 - Decision: the launch fence (#1981) gates only the lifting of the #2051 refusal (Milestone 1b), not the owner work (Milestone 1a).
   Rationale: a failed wake uses the exit record to mark a child Error or return it to Parked (`controller_subagent_park.go`, the failed-wake handling after `StartWorkerDurably`), so that evidence must belong to this launch before Windows wakes are allowed. The report and cleanup steps do not read launch evidence and can be built and reviewed behind the refusal while the fence is in progress. This keeps the owner's order for what users see.
   Date/Author: 2026-12-12, parent, on advice of the oracle.
