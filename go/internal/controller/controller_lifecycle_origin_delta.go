@@ -17,7 +17,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -285,7 +284,7 @@ func removeWireFiles(backend *core.TargetsTargetLocator, sessionID string, root 
 }
 
 func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root string, executor core.CommandExecutor) (core.WorkerLaunchConfig, []byte, error) {
-	layout, err := launchfence.ReadLayout(executor, backend, root)
+	layout, err := workerstaging.SettledWorkerRootLayout(executor, backend, root, "")
 	if err != nil {
 		return core.WorkerLaunchConfig{}, nil, err
 	}

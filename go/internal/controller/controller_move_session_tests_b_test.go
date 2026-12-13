@@ -221,7 +221,7 @@ func testDeadWorkerPendingReloadRefusesReopen(t *testing.T, fenced bool) {
 	marker := core.PendingReloadFile
 	if fenced {
 		marker = core.FencedPendingReloadFile
-		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0o600))
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"accepted"}`), 0o600))
 	}
 	pendingPath := filepath.Join(fixture.WorkerRoot, marker)
 
@@ -273,7 +273,7 @@ func TestFencedDeadWorkerPreservesPriorMoveReceiptOnCheckpointOnlyReopen(t *test
 	requireNoError(t, store.SaveMoveOperation(&operation))
 	enableFencedWorkerFixture(t)
 	path := filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile)
-	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600))
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"revoked","operation_id":"previous","build_id":"fixture","boot_inputs":"boot.json"}`), 0600))
 	legacy := filepath.Join(fixture.WorkerRoot, "launch.json")
 	requireNoError(t, os.WriteFile(path, tbReadFile(t, legacy), 0o666))
 	launch, err := core.WorkerLaunchConfigRead(path)

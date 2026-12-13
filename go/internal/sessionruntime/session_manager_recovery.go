@@ -98,7 +98,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	if plan.WindowsProbeLocator != nil {
 		locator, root = plan.WindowsProbeLocator, plan.WindowsProbeRoot
 	}
-	rootLayout, err := launchfence.ReadLayout(executor, locator, root)
+	rootLayout, err := workerstaging.SettledWorkerRootLayout(executor, locator, root, "")
 	if err != nil {
 		return nil, fmt.Errorf("read worker evidence layout: %w", err)
 	}
@@ -618,10 +618,10 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	var needsInstall *launchfence.WorkerInstallRequired
 	preparedControl := false
 	if errors.As(err, &needsInstall) && staged != nil {
-		preparedControl = true
 		executable, err = staged.Executable()
 		if err == nil {
-			record, err = workerstaging.ReadLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
+			preparedControl = true
+			record, fenced, err = workerstaging.ReadWorkerRootFenceWithPrepared(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
 		}
 	}
 	if err != nil {

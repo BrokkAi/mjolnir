@@ -61,7 +61,8 @@ func stagedIsolated(t *testing.T) bool {
 	// The bare dispatcher has no behavior file beside it, so these cases
 	// install a complete fake worker and name it for the child.
 	switch t.Name() {
-	case "TestRepairAppliesACommittedDestinationBeforeRestaging",
+	case "TestRepairFindsCommittedLegacyMoveDuringCutover",
+		"TestRepairAppliesACommittedDestinationBeforeRestaging",
 		"TestRepairAppliesACommittedDestinationWithARecreatedStore",
 		"TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart":
 		workerDirectory := t.TempDir()

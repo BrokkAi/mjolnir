@@ -30,7 +30,7 @@ func TestReadLaunchConfigSelectsRootState(t *testing.T) {
 		want   string
 	}{{false, string(legacy)}, {true, string(fenced)}} {
 		if tc.fenced {
-			if err := os.WriteFile(filepath.Join(root, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(root, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"accepted"}`), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -66,6 +66,9 @@ func TestRemoteWindowsReadLaunchConfigUsesNativeProbe(t *testing.T) {
 				}
 				return core.CommandOutput{Status: 1}, nil
 			}
+			if strings.Contains(line, "finish-cutover") {
+				return core.CommandOutput{Stdout: []byte("published\n")}, nil
+			}
 			if strings.Contains(line, "read-launch") {
 				record := `{"revision":0}`
 				if id == "fenced" {
@@ -83,5 +86,21 @@ func TestRemoteWindowsReadLaunchConfigUsesNativeProbe(t *testing.T) {
 		if err != nil || launch.SessionID != id || string(got) != string(body) {
 			t.Fatalf("launch=%+v settings=%s err=%v", launch, got, err)
 		}
+	}
+}
+
+func TestReadLaunchConfigFinishesInterruptedCutover(t *testing.T) {
+	root := t.TempDir()
+	body := []byte(`{"session_id":"legacy","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":"/workspace","execution_policy":"configured_approvals"}`)
+	if err := os.WriteFile(filepath.Join(root, "launch.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+	_, got, err := readLaunchConfig(&backend, "session", root, core.ProcessExecutor{})
+	if err != nil || string(got) != string(body) {
+		t.Fatalf("settings=%s error=%v", got, err)
 	}
 }

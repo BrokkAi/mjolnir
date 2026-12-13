@@ -28,7 +28,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -1427,7 +1426,7 @@ func InstallReloadCandidate(executor core.CommandExecutor, locator *core.Targets
 	if err := core.ValidateCandidateID(candidateID); err != nil {
 		return err
 	}
-	layout, err := launchfence.ReadLayout(executor, locator, workerRoot)
+	layout, err := SettledWorkerRootLayout(executor, locator, workerRoot, "")
 	if err != nil {
 		return err
 	}
@@ -1484,7 +1483,7 @@ func RemoveReloadCandidate(executor core.CommandExecutor, locator *core.TargetsT
 	if err := core.ValidateCandidateID(candidateID); err != nil {
 		return err
 	}
-	layout, err := launchfence.ReadLayout(executor, locator, workerRoot)
+	layout, err := SettledWorkerRootLayout(executor, locator, workerRoot, "")
 	if err != nil {
 		return err
 	}

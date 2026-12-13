@@ -85,3 +85,21 @@ func TestPublishLaunchRejectsTruncatedInput(t *testing.T) {
 		t.Fatalf("truncated publication touched root: %v", err)
 	}
 }
+
+func TestFinishCutoverCommand(t *testing.T) {
+	root := t.TempDir()
+	settings := []byte(`{"session_id":"legacy"}`)
+	if err := os.WriteFile(filepath.Join(root, "launch.json"), settings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "worker-launch-state.json"), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if status := workerMain([]string{"hel", "worker", "finish-cutover", "--root", root}); status != 0 {
+		t.Fatalf("finish-cutover: %d", status)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "worker-settings.json"))
+	if err != nil || !bytes.Equal(got, settings) {
+		t.Fatalf("settings %s: %v", got, err)
+	}
+}

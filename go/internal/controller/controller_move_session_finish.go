@@ -17,7 +17,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -761,7 +760,7 @@ func (c *Controller) ReconcileCancelledInPlaceMove(ctx context.Context, admissio
 				return nil, errors.New("reconnect plan is empty")
 			}
 			reconnect := plan.Commands[0]
-			layout, err := launchfence.ReadLayout(executor, &backend, workerRoot)
+			layout, err := workerstaging.SettledWorkerRootLayout(executor, &backend, workerRoot, "")
 			if err != nil {
 				return nil, err
 			}

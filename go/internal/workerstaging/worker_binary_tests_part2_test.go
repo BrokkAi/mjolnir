@@ -798,7 +798,10 @@ func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
 func TestAProbeThatPrintsSomethingElseIsAnError(t *testing.T) {
 	const session = "0123456789abcdef0123456789abcdef"
 	garbage := func() *workerTestExecutor {
-		return &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Purpose == "inspect worker launch state" {
+				return core.CommandOutput{Status: 1}, nil
+			}
 			return commandOutputOf(0, "{\"startup\":{\"step\":\"start\"}--- worker.log", ""), nil
 		}}
 	}

@@ -814,7 +814,7 @@ func TestRemoteReadLaunchConfigSelectsRootState(t *testing.T) {
 	backend := originDeltaBackend()
 	for _, want := range [][]byte{legacy, fenced} {
 		if string(want) == string(fenced) {
-			requireNoError(t, os.WriteFile(filepath.Join(root, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600))
+			requireNoError(t, os.WriteFile(filepath.Join(root, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"accepted"}`), 0600))
 		}
 		_, got, err := readLaunchConfig(&backend, originDeltaSession, root, &originRemoteShell{})
 		requireNoError(t, err)

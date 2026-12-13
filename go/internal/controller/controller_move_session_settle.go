@@ -134,7 +134,7 @@ func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, execu
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
-	layout, err := launchfence.ReadLayout(executor, &backend, root)
+	layout, err := workerstaging.SettledWorkerRootLayout(executor, &backend, root, "")
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
@@ -186,7 +186,7 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	layout, err := launchfence.ReadLayout(executor, &backend, root)
+	layout, err := workerstaging.SettledWorkerRootLayout(executor, &backend, root, "")
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}

@@ -7,7 +7,6 @@ import (
 	"reflect"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -35,7 +34,7 @@ func waitForLegacyRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerR
 	untimed := core.NewWithoutDeadline(executor)
 	defer untimed.End()
 	executor = untimed
-	layout, err := launchfence.ReadLayout(executor, &plan.LaunchLocator, plan.LaunchRoot)
+	layout, err := workerstaging.SettledWorkerRootLayout(executor, &plan.LaunchLocator, plan.LaunchRoot, "")
 	if err != nil {
 		return false, false, err
 	}

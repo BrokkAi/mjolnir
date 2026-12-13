@@ -30,7 +30,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -590,7 +589,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		); err != nil {
 			return fail(err)
 		}
-		layout, err := launchfence.ReadLayout(executor, backend, workerRoot)
+		layout, err := workerstaging.SettledWorkerRootLayout(executor, backend, workerRoot, "")
 		if err != nil {
 			return fail(err)
 		}
@@ -632,7 +631,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err != nil {
 		return fail(err)
 	}
-	layout, err := launchfence.ReadLayout(executor, backend, workerRoot)
+	layout, err := workerstaging.SettledWorkerRootLayout(executor, backend, workerRoot, "")
 	if err != nil {
 		return fail(err)
 	}

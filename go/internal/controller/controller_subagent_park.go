@@ -30,7 +30,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -891,7 +890,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	}
 
 	// A wake can only use the evidence written by its own launch.
-	layout, layoutErr := launchfence.ReadLayout(executor, backend, workerRoot)
+	layout, layoutErr := workerstaging.SettledWorkerRootLayout(executor, backend, workerRoot, "")
 	if layoutErr != nil {
 		return fmt.Errorf("read the worker launch fence for evidence: %w", layoutErr)
 	}

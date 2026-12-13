@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -1055,7 +1054,7 @@ func (p *WorkerProbe) String() string {
 // independent evidence. POSIX probes may stage a control worker.
 func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
 
-	layout, err := launchfence.ReadLayout(executor, locator, workerRoot)
+	layout, err := SettledWorkerRootLayout(executor, locator, workerRoot, "")
 	if err != nil {
 		return nil, err
 	}
@@ -1108,7 +1107,7 @@ func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTarge
 
 // DiagnoseWorkerEvidence selects evidence from the root and filters fenced records.
 func DiagnoseWorkerEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, sessionID string) (*WorkerProbe, error) {
-	rootLayout, err := launchfence.ReadLayout(executor, locator, root)
+	rootLayout, err := SettledWorkerRootLayout(executor, locator, root, "")
 	if err != nil {
 		return nil, err
 	}
@@ -1134,7 +1133,7 @@ func DiagnoseWorkerEvidence(executor core.CommandExecutor, locator *core.Targets
 // it never installs and never waits on the worker store. When nothing in
 // the root serves the probe, the diagnosis says so as its finding.
 func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (*WorkerProbe, error) {
-	layout, err := launchfence.ReadLayout(executor, locator, workerRoot)
+	layout, err := SettledWorkerRootLayout(executor, locator, workerRoot, "")
 	if err != nil {
 		return nil, err
 	}

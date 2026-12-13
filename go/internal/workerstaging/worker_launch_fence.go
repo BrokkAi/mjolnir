@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
@@ -66,9 +67,88 @@ func ReadInstalledLaunchFence(executor core.CommandExecutor, locator *core.Targe
 	return launchfence.ReadInstalled(executor, locator, root)
 }
 
+// SettledWorkerRootLayout completes a recorded cutover before exposing its layout.
+// prepared is an already staged current worker, when the operation has one.
+func SettledWorkerRootLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, prepared string) (core.WorkerRootLayout, error) {
+	layout, err := launchfence.ReadLayout(executor, locator, root)
+	if err != nil || !layout.RequireLaunchID {
+		return layout, err
+	}
+	record, _, err := launchfence.ReadWorkerRootWithLayout(executor, locator, root, layout)
+	var needsInstall *launchfence.WorkerInstallRequired
+	installedUnavailable := errors.As(err, &needsInstall)
+	if installedUnavailable && prepared != "" {
+		record, err = ReadLaunchFence(executor, locator, root, prepared)
+	}
+	if err != nil {
+		return core.WorkerRootLayout{}, err
+	}
+	if record.State != worker.LaunchCutover {
+		return layout, nil
+	}
+	if locator.Kind == core.TargetsTargetLocatorLocalBare {
+		result, err := worker.FinishCutover(root)
+		if err != nil {
+			return core.WorkerRootLayout{}, err
+		}
+		if result != worker.LaunchPublished {
+			return core.WorkerRootLayout{}, fmt.Errorf("finish worker cutover: %s", result)
+		}
+		return layout, nil
+	}
+	executable := root + "/hel"
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		executable = targets.WindowsWorkerBinary(root)
+	}
+	if installedUnavailable {
+		executable = prepared
+	}
+	command := launchfence.Command(locator, executable, "finish-cutover", "--root", root).WithPurpose("finish worker cutover")
+	output, err := executor.Execute(&command)
+	unavailable := errors.Is(err, os.ErrNotExist)
+	if err != nil && !unavailable {
+		return core.WorkerRootLayout{}, err
+	}
+	if err == nil {
+		diagnostic := strings.ToLower(string(output.Stderr))
+		unavailable = (output.Status == 2 && (strings.Contains(diagnostic, "unrecognized subcommand") || strings.Contains(diagnostic, "unknown command"))) || (output.Status == 127 && strings.Contains(diagnostic, "not found"))
+	}
+	if unavailable {
+		if prepared == "" {
+			return core.WorkerRootLayout{}, &launchfence.WorkerInstallRequired{Root: root}
+		}
+		command = launchfence.Command(locator, prepared, "finish-cutover", "--root", root).WithPurpose("finish worker cutover")
+		output, err = executor.Execute(&command)
+		if err != nil {
+			return core.WorkerRootLayout{}, err
+		}
+	}
+	if _, err := targets.CheckOutput(&command, output); err != nil {
+		return core.WorkerRootLayout{}, err
+	}
+	if worker.LaunchResult(strings.TrimSpace(string(output.Stdout))) != worker.LaunchPublished {
+		return core.WorkerRootLayout{}, fmt.Errorf("finish worker cutover: %s", strings.TrimSpace(string(output.Stdout)))
+	}
+	return layout, nil
+}
+
 // ReadWorkerRootFence selects the layout from the installed launch record.
 func ReadWorkerRootFence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (worker.LaunchRecord, bool, error) {
-	return launchfence.ReadWorkerRoot(executor, locator, root)
+	return ReadWorkerRootFenceWithPrepared(executor, locator, root, "")
+}
+
+// ReadWorkerRootFenceWithPrepared can finish cutover using an operation's staged worker.
+func ReadWorkerRootFenceWithPrepared(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, prepared string) (worker.LaunchRecord, bool, error) {
+	layout, err := SettledWorkerRootLayout(executor, locator, root, prepared)
+	if err != nil {
+		return worker.LaunchRecord{}, false, err
+	}
+	record, fenced, err := launchfence.ReadWorkerRootWithLayout(executor, locator, root, layout)
+	var needsInstall *launchfence.WorkerInstallRequired
+	if errors.As(err, &needsInstall) && prepared != "" {
+		record, err = ReadLaunchFence(executor, locator, root, prepared)
+	}
+	return record, fenced, err
 }
 
 // WorkerEvidence describes the records written by the root's worker.
@@ -95,7 +175,7 @@ func FenceDeadWorker(ctx context.Context, owner *store.WorkerPermit, executor co
 
 // FenceDeadWorkerWithPrepared uses a recovery candidate when the installed worker cannot read the fence.
 func FenceDeadWorkerWithPrepared(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, prepared string) error {
-	layout, err := launchfence.ReadLayout(executor, locator, root)
+	layout, err := SettledWorkerRootLayout(executor, locator, root, prepared)
 	if err != nil {
 		// Settling without knowing the fence could let a pending launch start
 		// after its session was settled.
