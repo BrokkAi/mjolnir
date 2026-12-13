@@ -472,12 +472,13 @@ func (s *SessionManagerShutdown) Close() {
 // mailbox, keeping at most one pending update per session. Copy it by value:
 // the shared state is behind its pointers.
 type CoalescedUpdateSender struct {
-	SessionGate      *core.RecoveryGate
-	CredentialWakes  *CredentialWakes
-	HarnessFailure   *async.OnceLock[HarnessFailureHandler]
-	GuardianStage1   *async.OnceLock[GuardianStage1]
-	GuardianStats    *async.OnceLock[GuardianStatsRecorder]
-	SyncRepositories *async.OnceLock[SyncRepositoryProvider]
+	SessionGate        *core.RecoveryGate
+	CredentialWakes    *CredentialWakes
+	HarnessFailure     *async.OnceLock[HarnessFailureHandler]
+	SessionUnreachable *async.OnceLock[func(string)]
+	GuardianStage1     *async.OnceLock[GuardianStage1]
+	GuardianStats      *async.OnceLock[GuardianStatsRecorder]
+	SyncRepositories   *async.OnceLock[SyncRepositoryProvider]
 	// PendingObservations holds a continuation check's newest raw cache
 	// input until publication.
 	PendingObservations *pendingObservations
@@ -791,6 +792,7 @@ func CoalescedUpdateChannel() (CoalescedUpdateSender, *SessionManagerUpdates) {
 		SessionGate:         core.NewRecoveryGate(),
 		CredentialWakes:     NewCredentialWakes(),
 		HarnessFailure:      &async.OnceLock[HarnessFailureHandler]{},
+		SessionUnreachable:  &async.OnceLock[func(string)]{},
 		GuardianStage1:      &async.OnceLock[GuardianStage1]{},
 		GuardianStats:       &async.OnceLock[GuardianStatsRecorder]{},
 		SyncRepositories:    &async.OnceLock[SyncRepositoryProvider]{},

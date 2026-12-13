@@ -1,0 +1,603 @@
+package store
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+func TestMigration197AddsEc2HostReplacementsCompatible(t *testing.T) {
+	c, err := openWriter(filepath.Join(t.TempDir(), "store.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var floor int
+	if err := c.QueryRow("SELECT minimum_compatible_version FROM schema_compatibility").Scan(&floor); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Exec(`DROP TABLE ec2_host_replacements; DROP TRIGGER clear_parked_host_loss_suppression; ALTER TABLE subagent_sessions DROP COLUMN parked_host_loss_suppressed; DELETE FROM schema_migrations WHERE version=197; PRAGMA user_version=196;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = migrateSchema(c, nil); err != nil {
+		t.Fatal(err)
+	}
+	var version, after int
+	if err = c.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.QueryRow("SELECT minimum_compatible_version FROM schema_compatibility").Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if version != 197 || floor != after {
+		t.Fatalf("version %d, compatibility floor %d -> %d", version, floor, after)
+	}
+	present, err := tableHasColumn(c, "subagent_sessions", "parked_host_loss_suppressed")
+	if err != nil || !present {
+		t.Fatalf("suppression marker: %v, %v", present, err)
+	}
+	if _, err = c.Exec("SELECT " + ec2ReplacementColumns + " FROM ec2_host_replacements"); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := openWriter(filepath.Join(t.TempDir(), "fresh.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	if a, b := schemaTestObjects(t, c), schemaTestObjects(t, fresh); !reflect.DeepEqual(a, b) {
+		t.Fatalf("fresh and migrated schemas differ: migrated=%v fresh=%v", a, b)
+	}
+}
+
+func TestEc2HostReplacementClaimLineageAndCAS(t *testing.T) {
+	const child = "MJ_EC2_REPLACEMENT_STORE_TEST"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("store", "TestEc2HostReplacementClaimLineageAndCAS")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	r := core.Ec2HostReplacementRecord{TargetName: "host", ReplacementID: "r1", OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := ClaimEc2HostReplacement(r); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if _, ok, err := ClaimEc2HostReplacement(r); err != nil || ok {
+		t.Fatalf("duplicate: %v %v", ok, err)
+	}
+	next := "new"
+	if _, ok, err := UpdateEc2HostReplacementCAS("host", "r1", core.Ec2ReplacementPhaseFencing, func(v *core.Ec2HostReplacementRecord) error {
+		v.Phase = core.Ec2ReplacementPhaseCompleted
+		v.CompletedNewOperation = &next
+		v.ReapTimestamps = []string{"2026-01-01T00:00:00Z"}
+		return nil
+	}); err != nil || !ok {
+		t.Fatalf("complete: %v %v", ok, err)
+	}
+	r.ReplacementID = "r2"
+	r.OldOperation = next
+	got, ok, err := ClaimEc2HostReplacement(r)
+	if err != nil || !ok || len(got.ReapTimestamps) != 1 {
+		t.Fatalf("lineage: %#v %v %v", got, ok, err)
+	}
+	if _, ok, err = UpdateEc2HostReplacementCAS("host", "r1", core.Ec2ReplacementPhaseFencing, func(*core.Ec2HostReplacementRecord) error { t.Fatal("stale CAS ran"); return nil }); err != nil || ok {
+		t.Fatalf("stale CAS: %v %v", ok, err)
+	}
+	warning := "cleanup warning"
+	if _, ok, err := UpdateEc2HostReplacementCAS("host", "r2", core.Ec2ReplacementPhaseFencing, func(v *core.Ec2HostReplacementRecord) error {
+		v.Phase = core.Ec2ReplacementPhaseCompleted
+		v.CompletedNewOperation = &next
+		v.LastError = &warning
+		return nil
+	}); err != nil || !ok {
+		t.Fatalf("warning completion: %v %v", ok, err)
+	}
+	attention, err := ListAttentionEc2HostReplacements()
+	if err != nil || len(attention) != 1 {
+		t.Fatalf("warning attention: %#v %v", attention, err)
+	}
+	r.ReplacementID = "r3"
+	r.OldOperation = "manual"
+	got, ok, err = ClaimEc2HostReplacement(r)
+	if err != nil || !ok || len(got.ReapTimestamps) != 0 {
+		t.Fatalf("unrelated lineage: %#v %v %v", got, ok, err)
+	}
+	for i, phase := range []core.Ec2HostReplacementPhase{core.Ec2ReplacementPhaseFailed, core.Ec2ReplacementPhasePaused, core.Ec2ReplacementPhaseCancelled} {
+		terminal := r
+		terminal.TargetName = fmt.Sprintf("terminal-%d", i)
+		terminal.ReplacementID = "first"
+		terminal.OldOperation = "same"
+		terminal.Phase = phase
+		if _, ok, err := ClaimEc2HostReplacement(terminal); err != nil || !ok {
+			t.Fatalf("setup: %v %v", ok, err)
+		}
+		terminal.ReplacementID = "second"
+		if _, ok, err := ClaimEc2HostReplacement(terminal); err != nil || ok {
+			t.Fatalf("terminal retry %s: %v %v", phase, ok, err)
+		}
+	}
+	attention, err = ListAttentionEc2HostReplacements()
+	if err != nil || len(attention) != 2 {
+		t.Fatalf("attention: %#v %v", attention, err)
+	}
+}
+
+func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
+	const child = "MJ_EC2_FENCE_STORE_TEST"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("store", "TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	id := "/ec2/old/id_ed25519"
+	r := core.Ec2HostReplacementRecord{TargetName: "host", ReplacementID: "r", OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, _, err := ClaimEc2HostReplacement(r); err != nil {
+		t.Fatal(err)
+	}
+	s := session("s", "project")
+	s.State = core.SessionStateRunning
+	s.AdditionalMounts = nil
+	s.Target = core.TargetLocatorSshBare{Host: "host", Workspace: "/work/s"}
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	runtime.Kind = core.LocatorKindName(s.Target)
+	runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: "host", IdentityFile: &id}}
+	s.TargetRuntime = &runtime
+	if err := SaveSession(&s); err != nil {
+		t.Fatal(err)
+	}
+	_, err := submitDatabaseWrite("test publish mirror", func(c *Connection) (struct{}, error) {
+		_, err := c.Exec(`INSERT INTO session_mirrors(session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES (?,1,1,'2026-08-12T01:00:00Z','build','{}')`, s.ID)
+		return struct{}{}, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := SessionEnvironment(s.ID)
+	if err != nil || env == nil {
+		t.Fatalf("environment %v %v", env, err)
+	}
+	workers, err := EnvironmentWorkers(env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := Ec2HostFenceGroupCommit{TargetName: "host", ReplacementID: "r", IdentityPath: id, EnvironmentID: env.ID, Members: []core.SessionRecord{s}, FailureWords: l10n.Msg("Host terminated")}
+	skipped, err := CommitEc2HostFenceGroup(input)
+	if err != nil || !skipped.Skipped {
+		t.Fatalf("lease mismatch: %#v %v", skipped, err)
+	}
+	input.Workers = workers
+	result, err := CommitEc2HostFenceGroup(input)
+	if err != nil || result.Skipped || len(result.Sessions) != 1 {
+		t.Fatalf("fence: %#v %v", result, err)
+	}
+	if result.Sessions[0].State != core.SessionStateError || result.Sessions[0].Target != nil {
+		t.Fatalf("fenced session: %#v", result.Sessions[0])
+	}
+	stored, err := LoadEc2HostReplacement("host")
+	if err != nil || stored == nil || len(stored.SessionsToResume) != 1 || stored.SessionsToResume[0].ExpectedUpdatedAt != result.Sessions[0].UpdatedAt {
+		t.Fatalf("resume candidate: %#v %v", stored, err)
+	}
+	version := stored.SessionsToResume[0].ExpectedUpdatedAt
+	replay, err := CommitEc2HostFenceGroup(input)
+	if err != nil || !replay.Skipped {
+		t.Fatalf("replay: %#v %v", replay, err)
+	}
+	stored, err = LoadEc2HostReplacement("host")
+	if err != nil || len(stored.SessionsToResume) != 1 || stored.SessionsToResume[0].ExpectedUpdatedAt != version {
+		t.Fatalf("replay changed candidate: %#v %v", stored, err)
+	}
+	parent := session("parent", "project")
+	parent.Target = nil
+	if err := SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id                                        string
+		state                                     core.SessionState
+		noCopy, parked, mount, reviewer, borrowed bool
+		want                                      core.SessionState
+	}{
+		{id: "unmirrored", state: core.SessionStateRunning, noCopy: true, want: core.SessionStateLost},
+		{id: "manual", state: core.SessionStateError, want: core.SessionStateError},
+		{id: "mounted", state: core.SessionStateRunning, mount: true, want: core.SessionStateError},
+		{id: "parked", state: core.SessionStateParked, parked: true, want: core.SessionStateLost},
+		{id: "reviewer", state: core.SessionStateRunning, reviewer: true, want: core.SessionStateLost},
+		{id: "borrowed", state: core.SessionStateRunning, borrowed: true, want: core.SessionStateLost},
+	} {
+		member := session(tc.id, "project")
+		member.State = tc.state
+		member.Target = core.TargetLocatorSshBare{Host: "host", Workspace: "/work/" + tc.id}
+		member.TargetRuntime = &runtime
+		if tc.borrowed {
+			member.Target = core.TargetLocatorSshPodman{Host: "host", ContainerID: "container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}, BorrowedFrom: &parent.ID}
+			borrowedRuntime := runtime
+			borrowedRuntime.Kind = core.LocatorKindName(member.Target)
+			member.TargetRuntime = &borrowedRuntime
+		}
+		if !tc.mount {
+			member.AdditionalMounts = nil
+		}
+		if tc.noCopy {
+			member.Checkpoint = nil
+		}
+		if err := SaveSession(&member); err != nil {
+			t.Fatal(err)
+		}
+		if tc.parked || tc.reviewer {
+			relation := testSubagent(parent.ID, member.ID)
+			if tc.reviewer {
+				relation.Kind = core.SubagentKindReviewer
+			}
+			data, err := json.Marshal(relation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = submitDatabaseWrite("test parked relation", func(c *Connection) (struct{}, error) {
+				_, err := c.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?,?,?,?)", member.ID, parent.ID, member.ID, string(data))
+				return struct{}{}, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		e, err := SessionEnvironment(member.ID)
+		if err != nil || e == nil {
+			t.Fatalf("%s environment: %v", tc.id, err)
+		}
+		leases, err := EnvironmentWorkers(e.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		group := Ec2HostFenceGroupCommit{TargetName: "host", ReplacementID: "r", IdentityPath: id, EnvironmentID: e.ID, Members: []core.SessionRecord{member}, Workers: leases, FailureWords: l10n.Msg("Host terminated"), MountSkipWords: l10n.Msg("Host mounts must be replaced")}
+		if tc.mount {
+			_, err := submitDatabaseWrite("inject fence failure", func(c *Connection) (struct{}, error) {
+				_, err := c.Exec(`CREATE TEMP TRIGGER test_fence_abort BEFORE INSERT ON session_notices BEGIN SELECT RAISE(ABORT,'notice failed'); END`)
+				return struct{}{}, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := CommitEc2HostFenceGroup(group); err == nil {
+				t.Fatal("injected notice failure did not abort fencing")
+			}
+			still, err := SessionEnvironment(member.ID)
+			if err != nil || still == nil || still.Phase == EnvironmentPhaseReclaimed {
+				t.Fatalf("failed fence reclaimed environment: %#v %v", still, err)
+			}
+			current, err := ReadDurableSessionRecord(member.ID)
+			if err != nil || current == nil || current.Target == nil || current.State != member.State {
+				t.Fatalf("failed fence changed session: %#v %v", current, err)
+			}
+			_, err = submitDatabaseWrite("remove fence failure", func(c *Connection) (struct{}, error) {
+				_, err := c.Exec("DROP TRIGGER test_fence_abort")
+				return struct{}{}, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := CommitEc2HostFenceGroup(group)
+		if err != nil || out.Skipped || len(out.Sessions) != 1 || out.Sessions[0].State != tc.want {
+			t.Fatalf("%s fence: %#v %v", tc.id, out, err)
+		}
+		if tc.mount {
+			notices, err := LoadSessionNotices(member.ID)
+			if err != nil || len(notices) != 1 {
+				t.Fatalf("mount notice: %#v %v", notices, err)
+			}
+			again, err := CommitEc2HostFenceGroup(group)
+			if err != nil || !again.Skipped {
+				t.Fatalf("mount replay: %#v %v", again, err)
+			}
+			notices, err = LoadSessionNotices(member.ID)
+			if err != nil || len(notices) != 1 {
+				t.Fatalf("duplicate notice: %#v %v", notices, err)
+			}
+		}
+		if tc.parked {
+			c, err := openReader(DatabasePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var suppressed bool
+			err = c.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?", member.ID).Scan(&suppressed)
+			c.Close()
+			if err != nil || !suppressed {
+				t.Fatalf("parked marker: %v %v", suppressed, err)
+			}
+		}
+	}
+	owner := session("group-owner", "project")
+	owner.State = core.SessionStateRunning
+	owner.AdditionalMounts = nil
+	owner.Target = core.TargetLocatorSshPodman{Host: "host", ContainerID: "group-container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	groupRuntime := runtime
+	groupRuntime.Kind = core.LocatorKindName(owner.Target)
+	owner.TargetRuntime = &groupRuntime
+	if err := SaveSession(&owner); err != nil {
+		t.Fatal(err)
+	}
+	groupChild := session("group-child", "project")
+	groupChild.State = core.SessionStateRunning
+	groupChild.AdditionalMounts = nil
+	groupChild.Target = core.TargetLocatorSshPodman{Host: "host", ContainerID: "group-container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}, BorrowedFrom: &owner.ID}
+	groupChild.TargetRuntime = &groupRuntime
+	relation := testSubagent(owner.ID, groupChild.ID)
+	if err := SaveSubagentSession(&groupChild, &relation); err != nil {
+		t.Fatal(err)
+	}
+	env, err = SessionEnvironment(owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := EnvironmentWorkers(env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := Ec2HostFenceGroupCommit{TargetName: "host", ReplacementID: "r", IdentityPath: id, EnvironmentID: env.ID, Members: []core.SessionRecord{owner, groupChild}, Workers: leases, FailureWords: l10n.Msg("Host terminated")}
+	group.Members[1].UpdatedAt = "stale"
+	out, err := CommitEc2HostFenceGroup(group)
+	if err != nil || !out.Skipped {
+		t.Fatalf("stale group: %#v %v", out, err)
+	}
+	group.Members[1] = groupChild
+	out, err = CommitEc2HostFenceGroup(group)
+	if err != nil || out.Skipped || len(out.Sessions) != 2 {
+		t.Fatalf("shared group: %#v %v", out, err)
+	}
+	for _, member := range out.Sessions {
+		if member.ID == groupChild.ID && member.State != core.SessionStateLost {
+			t.Fatalf("borrowed child: %#v", member)
+		}
+	}
+
+}
+
+func TestHasActionableReferencesToEc2Identity(t *testing.T) {
+	const child = "MJ_EC2_REFERENCES_STORE_TEST"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("store", "TestHasActionableReferencesToEc2Identity")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	id := "/ec2/old/id_ed25519"
+	s := session("s", "project")
+	s.State = core.SessionStateStopped
+	s.Target = core.TargetLocatorSshBare{Host: "host", Workspace: "/work/s"}
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	runtime.Kind = core.LocatorKindName(s.Target)
+	runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: "host", IdentityFile: &id}}
+	s.TargetRuntime = &runtime
+	if err := SaveSession(&s); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := HasActionableReferencesToEc2Identity(id); err != nil || !got {
+		t.Fatalf("stopped target: %v %v", got, err)
+	}
+	env, err := SessionEnvironment(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := s
+	s.Target = nil
+	s.State = core.SessionStateError
+	if err := SaveSession(&s); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := HasActionableReferencesToEc2Identity(id); err != nil || !got {
+		t.Fatalf("active environment: %v %v", got, err)
+	}
+	_, err = submitDatabaseWrite("test reclaim", func(c *Connection) (struct{}, error) {
+		_, err := c.Exec("UPDATE environments SET phase='reclaimed' WHERE environment_id=?", env.ID)
+		return struct{}{}, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := HasActionableReferencesToEc2Identity(id); err != nil || got {
+		t.Fatalf("reclaimed nil target: %v %v", got, err)
+	}
+	move := moveTestOperation(&snapshot)
+	_, err = submitDatabaseWrite("test unresolved move", func(c *Connection) (struct{}, error) { return struct{}{}, saveMoveOperationWith(c, &move) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := HasActionableReferencesToEc2Identity(id); err != nil || !got {
+		t.Fatalf("unresolved move: %v %v", got, err)
+	}
+	_, err = submitDatabaseWrite("test remove move", func(c *Connection) (struct{}, error) {
+		_, err := c.Exec("DELETE FROM session_moves WHERE session_id=?", s.ID)
+		return struct{}{}, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := HasActionableReferencesToEc2Identity(id); err != nil || got {
+		t.Fatalf("resolved move reference: %v %v", got, err)
+	}
+}
+
+func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
+	const childEnv = "MJ_EC2_FINISH_STORE_TEST"
+	if os.Getenv(childEnv) == "" {
+		targets.NewIsolatedTest(targets.TestName("store", "TestEc2DelegationFinishSuppressionAndStaleVersionRejection")).Env(childEnv, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	if err := SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := session("child", "project")
+	child.State = core.SessionStateRunning
+	child.Target = nil
+	relation := testSubagent(parent.ID, child.ID)
+	if err := SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	report := SubagentFinishReport{ObservedState: core.SessionStateError, ObservedUpdatedAt: child.UpdatedAt, Identity: core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTerminal, State: "error"}, Report: core.SubagentFinishedReport{ChildSessionID: child.ID, TaskName: "task", State: "error", Finished: true}}
+	count := func() int {
+		t.Helper()
+		c, err := openReader(DatabasePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		var n int
+		if err := c.QueryRow("SELECT count(*) FROM mailbox_outbox").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := EnqueueSubagentReports(parent.ID, []SubagentFinishReport{report}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 0 {
+		t.Fatal("stale report was enqueued")
+	}
+	child.State = core.SessionStateError
+	if err := SaveSession(&child); err != nil {
+		t.Fatal(err)
+	}
+	r := core.Ec2HostReplacementRecord{TargetName: "host", ReplacementID: "r", OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z", SessionsToResume: []core.Ec2ResumeCandidate{{SessionID: child.ID, ExpectedUpdatedAt: child.UpdatedAt}}}
+	if _, ok, err := ClaimEc2HostReplacement(r); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if err := EnqueueSubagentReports(parent.ID, []SubagentFinishReport{report}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 0 {
+		t.Fatal("pending resume was enqueued")
+	}
+	turn := report
+	turn.Identity = core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTurn, StartPosition: 1, CompletedOrdinal: 2, State: "completed"}
+	if err := EnqueueSubagentReports(parent.ID, []SubagentFinishReport{turn}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 0 {
+		t.Fatal("turn report bypassed pending resume")
+	}
+	if _, ok, err := UpdateEc2HostReplacementCAS("host", "r", core.Ec2ReplacementPhaseFencing, func(r *core.Ec2HostReplacementRecord) error {
+		r.ResumedSessions = map[string]string{child.ID: "skipped"}
+		return nil
+	}); err != nil || !ok {
+		t.Fatalf("skip: %v %v", ok, err)
+	}
+	if err := EnqueueSubagentReports(parent.ID, []SubagentFinishReport{report}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 1 {
+		t.Fatal("skipped resume was not reported")
+	}
+	parked := session("parked", "project")
+	parked.State = core.SessionStateLost
+	parked.Target = nil
+	parkedRelation := testSubagent(parent.ID, parked.ID)
+	if err := SaveSubagentSession(&parked, &parkedRelation); err != nil {
+		t.Fatal(err)
+	}
+	_, err := submitDatabaseWrite("mark parked host loss", func(c *Connection) (struct{}, error) {
+		_, err := c.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=?", parked.ID)
+		return struct{}{}, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report.Report.ChildSessionID = parked.ID
+	report.ObservedState = core.SessionStateLost
+	report.ObservedUpdatedAt = parked.UpdatedAt
+	if err := EnqueueSubagentReports(parent.ID, []SubagentFinishReport{report}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 1 {
+		t.Fatal("parked loss was reported twice")
+	}
+	turn.Report.ChildSessionID = parked.ID
+	turn.ObservedState = core.SessionStateLost
+	turn.ObservedUpdatedAt = parked.UpdatedAt
+	if err := EnqueueSubagentReports(parent.ID, []SubagentFinishReport{turn}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 1 {
+		t.Fatal("turn report bypassed parked loss suppression")
+	}
+	parked.State = core.SessionStateRunning
+	if err := SaveSession(&parked); err != nil {
+		t.Fatal(err)
+	}
+	c, err := openReader(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var suppressed bool
+	if err := c.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?", parked.ID).Scan(&suppressed); err != nil {
+		t.Fatal(err)
+	}
+	if suppressed {
+		t.Fatal("resuming did not clear parked suppression")
+	}
+	for i, tc := range []struct {
+		phase  core.Ec2HostReplacementPhase
+		status string
+	}{
+		{phase: core.Ec2ReplacementPhaseFencing, status: "failed"},
+		{phase: core.Ec2ReplacementPhasePaused},
+		{phase: core.Ec2ReplacementPhaseFailed},
+	} {
+		id := fmt.Sprintf("finish-%d", i)
+		child := session(id, "project")
+		child.State = core.SessionStateError
+		child.Target = nil
+		relation := testSubagent(parent.ID, id)
+		if err := SaveSubagentSession(&child, &relation); err != nil {
+			t.Fatal(err)
+		}
+		r := core.Ec2HostReplacementRecord{TargetName: id, ReplacementID: "r", OldOperation: id, Phase: tc.phase, StartedAt: child.UpdatedAt, UpdatedAt: child.UpdatedAt, SessionsToResume: []core.Ec2ResumeCandidate{{SessionID: id, ExpectedUpdatedAt: child.UpdatedAt}}, ResumedSessions: map[string]string{id: tc.status}}
+		if _, ok, err := ClaimEc2HostReplacement(r); err != nil || !ok {
+			t.Fatalf("%s claim: %v %v", id, ok, err)
+		}
+		report.ObservedState = core.SessionStateError
+		report.ObservedUpdatedAt = child.UpdatedAt
+		report.Report.ChildSessionID = id
+		if err := EnqueueSubagentReports(parent.ID, []SubagentFinishReport{report}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := count(); got != i+2 {
+			t.Fatalf("%s not reported: %d", id, got)
+		}
+	}
+	before := count()
+	for _, tc := range []struct {
+		name  string
+		state core.SessionState
+	}{{"parked-failure", core.SessionStateParked}, {"running-start-failed", core.SessionStateRunning}} {
+		child := session(tc.name, "project")
+		child.State = tc.state
+		child.Target = nil
+		relation := testSubagent(parent.ID, child.ID)
+		if err := SaveSubagentSession(&child, &relation); err != nil {
+			t.Fatal(err)
+		}
+		report := SubagentFinishReport{ObservedState: tc.state, ObservedUpdatedAt: child.UpdatedAt, Identity: core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTerminal, State: "failed"}, Report: core.SubagentFinishedReport{ChildSessionID: child.ID, TaskName: "task", State: "failed", Finished: true}}
+		if err := EnqueueSubagentReports(parent.ID, []SubagentFinishReport{report}, nil); err != nil {
+			t.Fatal(err)
+		}
+		before++
+		if got := count(); got != before {
+			t.Fatalf("%s not delivered: %d", tc.name, got)
+		}
+	}
+
+}

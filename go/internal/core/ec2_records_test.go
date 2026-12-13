@@ -115,6 +115,20 @@ func TestRecordsThatDoNotProveALiveInstanceAreIgnored(t *testing.T) {
 	}
 }
 
+func TestEc2IdentityFindsConfirmedTerminatedRecords(t *testing.T) {
+	for _, state := range []string{"active", "cleaned_up"} {
+		t.Run(state, func(t *testing.T) {
+			root := t.TempDir()
+			body := `{"operation":"` + ec2RecordsOperation + `","region":"eu-west-1","instance_id":"i-1","instance_terminated":true,"state":"` + state + `"}`
+			key := ec2WriteRecord(t, root, ec2RecordsOperation, body)
+			ref, ok := LookupEc2HostForIdentity(key, root)
+			if !ok || !ref.ConfirmedTerminated || ref.InstanceID != "i-1" {
+				t.Fatalf("confirmed record: %+v, found %v", ref, ok)
+			}
+		})
+	}
+}
+
 func TestIdentityKeysOutsideTheRecordsRootNeverNameARecord(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "ec2")

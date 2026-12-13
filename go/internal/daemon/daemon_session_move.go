@@ -394,6 +394,11 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		if err != nil {
 			return core.MovePreparation{}, err
 		}
+		release, err := r.acquireEc2AdmissionGuard(&loaded.Config, destinationTarget)
+		if err != nil {
+			return core.MovePreparation{}, err
+		}
+		defer release()
 		return loaded.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, limits)
 	})
 	if err != nil {
@@ -607,6 +612,15 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 			}
 			return state.runMoveControllerWork(ctx, sessionID, control,
 				func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+					targetID := source.TargetTemplateID
+					if selection.TargetTemplateID != nil {
+						targetID = *selection.TargetTemplateID
+					}
+					release, err := state.acquireEc2AdmissionGuard(&loaded.Config, targetID)
+					if err != nil {
+						return core.MoveOutcome{}, err
+					}
+					defer release()
 					return loaded.MoveSessionManagedControlledWithAdmission(
 						ctx,
 						&sessionAdmission,

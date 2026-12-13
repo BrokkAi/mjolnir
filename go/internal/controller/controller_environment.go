@@ -641,6 +641,15 @@ func retireOwnedEnvironmentWithClonePrerequisite(ctx context.Context, environmen
 
 func retireOwnedEnvironmentWithLoss(ctx context.Context, environment store.EnvironmentRecord, config *core.Config, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, clonePrerequisite cloneRetirementPrerequisite, loss *ConfirmedTargetLoss) (string, bool, error) {
 	sessionID := environment.OwnerSessionID
+	if loss == nil {
+		placement := environment.Placement
+		recorded := &core.SessionRecord{Target: placement.Target, MachineID: placement.MachineID, TargetTemplateID: placement.TargetTemplateID, TargetRuntime: placement.Runtime}
+		var err error
+		loss, err = recordedPlacementLoss(recorded, config, executor)
+		if err != nil {
+			return "", false, err
+		}
+	}
 	retained, keptCheckout := "", false
 	owner, err := store.Require(ctx, environment.OwnerSessionID)
 	if err != nil {
@@ -1294,6 +1303,27 @@ func lossPlacement(session *core.SessionRecord) (core.TargetLocator, *core.Machi
 	return environment.Placement.Target, environment.Placement.MachineID, true, nil
 }
 
+func recordedSSHIdentity(session *core.SessionRecord) (string, bool) {
+	if session == nil || session.TargetRuntime == nil {
+		return "", false
+	}
+	connection, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh)
+	if !ok || connection.SSH.IdentityFile == nil || *connection.SSH.IdentityFile == "" {
+		return "", false
+	}
+	return *connection.SSH.IdentityFile, true
+}
+
+// RecordedEc2HostForSession resolves the identity captured with the session,
+// without following the current machine configuration.
+func RecordedEc2HostForSession(session *core.SessionRecord, recordsRoot string) (core.Ec2InstanceRef, bool) {
+	identity, ok := recordedSSHIdentity(session)
+	if !ok {
+		return core.Ec2InstanceRef{}, false
+	}
+	return core.LookupEc2HostForIdentity(identity, recordsRoot)
+}
+
 func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *core.Config) bool {
 	target, machine, ok, err := lossPlacement(session)
 	if err != nil || !ok ||
@@ -1312,6 +1342,10 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 	if !reflect.DeepEqual(c.machine, configuredMachine) ||
 		!reflect.DeepEqual(c.template, config.Targets[c.targetTemplateID]) {
 		return false
+	}
+	if _, recorded := recordedSSHIdentity(session); recorded {
+		current, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir())
+		return found && reflect.DeepEqual(current, *c.ec2)
 	}
 	backend, err := targets.BackendLocator(c.target, session, config)
 	if err != nil {
@@ -1396,6 +1430,43 @@ func (TargetLossClassificationReachable) isTargetLossClassification() {}
 func (TargetLossClassificationMissing) isTargetLossClassification()   {}
 func (TargetLossClassificationLost) isTargetLossClassification()      {}
 
+// recordedPlacementLoss never refreshes an SSH identity when deciding whether
+// the recorded placement is gone.
+func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (*ConfirmedTargetLoss, error) {
+	identity, recorded := recordedSSHIdentity(session)
+	if !recorded {
+		return nil, nil
+	}
+	instance, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir())
+	var machine core.Machine
+	if session.MachineID != nil {
+		machine = config.Machines[*session.MachineID]
+	}
+	configured, ssh := machine.(core.MachineSsh)
+	changed := ssh && (configured.SSH.IdentityFile == nil || !core.HostPathEqual(identity, *configured.SSH.IdentityFile))
+	if !found {
+		if changed && core.IsEc2ManagedIdentityPath(identity, core.Ec2RecordsDir()) {
+			return nil, errors.New("recorded SSH identity differs from configured host and its EC2 record cannot prove termination")
+		}
+		return nil, nil
+	}
+	gone := instance.ConfirmedTerminated
+	if !gone && changed {
+		var err error
+		gone, err = ec2InstanceGone(&instance, executor)
+		if err != nil {
+			return nil, err
+		}
+		if !gone {
+			return nil, errors.New("recorded EC2 instance is not terminated; restore access or terminate it before retrying")
+		}
+	}
+	if !gone {
+		return nil, nil
+	}
+	return &ConfirmedTargetLoss{target: session.Target, machineID: session.MachineID, targetTemplateID: session.TargetTemplateID, ec2: &instance, machine: machine, template: config.Targets[session.TargetTemplateID]}, nil
+}
+
 // Classify loss only for an explicit user operation; network failure alone is unknown.
 func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.CommandExecutor) (TargetLossClassification, error) {
 	session := controller.State.Sessions.GetShared(sessionID)
@@ -1424,6 +1495,13 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 		machine:          machine,
 		template:         controller.Config.Targets[session.TargetTemplateID],
 	}
+	loss, err := recordedPlacementLoss(&effective, &controller.Config, executor)
+	if err != nil {
+		return nil, err
+	}
+	if loss != nil {
+		return TargetLossClassificationLost{Value: loss}, nil
+	}
 	if PlacementNoLongerConfigured(effective.Target, session.TargetTemplateID, effective.MachineID, &controller.Config) {
 		return TargetLossClassificationLost{Value: &evidence}, nil
 	}
@@ -1446,7 +1524,10 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 		}
 	}
 	unconfirmed := fmt.Sprintf("SSH host %s is unreachable and not confirmed gone. Restore access, then run the command again", host)
-	instance, found := core.LookupEc2HostForLocator(&backend)
+	instance, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir())
+	if _, recorded := recordedSSHIdentity(session); !recorded {
+		instance, found = core.LookupEc2HostForLocator(&backend)
+	}
 	if !found {
 		if availabilityErr != nil {
 			return nil, fmt.Errorf("%s: %w", unconfirmed, availabilityErr)
@@ -1534,34 +1615,45 @@ func ec2InstanceGone(instance *core.Ec2InstanceRef, executor core.CommandExecuto
 	if output.Status != 0 {
 		return false, fmt.Errorf("EC2 instance state query failed: %s", strings.TrimSpace(stderr))
 	}
-	var response any
-	if err := json.Unmarshal(output.Stdout, &response); err != nil {
-		return false, fmt.Errorf("decode EC2 instance state: %w", err)
-	}
-	reservations, ok := jsonField(response, "Reservations").([]any)
-	if !ok {
-		return false, errors.New("EC2 response missing reservations")
-	}
-	var instances []any
-	for _, reservation := range reservations {
-		if listed, ok := jsonField(reservation, "Instances").([]any); ok {
-			instances = append(instances, listed...)
-		}
-	}
-	if len(instances) != 1 {
-		return false, errors.New("EC2 response does not identify the requested instance")
-	}
-	if id, ok := jsonString(jsonField(instances[0], "InstanceId")); !ok || id != instance.InstanceID {
-		return false, errors.New("EC2 response does not identify the requested instance")
-	}
-	state, ok := jsonString(jsonField(jsonField(instances[0], "State"), "Name"))
-	if !ok {
-		return false, errors.New("EC2 response missing instance state")
+	_, state, err := strictEc2Instance(output.Stdout, instance.InstanceID)
+	if err != nil {
+		return false, err
 	}
 	if state == "shutting-down" {
 		return false, errors.New("the EC2 instance is still shutting down; retry shortly")
 	}
 	return state == "terminated", nil
+}
+
+// strictEc2Instance accepts only a single instance with the requested ID.
+func strictEc2Instance(data []byte, expectedID string) (any, string, error) {
+	var response any
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, "", fmt.Errorf("decode EC2 instance state: %w", err)
+	}
+	reservations, ok := jsonField(response, "Reservations").([]any)
+	if !ok {
+		return nil, "", errors.New("EC2 response missing reservations")
+	}
+	var instances []any
+	for _, reservation := range reservations {
+		listed, ok := jsonField(reservation, "Instances").([]any)
+		if !ok {
+			return nil, "", errors.New("EC2 response missing instances")
+		}
+		instances = append(instances, listed...)
+	}
+	if len(instances) != 1 {
+		return nil, "", errors.New("EC2 response does not identify the requested instance")
+	}
+	if id, ok := jsonString(jsonField(instances[0], "InstanceId")); !ok || id != expectedID {
+		return nil, "", errors.New("EC2 response does not identify the requested instance")
+	}
+	state, ok := jsonString(jsonField(jsonField(instances[0], "State"), "Name"))
+	if !ok || state == "" {
+		return nil, "", errors.New("EC2 response missing instance state")
+	}
+	return instances[0], state, nil
 }
 
 func classifyResumeEnvironment(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor) resumeEnvironment {
