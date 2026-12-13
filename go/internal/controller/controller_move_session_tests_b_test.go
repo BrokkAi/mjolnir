@@ -273,7 +273,25 @@ func TestFencedDeadWorkerPreservesPriorMoveReceiptOnCheckpointOnlyReopen(t *test
 	requireNoError(t, store.SaveMoveOperation(&operation))
 	enableFencedWorkerFixture(t)
 	path := filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile)
-	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"revoked","operation_id":"previous","build_id":"fixture","boot_inputs":"boot.json"}`), 0600))
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"pending","operation_id":"previous","build_id":"fixture","boot_inputs":"boot.json","included_reload_id":"prior-move"}`), 0600))
+	candidate := filepath.Join(fixture.WorkerRoot, core.FencedReloadCandidatesDir, "candidate")
+	requireNoError(t, os.MkdirAll(candidate, 0700))
+	marker, err := core.SerdeJSON(core.PendingInPlaceReload{OperationID: "prior-move", CandidateID: "candidate"})
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedPendingReloadFile), marker, 0600))
+	result, err := worker.FinishCutover(fixture.WorkerRoot)
+	requireNoError(t, err)
+	if result != worker.LaunchPublished {
+		t.Fatalf("settle = %s", result)
+	}
+	owner, err := worker.WorkerRootOwnerAcquire(fixture.WorkerRoot)
+	requireNoError(t, err)
+	result, err = owner.AcceptLaunch(1, "previous", "fixture", "boot.json")
+	requireNoError(t, err)
+	owner.Release()
+	if result != worker.LaunchDidAccept {
+		t.Fatalf("accept = %s", result)
+	}
 	legacy := filepath.Join(fixture.WorkerRoot, "launch.json")
 	requireNoError(t, os.WriteFile(path, tbReadFile(t, legacy), 0o666))
 	launch, err := core.WorkerLaunchConfigRead(path)
