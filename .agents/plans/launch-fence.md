@@ -79,6 +79,18 @@ To see it working, run the native interleaving tests in `Validation and Acceptan
   Rationale: the implementing child showed that removing the marker before the launch record exists lets a retry apply the sent settings over a committed reload, and that keeping the marker until after the record leaves a later step unable to tell a left-over marker from a reload a running worker committed after acceptance. A reload ID in the record answers both, in the same way the fence answers "which launch" with a launch ID.
   Date/Author: 2026-12-12, parent, after the implementing child's finding.
 
+- Decision: publication and acceptance keep these invariants, from the oracle's crash and interleaving table of 2026-12-12 (report `.mj/agents/5d55405af97735a89e6b131b180dd6d2`):
+  1. Settings sent on standard input are used only when complete: strictly decoded and checked against a digest the daemon sends with them. A truncated or empty input changes nothing.
+  2. There is one publication path. A pending launch is never replaced in place: publishing B over a pending A first revokes A (compare-and-set), and only then changes any shared file, the installed image included.
+  3. A same-ID retry never takes a new snapshot; it may only dispatch again. An accepted or revoked ID never becomes pending.
+  4. A pending reload's marker and its candidate stay until the pending launch record that includes the reload is durable; applying a reload and retiring its candidate are separate steps, and neither the retirement nor the abandoned-candidate sweep runs before that record. The included reload ID is kept through revocation and acceptance.
+  5. Cutover syncs each directory it changes before the next step (fenced candidate parent before the move; both directories after it; the old `launch.json` removal before the old marker is retired). On Windows the directory sync is a no-op, so its crash analysis covers process crashes only.
+  6. A running worker's live reload or live sync advances the launch record's revision when it changes the current settings, so a publication formed before that change fails its compare-and-set and the daemon forms it again from current state.
+  7. Revocation and reset advance the revision even when nothing is pending (including a root with no launch state), hold the lock through a reset, keep the revision and `worker.lock`, and finish an interrupted reset before any publication. A revision written for this purpose never skips an unfinished cutover.
+  8. Acceptance checks revision, pending ID, running build and boot inputs, then consumes once; it finishes a left-over marker's cleanup before the worker serves; a POSIX re-exec inherits the acceptance.
+  Rationale: closing the remaining windows in one pass instead of one per round; each rule uses the existing revision and ID mechanism.
+  Date/Author: 2026-12-12, parent, on advice of the oracle.
+
 - Decision: the daemon-to-worker control contract (`stop`, `liveness`, `holder`) stays frozen. `liveness` still reports dead when the lock is free; decisions that act on "dead" learn about a pending launch from the launch record, not from a changed `liveness`.
   Rationale: `AGENTS.md`; stopping an older worker must never need the daemon's new build. The compatibility tests in `go/internal/worker/worker_control_contract_windows_test.go` and `go/internal/workerstaging/worker_binary_tests_unix_test.go` keep guarding it.
   Date/Author: 2026-12-12, parent.
@@ -205,6 +217,8 @@ Windows sub-agents (`.agents/plans/target-operations-owner.md`, Milestone 1b) ne
 
 
 Revision note (2026-12-12): first version, written by the parent from the reconnaissance report, the oracle's design review and the owner's choice of a one-time wait for workers started by the previous build.
+
+Revision note (2026-12-12): added the publication and acceptance invariants from the oracle's crash and interleaving table.
 
 Revision note (2026-12-12): a pending reload is now applied or skipped by comparing its ID with the reload the launch record already includes, after the implementing child found a crash window between applying a reload and recording the launch.
 
