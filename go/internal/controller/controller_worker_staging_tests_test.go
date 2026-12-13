@@ -7,6 +7,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -118,10 +119,6 @@ func TestStoppedDockerSessionRecoversWithTheCurrentWorkerBuild(t *testing.T) {
 			LivenessProbe: liveness,
 			BinaryRefresh: binaryRefresh,
 			LaunchRefresh: &launchRefresh,
-			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
-				Description: "restart isolated Docker worker",
-				Commands:    []core.CommandSpec{workerstaging.StartWorkerCommand(&locator, root)},
-			}),
 		}
 		if _, err := sessionruntime.RecoverWorkerControlled(context.Background(), plan, false, nil, core.ProcessExecutor{}); err != nil {
 			return err
@@ -278,7 +275,25 @@ func TestAContainerRunsItsImagesWorkerThroughTheHelLink(t *testing.T) {
 			`test "$(id -u)" != 0 && test "$(readlink "$1/hel")" = /opt/mjolnir/mj-worker && test -x "$1/hel"`, "sh", root); err != nil {
 			return fmt.Errorf("the session's hel must be a link to the image's worker: %w", err)
 		}
-		if _, err := targets.ExecuteChecked(core.ProcessExecutor{}, workerstaging.StartWorkerCommand(&locator, root)); err != nil {
+		settings, err := os.ReadFile(fixture.LaunchConfig)
+		if err != nil {
+			return err
+		}
+		digest := sha256.Sum256(settings)
+		const operationID = "image-worker-test"
+		publish := core.LocatorCommand(core.SshTrafficClassControl, &locator, []string{root + "/hel", "worker", "publish-launch", "--root", root, "--expected-revision", "0", "--expected-state", "", "--operation-id", operationID, "--build-id", core.WorkerBuildID(), "--settings-digest", fmt.Sprintf("%x", digest)})
+		output, err := (core.ProcessExecutor{}).ExecuteWithStdin(&publish, bytes.NewReader(settings))
+		if err != nil {
+			return err
+		}
+		if _, err := targets.CheckOutput(&publish, output); err != nil {
+			return err
+		}
+		record, err := workerstaging.ReadLaunchFence(core.ProcessExecutor{}, &locator, root, root+"/hel")
+		if err != nil {
+			return err
+		}
+		if _, err := targets.ExecuteChecked(core.ProcessExecutor{}, workerstaging.StartFencedWorkerCommand(&locator, root, record.BootInputs, record.OperationID, record.Revision)); err != nil {
 			return err
 		}
 		reconnectPlan, err := targets.ReconnectPlan(&locator, session)

@@ -759,6 +759,7 @@ func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
 	}
 	const session = "0123456789abcdef0123456789abcdef"
 	root := filepath.Join(t.TempDir(), "Application Support", "0123456789abcdef0123456789abcdef")
+	writeFixture(t, filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{}`))
 	writeFixture(t, filepath.Join(root, core.FencedWorkerStartupFile), []byte(`{
   "step": "harness-resolve",
   "pid": 999999999,
