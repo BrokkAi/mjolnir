@@ -4,14 +4,14 @@
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││           ✦  M J O L N I R           │
-│○ Priority                            ││                                      │
-│                                      ││Select a session to open its conversat│
+│                                      ││                                      │
+│  Priority — nothing needs you        ││Select a session to open its conversat│
+│                                      ││                                      │
 │hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
 │  Idle  podman  codex-1               ││                                      │
 │  │ No messages yet                   ││                                      │
-│  │                                   ││                                      │
-│                                      │╰──────────────────────────────────────╯
+│  │                                   │╰──────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────╮
 │                                      ││No conversation open.                 │
 │                                      ││Press Tab for Sessions, then Enter on │
@@ -49,14 +49,14 @@ action: None; mode: New=true
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││           ✦  M J O L N I R           │
-│○ Priority                            ││                                      │
-│                                      ││Select a session to open its conversat│
+│                                      ││                                      │
+│  Priority — nothing needs you        ││Select a session to open its conversat│
+│                                      ││                                      │
 │hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
 │  Idle  podman  codex-1               ││                                      │
 │  │ No messages yet                   ││                                      │
-│  │                                   ││                                      │
-│                                      │╰──────────────────────────────────────╯
+│  │                                   │╰──────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────╮
 │                                      ││No conversation open.                 │
 │                                      ││Press Tab for Sessions, then Enter on │
@@ -72,14 +72,14 @@ action: OpenResumeDialog
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
-│○ Priority                            ││                                                          │
-│                                      ││                     ✦  M J O L N I R                     │
-│hel ──────────────────────────────────││                                                          │
-│› · ACP pretty name                 ⋯ ││        Select a session to open its conversation.        │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                     ✦  M J O L N I R                     │
+│                                      ││                                                          │
+│hel ──────────────────────────────────││        Select a session to open its conversation.        │
+│› · ACP pretty name                 ⋯ ││                                                          │
 │  Idle  podman  codex-1               ││                                                          │
 │  │ No messages yet                   ││                                                          │
 │  │                                   ││                                                          │
-│                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
@@ -98,14 +98,14 @@ Background work finished
 ╰─────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮       │
 ╭ Sess  │                                                                                  │       │
 │ Crea  │   PROVIDER     PROFILE   WEEKLY      5H                                          │       │
-│○ Pri  │   ▸ ANTHROPIC  claude-1  refreshing                                              │       │
-│       │   ▸ OPENAI     codex-1   refreshing                                              │       │
+│       │   ▸ ANTHROPIC  claude-1  refreshing                                              │       │
+│  Pri  │   ▸ OPENAI     codex-1   refreshing                                              │       │
+│       │                                                                                  │       │
 │hel ─  │                                                                                  │       │
 │› · A  │                                                                                  │       │
 │  Idl  │                                                                                  │       │
 │  │ N  │                                                                                  │       │
 │  │    │                                                                                  │       │
-│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
@@ -125,14 +125,14 @@ action: None; mode: New=true
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
-│○ Priority                            ││                                                          │
-│                                      ││                     ✦  M J O L N I R                     │
-│hel ──────────────────────────────────││                                                          │
-│› · ACP pretty name                 ⋯ ││        Select a session to open its conversation.        │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                     ✦  M J O L N I R                     │
+│                                      ││                                                          │
+│hel ──────────────────────────────────││        Select a session to open its conversation.        │
+│› · ACP pretty name                 ⋯ ││                                                          │
 │  Idle  podman  codex-1               ││                                                          │
 │  │ No messages yet                   ││                                                          │
 │  │                                   ││                                                          │
-│                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
@@ -152,14 +152,14 @@ action: OpenResumeDialog
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                               ✦  M J O L N I R                               │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
-│                                      ││                                                                              │
+│› · ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  Idle  podman  codex-1               ││                                                                              │
+│  │ No messages yet                   ││                  Select a session to open its conversation.                  │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -184,14 +184,14 @@ Background work finished
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│○ Priority       │   PROVIDER     PROFILE   WEEKLY      5H                                          │                 │
-│                 │   ▸ ANTHROPIC  claude-1  refreshing                                              │                 │
-│hel ───────────  │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│                 │   PROVIDER     PROFILE   WEEKLY      5H                                          │                 │
+│  Priority — no  │   ▸ ANTHROPIC  claude-1  refreshing                                              │                 │
+│                 │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│hel ───────────  │                                                                                  │                 │
 │› · ACP pretty   │                                                                                  │                 │
 │  Idle  podman   │                                                                                  │                 │
 │  │ No messages  │                                                                                  │                 │
 │  │              │                                                                                  │                 │
-│                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -217,14 +217,14 @@ action: None; mode: New=true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                               ✦  M J O L N I R                               │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                  Select a session to open its conversation.                  │
-│                                      ││                                                                              │
+│› · ACP pretty name                 ⋯ ││                               ✦  M J O L N I R                               │
+│  Idle  podman  codex-1               ││                                                                              │
+│  │ No messages yet                   ││                  Select a session to open its conversation.                  │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -250,14 +250,14 @@ action: OpenResumeDialog
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing needs you              ││                                                                                            │
 │                                            ││                                                                                            │
 │hel ────────────────────────────────────────││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
@@ -292,14 +292,14 @@ Background work finished
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing need                                                                                                                 │
 │                                                                                                                                          │
-│hel ─────────────────────                                                                                                                 │
-│› · ACP pretty name        ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
-│  Idle  podman  codex-1    │                                                                                  │                           │
-│  │ No messages yet        │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
-│  │                        │   ▸ ANTHROPIC  claude-1  refreshing                                              │                           │
-│                           │   ▸ OPENAI     codex-1   refreshing                                              │                           │
+│hel ─────────────────────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
+│› · ACP pretty name        │                                                                                  │                           │
+│  Idle  podman  codex-1    │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
+│  │ No messages yet        │   ▸ ANTHROPIC  claude-1  refreshing                                              │                           │
+│  │                        │   ▸ OPENAI     codex-1   refreshing                                              │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -335,14 +335,14 @@ action: None; mode: New=true
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│○ Priority                                  ││                                                                                            │
+│                                            ││                                                                                            │
+│  Priority — nothing needs you              ││                                                                                            │
 │                                            ││                                                                                            │
 │hel ────────────────────────────────────────││                                                                                            │
 │› · ACP pretty name                       ⋯ ││                                                                                            │
 │  Idle  podman  codex-1                     ││                                                                                            │
 │  │ No messages yet                         ││                                                                                            │
 │  │                                         ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
@@ -378,14 +378,14 @@ action: OpenResumeDialog
 ╰────────────────────────────────────────────────────────────────╯│                                                                                                                                    │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                                                                                                                    │
-│○ Priority                                                      ││                                                                                                                                    │
+│                                                                ││                                                                                                                                    │
+│  Priority — nothing needs you                                  ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │hel ────────────────────────────────────────────────────────────││                                                                                                                                    │
 │› · ACP pretty name                                           ⋯ ││                                                                                                                                    │
 │  Idle  podman  codex-1                                         ││                                                                                                                                    │
 │  │ No messages yet                                             ││                                                                                                                                    │
 │  │                                                             ││                                                                                                                                    │
-│                                                                ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
@@ -440,14 +440,14 @@ Background work finished
 ╰────────────────────────────────────────────────────────────────╯│                                                                                                                                    │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                                                                                                                    │
-│○ Priority                                                      ││                                                                                                                                    │
+│                                                                ││                                                                                                                                    │
+│  Priority — nothing needs you                                  ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │hel ────────────────────────────────────────────────────────────││                                                                                                                                    │
 │› · ACP pretty name                                           ⋯ ││                                                                                                                                    │
 │  Idle  podman  codex-1                                         ││                                                                                                                                    │
 │  │ No messages yet                                             ││                                                                                                                                    │
 │  │                                                             ││                                                                                                                                    │
-│                                                                ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
@@ -503,14 +503,14 @@ action: None; mode: New=true
 ╰────────────────────────────────────────────────────────────────╯│                                                                                                                                    │
 ╭ Sessions ─────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                    │
 │ Create   Open   Filter: ________________________               ││                                                                                                                                    │
-│○ Priority                                                      ││                                                                                                                                    │
+│                                                                ││                                                                                                                                    │
+│  Priority — nothing needs you                                  ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │hel ────────────────────────────────────────────────────────────││                                                                                                                                    │
 │› · ACP pretty name                                           ⋯ ││                                                                                                                                    │
 │  Idle  podman  codex-1                                         ││                                                                                                                                    │
 │  │ No messages yet                                             ││                                                                                                                                    │
 │  │                                                             ││                                                                                                                                    │
-│                                                                ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
 │                                                                ││                                                                                                                                    │
@@ -566,14 +566,14 @@ action: OpenResumeDialog
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
-│  │                                   ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│  Idle  podman  codex-1               ││                               ✦  M J O L N I R                               │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -611,14 +611,14 @@ button Open: fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43) modifiers=NONE
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│                                      ││                                                                              │
+│› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -656,14 +656,14 @@ button Open: fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43) modifiers=NONE
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│                                      ││                                                                              │
+│› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -701,14 +701,14 @@ button Open: fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43) modifiers=NONE
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│                                      ││                                                                              │
+│› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -744,14 +744,14 @@ action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
-│  │                                   ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│  Idle  podman  codex-1               ││                               ✦  M J O L N I R                               │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -788,14 +788,14 @@ button Open: fg=Reset bg=Reset modifiers=REVERSED
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│                                      ││                                                                              │
+│› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -832,14 +832,14 @@ button Open: fg=Reset bg=Reset modifiers=REVERSED
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│                                      ││                                                                              │
+│› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -877,19 +877,19 @@ monochrome Enter action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman [1]  codex-1           ││                                                                              │
-│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
-│  │                                   ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -919,19 +919,19 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman [1]  codex-1           ││                                                                              │
-│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
-│  │                                   ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -962,19 +962,19 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman [1]  codex-1           ││                                                                              │
-│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
-│  │                                   ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1005,7 +1005,8 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│                                      ││                                                                              │
+│› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -1017,7 +1018,6 @@ action focus: None; Create enabled: true; Open enabled: true
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1048,7 +1048,8 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│                                      ││                                                                              │
+│› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -1060,7 +1061,6 @@ action focus: None; Create enabled: true; Open enabled: true
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1091,7 +1091,8 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│                                      ││                                                                              │
+│› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
@@ -1103,7 +1104,6 @@ action focus: None; Create enabled: true; Open enabled: true
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1134,19 +1134,19 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman [1]  codex-1           ││                                                                              │
-│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
-│  │                                   ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1177,19 +1177,19 @@ action focus: None; Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman [1]  codex-1           ││                                                                              │
-│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
-│  │                                   ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│  Idle  podman [1]  codex-1           ││                               ✦  M J O L N I R                               │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1220,11 +1220,11 @@ action: Open { session_id: "another-session" }
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                      Create a session to start building.                     │
@@ -1263,11 +1263,11 @@ action focus: Some(NewSessionWizard); Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                      Create a session to start building.                     │
@@ -1305,11 +1305,11 @@ action focus: Some(NewSessionWizard); Create enabled: true; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                      Create a session to start building.                     │
@@ -1348,13 +1348,13 @@ action: OpenResumeDialog
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Needs config repair                 ││                                                                              │
 │  Enter for repair details · ctrl+b s ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
@@ -1392,13 +1392,13 @@ button Open: fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43) modifiers=NONE
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│                                      ││                                                                              │
+│› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Needs config repair                 ││                                                                              │
 │  Enter for repair details · ctrl+b s ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1435,13 +1435,13 @@ action focus: None; Create enabled: false; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│                                      ││                                                                              │
+│› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Needs config repair                 ││                                                                              │
 │  Enter for repair details · ctrl+b s ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1478,13 +1478,13 @@ action focus: None; Create enabled: false; Open enabled: true
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │
-│› ○ Priority                          ││                                                                              │
+│                                      ││                                                                              │
+│› Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Needs config repair                 ││                                                                              │
 │  Enter for repair details · ctrl+b s ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │

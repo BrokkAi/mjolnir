@@ -30,7 +30,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 	installIsolatedWriter(t)
 	skipWhenUnported(t, func() {
 		ctx := context.Background()
-		controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateRunning, false)
+		controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, false)
 		WaitUntilTheActorServesAgain(ctx, handle)
 		dataDirectory := os.Getenv("MJ_DATA_DIR")
 		projectDirectory := filepath.Join(dataDirectory, "project")
@@ -166,7 +166,7 @@ func TestAFailedFinalSyncReturnsTheSessionToRunningAndReleasesItsBarrier(t *test
 		ctx := context.Background()
 		data := os.Getenv("MJ_DATA_DIR")
 		repository := CommittedRepository(t)
-		controller, channels, handle := CloseCutController(ctx, core.SessionStateRunning)
+		controller, channels, handle := CloseCutController(t, ctx, core.SessionStateRunning)
 		channels.Control.InstallSyncRepositoryProvider(func(string, *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
 			return sessionruntime.SyncInputs{}, errors.New("injected final sync provider failure")
 		})

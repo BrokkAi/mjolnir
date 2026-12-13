@@ -924,13 +924,6 @@
         ]
       }
     },
-    "short age": {
-      "now": {
-        "in": [
-          "internal/tui/render_sessions.go"
-        ]
-      }
-    },
     "short refreshing status": {
       "check": {
         "in": [
@@ -1763,6 +1756,12 @@
       ],
       "other": "%d days ago"
     },
+    "%d decision": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d decisions"
+    },
     "%d draft": {
       "in": [
         "internal/tui/workspaces.go"
@@ -1896,12 +1895,6 @@
         "internal/tui/resume.go"
       ]
     },
-    "%d open": {
-      "in": [
-        "internal/tui/render_sessions.go"
-      ],
-      "other": "%d open"
-    },
     "%d queued": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -1946,15 +1939,9 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "%d sess": {
-      "in": [
-        "internal/tui/render_sessions.go"
-      ]
-    },
     "%d session": {
       "in": [
         "internal/cli/main.go",
-        "internal/tui/render_sessions.go",
         "internal/tui/workspaces.go"
       ],
       "other": "%d sessions"
@@ -2057,6 +2044,12 @@
         "internal/tui/dialogs_render.go"
       ],
       "other": "%d untracked files will not be kept (ignored files are never kept):"
+    },
+    "%d update": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d updates"
     },
     "%d waiting": {
       "in": [
@@ -21179,6 +21172,11 @@
     "note: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "nothing needs you": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "nothing to recover": {

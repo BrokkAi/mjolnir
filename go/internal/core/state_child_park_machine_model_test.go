@@ -11,14 +11,18 @@
 // The worker process is physical: it survives a daemon crash.
 //
 // Every recurring environment action spends a fault budget. Resolving a
-// fault is free. assertAcyclic then shows every run ends, and the settled
+// fault is free. Acyclic then shows every run ends, and the settled
 // properties judge every end.
 
 package core
 
 import (
 	"fmt"
+	"iter"
 	"os"
+	"strconv"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"testing"
 	"time"
@@ -1710,26 +1714,188 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 	return n, true
 }
 
-func (c *cpChild) ValueKey(s cpState) any { return s }
+func (s cpState) Clone() cpState { return s }
 
-func (c *cpChild) Key(s cpState) string { return fmt.Sprintf("%#v", s) }
+func (s cpState) Key() string {
+	b := make([]byte, 0, 512)
+	b = append(b, "rec="...)
+	b = strconv.AppendUint(b, uint64(s.rec), 10)
+	b = append(b, '\n')
+	b = append(b, "native="...)
+	b = strconv.AppendBool(b, s.native)
+	b = append(b, '\n')
+	b = append(b, "intent="...)
+	b = strconv.AppendUint(b, uint64(s.intent), 10)
+	b = append(b, '\n')
+	b = append(b, "mail="...)
+	b = strconv.AppendBool(b, s.mail)
+	b = append(b, '\n')
+	b = append(b, "group="...)
+	b = strconv.AppendUint(b, uint64(s.group), 10)
+	b = append(b, '\n')
+	b = append(b, "legacyIntent="...)
+	b = strconv.AppendBool(b, s.legacyIntent)
+	b = append(b, '\n')
+	b = append(b, "worker="...)
+	b = strconv.AppendUint(b, uint64(s.worker), 10)
+	b = append(b, '\n')
+	b = append(b, "ready="...)
+	b = strconv.AppendBool(b, s.ready)
+	b = append(b, '\n')
+	b = append(b, "turn="...)
+	b = strconv.AppendBool(b, s.turn)
+	b = append(b, '\n')
+	b = append(b, "queued="...)
+	b = strconv.AppendBool(b, s.queued)
+	b = append(b, '\n')
+	b = append(b, "barrier="...)
+	b = strconv.AppendBool(b, s.barrier)
+	b = append(b, '\n')
+	b = append(b, "brief="...)
+	b = strconv.AppendUint(b, uint64(s.brief), 10)
+	b = append(b, '\n')
+	b = append(b, "dirty="...)
+	b = strconv.AppendBool(b, s.dirty)
+	b = append(b, '\n')
+	b = append(b, "up="...)
+	b = strconv.AppendBool(b, s.up)
+	b = append(b, '\n')
+	b = append(b, "lc.kind="...)
+	b = strconv.AppendUint(b, uint64(s.lc.kind), 10)
+	b = append(b, '\n')
+	b = append(b, "lc.failure="...)
+	b = strconv.AppendBool(b, s.lc.failure)
+	b = append(b, '\n')
+	b = append(b, "lc.pstep="...)
+	b = strconv.AppendUint(b, uint64(s.lc.pstep), 10)
+	b = append(b, '\n')
+	b = append(b, "lc.ustep="...)
+	b = strconv.AppendUint(b, uint64(s.lc.ustep), 10)
+	b = append(b, '\n')
+	b = append(b, "lc.cstep="...)
+	b = strconv.AppendUint(b, uint64(s.lc.cstep), 10)
+	b = append(b, '\n')
+	b = append(b, "lc.cancelled="...)
+	b = strconv.AppendBool(b, s.lc.cancelled)
+	b = append(b, '\n')
+	b = append(b, "lc.sent="...)
+	b = strconv.AppendUint(b, uint64(s.lc.sent), 10)
+	b = append(b, '\n')
+	b = append(b, "lc.destroy="...)
+	b = strconv.AppendBool(b, s.lc.destroy)
+	b = append(b, '\n')
+	b = append(b, "bg.kind="...)
+	b = strconv.AppendUint(b, uint64(s.bg.kind), 10)
+	b = append(b, '\n')
+	b = append(b, "bg.committed="...)
+	b = strconv.AppendBool(b, s.bg.committed)
+	b = append(b, '\n')
+	b = append(b, "closeReq="...)
+	b = strconv.AppendBool(b, s.closeReq)
+	b = append(b, '\n')
+	b = append(b, "closeRegistered="...)
+	b = strconv.AppendUint(b, uint64(s.closeRegistered), 10)
+	b = append(b, '\n')
+	b = append(b, "closeWait="...)
+	b = strconv.AppendUint(b, uint64(s.closeWait), 10)
+	b = append(b, '\n')
+	b = append(b, "draining="...)
+	b = strconv.AppendBool(b, s.draining)
+	b = append(b, '\n')
+	b = append(b, "inp="...)
+	b = strconv.AppendUint(b, uint64(s.inp), 10)
+	b = append(b, '\n')
+	b = append(b, "rejecting="...)
+	b = strconv.AppendBool(b, s.rejecting)
+	b = append(b, '\n')
+	b = append(b, "stopOutcome="...)
+	b = strconv.AppendUint(b, uint64(s.stopOutcome), 10)
+	b = append(b, '\n')
+	b = append(b, "lateWrite="...)
+	b = strconv.AppendBool(b, s.lateWrite)
+	b = append(b, '\n')
+	b = append(b, "wakePending="...)
+	b = strconv.AppendBool(b, s.wakePending)
+	b = append(b, '\n')
+	b = append(b, "startupPaused="...)
+	b = strconv.AppendBool(b, s.startupPaused)
+	b = append(b, '\n')
+	b = append(b, "probeArmed="...)
+	b = strconv.AppendBool(b, s.probeArmed)
+	b = append(b, '\n')
+	b = append(b, "retries="...)
+	b = strconv.AppendUint(b, uint64(s.retries), 10)
+	b = append(b, '\n')
+	b = append(b, "coordSettled="...)
+	b = strconv.AppendBool(b, s.coordSettled)
+	b = append(b, '\n')
+	b = append(b, "parkBlock="...)
+	b = strconv.AppendUint(b, uint64(s.parkBlock), 10)
+	b = append(b, '\n')
+	b = append(b, "used="...)
+	b = strconv.AppendUint(b, uint64(s.used), 10)
+	b = append(b, '\n')
+	b = append(b, "ghost="...)
+	b = strconv.AppendUint(b, uint64(s.ghost), 10)
+	b = append(b, '\n')
+	return string(b)
+}
 
-func (c *cpChild) Properties() []ModelProperty[cpState] {
-	all := cpProperties(c)
-	if c.only != nil {
-		return modelKeepNamed(all, c.only...)
-	}
-	var kept []ModelProperty[cpState]
-	for _, property := range all {
-		if property.Expectation == ModelSometimes {
-			if slices.Contains(c.witnesses, property.Name) || slices.Contains(cpFaultWitnesses, property.Name) {
-				kept = append(kept, property)
+type cpProperty struct {
+	Name      string
+	Condition func(cpState) bool
+	reachable bool
+}
+
+func cpAlways(name string, condition func(cpState) bool) cpProperty {
+	return cpProperty{name, condition, false}
+}
+func cpReachable(name string, condition func(cpState) bool) cpProperty {
+	return cpProperty{name, condition, true}
+}
+
+func (c *cpChild) Name() string { return "child" }
+func (c *cpChild) Moves(s cpState) iter.Seq2[string, cpState] {
+	return func(yield func(string, cpState) bool) {
+		for _, action := range c.Actions(s) {
+			if next, ok := c.NextState(s, action); ok {
+				name := fmt.Sprintf("action %d/%t/%t/%t", action.kind, action.flag, action.probeUnknown, action.lost)
+				if !yield(name, next) {
+					return
+				}
 			}
-		} else if !slices.Contains(cpKnownDefects, property.Name) {
-			kept = append(kept, property)
 		}
 	}
-	return kept
+}
+func (c *cpChild) system(cycle bool) *modelcheck.System[cpState] {
+	sys := modelcheck.New(c.InitStates()...).Actor(c)
+	for _, property := range cpProperties(c) {
+		if c.only != nil {
+			if !slices.Contains(c.only, property.Name) {
+				continue
+			}
+		} else if property.reachable {
+			if !slices.Contains(c.witnesses, property.Name) && !slices.Contains(cpFaultWitnesses, property.Name) {
+				continue
+			}
+		} else if slices.Contains(cpKnownDefects, property.Name) {
+			continue
+		}
+		if property.reachable {
+			sys.Reachable(property.Name, property.Condition)
+		} else {
+			sys.Invariant(property.Name, func(s cpState) error {
+				if !property.Condition(s) {
+					return fmt.Errorf("%s failed", property.Name)
+				}
+				return nil
+			})
+		}
+	}
+	if cycle {
+		sys.Acyclic("settles")
+	}
+	return sys
 }
 
 // cpFaultWitnesses: every base scenario must show that each fault kind
@@ -1764,18 +1930,25 @@ func cpStartupResolved(s cpState) bool {
 	panic("unclassified brief")
 }
 
-func cpProperties(m *cpChild) []ModelProperty[cpState] {
-	terminal := func(s cpState) bool { return modelIsTerminal(m, s) }
+func cpProperties(m *cpChild) []cpProperty {
+	terminal := func(s cpState) bool {
+		for _, action := range m.Actions(s) {
+			if _, ok := m.NextState(s, action); ok {
+				return false
+			}
+		}
+		return true
+	}
 	finishedAndIdle := func(s cpState) bool {
 		return s.rec == cpRecRunning && s.brief == cpBriefDone && s.group == cpGroupAccepted &&
 			cpIdle(&s) && !s.mail && s.inp != cpInpWaiting
 	}
-	return []ModelProperty[cpState]{
+	return []cpProperty{
 		// S1 and its quiescent half.
-		ModelAlwaysProperty("parked_has_no_live_worker", func(s cpState) bool {
+		cpAlways("parked_has_no_live_worker", func(s cpState) bool {
 			return !(s.rec == cpRecParked && s.worker == cpWorkerAlive) || s.legacyIntent
 		}),
-		ModelAlwaysProperty("quiescent_record_matches_worker", func(s cpState) bool {
+		cpAlways("quiescent_record_matches_worker", func(s cpState) bool {
 			if !terminal(s) {
 				return true
 			}
@@ -1789,65 +1962,65 @@ func cpProperties(m *cpChild) []ModelProperty[cpState] {
 			}
 		}),
 		// S2.
-		ModelAlwaysProperty("accepted_work_never_lost", func(s cpState) bool { return s.ghost&cpLostWork == 0 }),
-		ModelAlwaysProperty("tasks_not_stopped_while_mail_pending", func(s cpState) bool {
+		cpAlways("accepted_work_never_lost", func(s cpState) bool { return s.ghost&cpLostWork == 0 }),
+		cpAlways("tasks_not_stopped_while_mail_pending", func(s cpState) bool {
 			return s.ghost&cpTasksWithMail == 0
 		}),
 		// S3, #1744 item 3: what is published, through any settlement path (a
 		// stop, a busy outcome, or the already-stopped record).
-		ModelAlwaysProperty("started_child_never_fails_start", func(s cpState) bool {
+		cpAlways("started_child_never_fails_start", func(s cpState) bool {
 			return !(s.group == cpGroupFailed && (s.brief == cpBriefAccepted || s.brief == cpBriefDone))
 		}),
 		// S4.
-		ModelAlwaysProperty("parked_or_stopped_has_no_intent", func(s cpState) bool {
+		cpAlways("parked_or_stopped_has_no_intent", func(s cpState) bool {
 			return !((s.rec == cpRecParked || s.rec == cpRecStopped) && s.intent.some()) || s.legacyIntent
 		}),
 		// S5.
-		ModelAlwaysProperty("one_owner_of_the_worker", func(s cpState) bool {
+		cpAlways("one_owner_of_the_worker", func(s cpState) bool {
 			return s.ghost&(cpPreemptedOwner|cpDuplicateWorker) == 0 &&
 				!(s.lc.kind != cpLcNone && s.bg.kind == cpBgReplacement)
 		}),
 		// #1744 item 1.
-		ModelAlwaysProperty("committed_replacement_never_cancelled", func(s cpState) bool {
+		cpAlways("committed_replacement_never_cancelled", func(s cpState) bool {
 			return s.ghost&cpCancelledCommitted == 0
 		}),
 		// #1744 item 2.
-		ModelAlwaysProperty("project_memory_synced_before_stop", func(s cpState) bool {
+		cpAlways("project_memory_synced_before_stop", func(s cpState) bool {
 			return s.ghost&cpLostMemory == 0
 		}),
 		// S6, and liveness of input.
-		ModelAlwaysProperty("input_resolved", func(s cpState) bool { return !terminal(s) || s.inp != cpInpWaiting }),
-		ModelAlwaysProperty("mail_resolved", func(s cpState) bool { return !terminal(s) || !s.mail }),
+		cpAlways("input_resolved", func(s cpState) bool { return !terminal(s) || s.inp != cpInpWaiting }),
+		cpAlways("mail_resolved", func(s cpState) bool { return !terminal(s) || !s.mail }),
 		// S7.
-		ModelAlwaysProperty("admission_not_held_across_waits", func(s cpState) bool {
+		cpAlways("admission_not_held_across_waits", func(s cpState) bool {
 			return !(s.lc.kind == cpLcUnpark && (s.lc.ustep == cpUStepPrepared || s.lc.ustep == cpUStepStarted) &&
 				m.holdsAdmission(s.lc))
 		}),
-		ModelAlwaysProperty("park_defers_while_draining", func(s cpState) bool { return s.ghost&cpAdmittedDraining == 0 }),
-		ModelAlwaysProperty("declined_park_leaves_the_registry", func(s cpState) bool {
+		cpAlways("park_defers_while_draining", func(s cpState) bool { return s.ghost&cpAdmittedDraining == 0 }),
+		cpAlways("declined_park_leaves_the_registry", func(s cpState) bool {
 			return s.ghost&cpDeferTouchedRegistry == 0
 		}),
 		// S8.
-		ModelAlwaysProperty("closing_is_never_woken", func(s cpState) bool { return s.ghost&cpWokeClosing == 0 }),
-		ModelAlwaysProperty("closed_child_has_no_worker", func(s cpState) bool {
+		cpAlways("closing_is_never_woken", func(s cpState) bool { return s.ghost&cpWokeClosing == 0 }),
+		cpAlways("closed_child_has_no_worker", func(s cpState) bool {
 			return !(s.rec == cpRecStopped && s.worker == cpWorkerAlive)
 		}),
 		// S11.
-		ModelAlwaysProperty("parked_write_never_overwrites_newer", func(s cpState) bool {
+		cpAlways("parked_write_never_overwrites_newer", func(s cpState) bool {
 			return s.ghost&cpOverwroteNewer == 0
 		}),
 		// Ignored Park cancel.
-		ModelAlwaysProperty("accepted_cancel_is_honoured", func(s cpState) bool {
+		cpAlways("accepted_cancel_is_honoured", func(s cpState) bool {
 			return s.ghost&cpStoppedAfterCancel == 0
 		}),
 		// Startup.
-		ModelAlwaysProperty("failure_recorded_after_stop", func(s cpState) bool {
+		cpAlways("failure_recorded_after_stop", func(s cpState) bool {
 			return s.ghost&cpErrorBeforeStop == 0
 		}),
-		ModelAlwaysProperty("failed_start_has_a_stopped_worker", func(s cpState) bool {
+		cpAlways("failed_start_has_a_stopped_worker", func(s cpState) bool {
 			return !(s.group == cpGroupFailed && s.worker == cpWorkerAlive)
 		}),
-		ModelAlwaysProperty("startup_settled", func(s cpState) bool {
+		cpAlways("startup_settled", func(s cpState) bool {
 			// Every rejection ends published, or with an accepted brief. A
 			// registered close is the separate known defect below.
 			return !terminal(s) || s.closeReq || cpStartupResolved(s)
@@ -1855,43 +2028,43 @@ func cpProperties(m *cpChild) []ModelProperty[cpState] {
 		// A close that registers while a failed-start stop runs makes the stop
 		// find the child "not running"; its unconfirmed termination pauses the
 		// startup queue, and the rejection stays unpublished after the close.
-		ModelAlwaysProperty("a_close_does_not_strand_a_startup_rejection", func(s cpState) bool {
+		cpAlways("a_close_does_not_strand_a_startup_rejection", func(s cpState) bool {
 			return !terminal(s) || !s.closeReq || cpStartupResolved(s)
 		}),
 		// Liveness.
-		ModelAlwaysProperty("intent_settled", func(s cpState) bool {
+		cpAlways("intent_settled", func(s cpState) bool {
 			return !terminal(s) || !s.intent.some() || s.legacyIntent
 		}),
-		ModelAlwaysProperty("finished_child_is_parked", func(s cpState) bool {
+		cpAlways("finished_child_is_parked", func(s cpState) bool {
 			return !terminal(s) || !(finishedAndIdle(s) && s.ghost&cpWoke == 0) || s.closeReq
 		}),
 		// A woken child whose input never arrives stays running: the
 		// coordinator settled its turn before the park and judges again only
 		// after a new turn ends or the daemon restarts.
-		ModelAlwaysProperty("woken_child_is_parked_again", func(s cpState) bool {
+		cpAlways("woken_child_is_parked_again", func(s cpState) bool {
 			return !terminal(s) || !(finishedAndIdle(s) && s.ghost&cpWoke != 0) || s.closeReq
 		}),
-		ModelAlwaysProperty("wake_never_stops_a_live_worker", func(s cpState) bool {
+		cpAlways("wake_never_stops_a_live_worker", func(s cpState) bool {
 			return s.ghost&cpWakeStoppedLive == 0
 		}),
-		ModelAlwaysProperty("rejection_never_dropped", func(s cpState) bool {
+		cpAlways("rejection_never_dropped", func(s cpState) bool {
 			return s.ghost&cpRejectionDropped == 0
 		}),
 		// Witnesses: the model reaches the interesting endings.
-		ModelSometimesProperty("a_daemon_crash_fires", func(s cpState) bool { return s.used&cpCrash != 0 }),
-		ModelSometimesProperty("a_worker_crash_fires", func(s cpState) bool { return s.used&cpWorkerCrash != 0 }),
-		ModelSometimesProperty("a_lost_reply_fires", func(s cpState) bool { return s.used&cpReplyLost != 0 }),
-		ModelSometimesProperty("a_failed_probe_is_retried_and_retires_the_intent", func(s cpState) bool {
+		cpReachable("a_daemon_crash_fires", func(s cpState) bool { return s.used&cpCrash != 0 }),
+		cpReachable("a_worker_crash_fires", func(s cpState) bool { return s.used&cpWorkerCrash != 0 }),
+		cpReachable("a_lost_reply_fires", func(s cpState) bool { return s.used&cpReplyLost != 0 }),
+		cpReachable("a_failed_probe_is_retried_and_retires_the_intent", func(s cpState) bool {
 			return s.legacyIntent && !s.intent.some() && s.used&cpProbeFail != 0
 		}),
-		ModelSometimesProperty("a_busy_rejection_is_published_once_the_worker_is_idle", func(s cpState) bool {
+		cpReachable("a_busy_rejection_is_published_once_the_worker_is_idle", func(s cpState) bool {
 			return s.group == cpGroupFailed && s.ghost&cpBusyLeftRunning != 0
 		}),
-		ModelSometimesProperty("a_child_gets_parked", func(s cpState) bool { return s.rec == cpRecParked && s.native }),
-		ModelSometimesProperty("a_parked_child_is_woken", func(s cpState) bool {
+		cpReachable("a_child_gets_parked", func(s cpState) bool { return s.rec == cpRecParked && s.native }),
+		cpReachable("a_parked_child_is_woken", func(s cpState) bool {
 			return s.rec == cpRecRunning && s.worker == cpWorkerAlive && s.inp == cpInpDelivered
 		}),
-		ModelSometimesProperty("a_wake_rolls_back", func(s cpState) bool {
+		cpReachable("a_wake_rolls_back", func(s cpState) bool {
 			return s.rec == cpRecParked && s.used&cpWakeFail != 0
 		}),
 	}
@@ -1902,43 +2075,48 @@ func cpProperties(m *cpChild) []ModelProperty[cpState] {
 // process boundary.
 const cpEnvironment = cpCrash | cpWorkerCrash | cpReplyLost
 
-func cpReport(t *testing.T, name string, checker *ModelChecker[cpState, cpAction]) {
-	t.Helper()
-	t.Logf("%s: %d states, %d unique", name, checker.StateCount(), checker.UniqueStateCount())
-}
-
-// cpCheckBase runs a base model: acyclic, every property holds, every witness
-// reached.
+// cpCheckBase runs a base model: acyclic, every property holds, every witness reached.
 func cpCheckBase(t *testing.T, name string, model *cpChild) {
 	t.Helper()
 	if model.faults&cpEnvironment != cpEnvironment {
 		t.Fatalf("%s must allow every fault of the environment", name)
 	}
 	start := time.Now()
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	checker.AssertProperties(t)
-	cpReport(t, name, checker)
-	t.Logf("%s: %v", name, time.Since(start))
+	res := model.system(true).Check(t, modelcheck.Options{MaxStates: 10000000})
+	if res.Truncated {
+		t.Errorf("%s: exploration truncated", name)
+	}
+	for _, witness := range append(slices.Clone(cpFaultWitnesses), model.witnesses...) {
+		if _, ok := res.Witness(witness); !ok {
+			t.Errorf("%s: missing witness %s", name, witness)
+		}
+	}
+	t.Logf("%s: %d states, %d edges, %v", name, res.States, res.Edges, time.Since(start))
 }
 
-// cpFinds: a mutant or known defect: the checker finds a counterexample and
-// prints it.
 func cpFinds(t *testing.T, name string, model *cpChild, property string) {
 	t.Helper()
-	checker := modelCheck(model, 0)
-	trace := checker.AssertAnyDiscovery(t, property)
-	t.Logf("%s breaks %s: %v\nfinal: %+v", name, property, trace.IntoActions(), trace[len(trace)-1].State)
+	res := model.system(false).Explore(modelcheck.Options{MaxStates: 10000000, StopOnProperty: property})
+	violation, found := res.Violation(property)
+	if !found {
+		t.Fatalf("%s: missing violation %s (truncated=%v)", name, property, res.Truncated)
+	}
+	t.Logf("%s breaks %s: %s", name, property, modelcheck.FormatViolation(violation))
 }
 
-// cpLoops: a mutant that makes the protocol loop without settling.
 func cpLoops(t *testing.T, name string, model *cpChild) {
 	t.Helper()
-	report, found := findCycle[cpState, cpAction](model)
+	// Only the cycle matters; unrelated invariants and reachability do not.
+	model.only = []string{}
+	res := model.system(true).Explore(modelcheck.Options{MaxStates: 10000000})
+	if res.Truncated {
+		t.Fatalf("%s: exploration truncated", name)
+	}
+	violation, found := res.Violation("settles")
 	if !found {
 		t.Fatalf("%s should loop forever", name)
 	}
-	t.Logf("%s: %s", name, report)
+	t.Logf("%s: %s", name, modelcheck.FormatViolation(violation))
 }
 
 // -- base properties --------------------------------------------------------
@@ -2275,7 +2453,7 @@ var cpNoMutant = [][2]string{{
 func TestEveryPropertyHasAMutantAKnownDefectOrAReason(t *testing.T) {
 	t.Parallel()
 	for _, property := range cpProperties(cpNewChild(cpScenarioFinished, 0)) {
-		if property.Expectation == ModelSometimes {
+		if property.reachable {
 			continue
 		}
 		name := property.Name

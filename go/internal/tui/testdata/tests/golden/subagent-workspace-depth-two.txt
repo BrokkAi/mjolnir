@@ -4,14 +4,14 @@
 ╰──────────────────────────────────────╯│                                                                  │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                         ✦  M J O L N I R                         │
 │ Create   Open   Filter: _____________││                                                                  │
-│○ Priority                            ││            Select a session to open its conversation.            │
+│                                      ││            Select a session to open its conversation.            │
+│  Priority — nothing needs you        ││                                                                  │
 │                                      ││                                                                  │
 │hel ──────────────────────────────────││                                                                  │
 │› · Root                            ⋯ ││                                                                  │
 │  Idle  podman  codex-1               ││                                                                  │
-│  │ No messages yet                   ││                                                                  │
-│  │                                   │╰──────────────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────────────╮
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ No conversation open ────────────────────────────────────────────╮
 │                                      ││No conversation open.                                             │
 │                                      ││Press Tab for Sessions, then Enter on the one to open.            │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────╯
@@ -32,7 +32,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions · not idle × ──── ▁   ▄   □ ╮│                         ✦  M J O L N I R                         │
 │ Create   Open   Filter: _____________││                                                                  │
 │hel ──────────────────────────────────││            Select a session to open its conversation.            │
-│› ◐ Worker                          ⋯ ││                                                                  │
+│› ◐ [straightforward] Worker        ⋯ ││                                                                  │
 │  Idle  podman  codex-1               ││                                                                  │
 │  │ No messages yet                   ││                                                                  │
 │  │                                   ││                                                                  │
@@ -59,7 +59,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                         ✦  M J O L N I R                         │
 │ Create   Open   Filter: _____________││                                                                  │
 │hel ──────────────────────────────────││            Select a session to open its conversation.            │
-│› ◐ Reviewer                        ⋯ ││                                                                  │
+│› ◐ [reviewer] Reviewer             ⋯ ││                                                                  │
 │  Idle  podman  codex-1               ││                                                                  │
 │  │ No messages yet                   ││                                                                  │
 │  │                                   ││                                                                  │

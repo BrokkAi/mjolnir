@@ -5,6 +5,10 @@
 package core
 
 import (
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"os"
 	"slices"
 	"strconv"
@@ -977,7 +981,7 @@ func (m handbackModel) NextState(s hmState, a hmAction) (hmState, bool) {
 }
 
 // hmFaultProperty is fault_property.
-func hmFaultProperty(fault hbFault) ModelProperty[hmState] {
+func hmFaultName(fault hbFault) string {
 	var name string
 	switch fault {
 	case hbFaultDaemonCrash:
@@ -1011,72 +1015,146 @@ func hmFaultProperty(fault hbFault) ModelProperty[hmState] {
 	default:
 		panic("this scenario does not use that request")
 	}
-	return ModelSometimesProperty(name, func(s hmState) bool { return s.faults.hasFired(fault) })
+	return name
 }
 
-func (m handbackModel) Properties() []ModelProperty[hmState] {
-	props := []ModelProperty[hmState]{
-		ModelAlwaysProperty("marker_and_row", func(s hmState) bool { return s.marked == (s.plain || s.correction) }),
-		ModelAlwaysProperty("park_after_report", func(s hmState) bool { return !s.parkUnsafe }),
-		ModelAlwaysProperty("park_respects_peer_admission", func(s hmState) bool { return !s.parked || !s.peerInflight }),
-		ModelAlwaysProperty("accepted_peer_mail_survives_parent_cancellation", func(s hmState) bool {
-			return !s.peerAccepted || s.evicted || s.parentKeys.containsKey(1) || s.parentCommands.containsKey(1)
-		}),
-		ModelAlwaysProperty("successful_peer_receipt_is_journaled", func(s hmState) bool {
-			return !s.receiptWriteSucceeded || s.receipts.containsKey(1)
-		}),
-		ModelAlwaysProperty("receipt_after_acceptance", func(s hmState) bool {
-			return s.receipts.isEmpty() || s.peerAccepted
-		}),
-		ModelAlwaysProperty("terminal_settled", func(s hmState) bool {
-			return s.notNews ||
-				(s.parked && s.marked && !s.pending && s.parentTurnStarted && (!s.unanswered || s.parentToldUnanswered)) ||
-				!modelIsTerminal(m, s)
-		}),
+func (s hmState) Clone() hmState { return s }
+func (s hmState) Key() string {
+	b := make([]byte, 0, 2048)
+	b = hbKeyUint(b, "faults.allowed", s.faults.allowed)
+	b = hbKeyUint(b, "faults.fired", s.faults.fired)
+	b = hbKeyOpt(b, "daemonHandback", s.daemonHandback)
+	b = hbKeyOpt(b, "daemonRequestID", s.daemonRequestID)
+	b = hbKeyBool(b, "handbackStoreReplyPending", s.handbackStoreReplyPending)
+	b = hbKeyBool(b, "daemonHandbackReplyPending", s.daemonHandbackReplyPending)
+	b = hbKeyOpt(b, "localRequestID", s.localRequestID)
+	b = hbKeyBool(b, "localCached", s.localCached)
+	b = hbKeyBool(b, "localResultNeedsCache", s.localResultNeedsCache)
+	b = hbKeyBool(b, "localReplyPending", s.localReplyPending)
+	b = hbKeyBool(b, "localDone", s.localDone)
+	b = hbKeyOpt(b, "daemonReport", s.daemonReport)
+	b = hbKeyOpt(b, "peerReport", s.peerReport)
+	b = hbKeyJournal(b, "handbacks", s.handbacks)
+	b = hbKeyJournal(b, "receipts", s.receipts)
+	b = hbKeyBool(b, "ended", s.ended)
+	b = hbKeyBool(b, "daemonUp", s.daemonUp)
+	b = hbKeyBool(b, "workerUp", s.workerUp)
+	b = hbKeyBool(b, "daemonObserved", s.daemonObserved)
+	b = hbKeyBool(b, "queryReply", s.queryReply)
+	b = hbKeyBool(b, "reminderSent", s.reminderSent)
+	b = hbKeyBool(b, "reminderReplyPending", s.reminderReplyPending)
+	b = hbKeyBool(b, "reminderRecordPending", s.reminderRecordPending)
+	b = hbKeyBool(b, "reminderStoreReplyPending", s.reminderStoreReplyPending)
+	b = hbKeyBool(b, "reminderRunning", s.reminderRunning)
+	b = hbKeyBool(b, "reminderResolved", s.reminderResolved)
+	b = hbKeyBool(b, "reminderJudged", s.reminderJudged)
+	b = hbKeyBool(b, "reminderHandback", s.reminderHandback)
+	b = hbKeyBool(b, "notNews", s.notNews)
+	b = hbKeyBool(b, "peerAttempted", s.peerAttempted)
+	b = hbKeyBool(b, "peerAccepted", s.peerAccepted)
+	b = hbKeyBool(b, "peerReceived", s.peerReceived)
+	b = hbKeyBool(b, "receiptWriteSucceeded", s.receiptWriteSucceeded)
+	b = hbKeyJournal(b, "parentKeys", s.parentKeys)
+	b = hbKeyJournal(b, "parentCommands", s.parentCommands)
+	b = hbKeyBool(b, "peerInflight", s.peerInflight)
+	b = hbKeyUint(b, "deliveries", uint64(s.deliveries))
+	b = hbKeyBool(b, "evicted", s.evicted)
+	b = hbKeyBool(b, "reconciledAfterEviction", s.reconciledAfterEviction)
+	b = hbKeyBool(b, "marked", s.marked)
+	b = hbKeyBool(b, "noticed", s.noticed)
+	b = hbKeyBool(b, "noticeReplyPending", s.noticeReplyPending)
+	b = hbKeyBool(b, "settlementReplyPending", s.settlementReplyPending)
+	b = hbKeyBool(b, "plain", s.plain)
+	b = hbKeyBool(b, "correction", s.correction)
+	b = hbKeyBool(b, "pending", s.pending)
+	b = hbKeyBool(b, "outboxReplyPending", s.outboxReplyPending)
+	b = hbKeyBool(b, "outboxWaitSweep", s.outboxWaitSweep)
+	b = hbKeyBool(b, "attemptWritten", s.attemptWritten)
+	b = hbKeyBool(b, "attemptReplyPending", s.attemptReplyPending)
+	b = hbKeyBool(b, "attemptReady", s.attemptReady)
+	b = hbKeyBool(b, "receiptWritePending", s.receiptWritePending)
+	b = hbKeyBool(b, "receiptReplyPending", s.receiptReplyPending)
+	b = hbKeyBool(b, "unanswered", s.unanswered)
+	b = hbKeyBool(b, "parentTurnStarted", s.parentTurnStarted)
+	b = hbKeyBool(b, "parentTurnEnded", s.parentTurnEnded)
+	b = hbKeyBool(b, "parentToldUnanswered", s.parentToldUnanswered)
+	b = hbKeyBool(b, "parked", s.parked)
+	b = hbKeyBool(b, "parkUnsafe", s.parkUnsafe)
+	b = hbKeyBool(b, "staleLoaded", s.staleLoaded)
+	b = hbKeyBool(b, "staleWritten", s.staleWritten)
+	return string(b)
+}
+func (m handbackModel) Name() string { return "handback" }
+func (m handbackModel) Moves(s hmState) iter.Seq2[string, hmState] {
+	return func(yield func(string, hmState) bool) {
+		for _, a := range m.Actions(s) {
+			n, ok := m.NextState(s, a)
+			if ok && !yield(fmt.Sprintf("action %d", a), n) {
+				return
+			}
+		}
 	}
+}
+func (m handbackModel) terminal(s hmState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m handbackModel) system() (*modelcheck.System[hmState], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	var names []string
+	hbInvariant(sys, "marker_and_row", func(s hmState) bool { return s.marked == (s.plain || s.correction) })
+	hbInvariant(sys, "park_after_report", func(s hmState) bool { return !s.parkUnsafe })
+	hbInvariant(sys, "park_respects_peer_admission", func(s hmState) bool { return !s.parked || !s.peerInflight })
+	hbInvariant(sys, "accepted_peer_mail_survives_parent_cancellation", func(s hmState) bool {
+		return !s.peerAccepted || s.evicted || s.parentKeys.containsKey(1) || s.parentCommands.containsKey(1)
+	})
+	hbInvariant(sys, "successful_peer_receipt_is_journaled", func(s hmState) bool {
+		return !s.receiptWriteSucceeded || s.receipts.containsKey(1)
+	})
+	hbInvariant(sys, "receipt_after_acceptance", func(s hmState) bool {
+		return s.receipts.isEmpty() || s.peerAccepted
+	})
+	hbInvariant(sys, "terminal_settled", func(s hmState) bool {
+		return s.notNews ||
+			(s.parked && s.marked && !s.pending && s.parentTurnStarted && (!s.unanswered || s.parentToldUnanswered)) ||
+			!m.terminal(s)
+	})
 	if m.allowsReminder() {
-		props = append(props,
-			ModelSometimesProperty("reminder_handback_reachable", func(s hmState) bool { return s.reminderHandback && s.parked }),
-			ModelSometimesProperty("reminder_fallback_reachable", func(s hmState) bool {
-				return s.reminderResolved && !s.reminderHandback && s.parked
-			}),
-		)
+		sys.Reachable("reminder_handback_reachable", func(s hmState) bool { return s.reminderHandback && s.parked })
+		sys.Reachable("reminder_fallback_reachable", func(s hmState) bool {
+			return s.reminderResolved && !s.reminderHandback && s.parked
+		})
 	}
 	required := m.requiredFaults()
 	for _, entry := range hmActions {
 		for _, fault := range entry.faults {
 			if required&fault.bit() != 0 {
-				property := hmFaultProperty(fault)
-				if !slices.ContainsFunc(props, func(existing ModelProperty[hmState]) bool { return existing.Name == property.Name }) {
-					props = append(props, property)
+				name := hmFaultName(fault)
+				if !slices.Contains(names, name) {
+					names = append(names, name)
+					sys.Reachable(name, func(s hmState) bool { return s.faults.hasFired(fault) })
 				}
 			}
 		}
 	}
 	if m.parentCloses {
-		props = append(props, ModelSometimesProperty("not_news_reachable", func(s hmState) bool { return s.notNews }))
+		sys.Reachable("not_news_reachable", func(s hmState) bool { return s.notNews })
 	}
 	if !m.eviction {
-		props = append(props, ModelAlwaysProperty("delivered_once_while_retained", func(s hmState) bool { return s.deliveries <= 1 }))
+		hbInvariant(sys, "delivered_once_while_retained", func(s hmState) bool { return s.deliveries <= 1 })
 	}
 	if m.inspectDefects {
-		props = append(props,
-			ModelAlwaysProperty("one_handback_text", func(s hmState) bool {
-				return s.daemonReport.isNone() || s.peerReport.isNone() || s.daemonReport == s.peerReport
-			}),
-			ModelAlwaysProperty("delivered_once", func(s hmState) bool {
-				return !s.faults.hasFired(hbFaultPeer) || !s.reconciledAfterEviction || s.deliveries <= 1
-			}),
-		)
+		hbInvariant(sys, "one_handback_text", func(s hmState) bool {
+			return s.daemonReport.isNone() || s.peerReport.isNone() || s.daemonReport == s.peerReport
+		})
+		hbInvariant(sys, "delivered_once", func(s hmState) bool {
+			return !s.faults.hasFired(hbFaultPeer) || !s.reconciledAfterEviction || s.deliveries <= 1
+		})
 	}
-	return props
+	return sys, names
 }
-
-func (m handbackModel) Key(s hmState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m handbackModel) ValueKey(s hmState) any { return s }
 
 // hmDefectNames is defect_discoveries: the defect property and every fault
 // property the scenario requires, which the search waits for.
@@ -1086,7 +1164,7 @@ func hmDefectNames(model handbackModel, defect string) []string {
 	for _, entry := range hmActions {
 		for _, fault := range entry.faults {
 			if required&fault.bit() != 0 {
-				if name := hmFaultProperty(fault).Name; !slices.Contains(names, name) {
+				if name := hmFaultName(fault); !slices.Contains(names, name) {
 					names = append(names, name)
 				}
 			}
@@ -1107,32 +1185,35 @@ func hmRunIgnored(t *testing.T, reason string) {
 func TestSettlementProperties(t *testing.T) {
 	t.Parallel()
 	model := handbackModel{scenario: hmScenarioPeer, unanswered: true}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := model.system()
+	checker := sys.Explore(modelcheck.Options{MaxStates: 10000000})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 func TestSettlementPropertiesAfterReminder(t *testing.T) {
 	t.Parallel()
 	model := handbackModel{scenario: hmScenarioReminder, unanswered: true}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := model.system()
+	checker := sys.Explore(modelcheck.Options{MaxStates: 10000000})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 func TestSettlementPropertiesWithRetentionEviction(t *testing.T) {
 	t.Parallel()
 	hmRunIgnored(t, "explores retention eviction interleavings")
 	model := handbackModel{scenario: hmScenarioPeer, eviction: true}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := model.system()
+	checker := sys.Explore(modelcheck.Options{MaxStates: 10000000})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 // hmDefectCaught searches until the defect and every fault witness are
@@ -1140,12 +1221,9 @@ func TestSettlementPropertiesWithRetentionEviction(t *testing.T) {
 func hmDefectCaught(t *testing.T, model handbackModel, defect string) {
 	t.Helper()
 	names := hmDefectNames(model, defect)
-	checker := hbCheckUntil[hmState, hmAction](model, names)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, defect).IntoActions())
+	sys, _ := model.system()
 	for _, name := range names {
-		checker.AssertAnyDiscovery(t, name)
+		hbRequireNamed(t, sys, name)
 	}
 }
 
@@ -1163,10 +1241,10 @@ func TestKnownDefectLostAckAfterRetentionCanDeliverTwice(t *testing.T) {
 
 func hmMutantCaught(t *testing.T, model handbackModel, property string) {
 	t.Helper()
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, property).IntoActions())
+	sys, faults := model.system()
+	checker := sys.Explore(modelcheck.Options{MaxStates: 10000000})
+	hbRequireFaults(t, checker, faults)
+	hbRequireViolation(t, checker, property)
 }
 
 func TestSplitMarkerAndOutboxTransactionsMutant(t *testing.T) {
@@ -1238,11 +1316,12 @@ func TestSettlementPropertiesFullComposition(t *testing.T) {
 	t.Parallel()
 	hmRunIgnored(t, "explores the complete handback composition")
 	model := handbackModel{scenario: hmScenarioFull, unanswered: true, parentCloses: true, eviction: true}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := model.system()
+	checker := sys.Explore(modelcheck.Options{MaxStates: 10000000})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 // This narrower scenario begins after the durable parent record has gone. It
@@ -1349,52 +1428,65 @@ func (m parentGoneModel) NextState(s pgoneImage, action pgoneAction) (pgoneImage
 	return n, true
 }
 
-func (m parentGoneModel) Properties() []ModelProperty[pgoneImage] {
-	properties := []ModelProperty[pgoneImage]{
-		ModelAlwaysProperty("parent_gone_settles", func(s pgoneImage) bool {
-			return (s.settled && s.daemonUp && s.workerUp) || !modelIsTerminal(m, s)
-		}),
-		ModelSometimesProperty("not_news_reachable", func(s pgoneImage) bool { return s.settled }),
-	}
-	for _, entry := range pgoneActions {
-		for _, fault := range entry.faults {
-			switch fault {
-			case hbFaultDaemonCrash:
-				properties = append(properties, ModelSometimesProperty("daemon_crash_reachable", func(s pgoneImage) bool {
-					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
-			case hbFaultWorkerCrash:
-				properties = append(properties, ModelSometimesProperty("worker_crash_reachable", func(s pgoneImage) bool {
-					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
-			default:
-				panic("closure scenario uses no requests")
+func (s pgoneImage) Clone() pgoneImage { return s }
+func (s pgoneImage) Key() string {
+	return fmt.Sprintf("faults=%v\ndaemonUp=%v\nworkerUp=%v\nsettled=%v\n", s.faults, s.daemonUp, s.workerUp, s.settled)
+}
+func (m parentGoneModel) Name() string { return "parent gone" }
+func (m parentGoneModel) Moves(s pgoneImage) iter.Seq2[string, pgoneImage] {
+	return func(yield func(string, pgoneImage) bool) {
+		for _, a := range m.Actions(s) {
+			n, ok := m.NextState(s, a)
+			if ok && !yield(fmt.Sprintf("action %d", a), n) {
+				return
 			}
 		}
 	}
-	return properties
 }
-
-func (m parentGoneModel) Key(s pgoneImage) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m parentGoneModel) ValueKey(s pgoneImage) any { return s }
+func (m parentGoneModel) terminal(s pgoneImage) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m parentGoneModel) system() (*modelcheck.System[pgoneImage], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	hbInvariant(sys, "parent_gone_settles", func(s pgoneImage) bool { return (s.settled && s.daemonUp && s.workerUp) || !m.terminal(s) })
+	sys.Reachable("not_news_reachable", func(s pgoneImage) bool { return s.settled })
+	var names []string
+	for _, entry := range pgoneActions {
+		for _, fault := range entry.faults {
+			var name string
+			switch fault {
+			case hbFaultDaemonCrash:
+				name = "daemon_crash_reachable"
+			case hbFaultWorkerCrash:
+				name = "worker_crash_reachable"
+			default:
+				panic("closure scenario uses no requests")
+			}
+			names = append(names, name)
+			sys.Reachable(name, func(s pgoneImage) bool { return s.faults.hasFired(fault) })
+		}
+	}
+	return sys, names
+}
 
 func TestParentGoneSettlesAcrossRestarts(t *testing.T) {
 	t.Parallel()
 	model := parentGoneModel{wrongFact: false}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := model.system()
+	checker := sys.Explore(modelcheck.Options{MaxStates: 10000000})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 func TestParentGoneIsTreatedAsAwaitingMutant(t *testing.T) {
 	t.Parallel()
-	checker := modelCheck(parentGoneModel{wrongFact: true}, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertAnyDiscovery(t, "parent_gone_settles")
+	sys, faults := (parentGoneModel{wrongFact: true}).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	hbRequireViolation(t, checker, "parent_gone_settles")
 }

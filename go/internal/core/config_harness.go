@@ -66,6 +66,12 @@ func HarnessKindOrdinal(kind HarnessKind) int {
 	return len(HarnessKindAll)
 }
 
+// UnknownHarnessKindError identifies an unsupported stored harness.
+type UnknownHarnessKindError struct{ Err error }
+
+func (e *UnknownHarnessKindError) Error() string { return e.Err.Error() }
+func (e *UnknownHarnessKindError) Unwrap() error { return e.Err }
+
 func (k *HarnessKind) UnmarshalText(text []byte) error {
 	for _, kind := range HarnessKindAll {
 		if string(kind) == string(text) {
@@ -78,7 +84,7 @@ func (k *HarnessKind) UnmarshalText(text []byte) error {
 	for i, kind := range HarnessKindAll {
 		expected[i] = string(kind)
 	}
-	return serdeUnknownVariant(string(text), expected...)
+	return &UnknownHarnessKindError{Err: serdeUnknownVariant(string(text), expected...)}
 }
 
 // AntigravityQuotaPool is one of the independent subscription pools returned

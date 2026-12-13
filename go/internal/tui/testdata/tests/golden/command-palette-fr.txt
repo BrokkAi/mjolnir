@@ -4,14 +4,14 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priorité — rien ne demande votre at…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Inactive  podman  codex-1           ││                                                                              │
 │  │ Aucun message pour l'instant      ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                      ││                                                                              │
@@ -49,14 +49,14 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────  ╭ × ✦ Commandes ─────────────────────────────────────────────────────── 50 commandes ╮                │
 ╭ Sessions ────  │Rechercher des commandes…                                                           │                │
 │ Créer   Ouvri  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
-│○ Priorité      │› Suspendre la session…                                             ctrl+b shift+x ▐│                │
-│                │  Redémarrer l'agent                                                               ▐│                │
-│hel ──────────  │  Renommer la session                                               ctrl+b shift+t ▐│                │
-│› · ACP pretty  │  Fichiers modifiés — La cible de la session n'est pas en cours d'exécu…  ctrl+b d ▐│                │
-│  Inactive  po  │  Fermer la notification — Aucune notification active ne peut être fermée.         ▐│                │
-│  │ Aucun mess  │  Ignorer les notifications                                                        ▐│                │
-│  │             │  Interrompre le tour — Aucun tour n'est en cours.                        ctrl+b i ▐│                │
-│                │  Tout interrompre — Aucun tour n'est en cours ici ni dans ses sous-agents.        ▐│                │
+│                │› Suspendre la session…                                             ctrl+b shift+x ▐│                │
+│  Priorité — r  │  Redémarrer l'agent                                                               ▐│                │
+│                │  Renommer la session                                               ctrl+b shift+t ▐│                │
+│hel ──────────  │  Fichiers modifiés — La cible de la session n'est pas en cours d'exécu…  ctrl+b d ▐│                │
+│› · ACP pretty  │  Fermer la notification — Aucune notification active ne peut être fermée.         ▐│                │
+│  Inactive  po  │  Ignorer les notifications                                                        ▐│                │
+│  │ Aucun mess  │  Interrompre le tour — Aucun tour n'est en cours.                        ctrl+b i ▐│                │
+│  │             │  Tout interrompre — Aucun tour n'est en cours ici ni dans ses sous-agents.        ▐│                │
 │                │  Actions de la session…                                              . / ctrl+b . ▐│                │
 │                │  Sous-agents — Cette session n'a pas de sous-agents.               ctrl+b shift+a ▐│  n.            │
 │                │  Paramètres du conteneur                                                          ▐│                │
@@ -94,14 +94,14 @@ Enter ouvrir ·                                                                 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priorité — rien ne demande votre at…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› ◐ ACP pretty name                 ⋯ ││                                                                              │
 │  Inactive  podman  codex-1           ││                                                                              │
 │  │ Aucun message pour l'instant      ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                      ││                                                                              │
@@ -139,14 +139,14 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priorité — rien ne demande votre at…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› ◐ ACP pretty name                 ⋯ ││                                                                              │
 │  Inactive  podman  codex-1           ││                                                                              │
 │  │ Aucun message pour l'instant      ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                      ││                                                                              │
@@ -197,11 +197,11 @@ ctrl+b f12 n'est associé à aucune commande ; ctrl+b : ouvre la palette de comm
 ╰──────────────────────────────────────╯│Opération : Reprise                                                           │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Étape en cours : en attente                                                   │
 │ Créer   Ouvrir   Filtre : ___________││Écoulé : 0 s · Profil : codex-1                                               │
-│○ Priorité                            ││                                                                              │
-│                                      ││Sélectionnez une autre session pour continuer à travailler.                   │
+│                                      ││                                                                              │
+│  Priorité — rien ne demande votre at…││Sélectionnez une autre session pour continuer à travailler.                   │
+│                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› ↻ ACP pretty name Reprise · en a… ⋯ ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -242,14 +242,14 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priorité — rien ne demande votre at…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Inactive  podman  codex-1           ││                                                                              │
 │  │ Aucun message pour l'instant      ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                      ││                                                                              │
@@ -287,14 +287,14 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priorité — rien ne demande votre at…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Inactive  podman  codex-1           ││                                                                              │
 │  │ Aucun message pour l'instant      ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                                                                                                      │
@@ -332,14 +332,14 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priorité — rien ne demande votre at…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Inactive  podman  codex-1           ││                                                                              │
 │  │ Aucun message pour l'instant      ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                      ││                                                                              │
@@ -377,14 +377,14 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Créer   Ouvrir   Filtre : ___________││                                                                              │
-│○ Priorité                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priorité — rien ne demande votre at…││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Inactive  podman  codex-1           ││                                                                              │
 │  │ Aucun message pour l'instant      ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  │                                   ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                      ││                                                                              │

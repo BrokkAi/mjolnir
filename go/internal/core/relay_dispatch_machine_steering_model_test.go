@@ -16,7 +16,11 @@
 package core
 
 import (
+	"fmt"
+	"iter"
 	"slices"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"testing"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -74,7 +78,7 @@ type dsState struct {
 	rendered                  []dsRendered
 }
 
-func (s dsState) clone() dsState {
+func (s dsState) Clone() dsState {
 	c := s
 	c.snapshot = s.snapshot.Clone()
 	if s.pendingWrite != nil {
@@ -83,6 +87,16 @@ func (s dsState) clone() dsState {
 	}
 	if s.pendingEvent != nil {
 		event := *s.pendingEvent
+		event.CommandID = cloneStringPtr(event.CommandID)
+		event.observationJSON = slices.Clone(event.observationJSON)
+		if observation, ok := event.Observation.(RelayObservationCommandInterrupted); ok {
+			observation.ContinuationID = cloneStringPtr(observation.ContinuationID)
+			if observation.Reason != nil {
+				reason := *observation.Reason
+				observation.Reason = &reason
+			}
+			event.Observation = observation
+		}
 		c.pendingEvent = &event
 	}
 	if s.delivered != nil {
@@ -90,24 +104,27 @@ func (s dsState) clone() dsState {
 	}
 	c.receipts = slices.Clone(s.receipts)
 	c.rendered = slices.Clone(s.rendered)
+	for i := range c.rendered {
+		c.rendered[i].Blocks = dmCloneBlocks(s.rendered[i].Blocks)
+	}
 	return c
 }
 
-func (s dsState) key(t testing.TB) string {
+func (s dsState) Key() string {
 	var pendingWrite any
 	if s.pendingWrite != nil {
-		pendingWrite = dmImage(t, s.pendingWrite)
+		pendingWrite = dmImage(s.pendingWrite)
 	}
 	var pendingEvent any
 	if s.pendingEvent != nil {
-		pendingEvent = dmJSON(t, s.pendingEvent.Observation)
+		pendingEvent = dmJSON(s.pendingEvent.Observation)
 	}
 	var failedWriteKind any
 	if s.failedWriteKind != "" {
 		failedWriteKind = s.failedWriteKind
 	}
-	return dmJSON(t, []any{
-		dmImage(t, &s.snapshot),
+	return dmLines([]any{
+		dmImage(&s.snapshot),
 		s.retry.String(),
 		s.admitted,
 		s.steerClaimed,
@@ -264,7 +281,7 @@ func dsRecoverAll(t *testing.T, snapshot *RelaySnapshot) {
 	for _, id := range list.CommandIDs {
 		m := dsMachine(snapshot)
 		if recovery, ok := dsLast(DispatchStep(&m, DispatchEventRecoverCommand{CommandID: id})).(DispatchEffectRecoveryCommand); !ok || recovery.Command != RecoveryCommandOther {
-			t.Fatalf("recovery of %s was %#v", id, recovery)
+			panic(fmt.Sprintf("recovery of %s was %#v", id, recovery))
 		}
 		interrupted, ok := dsLast(DispatchStep(&m, DispatchEventInterrupt{CommandID: id, Reason: OutcomeReasonWorkerRestarted, Message: "worker restarted"})).(DispatchEffectInterrupted)
 		if !ok || interrupted.Err != nil {
@@ -283,7 +300,7 @@ func dsRecoverAll(t *testing.T, snapshot *RelaySnapshot) {
 			Observation:  record.Observation,
 		}
 		if _, ok := dsLast(DispatchStep(&m, DispatchEventPreparedInterrupt{Event: event})).(DispatchEffectPersistJournal); !ok {
-			t.Fatal("the interruption was not persisted")
+			panic("the interruption was not persisted")
 		}
 		next := snapshot.Clone()
 		dmApply(t, &next, event.Observation)
@@ -326,8 +343,6 @@ func dsClaimAndReceive(t *testing.T, s *dsState, id string, nativeMutant bool) {
 	}
 }
 
-func (m *dsSteeringModel) Key(s dsState) string { return s.key(m.t) }
-
 func (m *dsSteeringModel) InitStates() []dsState {
 	t := m.t
 	var states []dsState
@@ -347,7 +362,7 @@ func (m *dsSteeringModel) InitStates() []dsState {
 		}
 		pending := machine.DetachClaim()
 		if _, ok := dsLast(DispatchStep(&pending, DispatchEventCommitted{Success: true})).(DispatchEffectSendToHarness); !ok {
-			t.Fatal("the active prompt claim was not sent")
+			panic("the active prompt claim was not sent")
 		}
 		snapshot = *persist.Snapshot
 		if m.nativeMutant {
@@ -432,7 +447,7 @@ func (m *dsSteeringModel) Actions(s dsState) []dsAction {
 
 func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool) {
 	t := m.t
-	s := old.clone()
+	s := old.Clone()
 	switch action.kind {
 	case dsActionAdmitSteer:
 		command := QueuedTurnTarget(&s.snapshot, true)
@@ -441,20 +456,20 @@ func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool
 		}
 		automatic := dsStep(&s.snapshot, DispatchEventAutomaticSteer{Context: AutomaticSteerContext{Enabled: true}})
 		if _, ok := automatic.(DispatchEffectAutomaticSteerNeedsCheckpoint); !ok {
-			t.Fatalf("automatic steer was %#v", automatic)
+			panic(fmt.Sprintf("automatic steer was %#v", automatic))
 		}
 		if _, ok := dsStep(&s.snapshot, DispatchEventAutomaticSteerCheckpoint{Pending: false}).(DispatchEffectAutomaticSteerNeedsClose); !ok {
-			t.Fatal("the checkpoint check did not ask for the close check")
+			panic("the checkpoint check did not ask for the close check")
 		}
 		if allowed, ok := dsStep(&s.snapshot, DispatchEventAutomaticSteerClose{Pending: false}).(DispatchEffectAutomaticSteerAllowed); !ok || !allowed.Allowed {
-			t.Fatal("the close check did not allow the steer")
+			panic("the close check did not allow the steer")
 		}
 		effect := dsStep(&s.snapshot, DispatchEventValidateSteer{Validation: SteerValidation{
 			Command: command,
 			Primary: QueuedTurnTarget(&s.snapshot, true),
 		}})
 		if valid, ok := effect.(DispatchEffectSteerValid); !ok || !valid.Valid {
-			t.Fatalf("steer validation was %#v", effect)
+			panic(fmt.Sprintf("steer validation was %#v", effect))
 		}
 		staleTarget := RelayCommandSteer{ActivePromptID: "other", QueuedPromptID: "prompt"}
 		stale := dsStep(&s.snapshot, DispatchEventValidateSteer{Validation: SteerValidation{
@@ -462,7 +477,7 @@ func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool
 			Primary: QueuedTurnTarget(&s.snapshot, true),
 		}})
 		if valid, ok := stale.(DispatchEffectSteerValid); !ok || valid.Valid {
-			t.Fatalf("stale steer validation was %#v", stale)
+			panic(fmt.Sprintf("stale steer validation was %#v", stale))
 		}
 		dmApply(t, &s.snapshot, RelayObservationCommandQueued{CommandID: "steer", Command: command, CreatedAtMs: 0})
 		s.admitted = true
@@ -480,7 +495,7 @@ func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool
 		}
 		pending := machine.DetachClaim()
 		if _, ok := dsLast(DispatchStep(&pending, DispatchEventCommitted{Success: true})).(DispatchEffectSendToHarness); !ok {
-			t.Fatal("the steer claim was not sent")
+			panic("the steer claim was not sent")
 		}
 		s.snapshot = *persist.Snapshot
 		s.steerClaimed = true
@@ -624,93 +639,100 @@ func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool
 	return s, true
 }
 
-func (m *dsSteeringModel) Properties() []ModelProperty[dsState] {
-	return []ModelProperty[dsState]{
-		ModelAlwaysProperty("held_prompt_not_sent_before_resolution", func(s dsState) bool {
-			return !s.promptStartedUnderHold && (!dsSteeringHeld(&s.snapshot) || !dsMayPromote(&s.snapshot, "prompt"))
-		}),
-		ModelAlwaysProperty("no_claim_under_hold", func(s dsState) bool { return !s.promptStartedUnderHold }),
-		ModelAlwaysProperty("retry_respects_hold", func(s dsState) bool { return !s.retryUnderHold }),
-		ModelAlwaysProperty("same_id_same_result", func(s dsState) bool { return s.replyValid }),
-		ModelAlwaysProperty("original_input_rendered_once", func(s dsState) bool {
-			for _, id := range []string{"active", "prompt"} {
-				count := 0
-				for _, rendered := range s.rendered {
-					if rendered.ID == id && len(rendered.Blocks) != 0 {
-						count++
-					}
-				}
-				if count > 1 {
-					return false
+func (m *dsSteeringModel) system() *modelcheck.System[dsState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m)
+	sys.Invariant("held_prompt_not_sent_before_resolution", dmInvariant(func(s dsState) bool {
+		return !s.promptStartedUnderHold && (!dsSteeringHeld(&s.snapshot) || !dsMayPromote(&s.snapshot, "prompt"))
+	}))
+	sys.Invariant("no_claim_under_hold", dmInvariant(func(s dsState) bool { return !s.promptStartedUnderHold }))
+	sys.Invariant("retry_respects_hold", dmInvariant(func(s dsState) bool { return !s.retryUnderHold }))
+	sys.Invariant("same_id_same_result", dmInvariant(func(s dsState) bool { return s.replyValid }))
+	sys.Invariant("original_input_rendered_once", dmInvariant(func(s dsState) bool {
+		for _, id := range []string{"active", "prompt"} {
+			count := 0
+			for _, rendered := range s.rendered {
+				if rendered.ID == id && len(rendered.Blocks) != 0 {
+					count++
 				}
 			}
+			if count > 1 {
+				return false
+			}
+		}
+		return true
+	}))
+	sys.Invariant("terminal_commands_settled", dmInvariant(func(s dsState) bool {
+		if len(m.Actions(s)) != 0 {
 			return true
-		}),
-		ModelAlwaysProperty("terminal_commands_settled", func(s dsState) bool {
-			if !isTerminal[dsState, dsAction](m, s) {
-				return true
+		}
+		for _, handled := range s.snapshot.HandledCommands {
+			if handled.TerminalOrdinal == nil {
+				return false
 			}
-			for _, handled := range s.snapshot.HandledCommands {
-				if handled.TerminalOrdinal == nil {
-					return false
-				}
+		}
+		return true
+	}))
+	sys.Invariant("never_sent_twice", dmInvariant(func(s dsState) bool {
+		ids := slices.Clone(s.receipts)
+		slices.Sort(ids)
+		return len(slices.Compact(ids)) == len(s.receipts)
+	}))
+	sys.Invariant("send_implies_native_use_recorded", dmInvariant(func(s dsState) bool {
+		return !s.steerClaimed ||
+			(s.snapshot.NativeUseEvidence != nil && s.snapshot.NativeUseEvidence.Usage != NativeSessionUseUnused)
+	}))
+	sys.Invariant("crashed_prompt_not_completed_by_old_harness", dmInvariant(func(s dsState) bool { return !s.oldHarnessCompleted }))
+	sys.Reachable("crashed_promoted_prompt", func(s dsState) bool { return s.crashedPromoted && s.promptDone })
+	sys.Reachable("unknown_received", func(s dsState) bool { return s.delivered != nil && *s.delivered })
+	sys.Reachable("unknown_not_received", func(s dsState) bool { return s.delivered != nil && !*s.delivered })
+	sys.Reachable("hold_blocks_retry", func(s dsState) bool { return s.blockedRetry })
+	sys.Reachable("capacity_hold_blocks_retry", func(s dsState) bool {
+		return s.retry == dsRetryCapacity && s.blockedRetry
+	})
+	sys.Reachable("authentication_hold_blocks_retry", func(s dsState) bool {
+		return s.retry == dsRetryAuthentication && s.blockedRetry
+	})
+	sys.Reachable("retry_after_resolution", func(s dsState) bool { return s.retryAfterResolution })
+	sys.Reachable("resolved_prompt_finishes", func(s dsState) bool { return s.resolved && s.promptDone })
+	sys.Reachable("uncertain_recovered", func(s dsState) bool { return s.uncertainRecovered })
+	sys.Reachable("steer_write_failure_recovered", func(s dsState) bool { return s.failedWriteRecovered })
+	sys.Reachable("rolled_back_recovered", func(s dsState) bool { return s.failedWriteKind == "rolled_back" })
+	sys.Reachable("unknown_written_recovered", func(s dsState) bool { return s.failedWriteKind == "unknown_written" })
+	sys.Reachable("unknown_unwritten_recovered", func(s dsState) bool { return s.failedWriteKind == "unknown_unwritten" })
+	sys.Reachable("move_hold_during_uncertain_steer", func(s dsState) bool { return s.holdSeen })
+	sys.Reachable("move_hold_cleared_while_uncertain", func(s dsState) bool { return s.holdClearedUncertain })
+	sys.Reachable("retry_blocked_after_recovery", func(s dsState) bool { return s.retryCheckedAfterRecovery })
+	return sys
+}
+
+func (m *dsSteeringModel) Name() string { return "dispatch" }
+func (m *dsSteeringModel) Moves(s dsState) iter.Seq2[string, dsState] {
+	return func(yield func(string, dsState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("step %v", action), next) {
+				return
 			}
-			return true
-		}),
-		ModelAlwaysProperty("never_sent_twice", func(s dsState) bool {
-			ids := slices.Clone(s.receipts)
-			slices.Sort(ids)
-			return len(slices.Compact(ids)) == len(s.receipts)
-		}),
-		// R1 checks every send; this scenario checks the same invariant once
-		// steering has reached its claim, including promoted sends.
-		ModelAlwaysProperty("send_implies_native_use_recorded", func(s dsState) bool {
-			return !s.steerClaimed ||
-				(s.snapshot.NativeUseEvidence != nil && s.snapshot.NativeUseEvidence.Usage != NativeSessionUseUnused)
-		}),
-		ModelAlwaysProperty("crashed_prompt_not_completed_by_old_harness", func(s dsState) bool { return !s.oldHarnessCompleted }),
-		ModelSometimesProperty("crashed_promoted_prompt", func(s dsState) bool { return s.crashedPromoted && s.promptDone }),
-		ModelSometimesProperty("unknown_received", func(s dsState) bool { return s.delivered != nil && *s.delivered }),
-		ModelSometimesProperty("unknown_not_received", func(s dsState) bool { return s.delivered != nil && !*s.delivered }),
-		ModelSometimesProperty("hold_blocks_retry", func(s dsState) bool { return s.blockedRetry }),
-		ModelSometimesProperty("capacity_hold_blocks_retry", func(s dsState) bool {
-			return s.retry == dsRetryCapacity && s.blockedRetry
-		}),
-		ModelSometimesProperty("authentication_hold_blocks_retry", func(s dsState) bool {
-			return s.retry == dsRetryAuthentication && s.blockedRetry
-		}),
-		ModelSometimesProperty("retry_after_resolution", func(s dsState) bool { return s.retryAfterResolution }),
-		ModelSometimesProperty("resolved_prompt_finishes", func(s dsState) bool { return s.resolved && s.promptDone }),
-		ModelSometimesProperty("uncertain_recovered", func(s dsState) bool { return s.uncertainRecovered }),
-		ModelSometimesProperty("steer_write_failure_recovered", func(s dsState) bool { return s.failedWriteRecovered }),
-		ModelSometimesProperty("rolled_back_recovered", func(s dsState) bool { return s.failedWriteKind == "rolled_back" }),
-		ModelSometimesProperty("unknown_written_recovered", func(s dsState) bool { return s.failedWriteKind == "unknown_written" }),
-		ModelSometimesProperty("unknown_unwritten_recovered", func(s dsState) bool { return s.failedWriteKind == "unknown_unwritten" }),
-		ModelSometimesProperty("move_hold_during_uncertain_steer", func(s dsState) bool { return s.holdSeen }),
-		ModelSometimesProperty("move_hold_cleared_while_uncertain", func(s dsState) bool { return s.holdClearedUncertain }),
-		ModelSometimesProperty("retry_blocked_after_recovery", func(s dsState) bool { return s.retryCheckedAfterRecovery }),
+		}
 	}
 }
 
 func TestSteeringAndBothRetriesRespectUncertainHold(t *testing.T) {
 	t.Parallel()
 	model := &dsSteeringModel{t: t}
-	assertAcyclic[dsState, dsAction](t, model)
-	ModelCheckBFS[dsState, dsAction](model).AssertProperties(t)
+	dmCheck(t, model.system().Acyclic("settles"), "crashed_promoted_prompt", "unknown_received", "unknown_not_received", "hold_blocks_retry", "capacity_hold_blocks_retry", "authentication_hold_blocks_retry", "retry_after_resolution", "resolved_prompt_finishes", "uncertain_recovered", "steer_write_failure_recovered", "rolled_back_recovered", "unknown_written_recovered", "unknown_unwritten_recovered", "move_hold_during_uncertain_steer", "move_hold_cleared_while_uncertain", "retry_blocked_after_recovery")
 }
 
 func TestNativeUseOmissionMutantIsCaughtDuringSteering(t *testing.T) {
 	t.Parallel()
-	checker := ModelCheckBFS[dsState, dsAction](&dsSteeringModel{t: t, nativeMutant: true})
-	t.Logf("steering native-use omission: %v", checker.AssertAnyDiscovery(t, "send_implies_native_use_recorded").IntoActions())
+	dmMutantCheck(t, (&dsSteeringModel{t: t, nativeMutant: true}).system(), "send_implies_native_use_recorded")
 }
 
 func TestOldRetryQueueCountMutantsAreCaught(t *testing.T) {
 	t.Parallel()
 	for _, retry := range []dsRetry{dsRetryAuthentication, dsRetryCapacity} {
 		model := &dsSteeringModel{t: t, oldGate: ptrTo(retry)}
-		checker := ModelCheckBFS[dsState, dsAction](model)
-		t.Logf("old %s retry gate: %v", retry, checker.AssertAnyDiscovery(t, "retry_respects_hold").IntoActions())
+		dmMutantCheck(t, model.system(), "retry_respects_hold")
 	}
 }
 
@@ -731,15 +753,15 @@ type dsTargetState struct {
 	staleRejected    bool
 }
 
-func (s dsTargetState) clone() dsTargetState {
+func (s dsTargetState) Clone() dsTargetState {
 	c := s
 	c.snapshot = s.snapshot.Clone()
 	return c
 }
 
-func (s dsTargetState) key(t testing.TB) string {
-	return dmJSON(t, []any{
-		dmImage(t, &s.snapshot),
+func (s dsTargetState) Key() string {
+	return dmLines([]any{
+		dmImage(&s.snapshot),
 		s.advertised,
 		s.original,
 		s.activeChanged,
@@ -775,8 +797,6 @@ func dsExpectedTarget(snapshot *RelaySnapshot) RelayCommand {
 	}
 }
 
-func (m *dsTargetModel) Key(s dsTargetState) string { return s.key(m.t) }
-
 func (m *dsTargetModel) InitStates() []dsTargetState {
 	steering := &dsSteeringModel{t: m.t}
 	snapshot := steering.InitStates()[0].snapshot
@@ -808,7 +828,7 @@ func (m *dsTargetModel) Actions(s dsTargetState) []dsTargetAction {
 }
 
 func (m *dsTargetModel) NextState(old dsTargetState, action dsTargetAction) (dsTargetState, bool) {
-	s := old.clone()
+	s := old.Clone()
 	switch action {
 	case dsTargetAdvertise:
 		current := QueuedTurnTarget(&s.snapshot, true)
@@ -847,29 +867,42 @@ func (m *dsTargetModel) NextState(old dsTargetState, action dsTargetAction) (dsT
 	return s, true
 }
 
-func (m *dsTargetModel) Properties() []ModelProperty[dsTargetState] {
-	return []ModelProperty[dsTargetState]{
-		ModelAlwaysProperty("advertises_current_target", func(s dsTargetState) bool { return !s.badAdvertisement }),
-		ModelAlwaysProperty("admission_rechecks_target", func(s dsTargetState) bool { return !s.badAdmission }),
-		ModelSometimesProperty("stale_active_and_queue_rejected", func(s dsTargetState) bool {
-			return s.staleRejected && s.activeChanged && s.queueChanged
-		}),
+func (m *dsTargetModel) system() *modelcheck.System[dsTargetState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m)
+	sys.Invariant("advertises_current_target", dmInvariant(func(s dsTargetState) bool { return !s.badAdvertisement }))
+	sys.Invariant("admission_rechecks_target", dmInvariant(func(s dsTargetState) bool { return !s.badAdmission }))
+	sys.Reachable("stale_active_and_queue_rejected", func(s dsTargetState) bool {
+		return s.staleRejected && s.activeChanged && s.queueChanged
+	})
+	return sys
+}
+
+func (m *dsTargetModel) Name() string { return "dispatch" }
+func (m *dsTargetModel) Moves(s dsTargetState) iter.Seq2[string, dsTargetState] {
+	return func(yield func(string, dsTargetState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("step %v", action), next) {
+				return
+			}
+		}
 	}
 }
 
 func TestTargetAdvertisementAndAdmissionFollowChangingIDs(t *testing.T) {
 	t.Parallel()
-	ModelCheckBFS[dsTargetState, dsTargetAction](&dsTargetModel{t: t}).AssertProperties(t)
+	dmCheck(t, (&dsTargetModel{t: t}).system(), "stale_active_and_queue_rejected")
 }
 
 func TestStaleTargetAdvertisementMutantIsCaught(t *testing.T) {
 	t.Parallel()
 	for _, staleActive := range []bool{true, false} {
-		checker := ModelCheckBFS[dsTargetState, dsTargetAction](&dsTargetModel{t: t, staleMutant: ptrTo(staleActive)})
+		model := &dsTargetModel{t: t, staleMutant: ptrTo(staleActive)}
 		name := "queue"
 		if staleActive {
 			name = "active"
 		}
-		t.Logf("stale %s advertisement: %v", name, checker.AssertAnyDiscovery(t, "advertises_current_target").IntoActions())
+		t.Logf("stale %s advertisement", name)
+		dmMutantCheck(t, model.system(), "advertises_current_target")
 	}
 }

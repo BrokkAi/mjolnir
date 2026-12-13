@@ -473,6 +473,10 @@ var RelayRootArtifacts = []string{
 // before the root it writes to is removed.
 const WorkerPIDFile = "worker.pid"
 
+// Only fenced workers write these distinct evidence files.
+const FencedWorkerStartupFile = "worker-fenced-startup.json"
+const FencedWorkerExitFile = "worker-fenced-exit.json"
+
 // WorkerStartupFile is the file in which a starting worker daemon records the
 // step it is on, inside its worker root. It exists from the first moment of
 // the process, before the control socket, so a controller waiting for that

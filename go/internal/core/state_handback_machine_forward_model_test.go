@@ -4,7 +4,12 @@
 
 package core
 
-import "testing"
+import (
+	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
+	"iter"
+	"testing"
+)
 
 type fwdQuery struct {
 	stopped  bool
@@ -231,76 +236,99 @@ func (m forwardModel) NextState(s fwdState, action fwdAction) (fwdState, bool) {
 	return n, true
 }
 
-func (m forwardModel) Properties() []ModelProperty[fwdState] {
-	props := []ModelProperty[fwdState]{
-		ModelAlwaysProperty("no_forward_to_stopped_child", func(s fwdState) bool { return !s.forwardedAfterStop }),
-		ModelAlwaysProperty("stopped_child_question_is_pruned", func(s fwdState) bool {
-			return !s.stopped || !s.rowPending || !modelIsTerminal(m, s)
-		}),
+func (s fwdState) Clone() fwdState { return s }
+func (s fwdState) Key() string {
+	return fmt.Sprintf("faults=%v\nstopped=%v\nquestionWaiting=%v\nrowPending=%v\npruned=%v\nforwardedAfterStop=%v\ndaemonUp=%v\nworkerUp=%v\nobserved=%v\ndue=%v\nqueryReply=%v\nforwardReply=%v\nstopReply=%v\npruneReply=%v\n", s.faults, s.stopped, s.questionWaiting, s.rowPending, s.pruned, s.forwardedAfterStop, s.daemonUp, s.workerUp, s.observed, s.due, s.queryReply, s.forwardReply, s.stopReply, s.pruneReply)
+}
+func (m forwardModel) Name() string { return "forward" }
+func (m forwardModel) Moves(s fwdState) iter.Seq2[string, fwdState] {
+	return func(yield func(string, fwdState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("action %v", action), next) {
+				return
+			}
+		}
 	}
+}
+func (m forwardModel) terminal(s fwdState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m forwardModel) system() (*modelcheck.System[fwdState], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	var faults []string
+
+	hbInvariant(sys, "no_forward_to_stopped_child", func(s fwdState) bool { return !s.forwardedAfterStop })
+	hbInvariant(sys, "stopped_child_question_is_pruned", func(s fwdState) bool {
+		return !s.stopped || !s.rowPending || !m.terminal(s)
+	})
 	for _, entry := range fwdActions {
 		for _, fault := range entry.faults {
 			switch fault {
 			case hbFaultDaemonCrash:
-				props = append(props, ModelSometimesProperty("daemon_crash_reachable", func(s fwdState) bool {
+				faults = append(faults, "daemon_crash_reachable")
+				sys.Reachable("daemon_crash_reachable", func(s fwdState) bool {
 					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
+				})
 			case hbFaultWorkerCrash:
-				props = append(props, ModelSometimesProperty("worker_crash_reachable", func(s fwdState) bool {
+				faults = append(faults, "worker_crash_reachable")
+				sys.Reachable("worker_crash_reachable", func(s fwdState) bool {
 					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
+				})
 			case hbFaultSnapshotRead:
-				props = append(props, ModelSometimesProperty("query_reply_loss_reachable", func(s fwdState) bool {
+				faults = append(faults, "query_reply_loss_reachable")
+				sys.Reachable("query_reply_loss_reachable", func(s fwdState) bool {
 					return s.faults.hasFired(hbFaultSnapshotRead)
-				}))
+				})
 			case hbFaultStopWrite:
-				props = append(props, ModelSometimesProperty("stop_reply_loss_reachable", func(s fwdState) bool {
+				faults = append(faults, "stop_reply_loss_reachable")
+				sys.Reachable("stop_reply_loss_reachable", func(s fwdState) bool {
 					return s.faults.hasFired(hbFaultStopWrite)
-				}))
+				})
 			case hbFaultForwardWrite:
-				props = append(props, ModelSometimesProperty("forward_reply_loss_reachable", func(s fwdState) bool {
+				faults = append(faults, "forward_reply_loss_reachable")
+				sys.Reachable("forward_reply_loss_reachable", func(s fwdState) bool {
 					return s.faults.hasFired(hbFaultForwardWrite)
-				}))
+				})
 			case hbFaultPruneWrite:
-				props = append(props, ModelSometimesProperty("prune_reply_loss_reachable", func(s fwdState) bool {
+				faults = append(faults, "prune_reply_loss_reachable")
+				sys.Reachable("prune_reply_loss_reachable", func(s fwdState) bool {
 					return s.faults.hasFired(hbFaultPruneWrite)
-				}))
+				})
 			default:
 				panic("fault is not used by forward scenario")
 			}
 		}
 	}
-	return props
+	return sys, faults
 }
-
-func (m forwardModel) Key(s fwdState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m forwardModel) ValueKey(s fwdState) any { return s }
 
 func TestStoppedChildDoesNotReceiveForwardedQuestions(t *testing.T) {
 	t.Parallel()
 	model := forwardModel{ignoreState: false, ignorePrune: false}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := (model).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 func TestStoppedChildReceivesForwardedQuestionMutant(t *testing.T) {
 	t.Parallel()
-	checker := modelCheck(forwardModel{ignoreState: true, ignorePrune: false}, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertAnyDiscovery(t, "no_forward_to_stopped_child")
+	sys, faults := (forwardModel{ignoreState: true, ignorePrune: false}).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	hbRequireViolation(t, checker, "no_forward_to_stopped_child")
 }
 
 func TestStaleQuestionIsNotPrunedMutant(t *testing.T) {
 	t.Parallel()
-	checker := modelCheck(forwardModel{ignoreState: false, ignorePrune: true}, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertAnyDiscovery(t, "stopped_child_question_is_pruned")
+	sys, faults := (forwardModel{ignoreState: false, ignorePrune: true}).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	hbRequireViolation(t, checker, "stopped_child_question_is_pruned")
 }

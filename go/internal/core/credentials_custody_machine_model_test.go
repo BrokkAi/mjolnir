@@ -34,6 +34,10 @@ package core
 
 import (
 	"fmt"
+	"iter"
+	"strconv"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"strings"
 	"sync"
 	"testing"
@@ -1898,27 +1902,27 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 	return s, true
 }
 
-func (m custodian) Properties() []ModelProperty[cuState] {
-	ghost := func(name string, bit uint32) ModelProperty[cuState] {
-		return ModelAlwaysProperty(name, func(s cuState) bool { return s.ghost&bit == 0 })
+func (m custodian) Properties() []cuProperty {
+	ghost := func(name string, bit uint32) cuProperty {
+		return cuAlways(name, func(s cuState) bool { return s.ghost&bit == 0 })
 	}
-	witness := func(name string, bit uint32) ModelProperty[cuState] {
-		return ModelSometimesProperty(name, func(s cuState) bool { return s.witness&bit != 0 })
+	witness := func(name string, bit uint32) cuProperty {
+		return cuSometimes(name, func(s cuState) bool { return s.witness&bit != 0 })
 	}
-	lostSome := func(name string, kind cuKind, refused bool) ModelProperty[cuState] {
+	lostSome := func(name string, kind cuKind, refused bool) cuProperty {
 		reply := cuReply{kind: cuReplyDone}
 		if refused {
 			reply = cuReply{kind: cuReplyRefused}
 		}
-		return ModelSometimesProperty(name, func(s cuState) bool {
+		return cuSometimes(name, func(s cuState) bool {
 			return s.lost&cuLoseBit(kind, reply) != 0
 		})
 	}
-	return []ModelProperty[cuState]{
+	return []cuProperty{
 		// The newest grant ever issued is held by the profile, a staged copy,
 		// or a receipt a row authorizes; a read that failed on the way out is
 		// reported instead.
-		ModelAlwaysProperty("newest_grant_is_held", func(s cuState) bool {
+		cuAlways("newest_grant_is_held", func(s cuState) bool {
 			if s.excused {
 				return true
 			}
@@ -1943,7 +1947,7 @@ func (m custodian) Properties() []ModelProperty[cuState] {
 			return true
 		}),
 		// A receipt a Move made always has the row that authorizes it.
-		ModelAlwaysProperty("receipts_have_authority", func(s cuState) bool {
+		cuAlways("receipts_have_authority", func(s cuState) bool {
 			for op, receipt := range s.worker.receipts {
 				if receipt.ok && !receipt.v.foreign && !s.rows[op].ok {
 					return false
@@ -1953,7 +1957,7 @@ func (m custodian) Properties() []ModelProperty[cuState] {
 		}),
 		// Once the worker is quiet, the login, any link and the ownership
 		// record name one profile.
-		ModelAlwaysProperty("home_belongs_to_one_profile", func(s cuState) bool {
+		cuAlways("home_belongs_to_one_profile", func(s cuState) bool {
 			if !s.home.ok {
 				return true
 			}
@@ -1990,8 +1994,8 @@ func (m custodian) Properties() []ModelProperty[cuState] {
 		ghost("prune_only_when_absence_is_proven", cuGPrunedLive),
 		ghost("a_key_the_target_supplies_stays", cuGKeyStripped),
 		// Every execution ends with nothing half done.
-		ModelAlwaysProperty("terminal_states_hold_no_open_work", func(s cuState) bool {
-			if !modelIsTerminal(m, s) || !s.home.ok {
+		cuAlways("terminal_states_hold_no_open_work", func(s cuState) bool {
+			if !m.terminal(s) || !s.home.ok {
 				return true
 			}
 			if !(s.drain.ph.kind == cuDrainIdle &&
@@ -2039,7 +2043,7 @@ func (m custodian) Properties() []ModelProperty[cuState] {
 		witness("restore_writes", cuWRestored),
 		witness("a_link_is_replaced", cuWLinkReplaced),
 		witness("a_profile_is_picked", cuWPicked),
-		ModelSometimesProperty("a_link_points_at_another_profile", func(s cuState) bool {
+		cuSometimes("a_link_points_at_another_profile", func(s cuState) bool {
 			return s.home.ok && s.home.v.login.kind == cuLoginLink && s.home.v.login.to != s.sess
 		}),
 		witness("a_restart_is_refused", cuWMoveRefused),
@@ -2054,12 +2058,289 @@ func (m custodian) Properties() []ModelProperty[cuState] {
 	}
 }
 
-func (m custodian) Key(s cuState) string { return modelKey(s) }
+func (s cuState) Clone() cuState { return s }
+func (s cuState) Key() string {
+	b := make([]byte, 0, 2048)
+	b = append(b, "exists="...)
+	for _, v1 := range s.exists {
+		b = strconv.AppendBool(b, v1)
+		b = append(b, '/')
+	}
+	b = append(b, '\n')
+	b = append(b, "pgen="...)
+	for _, v2 := range s.pgen {
+		b = strconv.AppendInt(b, int64(v2), 10)
+		b = append(b, '/')
+	}
+	b = append(b, '\n')
+	b = append(b, "hw="...)
+	for _, v3 := range s.hw {
+		b = strconv.AppendInt(b, int64(v3), 10)
+		b = append(b, '/')
+	}
+	b = append(b, '\n')
+	b = append(b, "home="...)
+	b = strconv.AppendBool(b, s.home.ok)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.home.v.login.kind), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.home.v.login.owner), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.home.v.login.rot), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.home.v.login.to), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.home.v.ownership), 10)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "worker="...)
+	b = strconv.AppendBool(b, s.worker.alive)
+	b = append(b, '/')
+	b = strconv.AppendBool(b, s.worker.writer)
+	b = append(b, '/')
+	b = strconv.AppendBool(b, s.worker.wal)
+	b = append(b, '/')
+	b = strconv.AppendBool(b, s.worker.candidate.ok)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.worker.candidate.v.dest), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.worker.candidate.v.rot), 10)
+	b = append(b, '/')
+	b = strconv.AppendBool(b, s.worker.candidate.v.link)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.worker.reload.kind), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.worker.reload.step), 10)
+	b = append(b, '/')
+	for _, v4 := range s.worker.receipts {
+		b = strconv.AppendBool(b, v4.ok)
+		b = append(b, '/')
+		b = strconv.AppendInt(b, int64(v4.v.owner), 10)
+		b = append(b, '/')
+		b = strconv.AppendInt(b, int64(v4.v.rot), 10)
+		b = append(b, '/')
+		b = strconv.AppendBool(b, v4.v.foreign)
+		b = append(b, '/')
+	}
+	b = strconv.AppendBool(b, s.worker.held)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "rows="...)
+	for _, v5 := range s.rows {
+		b = strconv.AppendBool(b, v5.ok)
+		b = append(b, '/')
+		b = strconv.AppendInt(b, int64(v5.v), 10)
+		b = append(b, '/')
+	}
+	b = append(b, '\n')
+	b = append(b, "mv="...)
+	b = strconv.AppendBool(b, s.mv.ok)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.mv.v), 10)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "dest="...)
+	b = strconv.AppendInt(b, int64(s.dest), 10)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "sess="...)
+	b = strconv.AppendInt(b, int64(s.sess), 10)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "drain="...)
+	b = strconv.AppendInt(b, int64(s.drain.ph.kind), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.drain.ph.id), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.drain.ph.receipt.owner), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.drain.ph.receipt.rot), 10)
+	b = append(b, '/')
+	b = strconv.AppendBool(b, s.drain.ph.receipt.foreign)
+	b = append(b, '/')
+	b = strconv.AppendBool(b, s.drain.ph.more)
+	b = append(b, '/')
+	b = strconv.AppendBool(b, s.drain.cursor.ok)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.drain.cursor.v), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.drain.seen), 10)
+	b = append(b, '/')
+	b = strconv.AppendBool(b, s.drain.deferred)
+	b = append(b, '/')
+	b = strconv.AppendBool(b, s.drain.rpcFailed)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "sync="...)
+	b = strconv.AppendInt(b, int64(s.sync.kind), 10)
+	b = append(b, '/')
+	b = strconv.AppendBool(b, s.sync.copy.ok)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.sync.copy.v.owner), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.sync.copy.v.rot), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.sync.rot), 10)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "stop="...)
+	b = strconv.AppendBool(b, s.stop.path.ok)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.stop.path.v), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.stop.ph.kind), 10)
+	b = append(b, '/')
+	b = strconv.AppendBool(b, s.stop.ph.copy.ok)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.stop.ph.copy.v.owner), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.stop.ph.copy.v.rot), 10)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "flights="...)
+	for _, v6 := range s.flights {
+		b = strconv.AppendBool(b, v6.ok)
+		b = append(b, '/')
+		b = strconv.AppendInt(b, int64(v6.v.kind), 10)
+		b = append(b, '/')
+		b = strconv.AppendInt(b, int64(v6.v.reply.kind), 10)
+		b = append(b, '/')
+		b = strconv.AppendBool(b, v6.v.reply.item.ok)
+		b = append(b, '/')
+		b = strconv.AppendInt(b, int64(v6.v.reply.item.v.id), 10)
+		b = append(b, '/')
+		b = strconv.AppendInt(b, int64(v6.v.reply.item.v.receipt.owner), 10)
+		b = append(b, '/')
+		b = strconv.AppendInt(b, int64(v6.v.reply.item.v.receipt.rot), 10)
+		b = append(b, '/')
+		b = strconv.AppendBool(b, v6.v.reply.item.v.receipt.foreign)
+		b = append(b, '/')
+		b = strconv.AppendBool(b, v6.v.reply.more)
+		b = append(b, '/')
+		b = strconv.AppendBool(b, v6.v.reply.deferred)
+		b = append(b, '/')
+		b = strconv.AppendBool(b, v6.v.reply.copy.ok)
+		b = append(b, '/')
+		b = strconv.AppendInt(b, int64(v6.v.reply.copy.v.owner), 10)
+		b = append(b, '/')
+		b = strconv.AppendInt(b, int64(v6.v.reply.copy.v.rot), 10)
+		b = append(b, '/')
+	}
+	b = append(b, '\n')
+	b = append(b, "observed="...)
+	b = strconv.AppendBool(b, s.observed.ok)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.observed.v.kind), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.observed.v.owner), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.observed.v.rot), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.observed.v.to), 10)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "budget="...)
+	b = strconv.AppendInt(b, int64(s.budget.crash), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.budget.workerCrash), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.budget.lost), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.budget.refresh), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.budget.syncs), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.budget.stops), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.budget.moves), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.budget.drains), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.budget.busy), 10)
+	b = append(b, '/')
+	b = strconv.AppendInt(b, int64(s.budget.picks), 10)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "ghost="...)
+	b = strconv.AppendInt(b, int64(s.ghost), 10)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "witness="...)
+	b = strconv.AppendInt(b, int64(s.witness), 10)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "lost="...)
+	b = strconv.AppendInt(b, int64(s.lost), 10)
+	b = append(b, '/')
+	b = append(b, '\n')
+	b = append(b, "excused="...)
+	b = strconv.AppendBool(b, s.excused)
+	b = append(b, '/')
+	b = append(b, '\n')
+	return string(b)
+}
 
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m custodian) ValueKey(s cuState) any { return s }
+type cuProperty struct {
+	name      string
+	reachable bool
+	condition func(cuState) bool
+}
 
+func cuAlways(name string, condition func(cuState) bool) cuProperty {
+	return cuProperty{name: name, condition: condition}
+}
+func cuSometimes(name string, condition func(cuState) bool) cuProperty {
+	return cuProperty{name: name, reachable: true, condition: condition}
+}
+func (m custodian) Name() string { return "custody" }
+func (m custodian) Moves(s cuState) iter.Seq2[string, cuState] {
+	return func(yield func(string, cuState) bool) {
+		for _, action := range m.Actions(s) {
+			if next, ok := m.NextState(s.Clone(), action); ok && !yield(action.String(), next) {
+				return
+			}
+		}
+	}
+}
+func (m custodian) terminal(s cuState) bool {
+	for _, action := range m.Actions(s) {
+		if _, ok := m.NextState(s, action); ok {
+			return false
+		}
+	}
+	return true
+}
+func (m custodian) system() *modelcheck.System[cuState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	for _, p := range m.Properties() {
+		if p.reachable {
+			sys.Reachable(p.name, p.condition)
+		} else {
+			sys.Invariant(p.name, func(s cuState) error {
+				if !p.condition(s) {
+					return fmt.Errorf("condition failed")
+				}
+				return nil
+			})
+		}
+	}
+	return sys
+}
+func cuNoViolation(t *testing.T, res modelcheck.Result[cuState], name string) {
+	t.Helper()
+	if v, ok := res.Violation(name); ok {
+		t.Errorf("%s", modelcheck.FormatViolation(v))
+	}
+}
+func cuViolation(t *testing.T, res modelcheck.Result[cuState], name string) string {
+	t.Helper()
+	v, ok := res.Violation(name)
+	if !ok {
+		t.Errorf("expected violation %s", name)
+		return ""
+	}
+	return modelcheck.FormatViolation(v)
+}
 func (m custodian) canPush() bool {
 	if !m.init.home.ok {
 		return false
@@ -2132,8 +2413,13 @@ func (m custodian) faultWitnesses() []string {
 
 // ---- the checks ----------------------------------------------------------------
 
-func cuRun(model custodian) *ModelChecker[cuState, cuAction] {
-	return modelCheck(model, 0)
+func cuRun(t *testing.T, model custodian) modelcheck.Result[cuState] {
+	t.Helper()
+	res := model.system().Explore(modelcheck.Options{MaxStates: 5_000_000})
+	if res.Truncated {
+		t.Error("exploration truncated")
+	}
+	return res
 }
 
 // cuKnownDefects are the properties production does not satisfy yet, with the
@@ -2194,27 +2480,27 @@ func cuRequiredWitnesses(name string) []string {
 func cuCheckScenario(t *testing.T, name string, scenario cuScenario) {
 	t.Helper()
 	model := scenario(cuMutantNone)
-	modelAssertAcyclic(t, model)
 	properties := model.Properties()
 	faults := model.faultWitnesses()
-	checker := cuRun(model)
+	checker := cuRun(t, model)
+	cuNoViolation(t, checker, "acyclic")
 	known := cuKnownDefects(name)
 	for _, property := range properties {
-		if property.Expectation == ModelAlways && !cuContains(known, property.Name) {
-			checker.AssertNoDiscovery(t, property.Name)
+		if !property.reachable && !cuContains(known, property.name) {
+			cuNoViolation(t, checker, property.name)
 		}
 	}
 	for _, witness := range append(faults, cuRequiredWitnesses(name)...) {
-		if _, found := checker.Discovery(witness); !found {
+		if _, found := checker.Witness(witness); !found {
 			t.Errorf("scenario %s never reaches %s", name, witness)
 		}
 	}
 	for _, defect := range known {
-		if _, found := checker.Discovery(defect); !found {
+		if _, found := checker.Violation(defect); !found {
 			t.Errorf("scenario %s: known defect %s no longer reproduces; promote it", name, defect)
 		}
 	}
-	t.Logf("%s: %d states, %d unique", name, checker.StateCount(), checker.UniqueStateCount())
+	t.Logf("%s: %d edges, %d states", name, checker.Edges, checker.States)
 }
 
 func cuContains(list []string, name string) bool {
@@ -2403,8 +2689,8 @@ func cuAssertMutantsCaught(t *testing.T, group string) {
 		if cuMutantGroup(model, row.mutant) != group {
 			continue
 		}
-		checker := cuRun(model)
-		t.Logf("%v -> %s: %v", row.mutant, row.property, checker.AssertAnyDiscovery(t, row.property).IntoActions())
+		checker := cuRun(t, model)
+		t.Logf("%v -> %s: %v", row.mutant, row.property, cuViolation(t, checker, row.property))
 	}
 }
 
@@ -2460,7 +2746,7 @@ func TestLoginCustodyMachineEveryMutantRowHasAGroup(t *testing.T) {
 // reason.
 var cuNoMutant = [][2]string{{
 	"terminal_states_hold_no_open_work",
-	"a property of the model's own procedures, kept by `assertAcyclic` and the settled check in " +
+	"a property of the model's own procedures, kept by the acyclicity check and the settled check in " +
 		"every scenario; production has no decision to mutate",
 }}
 
@@ -2469,26 +2755,26 @@ func TestLoginCustodyMachineEveryPropertyHasAMutantOrAReason(t *testing.T) {
 	t.Parallel()
 	rows := cuMutantRows()
 	for _, property := range cuStopScenario(cuMutantNone).Properties() {
-		if property.Expectation != ModelAlways {
+		if property.reachable {
 			continue
 		}
 		killed := false
 		for _, row := range rows {
-			if row.property == property.Name {
+			if row.property == property.name {
 				killed = true
 			}
 		}
 		excused := false
 		for _, entry := range cuNoMutant {
-			if entry[0] == property.Name {
+			if entry[0] == property.name {
 				excused = true
 			}
 		}
 		if !killed && !excused {
-			t.Errorf("property %s has no mutant and no reason", property.Name)
+			t.Errorf("property %s has no mutant and no reason", property.name)
 		}
 		if killed && excused {
-			t.Errorf("%s has both", property.Name)
+			t.Errorf("%s has both", property.name)
 		}
 	}
 }
@@ -2510,13 +2796,13 @@ func TestLoginCustodyMachineKnownDefectHarvestGap(t *testing.T) {
 	} {
 		model := cuStopScenario(cuMutantNone)
 		model.paths = []StopPath{path}
-		t.Logf("%v: %v", path, cuRun(model).AssertAnyDiscovery(t, "newest_grant_is_held").IntoActions())
+		t.Logf("%v: %v", path, cuViolation(t, cuRun(t, model), "newest_grant_is_held"))
 		model.harvestEverywhere = true
-		cuRun(model).AssertNoDiscovery(t, "newest_grant_is_held")
+		cuNoViolation(t, cuRun(t, model), "newest_grant_is_held")
 	}
 	park := cuStopScenario(cuMutantNone)
 	park.paths = []StopPath{StopPathPark}
-	cuRun(park).AssertNoDiscovery(t, "newest_grant_is_held")
+	cuNoViolation(t, cuRun(t, park), "newest_grant_is_held")
 }
 
 // The fix reads a stopped home. A worker a crash left half way through a
@@ -2524,10 +2810,8 @@ func TestLoginCustodyMachineKnownDefectHarvestGap(t *testing.T) {
 // and a harvest that cannot see the log adopts it across profiles.
 func TestLoginCustodyMachineKnownDefectFixedHarvestReadsAHalfReplacedHome(t *testing.T) {
 	t.Parallel()
-	t.Logf("%v", cuRun(cuStopDuringReload(cuMutantNone)).
-		AssertAnyDiscovery(t, "harvest_never_adopts_across_profiles").IntoActions())
-	cuRun(cuStopDuringReloadGuarded(cuMutantNone)).
-		AssertNoDiscovery(t, "harvest_never_adopts_across_profiles")
+	t.Logf("%v", cuViolation(t, cuRun(t, cuStopDuringReload(cuMutantNone)), "harvest_never_adopts_across_profiles"))
+	cuNoViolation(t, cuRun(t, cuStopDuringReloadGuarded(cuMutantNone)), "harvest_never_adopts_across_profiles")
 }
 
 // `drain_retired_logins` prunes a row whose receipt it did not list, after
@@ -2541,9 +2825,9 @@ func TestLoginCustodyMachineKnownDefectADrainThatOverlapsARestartPrunesTheRow(t 
 	model := cuReloadSwitch(cuMutantNone)
 	model.unserializedJobs = true
 	model.init.budget.syncs = 0
-	t.Logf("%v", cuRun(model).AssertAnyDiscovery(t, "receipts_have_authority").IntoActions())
+	t.Logf("%v", cuViolation(t, cuRun(t, model), "receipts_have_authority"))
 	model.unserializedJobs = false
-	cuRun(model).AssertNoDiscovery(t, "receipts_have_authority")
+	cuNoViolation(t, cuRun(t, model), "receipts_have_authority")
 }
 
 // 1a18fa0c3: a drain that goes on pruning after an acknowledgement failed.
@@ -2553,10 +2837,10 @@ func TestLoginCustodyMachineKnownDefectADrainThatOverlapsARestartPrunesTheRow(t 
 func TestLoginCustodyMachineAFailedAcknowledgementDoesNotMakeASerializedScanUnsafe(t *testing.T) {
 	t.Parallel()
 	model := cuDrainScenario(cuMutantPruneAfterRpcFailure)
-	checker := cuRun(model)
+	checker := cuRun(t, model)
 	for _, property := range model.Properties() {
-		if property.Expectation == ModelAlways {
-			checker.AssertNoDiscovery(t, property.Name)
+		if !property.reachable {
+			cuNoViolation(t, checker, property.name)
 		}
 	}
 }

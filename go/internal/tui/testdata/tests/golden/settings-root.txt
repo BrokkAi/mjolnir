@@ -4,14 +4,14 @@
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────                                                                                                                       │
 │ Create   Open   Fi  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
-│○ Priority           │ Changes stay in this draft until you save.                                                   │                     │
+│                     │ Changes stay in this draft until you save.                                                   │                     │
+│  Priority — nothin  │                                                                                              │                     │
 │                     │                                                                                              │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │   Setup                                                                                      │                     │
-│  Stopped  podman    │   Agent Profiles                  claude-1, codex-1, codex-2                                 │                     │
-│  │ No messages yet  │   Projects                        hel                                                        │                     │
-│  │                  │   Runtimes                        podman                                                     │                     │
-│                     │   Machines                        local                                                      │                     │
+│hel ───────────────  │   Setup                                                                                      │                     │
+│› ■ ACP pretty name  │   Agent Profiles                  claude-1, codex-1, codex-2                                 │                     │
+│  Stopped  podman    │   Projects                        hel                                                        │                     │
+│  │ No messages yet  │   Runtimes                        podman                                                     │                     │
+│  │                  │   Machines                        local                                                      │                     │
 │                     │   Daemon                          Host                                                       │                     │
 │                     │                                                                                              │                     │
 │                     │   Sessions                                                                                   │                     │
@@ -536,14 +536,14 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
 ╰─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Sessions  │ Settings › Runtimes › podman                                                                 │           │
 │ Create    │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │           │
-│○ Priorit  │                                                                                              │           │
 │           │                                                                                              │           │
-│hel ─────  │ ☒ Enabled                                                                           Remove   │           │
-│› ■ ACP p  │ Type                              Podman ▾                                                   │           │
-│  Stopped  │ Machine                           local ▾                                                    │           │
-│  │ No me  │ Container image                   ubuntu:24.04                                               │           │
-│  │        │ Download image policy             Pull if missing ▾                                          │           │
-│           │ CPU platform                      Default                                                    │           │
+│  Priorit  │                                                                                              │           │
+│           │ ☒ Enabled                                                                           Remove   │           │
+│hel ─────  │ Type                              Podman ▾                                                   │           │
+│› ■ ACP p  │ Machine                           local ▾                                                    │           │
+│  Stopped  │ Container image                   ubuntu:24.04                                               │           │
+│  │ No me  │ Download image policy             Pull if missing ▾                                          │           │
+│  │        │ CPU platform                      Default                                                    │           │
 │           │ CPU limit                         Default                                                    │           │
 │           │ Memory limit                      Default                                                    │           │
 │           │   Environment variables           0 settings  ›                                              │  ─────────╯
@@ -787,14 +787,14 @@ rendered colors: text fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43); accent fg=Rgb(15
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
-│○ Priority                            ││                     ✦  M J O L N I R                     │
-│                                      ││                                                          │
-│hel ──────────────────────────────────││        Select a session to open its conversation.        │
+│                                      ││                     ✦  M J O L N I R                     │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││        Select a session to open its conversation.        │
+│hel ──────────────────────────────────││                                                          │
 │› ■ ACP pretty name                 ⋯ ││                                                          │
 │  Stopped  podman  codex-1            ││                                                          │
 │  │ No messages yet                   ││                                                          │
 │  │                                   ││                                                          │
-│                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      │╰──────────────────────────────────────────────────────────╯

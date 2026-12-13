@@ -133,7 +133,7 @@ func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.
 	projectDirectory := filepath.Join(data, "project")
 	parent.ProjectDirectory = &projectDirectory
 	requireNoError(t, store.SaveSession(&parent))
-	controller, channels, handle := CloseCutControllerForChild(ctx, core.SessionStateRunning, true, &relation)
+	controller, channels, handle := CloseCutControllerForChild(t, ctx, core.SessionStateRunning, true, &relation)
 	controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
 	session := controller.State.Sessions.GetMut(core.LatchRelaySession)
 	session.Checkpoint = nil
@@ -946,7 +946,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 		t.Fatal("MJ_DATA_DIR is not set")
 	}
 	origin, checkout := initManagedCloneWithOrigin(t, data, core.LatchRelaySession)
-	controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateParked, false)
+	controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateParked, false)
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	lease, err := handle.LeaseConnection(ctx, &admission)
 	requireNoError(t, err)

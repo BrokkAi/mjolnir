@@ -4,11 +4,11 @@
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                                                                                         │
-│○ Priority                                         ││                                                                                                         │
+│                                                   ││                                                                                                         │
+│  Priority — nothing needs you                     ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │No sessions yet                                    ││                                                                                                         │
 │Create new work or open a session.                 ││                                                                                                         │
-│                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │                                                   ││                                            ✦  M J O L N I R                                             │
 │                                                   ││                                                                                                         │
@@ -45,11 +45,11 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                      Create a session to start building.                     │
@@ -86,11 +86,11 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
-│○ Priority                            ││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
 │                                      ││                                                          │
 │No sessions yet                       ││                                                          │
-│Create new work or open a session.    ││                                                          │
-│                                      ││                     ✦  M J O L N I R                     │
+│Create new work or open a session.    ││                     ✦  M J O L N I R                     │
 │                                      ││                                                          │
 │                                      ││            Create a session to start building.           │
 │                                      ││                                                          │
@@ -127,11 +127,11 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                               ✦  M J O L N I R                               │
-│○ Priority                            ││                                                                              │
-│                                      ││                      Create a session to start building.                     │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                      Create a session to start building.                     │
+│                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -156,11 +156,11 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                               ✦  M J O L N I R                               │
-│○ Priority                            ││                                                                              │
-│                                      ││                      Create a session to start building.                     │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                      Create a session to start building.                     │
+│                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -185,11 +185,11 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                               ✦  M J O L N I R                               │
-│○ Priority                            ││                                                                              │
-│                                      ││                      Create a session to start building.                     │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                      Create a session to start building.                     │
+│                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -214,11 +214,11 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                               ✦  M J O L N I R                               │
-│○ Priority                            ││                                                                              │
-│                                      ││                      Create a session to start building.                     │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                      Create a session to start building.                     │
+│                                      ││                                                                              │
 │No sessions yet                       ││                                                                              │
 │Create new work or open a session.    ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -243,11 +243,11 @@
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                      ✦  M J O L N I R                                      │
-│○ Priority                                  ││                                                                                            │
-│                                            ││                             Create a session to start building.                            │
+│                                            ││                                                                                            │
+│  Priority — nothing needs you              ││                             Create a session to start building.                            │
+│                                            ││                                                                                            │
 │No sessions yet                             ││                                                                                            │
 │Create new work or open a session.          ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
@@ -272,11 +272,11 @@
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                      ✦  M J O L N I R                                      │
-│○ Priority                                  ││                                                                                            │
-│                                            ││                             Create a session to start building.                            │
+│                                            ││                                                                                            │
+│  Priority — nothing needs you              ││                             Create a session to start building.                            │
+│                                            ││                                                                                            │
 │No sessions yet                             ││                                                                                            │
 │Create new work or open a session.          ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -301,11 +301,11 @@
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││           ✦  M J O L N I R           │
-│○ Priority                            ││                                      │
-│                                      ││  Create a session to start building. │
+│                                      ││                                      │
+│  Priority — nothing needs you        ││  Create a session to start building. │
+│                                      ││                                      │
 │No sessions yet                       ││                                      │
 │Create new work or open a session.    ││                                      │
-│                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
 │                                      │╰──────────────────────────────────────╯
@@ -330,11 +330,11 @@
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                      ✦  M J O L N I R                                      │
-│○ Priority                                  ││                                                                                            │
-│                                            ││                             Create a session to start building.                            │
+│                                            ││                                                                                            │
+│  Priority — nothing needs you              ││                             Create a session to start building.                            │
+│                                            ││                                                                                            │
 │No sessions yet                             ││                                                                                            │
 │Create new work or open a session.          ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯

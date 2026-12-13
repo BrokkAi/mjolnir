@@ -111,6 +111,7 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 	}
 	reply, response := async.NewOneshot[async.Result[FinalSyncReceipt]]()
 	if err := actor.Commands.Send(ctx, ActorCommandFinalLiveSync{
+		Context:      ctx,
 		Trigger:      trigger,
 		Repositories: repositories,
 		HistoryOnly:  historyOnly,
@@ -120,6 +121,10 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 	}
 	result, err := response.Recv(ctx)
 	if err != nil {
+		response.Drop()
+		if value, pending, _ := response.TryRecv(); !pending && value.Value.SyncExclusion != nil {
+			value.Value.SyncExclusion.Release()
+		}
 		return FinalSyncReceipt{}, fmt.Errorf("session actor stopped during final live sync: %w", err)
 	}
 	return result.Value, result.Err
