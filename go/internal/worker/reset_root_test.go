@@ -1,13 +1,98 @@
 package worker
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestResetRootRetiresLegacyInputs(t *testing.T) {
+	for _, mode := range []string{"fresh", "retain", "replace"} {
+		for _, cut := range []int{0, 1, 2, 3, 4} {
+			t.Run(fmt.Sprintf("%s/cut-%d", mode, cut), func(t *testing.T) {
+				root := t.TempDir()
+				legacy := []byte("legacy settings")
+				candidate := []byte("candidate settings")
+				marker, err := json.Marshal(core.PendingInPlaceReload{CandidateID: "candidate", OperationID: "reload"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				oldDir := filepath.Join(root, core.ReloadCandidatesDir, "candidate")
+				newDir := filepath.Join(root, core.FencedReloadCandidatesDir, "candidate")
+				if err := os.MkdirAll(oldDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				for path, data := range map[string][]byte{filepath.Join(root, "launch.json"): legacy, filepath.Join(root, core.PendingReloadFile): marker, filepath.Join(oldDir, "launch.json"): candidate} {
+					if err := os.WriteFile(path, data, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if cut >= 1 {
+					if err := os.MkdirAll(filepath.Dir(newDir), 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(oldDir, newDir); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if cut >= 2 {
+					if err := os.Rename(filepath.Join(newDir, "launch.json"), filepath.Join(newDir, core.FencedWorkerSettingsFile)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if cut >= 3 {
+					if err := os.WriteFile(filepath.Join(root, core.FencedPendingReloadFile), marker, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if cut >= 4 {
+					if err := os.WriteFile(filepath.Join(root, core.FencedWorkerSettingsFile), legacy, 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Remove(filepath.Join(root, "launch.json")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				reset := RootReset{Mode: mode, PreviousProfileRoot: filepath.Join(t.TempDir(), "profile")}
+				if _, err := ResetRoot(root, reset); err != nil {
+					t.Fatal(err)
+				}
+				if previous := os.Getenv("MJ_FENCE_PREVIOUS_WORKER"); previous != "" {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					out, err := core.RunWithInput(exec.CommandContext(ctx, previous, "worker", "run", "--root", root, "--config", filepath.Join(root, "launch.json")), nil)
+					if err != nil || ctx.Err() != nil || out.Status == nil || out.Status.Success() {
+						t.Fatalf("previous worker: status=%v err=%v context=%v stderr=%s", out.Status, err, ctx.Err(), out.Stderr)
+					}
+				} else {
+					operation, err := RollForwardPendingReloadIfAny(root)
+					if err != nil || operation != nil {
+						t.Fatalf("legacy reload: %v, %v", operation, err)
+					}
+				}
+				for path, want := range map[string][]byte{filepath.Join(root, core.FencedWorkerSettingsFile): legacy, filepath.Join(root, core.FencedPendingReloadFile): marker, filepath.Join(newDir, core.FencedWorkerSettingsFile): candidate} {
+					got, err := os.ReadFile(path)
+					if err != nil || !bytes.Equal(got, want) {
+						t.Fatalf("%s = %q, %v", path, got, err)
+					}
+				}
+				for _, path := range []string{filepath.Join(root, "launch.json"), filepath.Join(root, core.PendingReloadFile), oldDir} {
+					if _, err := os.Stat(path); !os.IsNotExist(err) {
+						t.Fatalf("legacy input %s remains: %v", path, err)
+					}
+				}
+			})
+		}
+	}
+}
 
 func TestResetRootKeepsLockAndFencesDelayedPublication(t *testing.T) {
 	root := t.TempDir()
