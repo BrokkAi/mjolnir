@@ -609,6 +609,7 @@ the read-only oracle automatically, independently of delegation policy.
 | `straightforward` | table or array of tables | no | empty | Model and optional effort choices for straightforward work. |
 | `subtle` | table or array of tables | no | empty | Model and optional effort choices for subtle work. |
 | `oracle` | table or array of tables | no | empty | Model and optional effort choices for the read-only oracle. |
+| `oracle_mode` | string | no | `"balance"` | `"balance"` picks one oracle per session by remaining quota; `"pool"` sends every question to every configured oracle and returns their labelled answers together. |
 | `max_concurrent` | integer | no | `8` | Between `1` and `64` slots. Live workers sharing an environment count against its owner. Each live orchestrator with its own environment uses one slot under its parent, and its workers count against its own limit. Idle live workers hold a slot. [Parked sub-agents](/sessions/#parked-sub-agents), reviewers, and oracles do not count. |
 
 A configuration file written before the per-session choice existed may still

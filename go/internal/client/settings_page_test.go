@@ -31,6 +31,7 @@ func TestSubagentsPageExposesFourCategoryLists(t *testing.T) {
 		{"subagents", "straightforward"},
 		{"subagents", "subtle"},
 		{"subagents", "oracle"},
+		{"subagents", "oracle_mode"},
 	}
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths %v", paths)

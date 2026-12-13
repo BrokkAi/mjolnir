@@ -177,10 +177,11 @@ func VisiblePaths(path []string, value any) [][]string {
 			{"subagents", "straightforward"},
 			{"subagents", "subtle"},
 			{"subagents", "oracle"},
+			{"subagents", "oracle_mode"},
 		}
 		for _, child := range VisibleKeys(path, value) {
 			switch child {
-			case "max_concurrent", "primary", "straightforward", "subtle", "oracle":
+			case "max_concurrent", "primary", "straightforward", "subtle", "oracle", "oracle_mode":
 				continue
 			}
 			fields = append(fields, []string{"subagents", child})

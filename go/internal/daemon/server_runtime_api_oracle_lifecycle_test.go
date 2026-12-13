@@ -1,13 +1,18 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -248,5 +253,591 @@ func TestAFirstQuestionThatLosesTheRegistrationAsksTheWinningOracle(t *testing.T
 	}
 	if !reflect.DeepEqual(event.Body, core.MailboxEventBodyParentMessage{Text: "Question:\nMe too?"}) {
 		t.Fatalf("event = %#v", event)
+	}
+}
+
+func TestOraclePoolRetryAndConcurrentQuestionRefusal(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	exports.mu.Lock()
+	primary := exports.records["parent-1"]
+	primary.OracleChoice = nil
+	exports.records["parent-1"] = primary
+	exports.mu.Unlock()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	config.Oracle = []core.SubagentChoice{{Model: "luna"}, {Model: "nova"}}
+	exports.config = &config
+	backend := oracleTestBackend(t, exports)
+	request := askOracleRequest("pool-first", "First?")
+	for range 2 {
+		result := backend.executeSubagentToolPrepared(t.Context(), parent.ID, request, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+		if result.IsError {
+			t.Fatal(result.Message)
+		}
+	}
+	if len(exports.captured()) != 2 {
+		t.Fatalf("dispatches = %d", len(exports.captured()))
+	}
+	for _, dispatch := range exports.captured() {
+		if !core.ValidCommandID(dispatch.RequestKey) {
+			t.Fatalf("invalid command key %q", dispatch.RequestKey)
+		}
+	}
+	second := backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest("pool-second", "Next?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if !second.IsError || !strings.Contains(second.Message, "oracles are still answering your previous question") {
+		t.Fatalf("second question: %+v", second)
+	}
+}
+
+func TestOraclePoolFollowupReusesAnsweredChild(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	exports.config = &config
+	backend := oracleTestBackend(t, exports)
+	first := backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest("pool-first", "First?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if first.IsError {
+		t.Fatal(first.Message)
+	}
+	round, found, err := store.LoadOraclePoolRound(parent.ID, "pool-first")
+	if err != nil || !found || len(round.Members) != 1 {
+		t.Fatalf("round = %+v, %v", round, err)
+	}
+	if err := store.SettleOraclePoolMember(round.Members[0].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "answer"}); err != nil {
+		t.Fatal(err)
+	}
+	second := backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest("pool-second", "Follow-up?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if second.IsError || strings.Contains(second.Message, "context_lost") || len(exports.captured()) != 1 {
+		t.Fatalf("follow-up = %+v; dispatches = %d", second, len(exports.captured()))
+	}
+}
+
+func TestOraclePoolNonAnswerRetiresChildBeforeNextRound(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	exports.config = &config
+	backend := oracleTestBackend(t, exports)
+	first := backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest("pool-first", "First?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if first.IsError {
+		t.Fatal(first.Message)
+	}
+	round, found, err := store.LoadOraclePoolRound(parent.ID, "pool-first")
+	if err != nil || !found {
+		t.Fatalf("round = %+v, %v", round, err)
+	}
+	if err := store.SettleOraclePoolMember(round.Members[0].DispatchKey, core.OraclePoolOutcome{State: "failed", Failure: "not sent"}); err != nil {
+		t.Fatal(err)
+	}
+	second := backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest("pool-second", "Next?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if second.IsError || !strings.Contains(second.Message, "context_lost") || len(exports.captured()) != 2 {
+		t.Fatalf("next = %+v; dispatches = %d", second, len(exports.captured()))
+	}
+}
+
+func TestOraclePoolDispatchesMembersConcurrently(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	exports.mu.Lock()
+	primary := exports.records["parent-1"]
+	primary.OracleChoice = nil
+	exports.records["parent-1"] = primary
+	exports.mu.Unlock()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	config.Oracle = []core.SubagentChoice{{Model: "luna"}, {Model: "nova"}}
+	exports.config = &config
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	exports.spawnBarrier = func() { entered <- struct{}{}; <-release }
+	backend := oracleTestBackend(t, exports)
+	result := make(chan core.SubagentToolResult, 1)
+	go func() {
+		result <- backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest("pool-parallel", "Question?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("first oracle did not start")
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		close(release)
+		<-result
+		t.Fatal("second oracle waited for the first to finish")
+	}
+	close(release)
+	if reply := <-result; reply.IsError || strings.Contains(reply.Message, "context_lost") {
+		t.Fatalf("first pool reply: %+v", reply)
+	}
+	if len(exports.captured()) != 2 {
+		t.Fatalf("dispatches = %d", len(exports.captured()))
+	}
+}
+
+func TestOraclePoolParallelFailureSettlesOnlyItsMember(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	exports.mu.Lock()
+	primary := exports.records["parent-1"]
+	primary.OracleChoice = nil
+	exports.records["parent-1"] = primary
+	exports.mu.Unlock()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	config.Oracle = []core.SubagentChoice{{Model: "luna"}, {Model: "nova"}}
+	exports.config = &config
+	exports.failModel = "nova"
+	backend := oracleTestBackend(t, exports)
+	reply := backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest("pool-partial", "Question?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if reply.IsError {
+		t.Fatal(reply.Message)
+	}
+	round, found, err := store.LoadOraclePoolRound(parent.ID, "pool-partial")
+	if err != nil || !found || len(round.Members) != 2 {
+		t.Fatalf("round = %+v, %v", round, err)
+	}
+	if round.Members[0].OutcomeJSON != nil || round.Members[0].ChildSessionID == nil || round.Members[1].OutcomeJSON == nil || !strings.Contains(*round.Members[1].OutcomeJSON, "injected oracle start failure") {
+		t.Fatalf("partial round = %+v", round)
+	}
+	pending, err := store.PendingMailboxEvents(10)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("early answer = %+v, %v", pending, err)
+	}
+}
+
+// A store failure must leave the request replayable without repeating accepted dispatches.
+func TestOraclePoolRetryAfterPartialDispatchAndSettlementFailure(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	exports.mu.Lock()
+	primary := exports.records[parent.ID]
+	primary.OracleChoice = nil
+	exports.records[parent.ID] = primary
+	exports.mu.Unlock()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	config.Oracle = []core.SubagentChoice{{Model: "luna"}, {Model: "nova"}, {Model: "flash"}}
+	exports.config = &config
+	exports.failModel = "nova"
+	backend := oracleTestBackend(t, exports)
+	request := askOracleRequest("partial-retry", "Question?")
+	round, _, err := store.OpenOraclePoolRound(parent.ID, request.RequestID, config.Oracle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SettleOraclePoolMember(round.Members[2].DispatchKey, core.OraclePoolOutcome{State: "failed", Failure: "already failed"}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	trigger := fmt.Sprintf(`CREATE TRIGGER fail_pool_outcome BEFORE UPDATE OF outcome_json ON oracle_pool_members WHEN OLD.dispatch_key = '%s' BEGIN SELECT RAISE(ABORT, 'injected pool write failure'); END`, round.Members[1].DispatchKey)
+	if _, err := conn.Exec(trigger); err != nil {
+		t.Fatal(err)
+	}
+	_, err = backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+	var retryable *retryableDelegationError
+	if !errors.As(err, &retryable) {
+		t.Fatalf("expected retryable error, got %v", err)
+	}
+	prepared, stored, err := store.LoadDelegation(parent.ID, request.RequestID)
+	if err != nil || prepared == nil || stored != nil {
+		t.Fatalf("delegation after failure = %+v, %+v, %v", prepared, stored, err)
+	}
+	if len(exports.captured()) != 1 {
+		t.Fatalf("initial successful dispatches = %+v", exports.captured())
+	}
+	if _, err := conn.Exec("DROP TRIGGER fail_pool_outcome"); err != nil {
+		t.Fatal(err)
+	}
+	exports.failModel = ""
+	reply, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+	if err != nil || reply.result.IsError {
+		t.Fatalf("retry = %+v, %v", reply, err)
+	}
+	requests := exports.captured()
+	if len(requests) != 2 || requests[0].RequestKey == requests[1].RequestKey {
+		t.Fatalf("retry repeated an accepted dispatch: %+v", requests)
+	}
+	for _, child := range oracleTestChildren(t, parent.ID) {
+		output := "answer " + child.ChildSessionID
+		identity := core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTurn, State: "completed", StartPosition: 1, CompletedOrdinal: 2}
+		report := core.SubagentFinishedReport{Oracle: true, ChildSessionID: child.ChildSessionID, State: "completed", Finished: true, Output: &output}
+		if err := store.EnqueueSubagentReports(parent.ID, []store.SubagentFinishReport{{Identity: identity, Report: report}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending, err := store.PendingMailboxEvents(10)
+	if err != nil || len(pending) != 1 || !strings.Contains(pending[0].EventJSON, "already failed") {
+		t.Fatalf("combined answer = %+v, %v", pending, err)
+	}
+}
+
+// provisioningOracleReplay is a test lifecycle owner that finishes an
+// interrupted registration after applying the real startup recovery rule.
+type provisioningOracleReplay struct {
+	*oracleTestExports
+	request *sessiontypes.RegisterSubagentRequest
+}
+
+func (e *provisioningOracleReplay) SpawnSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
+	relation, err := store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	if relation == nil {
+		return e.oracleTestExports.SpawnSubagent(ctx, request)
+	}
+	e.request = &request
+	if err := controller.RecoverRegisteredSubagentStartup(relation, request.FastMode); err != nil {
+		return core.SubagentRecord{}, err
+	}
+	record, err := store.LoadSessionRecord(relation.ChildSessionID)
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	if record == nil {
+		return core.SubagentRecord{}, errors.New("provisioning child disappeared")
+	}
+	record.State = core.SessionStateRunning
+	if err := store.SaveSession(record); err != nil {
+		return core.SubagentRecord{}, err
+	}
+	return *relation, nil
+}
+
+func TestOraclePoolReplayRecoversRegisteredProvisioningChild(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	base := newOracleTestExports()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	base.config = &config
+	backend := oracleTestBackend(t, base)
+	exports := &provisioningOracleReplay{oracleTestExports: base}
+	backend.exports = exports
+	request := askOracleRequest("pool-provisioning-replay", "Question?")
+	choice := *base.records[parent.ID].OracleChoice
+	round, _, err := store.OpenOraclePoolRound(parent.ID, request.RequestID, []core.SubagentChoice{choice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := apiParentRecord("pool-provisioning-child", "original-profile")
+	child.State = core.SessionStateProvisioning
+	model, effort, category := "original-model", "high", "oracle"
+	relation := core.SubagentRecord{Kind: core.SubagentKindOracle, ChildSessionID: child.ID, ParentSessionID: parent.ID, TaskName: "oracle", ProfileID: "original-profile", Model: &model, Effort: &effort, InitialPrompt: "original question", RequestKey: round.Members[0].DispatchKey, CreatedAt: "2026-09-24T00:00:00Z", TaskType: &category}
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.RecoverRegisteredSubagentStartup(&relation, true); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.LoadStartupGroup(child.ID, relation.StartupGroupID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) == 0 {
+		t.Fatal("expected durable startup group")
+	}
+	answer := backend.executeSubagentToolPrepared(t.Context(), parent.ID, request, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if answer.IsError {
+		t.Fatal(answer.Message)
+	}
+	if exports.request == nil || exports.request.RequestKey != relation.RequestKey || exports.request.ParentSessionID != parent.ID || exports.request.Kind != relation.Kind || exports.request.ProfileID != relation.ProfileID || !reflect.DeepEqual(exports.request.Model, relation.Model) || !reflect.DeepEqual(exports.request.Effort, relation.Effort) || exports.request.InitialPrompt != relation.InitialPrompt {
+		t.Fatalf("replayed request = %+v", exports.request)
+	}
+	if len(base.captured()) != 0 {
+		t.Fatal("selected a replacement instead of replaying the registration")
+	}
+	after, err := store.LoadStartupGroup(child.ID, relation.StartupGroupID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("replay changed startup steps: before=%+v after=%+v", before, after)
+	}
+	fast := false
+	for _, step := range after {
+		if step.CommandID == store.StartupStepID(relation.StartupGroupID(), "fast-mode") {
+			fast = true
+		}
+	}
+	if !fast {
+		t.Fatal("replay lost the original fast-mode step")
+	}
+	stored, err := store.LoadSessionRecord(child.ID)
+	if err != nil || stored == nil || stored.State != core.SessionStateRunning {
+		t.Fatalf("child after replay = %+v, %v", stored, err)
+	}
+	resumed, found, err := store.LoadOraclePoolRound(parent.ID, request.RequestID)
+	if err != nil || !found || resumed.Members[0].ChildSessionID == nil || *resumed.Members[0].ChildSessionID != child.ID {
+		t.Fatalf("bound round = %+v, %v", resumed, err)
+	}
+}
+
+func TestOraclePoolRoundStoreErrorsRetryButOpenRoundRefuses(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	exports.config = &config
+	backend := oracleTestBackend(t, exports)
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	attempt := func(request core.SubagentToolRequest) {
+		t.Helper()
+		_, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+		var retryable *retryableDelegationError
+		if !errors.As(err, &retryable) {
+			t.Fatalf("expected retryable store error, got %v", err)
+		}
+		prepared, result, err := store.LoadDelegation(parent.ID, request.RequestID)
+		if err != nil || prepared == nil || result != nil {
+			t.Fatalf("request must stay queued: %+v %+v %v", prepared, result, err)
+		}
+	}
+	retry := func(request core.SubagentToolRequest) {
+		t.Helper()
+		result, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+		if err != nil || result.result.IsError {
+			t.Fatalf("replay failed: %+v %v", result, err)
+		}
+	}
+	if _, err := conn.Exec("ALTER TABLE oracle_pool_rounds RENAME TO oracle_pool_rounds_unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	lookup := askOracleRequest("lookup-failure", "First?")
+	attempt(lookup)
+	if _, err := conn.Exec("ALTER TABLE oracle_pool_rounds_unavailable RENAME TO oracle_pool_rounds"); err != nil {
+		t.Fatal(err)
+	}
+	retry(lookup)
+	first, found, err := store.LoadOraclePoolRound(parent.ID, lookup.RequestID)
+	if err != nil || !found {
+		t.Fatalf("first round = %+v %v", first, err)
+	}
+	if err := store.SettleOraclePoolMember(first.Members[0].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "answer"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`CREATE TRIGGER fail_pool_open BEFORE INSERT ON oracle_pool_rounds BEGIN SELECT RAISE(ABORT, 'injected pool open failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	opening := askOracleRequest("open-failure", "Next?")
+	attempt(opening)
+	if _, err := conn.Exec("DROP TRIGGER fail_pool_open"); err != nil {
+		t.Fatal(err)
+	}
+	retry(opening)
+	refused := askOracleRequest("other-question", "Another?")
+	answer, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, refused, core.PeerEvidenceFromMailbox(false), nil)
+	if err != nil || !answer.result.IsError || !strings.Contains(answer.result.Message, "oracles are still answering") {
+		t.Fatalf("open round refusal = %+v, %v", answer, err)
+	}
+}
+
+func TestOraclePoolBindingStoreFailureRetriesRegisteredChild(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	exports.config = &config
+	backend := oracleTestBackend(t, exports)
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(`CREATE TRIGGER fail_pool_bind BEFORE UPDATE OF child_session_id ON oracle_pool_members BEGIN SELECT RAISE(ABORT, 'injected bind failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	request := askOracleRequest("bind-failure", "Question?")
+	_, err = backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+	var retryable *retryableDelegationError
+	if !errors.As(err, &retryable) {
+		t.Fatalf("expected retryable bind failure, got %v", err)
+	}
+	round, found, err := store.LoadOraclePoolRound(parent.ID, request.RequestID)
+	if err != nil || !found || round.Members[0].OutcomeJSON != nil || len(exports.captured()) != 1 {
+		t.Fatalf("bind failure settled or duplicated dispatch: %+v, %v", round, err)
+	}
+	if _, err := conn.Exec("DROP TRIGGER fail_pool_bind"); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+	if err != nil || reply.result.IsError || len(exports.captured()) != 1 {
+		t.Fatalf("replay = %+v, %v; requests=%+v", reply, err, exports.captured())
+	}
+	round, found, err = store.LoadOraclePoolRound(parent.ID, request.RequestID)
+	if err != nil || !found || round.Members[0].ChildSessionID == nil || round.Members[0].OutcomeJSON != nil {
+		t.Fatalf("bound replay = %+v, %v", round, err)
+	}
+}
+
+func TestOraclePoolFollowupHandoffRefusalRetriesDelivery(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	exports.config = &config
+	backend := oracleTestBackend(t, exports)
+	firstRequest := askOracleRequest("pool-first", "First?")
+	first, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, firstRequest, core.PeerEvidenceFromMailbox(false), nil)
+	if err != nil || first.result.IsError {
+		t.Fatalf("first question = %+v, %v", first, err)
+	}
+	firstRound, found, err := store.LoadOraclePoolRound(parent.ID, firstRequest.RequestID)
+	if err != nil || !found || len(firstRound.Members) != 1 {
+		t.Fatalf("first round = %+v, %v", firstRound, err)
+	}
+	if err := store.SettleOraclePoolMember(firstRound.Members[0].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "first answer"}); err != nil {
+		t.Fatal(err)
+	}
+	firstRound, found, err = store.LoadOraclePoolRound(parent.ID, firstRequest.RequestID)
+	if err != nil || !found || firstRound.DeliveredEventKey == nil {
+		t.Fatalf("settled first round = %+v, %v", firstRound, err)
+	}
+	request := askOracleRequest("pool-handoff", "Follow-up?")
+	gate := core.UpgradeGate()
+	gate.BeginDraining()
+	defer gate.ExpireDrainForTest()
+	_, err = backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+	var retryable *retryableDelegationError
+	var delivery *inputDeliveryFailure
+	if !errors.As(err, &retryable) || !errors.As(err, &delivery) || delivery.Via != "mailbox" || !isUpgradeHandoffRefusal(err) {
+		t.Fatalf("expected wrapped retryable mailbox handoff refusal, got %v", err)
+	}
+	round, found, err := store.LoadOraclePoolRound(parent.ID, request.RequestID)
+	if err != nil || !found || len(round.Members) != 1 || round.Members[0].OutcomeJSON != nil || round.DeliveredEventKey != nil {
+		t.Fatalf("round after refusal = %+v, %v", round, err)
+	}
+	prepared, stored, err := store.LoadDelegation(parent.ID, request.RequestID)
+	if err != nil || prepared == nil || stored != nil {
+		t.Fatalf("request after refusal = %+v, %+v, %v", prepared, stored, err)
+	}
+	messageKey := core.ParentMessageEventKey(round.Members[0].DispatchKey)
+	pending, err := store.PendingMailboxEvents(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range pending {
+		if event.EventKey == messageKey || (event.TargetSessionID == parent.ID && event.EventKey != *firstRound.DeliveredEventKey) {
+			t.Fatalf("handoff sent a question or combined answer: %+v", pending)
+		}
+	}
+	gate.ExpireDrainForTest()
+	replayed, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
+	if err != nil || replayed.result.IsError {
+		t.Fatalf("replayed question = %+v, %v", replayed, err)
+	}
+	pending, err = store.PendingMailboxEvents(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveries := 0
+	for _, event := range pending {
+		if event.TargetSessionID == "oracle-1" {
+			if event.EventKey != messageKey {
+				t.Fatalf("unexpected oracle delivery: %+v", event)
+			}
+			deliveries++
+		}
+	}
+	if deliveries != 1 {
+		t.Fatalf("follow-up deliveries = %d, events=%+v", deliveries, pending)
+	}
+	output := "follow-up answer"
+	identity := core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTurn, State: "completed", StartPosition: 1, CompletedOrdinal: 2}
+	report := core.SubagentFinishedReport{Oracle: true, ChildSessionID: "oracle-1", State: "completed", Finished: true, Output: &output}
+	if err := store.EnqueueSubagentReports(parent.ID, []store.SubagentFinishReport{{Identity: identity, Report: report}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	round, found, err = store.LoadOraclePoolRound(parent.ID, request.RequestID)
+	if err != nil || !found || round.DeliveredEventKey == nil {
+		t.Fatalf("round after answer = %+v, %v", round, err)
+	}
+	pending, err = store.PendingMailboxEvents(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	combined, parentEvents := 0, 0
+	for _, event := range pending {
+		if event.TargetSessionID == parent.ID {
+			parentEvents++
+		}
+		if event.EventKey == *round.DeliveredEventKey && event.TargetSessionID == parent.ID && strings.Contains(event.EventJSON, output) {
+			combined++
+		}
+	}
+	if combined != 1 || parentEvents != 2 {
+		t.Fatalf("follow-up combined answers = %d, parent events = %d, events=%+v", combined, parentEvents, pending)
 	}
 }

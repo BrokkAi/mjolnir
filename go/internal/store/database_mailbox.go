@@ -1608,6 +1608,11 @@ func canReceiveChildWork(state core.SessionState, stored *string, auto bool) boo
 
 // pruneChildMailboxAfterStateWith runs in the state transition transaction.
 func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) error {
+	if session.State == core.SessionStateLost || session.State == core.SessionStateError || session.State == core.SessionStateDestroyedWithDataLoss {
+		if err := oraclePoolLossWith(tx, session.ID); err != nil {
+			return err
+		}
+	}
 	var parentID string
 	found, err := valuesOptional(tx.QueryRow("SELECT parent_session_id FROM subagent_sessions WHERE child_session_id=?1", session.ID).Scan(&parentID))
 	if err != nil {
@@ -1621,6 +1626,15 @@ func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) er
 		return err
 	}
 	if session.State == core.SessionStateStopped && !receivable {
+		var closeKind *string
+		if err := tx.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", session.ID).Scan(&closeKind); err != nil {
+			return err
+		}
+		if closeKind == nil || *closeKind != string(core.CloseKindSuspend) {
+			if err := oraclePoolLossWith(tx, session.ID); err != nil {
+				return err
+			}
+		}
 		if _, err := settleRecipientMailboxWith(tx, session.ID, "recipient stopped before delivery was confirmed", core.UnattemptedDispositionPrune); err != nil {
 			return err
 		}

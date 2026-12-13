@@ -648,6 +648,18 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			return false, err
 		}
 		for _, notice := range untold {
+			var pool bool
+			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM oracle_pool_members WHERE owner_session_id=?1 AND dispatch_key=?2)", parent, notice.RequestID).Scan(&pool); err != nil {
+				return false, err
+			}
+			if pool {
+				_, enqueued, err := settleOraclePoolMemberWith(transaction, notice.RequestID, core.OraclePoolOutcome{State: "failed", Failure: "your question was not delivered: " + core.OracleFailureSummary(notice.Report.Failure)})
+				if err != nil {
+					return false, err
+				}
+				inserted = inserted || enqueued
+				continue
+			}
 			child := notice.Report.ChildSessionID
 			key, err := failedDeliveryKey(parent, child, notice.RequestID)
 			if err != nil {
@@ -702,6 +714,47 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			var relation core.SubagentRecord
 			if err := json.Unmarshal([]byte(stored), &relation); err != nil {
 				return false, err
+			}
+			var pool bool
+			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM oracle_pool_members WHERE owner_session_id=?1 AND dispatch_key=?2)", parent, relation.RequestKey).Scan(&pool); err != nil {
+				return false, err
+			}
+			if pool {
+				image := core.ChildFinishImage{ReportedFinish: relation.ReportedFinish, Newer: core.NewerFinish(relation.ReportedFinish, &identity)}
+				if _, skip := core.SettlementPlanOf(&image, &identity).(core.SettlementPlanSkip); skip {
+					continue
+				}
+				var key string
+				err := transaction.QueryRow(`SELECT m.dispatch_key FROM oracle_pool_members m JOIN oracle_pool_rounds r ON r.owner_session_id=m.owner_session_id AND r.request_id=m.request_id WHERE m.owner_session_id=?1 AND r.delivered_event_key IS NULL AND m.outcome_json IS NULL AND (m.child_session_id=?2 OR m.dispatch_key=?3)`, parent, childID, relation.RequestKey).Scan(&key)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return false, err
+				}
+				if err == nil {
+					outcome := core.OraclePoolOutcome{State: finished.Report.State, Truncated: finished.Report.Truncated, ReportDir: finished.Report.ReportDir, Failure: core.OracleFailureSummary(finished.Report.Failure)}
+					if finished.Report.Failure == nil {
+						outcome.Failure = ""
+					}
+					if finished.Report.Output != nil {
+						outcome.Output, outcome.Truncated = core.BoundedOracleReport(*finished.Report.Output)
+						outcome.Truncated = outcome.Truncated || finished.Report.Truncated
+					}
+					_, enqueued, err := settleOraclePoolMemberWith(transaction, key, outcome)
+					if err != nil {
+						return false, err
+					}
+					inserted = inserted || enqueued
+				}
+				if err == nil || finished.Report.State != "completed" || finished.Report.Output == nil {
+					relation.ReportedFinish = &identity
+					encoded, err := databaseMarshalJSON(relation)
+					if err != nil {
+						return false, err
+					}
+					if _, err := transaction.Exec("UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1", childID, string(encoded)); err != nil {
+						return false, err
+					}
+					continue
+				}
 			}
 			preliminary := core.ChildFinishImage{
 				Reviewer:       relation.Kind == core.SubagentKindReviewer,

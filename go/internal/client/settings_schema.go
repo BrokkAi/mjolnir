@@ -142,6 +142,7 @@ func Defaults(path []string, value any) any {
 	case first == "subagents" && len(path) == 1:
 		return jsonvalue.Object{
 			{Key: "max_concurrent", Value: uint64(core.DefaultSubagentConfig().MaxConcurrent)},
+			{Key: "oracle_mode", Value: "balance"},
 			{Key: "primary", Value: []any{}},
 			{Key: "straightforward", Value: []any{}},
 			{Key: "subtle", Value: []any{}},
@@ -459,6 +460,7 @@ var settingsLabels = map[string]l10n.Text{
 	"directory":                          "Cache directory",
 	"max_total_size":                     "Total cache budget (GB)",
 	"max_concurrent":                     "Maximum concurrent children",
+	"oracle_mode":                        "Oracle mode",
 	"profiles":                           "Agent Profiles",
 	"machines":                           "Machines",
 	"targets":                            "Runtimes",
@@ -880,6 +882,14 @@ func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
 		(subagent || (len(path) == 4 && path[0] == "review" && path[1] == "reviewers")) {
 		return s.loc.T("Select a model")
 	}
+	if settingsPathIs(path, "subagents", "oracle_mode") {
+		switch text {
+		case "balance":
+			return s.loc.T("Load balance")
+		case "pool":
+			return s.loc.T("Pool all oracles")
+		}
+	}
 	// A language is listed under its own name, which is how its speakers
 	// look for it; `auto` is also an image pull policy.
 	if slices.Equal(StoragePath(path), []string{"language"}) {
@@ -1066,6 +1076,8 @@ func Choices(path []string, draft any) []any {
 		values = []string{"grouped", "inline"}
 	case key == "runtime" && slices.Equal(path, []string{"daemon", "runtime"}):
 		values = []string{"host", "podman", "docker"}
+	case key == "oracle_mode" && slices.Equal(path, []string{"subagents", "oracle_mode"}):
+		values = []string{"balance", "pool"}
 	case key == "mode" && len(path) > 0 && path[0] == "notify":
 		values = []string{"off", "terminal", "system"}
 	case key == "spinner":
@@ -1270,6 +1282,8 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 		return s.loc.T("Display options, activity clocks, session order, symbols, tool calls, and automatic AFK."), true
 	case last == "notify":
 		return s.loc.T("How to be told when a session you are not looking at asks a question, fails, or finishes."), true
+	case last == "oracle_mode" && first == "subagents":
+		return s.loc.T("Load balance: each session asks one oracle, picked by remaining quota. Pool all oracles: each question goes to every configured oracle model, and the answers come back together, labelled Oracle 1 to N."), true
 	case last == "mode" && first == "notify":
 		return s.loc.T("Terminal rings the bell and works over SSH. System also posts a desktop notification."), true
 	case last == "bell":

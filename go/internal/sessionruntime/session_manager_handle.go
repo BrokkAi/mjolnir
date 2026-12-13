@@ -106,6 +106,21 @@ type ManagedSessionHandle struct {
 	View      *async.WatchReceiver[client.ManagedSessionView]
 }
 
+// TriggerLiveSync requests a non-final live mirror sync when an actor exists.
+func (c SessionManagerControl) TriggerLiveSync(ctx context.Context, sessionID, trigger string) bool {
+	if c.Commands == (async.MpscSender[ManagerCommand]{}) {
+		return false
+	}
+	actor, err := c.FindSession(ctx, sessionID)
+	if err != nil || actor == nil {
+		return false
+	}
+	if actor.Commands == (async.MpscSender[ActorCommand]{}) {
+		return false
+	}
+	return actor.Commands.Send(ctx, ActorCommandTriggerLiveSync{Trigger: trigger}) == nil
+}
+
 // FinalLiveSync runs a final live sync of the session. A nil repositories
 // resolves them through the provider; a non-nil one uses exactly the supplied
 // list, including an empty list for native-only capture.

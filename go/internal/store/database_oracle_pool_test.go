@@ -1,0 +1,285 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+func TestOraclePoolRoundRetryAndAtomicSettlement(t *testing.T) {
+	const child = "MJ_TEST_ORACLE_POOL_ROUND"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("database::oracle_pool", "TestOraclePoolRoundRetryAndAtomicSettlement")).Env(child, "1").Env("MJ_INSTANCE", "oracle-pool-round").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	_ = InstallIsolatedTestWriter()
+	owner := session("pool-parent", "project")
+	if err := SaveSession(&owner); err != nil {
+		t.Fatal(err)
+	}
+	choices := []core.SubagentChoice{{Model: "first"}, {Model: "second"}}
+	round, created, err := OpenOraclePoolRound(owner.ID, "request-one", choices)
+	if err != nil || !created || len(round.Members) != 2 {
+		t.Fatalf("open: %+v %v %v", round, created, err)
+	}
+	for _, member := range round.Members {
+		if !core.ValidCommandID(member.DispatchKey) {
+			t.Fatalf("invalid command ID %q", member.DispatchKey)
+		}
+	}
+	retry, created, err := OpenOraclePoolRound(owner.ID, "request-one", choices)
+	if err != nil || created || retry.Members[0].DispatchKey != round.Members[0].DispatchKey {
+		t.Fatalf("retry: %+v %v %v", retry, created, err)
+	}
+	_, _, err = OpenOraclePoolRound(owner.ID, "request-two", choices)
+	var open OraclePoolRoundOpen
+	if !errors.As(err, &open) || open.RequestID != "request-one" {
+		t.Fatalf("open round refusal: %v", err)
+	}
+	if err := SettleOraclePoolMember(round.Members[0].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "answer"}); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	var count int
+	if err := connection.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE target_session_id=?1", owner.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partial delivery: %d %v", count, err)
+	}
+	if err := SettleOraclePoolMember(round.Members[1].DispatchKey, core.OraclePoolOutcome{State: "failed", Failure: "stopped"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SettleOraclePoolMember(round.Members[1].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "late"}); err != nil {
+		t.Fatal(err)
+	}
+	var settled OraclePoolMemberSettled
+	if err := BindOraclePoolMember(round.Members[1].DispatchKey, "late-child"); !errors.As(err, &settled) {
+		t.Fatalf("settled member was bound: %v", err)
+	}
+	var event string
+	if err := connection.QueryRow("SELECT count(*), max(event_json) FROM mailbox_outbox WHERE target_session_id=?1", owner.ID).Scan(&count, &event); err != nil || count != 1 || !strings.Contains(event, "stopped") || strings.Contains(event, "late") {
+		t.Fatalf("final delivery: %d %q %v", count, event, err)
+	}
+}
+
+func TestOraclePoolFinishBeforeBindingAndDeletion(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_FINISH_DELETE", "pool-finish-delete", "TestOraclePoolFinishBeforeBindingAndDeletion") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := CheckpointTestSession("pool-parent")
+	delegationMust(t, SaveSession(&parent))
+	round, _, err := OpenOraclePoolRound(parent.ID, "pool-request", []core.SubagentChoice{{Model: "first"}, {Model: "second"}})
+	delegationMust(t, err)
+	for i, id := range []string{"pool-one", "pool-two"} {
+		child := CheckpointTestSession(id)
+		relation := testSubagent(parent.ID, id)
+		relation.Kind = core.SubagentKindOracle
+		relation.RequestKey = round.Members[i].DispatchKey
+		delegationMust(t, SaveSubagentSession(&child, &relation))
+	}
+	output := "first answer"
+	identity := delegationDecode[core.SubagentFinishIdentity](t, `{"kind":"terminal","state":"completed","detail":"answer","last_completed_ordinal":9}`)
+	report := core.SubagentFinishedReport{Oracle: true, ChildSessionID: "pool-one", State: "completed", Finished: true, Output: &output}
+	delegationMust(t, EnqueueSubagentReports(parent.ID, []SubagentFinishReport{{Identity: identity, Report: report}}, nil))
+	entries, err := PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("answer escaped before other member settled: %+v", entries)
+	}
+	delegationMust(t, DeleteSession("pool-two"))
+	entries, err = PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(entries) != 1 {
+		t.Fatalf("expected one combined event, got %+v", entries)
+	}
+	var combined core.MailboxEvent
+	if err := json.Unmarshal([]byte(entries[0].EventJSON), &combined); err != nil {
+		t.Fatal(err)
+	}
+	body, ok := combined.Body.(core.MailboxEventBodyPlainText)
+	if !ok || !combined.Wake || !strings.Contains(body.Text, "Oracle 1 (first)") || !strings.Contains(body.Text, "Oracle 2 (second): could not answer") || !strings.Contains(body.Text, "> first answer") {
+		t.Fatalf("combined event = %+v", combined)
+	}
+	second, _, err := OpenOraclePoolRound(parent.ID, "pool-next", []core.SubagentChoice{{Model: "first"}})
+	delegationMust(t, err)
+	delegationMust(t, BindOraclePoolMember(second.Members[0].DispatchKey, "pool-one"))
+	notice := FailedDeliveryNotice{RequestID: round.Members[0].DispatchKey, Report: core.SubagentFinishedReport{ChildSessionID: "pool-one", Failure: []byte(`{"message":"late failure"}`)}}
+	delegationMust(t, EnqueueSubagentReports(parent.ID, nil, []FailedDeliveryNotice{notice}))
+	loaded, found, err := LoadOraclePoolRound(parent.ID, "pool-next")
+	delegationMust(t, err)
+	if !found || loaded.Members[0].OutcomeJSON != nil {
+		t.Fatalf("stale failure settled the next round: %+v", loaded)
+	}
+}
+
+func TestOraclePoolDeletionPreservesUnreconciledHandback(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_DELETE_HANDBACK", "pool-delete-handback", "TestOraclePoolDeletionPreservesUnreconciledHandback") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := CheckpointTestSession("pool-parent")
+	delegationMust(t, SaveSession(&parent))
+	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}})
+	delegationMust(t, err)
+	child := CheckpointTestSession("pool-child")
+	relation := testSubagent(parent.ID, child.ID)
+	relation.Kind = core.SubagentKindOracle
+	relation.RequestKey = round.Members[0].DispatchKey
+	delegationMust(t, SaveSubagentSession(&child, &relation))
+	_, err = RecordSubagentHandback(child.ID, &core.SubagentHandback{CommandID: core.GeneratedPromptSubagentInputID(round.Members[0].DispatchKey), Message: "saved advice", RecordedAtMs: 1})
+	delegationMust(t, err)
+	delegationMust(t, DeleteSession(child.ID))
+	entries, err := PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(entries) != 1 || !strings.Contains(entries[0].EventJSON, "saved advice") || strings.Contains(entries[0].EventJSON, "could not answer") {
+		t.Fatalf("deleted child's handback: %+v", entries)
+	}
+}
+
+func TestOraclePoolLossTransitionSettlesOutstandingMember(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_LOSS_STATE", "pool-loss-state", "TestOraclePoolLossTransitionSettlesOutstandingMember") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := CheckpointTestSession("pool-parent")
+	delegationMust(t, SaveSession(&parent))
+	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}})
+	delegationMust(t, err)
+	child := CheckpointTestSession("pool-child")
+	child.State = core.SessionStateRunning
+	relation := testSubagent(parent.ID, child.ID)
+	relation.Kind = core.SubagentKindOracle
+	relation.RequestKey = round.Members[0].DispatchKey
+	delegationMust(t, SaveSubagentSession(&child, &relation))
+	child.State = core.SessionStateError
+	delegationMust(t, SaveSession(&child))
+	entries, err := PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(entries) != 1 || !strings.Contains(entries[0].EventJSON, "the oracle stopped") {
+		t.Fatalf("lost child result: %+v", entries)
+	}
+}
+
+func TestOraclePoolLateAnswerAfterFailureUsesOrdinaryDelivery(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_LATE_ANSWER", "pool-late-answer", "TestOraclePoolLateAnswerAfterFailureUsesOrdinaryDelivery") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := CheckpointTestSession("pool-parent")
+	delegationMust(t, SaveSession(&parent))
+	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}})
+	delegationMust(t, err)
+	child := CheckpointTestSession("pool-child")
+	relation := testSubagent(parent.ID, child.ID)
+	relation.Kind = core.SubagentKindOracle
+	relation.RequestKey = round.Members[0].DispatchKey
+	delegationMust(t, SaveSubagentSession(&child, &relation))
+	notice := FailedDeliveryNotice{RequestID: round.Members[0].DispatchKey, Report: core.SubagentFinishedReport{ChildSessionID: child.ID, Failure: []byte(`{"message":"not sent"}`)}}
+	output := "late but useful"
+	identity := delegationDecode[core.SubagentFinishIdentity](t, `{"kind":"terminal","state":"completed","detail":"answer","last_completed_ordinal":9}`)
+	report := core.SubagentFinishedReport{Oracle: true, ChildSessionID: child.ID, State: "completed", Finished: true, Output: &output}
+	delegationMust(t, EnqueueSubagentReports(parent.ID, []SubagentFinishReport{{Identity: identity, Report: report}}, []FailedDeliveryNotice{notice}))
+	entries, err := PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(entries) != 2 {
+		t.Fatalf("expected combined failure and late singular answer: %+v", entries)
+	}
+}
+
+func TestOraclePoolMigrationIsCompatibleWithRevision197(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite")
+	db, err := open(path)
+	schemaTestMust(t, err)
+	schemaTestExec(t, db, "DROP TABLE oracle_pool_members; DROP TABLE oracle_pool_rounds; DELETE FROM schema_migrations WHERE version>=198; PRAGMA user_version=197;")
+	schemaTestMust(t, db.Close())
+	forgetVerifiedSchema(path)
+	db, err = open(path)
+	schemaTestMust(t, err)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, oraclePoolRevision, minimumCompatibleVersion)
+	schemaTestMust(t, state.ensureSupportedBy(ec2HostReplacementsRevision))
+}
+
+func TestOraclePoolStoppedAfterHandbackDeliversAndAllowsNextQuestion(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_STOP_HANDBACK", "pool-stop-handback", "TestOraclePoolStoppedAfterHandbackDeliversAndAllowsNextQuestion") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := CheckpointTestSession("pool-parent")
+	delegationMust(t, SaveSession(&parent))
+	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}})
+	delegationMust(t, err)
+	child := CheckpointTestSession("pool-child")
+	child.State = core.SessionStateRunning
+	relation := testSubagent(parent.ID, child.ID)
+	relation.Kind = core.SubagentKindOracle
+	relation.RequestKey = round.Members[0].DispatchKey
+	delegationMust(t, SaveSubagentSession(&child, &relation))
+	_, err = RecordSubagentHandback(child.ID, &core.SubagentHandback{CommandID: core.GeneratedPromptSubagentInputID(round.Members[0].DispatchKey), Message: "saved advice", RecordedAtMs: 1})
+	delegationMust(t, err)
+	child.State = core.SessionStateStopped
+	delegationMust(t, SaveSession(&child))
+	entries, err := PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(entries) != 1 || !strings.Contains(entries[0].EventJSON, "saved advice") || strings.Contains(entries[0].EventJSON, "could not answer") {
+		t.Fatalf("stopped child's handback: %+v", entries)
+	}
+	_, created, err := OpenOraclePoolRound(parent.ID, "next-question", []core.SubagentChoice{{Model: "first"}})
+	if err != nil || !created {
+		t.Fatalf("next pool question: created=%v err=%v", created, err)
+	}
+}
+
+func TestOraclePoolLostFinishDoesNotDuplicateCombinedFailure(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_LOSS_NO_DUP", "pool-loss-no-dup", "TestOraclePoolLostFinishDoesNotDuplicateCombinedFailure") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := CheckpointTestSession("pool-parent")
+	delegationMust(t, SaveSession(&parent))
+	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}, {Model: "second"}})
+	delegationMust(t, err)
+	child := CheckpointTestSession("pool-child")
+	child.State = core.SessionStateRunning
+	relation := testSubagent(parent.ID, child.ID)
+	relation.Kind = core.SubagentKindOracle
+	relation.RequestKey = round.Members[0].DispatchKey
+	delegationMust(t, SaveSubagentSession(&child, &relation))
+	child.State = core.SessionStateLost
+	delegationMust(t, SaveSession(&child))
+	identity := delegationDecode[core.SubagentFinishIdentity](t, `{"kind":"terminal","state":"lost","detail":"lost","last_completed_ordinal":9}`)
+	report := core.SubagentFinishedReport{Oracle: true, ChildSessionID: child.ID, State: "lost", Finished: true}
+	delegationMust(t, EnqueueSubagentReports(parent.ID, []SubagentFinishReport{{Identity: identity, Report: report}}, nil))
+	stored, err := LoadSubagent(child.ID)
+	delegationMust(t, err)
+	if stored == nil || stored.ReportedFinish == nil || !stored.ReportedFinish.Covers(9) {
+		t.Fatalf("lost finish not marked reported: %+v", stored)
+	}
+	entries, err := PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("premature singular failure: %+v", entries)
+	}
+	delegationMust(t, SettleOraclePoolMember(round.Members[1].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "other answer"}))
+	entries, err = PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(entries) != 1 || !strings.Contains(entries[0].EventJSON, "the oracle stopped") || !strings.Contains(entries[0].EventJSON, "other answer") {
+		t.Fatalf("expected one combined wake: %+v", entries)
+	}
+}

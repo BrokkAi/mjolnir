@@ -23,7 +23,7 @@ func TestMigration197AddsEc2HostReplacementsCompatible(t *testing.T) {
 	if err := c.QueryRow("SELECT minimum_compatible_version FROM schema_compatibility").Scan(&floor); err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Exec(`DROP TABLE ec2_host_replacements; DROP TRIGGER clear_parked_host_loss_suppression; ALTER TABLE subagent_sessions DROP COLUMN parked_host_loss_suppressed; DELETE FROM schema_migrations WHERE version=197; PRAGMA user_version=196;`)
+	_, err = c.Exec(`DROP TABLE ec2_host_replacements; DROP TRIGGER clear_parked_host_loss_suppression; ALTER TABLE subagent_sessions DROP COLUMN parked_host_loss_suppressed; DROP TABLE oracle_pool_members; DROP TABLE oracle_pool_rounds; DELETE FROM schema_migrations WHERE version>=197; PRAGMA user_version=196;`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestMigration197AddsEc2HostReplacementsCompatible(t *testing.T) {
 	if err = c.QueryRow("SELECT minimum_compatible_version FROM schema_compatibility").Scan(&after); err != nil {
 		t.Fatal(err)
 	}
-	if version != 197 || floor != after {
+	if version != int(schemaVersion) || floor != after {
 		t.Fatalf("version %d, compatibility floor %d -> %d", version, floor, after)
 	}
 	present, err := tableHasColumn(c, "subagent_sessions", "parked_host_loss_suppressed")

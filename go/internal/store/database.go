@@ -43,7 +43,8 @@ const sessionNoticeWordsRevision int64 = 194
 const sessionFailureFactsRevision int64 = 195
 const sessionFailureWordsRevision int64 = 196
 const ec2HostReplacementsRevision int64 = 197
-const schemaVersion int64 = ec2HostReplacementsRevision
+const oraclePoolRevision int64 = 198
+const schemaVersion int64 = oraclePoolRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

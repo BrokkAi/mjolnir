@@ -1507,6 +1507,12 @@ func (k SubagentKind) RequestKey(key string) string {
 	return string(k) + ":" + key
 }
 
+// OraclePoolDispatchKey identifies a frozen round member in worker commands.
+func OraclePoolDispatchKey(owner, request string, ordinal int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", owner, request, ordinal)))
+	return "oq" + LowerHex(sum[:])[:40]
+}
+
 // StartupRequestKey distinguishes startup groups by role without reusing
 // the colon separator from RequestKey, which relay command IDs reject.
 func (k SubagentKind) StartupRequestKey(key string) string {

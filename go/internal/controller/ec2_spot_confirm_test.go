@@ -35,7 +35,7 @@ func TestConfirmSpotInterruptionOnlyAcceptsDocumentedAwsSpotReasons(t *testing.T
 		{"running", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"running"}}]}]}`, "", "", "running"},
 		{"shutting", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"shutting-down"}}]}]}`, "", "", "shutting"},
 		{"reason", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`, "", "", "spot"},
-		{"user", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Client.UserInitiatedShutdown"}}]}]}`, "", "", "other"},
+		{"user", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Client.UserInitiatedShutdown"}}]}]}`, `{"Account":"123"}`, `{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":"closed","Status":{"Code":"instance-terminated-by-user"}}]}`, "other"},
 		{"expired", "ERROR:ExpiredToken", "", "", "auth"},
 		{"account", "ERROR:InvalidInstanceID.NotFound", `{"Account":"456"}`, "", "auth"},
 		{"capacity", "ERROR:InvalidInstanceID.NotFound", `{"Account":"123"}`, `{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":"closed","Status":{"Code":"instance-terminated-no-capacity"}}]}`, "spot"},
@@ -141,5 +141,65 @@ func TestEc2SpotOperationsRespectCancelledContext(t *testing.T) {
 	}
 	if len(executor.calls) != 0 {
 		t.Fatalf("cancelled work invoked AWS: %v", executor.calls)
+	}
+}
+
+func TestConfirmSpotInterruptionFISAndUserTermination(t *testing.T) {
+	const user = `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Client.UserInitiatedShutdown"}}]}]}`
+	const initiated = `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Client.InstanceInitiatedShutdown"}}]}]}`
+	for _, tc := range []struct {
+		name, instance, requestState, requestStatus, wantReason string
+		noRequest, wantSpot, wantShuttingDown, noFurther        bool
+	}{
+		{name: "manual user", instance: user, requestState: "closed", requestStatus: "instance-terminated-by-user", wantReason: "instance-terminated-by-user"},
+		{name: "FIS user reason", instance: user, requestState: "closed", requestStatus: "instance-terminated-by-experiment", wantSpot: true},
+		{name: "FIS missing instance", instance: "ERROR:InvalidInstanceID.NotFound", requestState: "closed", requestStatus: "instance-terminated-by-experiment", wantSpot: true},
+		{name: "transitional active fulfilled", instance: user, requestState: "active", requestStatus: "fulfilled", wantShuttingDown: true},
+		{name: "transitional active marked", instance: user, requestState: "active", requestStatus: "marked-for-termination", wantShuttingDown: true},
+		{name: "request gone", instance: user, requestStatus: "ERROR:InvalidSpotInstanceRequestID.NotFound", wantReason: "Client.UserInitiatedShutdown"},
+		{name: "instance initiated", instance: initiated, wantReason: "Client.InstanceInitiatedShutdown", noFurther: true},
+		{name: "user no request", instance: user, noRequest: true, wantReason: "Client.UserInitiatedShutdown", noFurther: true},
+		{name: "no status", instance: user, requestState: "closed", requestStatus: "empty-status", wantReason: "Client.UserInitiatedShutdown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, request := "i-1", "sir-1"
+			rec := &Ec2Record{InstanceID: &id, SpotRequestID: &request, Account: "123"}
+			if tc.noRequest {
+				rec.SpotRequestID = nil
+			}
+			spot := tc.requestStatus
+			if !strings.HasPrefix(spot, "ERROR:") {
+				if spot == "empty-status" {
+					spot = ""
+				}
+				state := tc.requestState
+				if state == "" {
+					state = "closed"
+				}
+				spot = fmt.Sprintf(`{"SpotInstanceRequests":[{"SpotInstanceRequestId":"sir-1","InstanceId":"i-1","State":%q,"Status":{"Code":%q}}]}`, state, spot)
+			}
+			exec := &spotFixtureExecutor{responses: map[string]string{"describe-instances": tc.instance, "get-caller-identity": `{"Account":"123"}`, "describe-spot-instance-requests": spot}}
+			verdict, err := ConfirmSpotInterruption(t.Context(), rec, NewEc2Cloud(nil, nil, exec))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantSpot {
+				if _, ok := verdict.(ConfirmedSpot); !ok {
+					t.Fatalf("verdict %T %+v", verdict, verdict)
+				}
+			} else if tc.wantShuttingDown {
+				if _, ok := verdict.(ShuttingDown); !ok {
+					t.Fatalf("verdict %T %+v", verdict, verdict)
+				}
+			} else {
+				other, ok := verdict.(UserOrOtherTermination)
+				if !ok || other.ReasonCode != tc.wantReason {
+					t.Fatalf("verdict %T %+v", verdict, verdict)
+				}
+			}
+			if tc.noFurther && len(exec.calls) != 1 {
+				t.Fatalf("unexpected AWS calls %v", exec.calls)
+			}
+		})
 	}
 }

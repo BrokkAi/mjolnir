@@ -267,7 +267,7 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 			return fenceSet{err: core.RefusalPreconditionf("unknown session")}
 		}
 		ownerID := ownerRecord.ID
-		durable := core.WorkspaceDurableOfOwner(state, ownerID, ownerID, math.MaxInt)
+		durable := core.WorkspaceDurableOfOwner(state, ownerID, ownerID, math.MaxInt, nil)
 		ids := core.BorrowersToFence(&durable)
 		if ownerID != sessionID {
 			ids = slices.Insert(ids, 0, ownerID)
@@ -1067,6 +1067,14 @@ func (r *RuntimeState) stopBorrowedWorkers(ctx context.Context, parentSessionID 
 			}
 			stopped = append(stopped, one)
 		}
+		poolChildren, err := store.OraclePoolChildren(parentSessionID)
+		if err != nil {
+			return listing{}, err
+		}
+		pooled := make(map[string]struct{}, len(poolChildren))
+		for _, child := range poolChildren {
+			pooled[child.Relation.ChildSessionID] = struct{}{}
+		}
 		parents := map[string]string{}
 		oracles := map[string]struct{}{}
 		for _, child := range stopped {
@@ -1123,8 +1131,11 @@ func (r *RuntimeState) stopBorrowedWorkers(ctx context.Context, parentSessionID 
 				announced = append(announced, child)
 			}
 		}
-		if len(oracles) > 0 {
-			announced = append(announced, core.StoppedSubagentOracle())
+		for childID := range oracles {
+			if _, pool := pooled[childID]; !pool {
+				announced = append(announced, core.StoppedSubagentOracle())
+				break
+			}
 		}
 		if len(announced) > 0 {
 			if err := store.RecordStoppedSubagents(parentSessionID, announced); err != nil {

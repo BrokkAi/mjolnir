@@ -880,3 +880,50 @@ func smWaitReconnectObserver(t *testing.T, relayRoot string) {
 		return strings.Contains(string(log), "poll_subagent_queue\n")
 	})
 }
+
+func TestTriggerLiveSyncSchedulesWithoutDisturbingFinal(t *testing.T) {
+	manager, managerRx := async.NewMpsc[ManagerCommand](1)
+	commands, commandsRx := async.NewMpsc[ActorCommand](1)
+	control := SessionManagerControl{Commands: manager}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done := make(chan bool, 1)
+	go func() { done <- control.TriggerLiveSync(ctx, "session-1", "spot") }()
+	request, ok := managerRx.Recv(ctx)
+	if !ok {
+		t.Fatal("missing manager lookup")
+	}
+	request.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: commands})
+	if !<-done {
+		t.Fatal("trigger not sent")
+	}
+	command, ok := commandsRx.Recv(ctx)
+	if !ok {
+		t.Fatal("missing actor command")
+	}
+	target := smTarget("sh")
+	recovery, recoveryRx := async.NewWatch(target.WorkerRecovery)
+	_ = recovery
+	_, actorRx := async.NewMpsc[ActorCommand](1)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	_, retirement := async.NewWatch(false)
+	view, _ := async.NewWatch(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	actor := newSessionActor(ctx, target, NewActorCommandQueue(actorRx, "session-1"), releases, retirement, view, updates, recoveryRx)
+	defer actor.stopStorage()
+	actor.liveRetryAt = time.Now().Add(time.Hour)
+	actor.handleCommand(command)
+	if actor.livePending == nil || *actor.livePending != "spot" || !actor.liveRetryAt.IsZero() || !actor.liveSyncReady(time.Now()) {
+		t.Fatal("trigger did not clear retry backoff")
+	}
+	actor.livePending = nil
+	actor.finalPending = []pendingFinalSync{{}}
+	actor.liveRetryAt = time.Now().Add(time.Hour)
+	actor.handleCommand(ActorCommandTriggerLiveSync{Trigger: "later"})
+	if actor.livePending != nil || len(actor.finalPending) != 1 || actor.liveRetryAt.IsZero() {
+		t.Fatal("trigger disturbed final sync")
+	}
+	if (SessionManagerControl{}).TriggerLiveSync(ctx, "none", "x") {
+		t.Fatal("zero manager accepted trigger")
+	}
+}

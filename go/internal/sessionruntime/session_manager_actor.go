@@ -1748,6 +1748,12 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 		}
 	}
 	switch command := command.(type) {
+	case ActorCommandTriggerLiveSync:
+		if len(a.finalPending) == 0 {
+			trigger := command.Trigger
+			a.livePending = &trigger
+			a.liveRetryAt = time.Time{}
+		}
 	case ActorCommandFinalLiveSync:
 		a.finalPending = append(a.finalPending, pendingFinalSync{
 			ctx:          command.Context,

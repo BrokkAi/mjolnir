@@ -339,7 +339,16 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 		if liveWorkerCap != nil {
 			capacity = *liveWorkerCap
 		}
-		durable := core.WorkspaceDurableOf(&committed.State, subagentCopy.ParentSessionID, capacity)
+		keys, err := queryTextColumn(tx, "SELECT dispatch_key FROM oracle_pool_members WHERE owner_session_id=?1", subagentCopy.ParentSessionID)
+		if err != nil {
+			return unitResult{}, err
+		}
+		poolKeys := make(map[string]struct{}, len(keys))
+		for _, key := range keys {
+			poolKeys[key] = struct{}{}
+		}
+		_, isPool := poolKeys[subagentCopy.RequestKey]
+		durable := core.WorkspaceDurableOf(&committed.State, subagentCopy.ParentSessionID, capacity, poolKeys)
 		durable.ParentState = storedSessionState(parentState)
 		if !ownEnvironment {
 			upgrading, err := containerParentUpgrading(tx, subagentCopy.ParentSessionID)
@@ -360,8 +369,9 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 		// The daemon holds the registration gate's read side, so no repair is
 		// running; it refused earlier if one was.
 		if refusal := core.AdmitRegistration(&durable, core.RegistrationGateOpen, core.Registrant{
-			Kind:    subagentCopy.Kind,
-			Borrows: !ownEnvironment,
+			Kind:       subagentCopy.Kind,
+			OraclePool: isPool,
+			Borrows:    !ownEnvironment,
 		}); refusal != nil {
 			switch refusal := refusal.(type) {
 			case core.BorrowRefusalOracleAlreadyLive:
@@ -423,9 +433,9 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 // oracleIsLive is whether parentSessionID already has a live oracle, read
 // inside the registration's transaction.
 func oracleIsLive(tx Queryer, parentSessionID string) (bool, error) {
-	states, err := queryTextColumn(tx, `SELECT s.state FROM subagent_sessions c
-         JOIN sessions s ON s.session_id = c.child_session_id
-         WHERE c.parent_session_id = ?1 AND c.request_key LIKE 'oracle:%'`, parentSessionID)
+	states, err := queryTextColumn(tx, `SELECT child.state FROM subagent_sessions s
+         JOIN sessions child ON child.session_id = s.child_session_id
+         WHERE s.parent_session_id = ?1 AND `+balanceOraclePredicate, parentSessionID)
 	if err != nil {
 		return false, err
 	}
@@ -4005,6 +4015,9 @@ func deleteSessionInTx(tx *Transaction, sessionID string) error {
 }
 
 func deleteSessionRowsInTx(tx *Transaction, sessionID string) error {
+	if err := oraclePoolLossWith(tx, sessionID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec("DELETE FROM sessions WHERE session_id = ?1", sessionID); err != nil {
 		return err
 	}
