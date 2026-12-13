@@ -171,6 +171,8 @@ func runRemoteSessionActorInner(ctx context.Context, sessionID string, commands 
 				Command:   command.Command,
 				Reply:     remoteReply,
 			}
+		case ActorCommandTriggerLiveSync:
+			continue
 		case ActorCommandFinalLiveSync:
 			command.Reply.Send(async.Result[FinalSyncReceipt]{Err: errors.New("final live sync requires the controller daemon")})
 			continue

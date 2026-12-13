@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"sync/atomic"
 	"time"
@@ -79,6 +80,7 @@ func ec2ClaimEIPNotice(d ec2ClaimEIPDeps, msg string) {
 	}
 }
 func ec2ClaimEIPAuth(d ec2ClaimEIPDeps, op, target, region string, profile *string, code string) {
+	slog.Warn("EC2 automatic replacement stopped: AWS authentication failed", "target_id", target, "operation", op, "region", region, "aws_profile", ec2ClaimEIPProfile(profile), "code", code)
 	if d.suppress != nil {
 		d.suppress(op)
 	}
@@ -184,6 +186,7 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 			}
 			return empty, nil
 		case controller.UserOrOtherTermination:
+			slog.Warn("EC2 automatic replacement stopped: termination was not a Spot interruption", "target_id", target, "operation", rec.Operation, "reason_code", v.ReasonCode)
 			if d.suppress != nil {
 				d.suppress(rec.Operation)
 			}

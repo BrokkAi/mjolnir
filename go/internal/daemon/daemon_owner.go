@@ -296,7 +296,8 @@ type runtimeStateOwner struct {
 	// machineGained is signalled when an installed configuration has a
 	// machine the one it replaced did not (installConfig); the availability
 	// runner then asks what it runs.
-	machineGained *async.Notify
+	machineGained    *async.Notify
+	ec2ImdsReconcile *async.Notify
 }
 
 type roleSyncRequest struct {
@@ -620,12 +621,16 @@ func (r *runtimeStateOwner) installConfig(config core.Config) *async.OneshotRece
 		// one it has just gained is asked what it runs now rather than when
 		// a picker next opens. The check's own additions are runtimes, not
 		// machines, so they do not ask again.
+		reconcileImds := !reflect.DeepEqual(r.controllerField.Config.DisabledTargets, config.DisabledTargets) || !reflect.DeepEqual(r.controllerField.Config.Machines, config.Machines) || !reflect.DeepEqual(r.controllerField.Config.Targets, config.Targets)
 		if gainsMachine(&r.controllerField.Config, &config) {
 			r.machineGained.NotifyOne()
 		}
 		r.configSnapshot = core.NewSharedSnapshot(config)
 		r.configKeys = core.DaemonCapabilityKeys(&config)
 		r.controllerField.Config = config
+		if reconcileImds {
+			r.ec2ImdsReconcile.NotifyOne()
+		}
 		// Role protection is classified from global config at refresh
 		// time; wake the telemetry task so the edit applies now.
 		r.quotaReserveRefresh.NotifyOne()
@@ -707,6 +712,7 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 		reviewerEnded:       reviewerEnded,
 		quotaReserveRefresh: async.NewNotify(),
 		machineGained:       async.NewNotify(),
+		ec2ImdsReconcile:    async.NewNotify(),
 	}
 }
 
