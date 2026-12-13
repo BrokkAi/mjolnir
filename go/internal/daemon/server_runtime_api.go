@@ -2854,7 +2854,12 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		if child.identity == nil {
 			panic("ready report has a finish identity")
 		}
-		notifications = append(notifications, store.SubagentFinishReport{Identity: *child.identity, Report: report})
+		finished := store.SubagentFinishReport{Identity: *child.identity, Report: report}
+		if child.record != nil {
+			finished.ObservedState = child.record.State
+			finished.ObservedUpdatedAt = child.record.UpdatedAt
+		}
+		notifications = append(notifications, finished)
 	}
 	pendingFailures := failures
 	if _, err := apiBlocking(ctx, "enqueue finished child reports", func() (struct{}, error) {

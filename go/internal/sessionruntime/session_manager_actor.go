@@ -1509,6 +1509,11 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 			kind = wiretypes.ViewErrorKindProjectionIntegrity
 		}
 		a.publishFailure(&wiretypes.ViewError{Kind: kind, Message: detail})
+		if !deterministic && a.updates.SessionUnreachable != nil {
+			if notify, ok := a.updates.SessionUnreachable.Get(); ok && notify != nil {
+				go notify(id)
+			}
+		}
 	}
 	// A session whose record has reached a terminal state is never coming
 	// back on this actor. Without this the actor reconnects to a socket that

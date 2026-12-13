@@ -36,16 +36,24 @@ func (r FinalSyncReceipt) String() string { //l10n:ignore debug form for logs an
 // SessionManagerControl is the cloneable command side of a session manager.
 // Copy it by value: every field is a shared handle.
 type SessionManagerControl struct {
-	SessionGate      *core.RecoveryGate
-	CredentialWakes  *CredentialWakes
-	HarnessFailure   *async.OnceLock[HarnessFailureHandler]
-	GuardianStage1   *async.OnceLock[GuardianStage1]
-	GuardianStats    *async.OnceLock[GuardianStatsRecorder]
-	SyncRepositories *async.OnceLock[SyncRepositoryProvider]
-	ModelPolicies    *async.WatchSender[map[string]SessionModelPolicy]
-	SessionCPU       *async.WatchReceiver[SessionCpuTable]
-	Commands         async.MpscSender[ManagerCommand]
-	Launches         *async.Unbounded[StartingEvent]
+	SessionGate        *core.RecoveryGate
+	CredentialWakes    *CredentialWakes
+	HarnessFailure     *async.OnceLock[HarnessFailureHandler]
+	SessionUnreachable *async.OnceLock[func(string)]
+	GuardianStage1     *async.OnceLock[GuardianStage1]
+	GuardianStats      *async.OnceLock[GuardianStatsRecorder]
+	SyncRepositories   *async.OnceLock[SyncRepositoryProvider]
+	ModelPolicies      *async.WatchSender[map[string]SessionModelPolicy]
+	SessionCPU         *async.WatchReceiver[SessionCpuTable]
+	Commands           async.MpscSender[ManagerCommand]
+	Launches           *async.Unbounded[StartingEvent]
+}
+
+// SetOnSessionUnreachable installs the transport failure notification once.
+func (c SessionManagerControl) SetOnSessionUnreachable(fn func(string)) {
+	if !c.SessionUnreachable.Set(fn) {
+		panic("session unreachable handler installed once")
+	}
 }
 
 // StartingSessionRegistration owns a pre-commit launch registration.
