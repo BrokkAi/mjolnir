@@ -20,11 +20,12 @@ import (
 
 type failedWakeReadOnlyExecutor struct {
 	core.ProcessExecutor
-	present   bool
-	liveness  string
-	launchID  string
-	reads     int
-	platforms int
+	present      bool
+	liveness     string
+	launchID     string
+	reads        int
+	platforms    int
+	layoutStatus int
 }
 
 func (e *failedWakeReadOnlyExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -32,6 +33,9 @@ func (e *failedWakeReadOnlyExecutor) Execute(command *core.CommandSpec) (core.Co
 	case "probe Mjolnir worker daemon liveness":
 		return core.CommandOutput{Stdout: []byte(e.liveness + "\n")}, nil
 	case "inspect worker launch state":
+		if e.layoutStatus != 0 {
+			return core.CommandOutput{Status: e.layoutStatus}, nil
+		}
 		return core.CommandOutput{Status: 1}, nil
 	case "detect target platform":
 		e.platforms++
@@ -183,7 +187,7 @@ func TestFailedUnparkFenceReadFailureKeepsIntent(t *testing.T) {
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
 	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
-	executor := &failedWakeReadOnlyExecutor{liveness: "dead"}
+	executor := &failedWakeReadOnlyExecutor{liveness: "dead", layoutStatus: 2}
 	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, backend, "worker")
 	if err == nil || !strings.Contains(err.Error(), "read the worker launch fence") {
 		t.Fatalf("error=%v", err)
