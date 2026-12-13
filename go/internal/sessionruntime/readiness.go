@@ -703,6 +703,11 @@ type startupVerdict struct {
 }
 
 func verdict(probe *workerstaging.WorkerProbe) startupVerdict {
+	// Legacy Windows evidence cannot identify the detached launch before it
+	// acquires the root. Retain it for diagnostics, but never end the wait.
+	if probe.Holder != "" && (probe.Startup == nil || probe.Startup.LaunchID == "") && (probe.Exit == nil || probe.Exit.LaunchID == "") {
+		return startupVerdict{}
+	}
 	// A worker that wrote its exit record, or whose process is gone, will never
 	// accept a connection, so report what it did instead of waiting it out.
 	if probe.Exit != nil && !probe.Alive() {
