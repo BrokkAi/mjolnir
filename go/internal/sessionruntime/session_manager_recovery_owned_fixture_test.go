@@ -38,6 +38,7 @@ type ownedRecoveryFixture struct {
 	record   worker.LaunchRecord
 	settings []byte
 	wrap     func(core.CancellableProcessExecutor) core.CommandExecutor
+	gate     *core.RecoveryGate
 }
 
 func newOwnedRecoveryFixture(t *testing.T, plan sessiontypes.WorkerRecoveryPlan) *ownedRecoveryFixture {
@@ -49,6 +50,10 @@ func newOwnedRecoveryFixture(t *testing.T, plan sessiontypes.WorkerRecoveryPlan)
 		}
 	})
 	RegisterLeasedRelaySession()
+	return configureOwnedRecoveryFixture(t, plan)
+}
+func configureOwnedRecoveryFixture(t *testing.T, plan sessiontypes.WorkerRecoveryPlan) *ownedRecoveryFixture {
+	t.Helper()
 	id := core.LeasedRelaySession
 	session, err := store.ReadDurableSessionRecord(id)
 	if err != nil || session == nil {
@@ -58,7 +63,11 @@ func newOwnedRecoveryFixture(t *testing.T, plan sessiontypes.WorkerRecoveryPlan)
 	if ssh, ok := plan.SourceTarget.(core.TargetLocatorSshBare); ok {
 		runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 		runtime.Kind = "ssh-bare"
-		runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: ssh.Host}}
+		connection := core.SshConnection{Host: ssh.Host}
+		if plan.WindowsProbeLocator != nil {
+			connection.Os = core.SshHostOsWindows
+		}
+		runtime.Connection = core.TargetConnectionSsh{SSH: connection}
 		session.TargetRuntime = &runtime
 	}
 	if err := store.SaveSession(session); err != nil {
@@ -89,7 +98,11 @@ func (f *ownedRecoveryFixture) run(restart bool) (WorkerRecoveryOutcome, error) 
 	// Each call models a dead legacy or previously accepted worker.
 	f.record = worker.LaunchRecord{}
 	id := core.LeasedRelaySession
-	return recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), f.plan, restart, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+	gate := f.gate
+	if gate == nil {
+		gate = core.NewRecoveryGate()
+	}
+	return recoverWorkerForSession(context.Background(), gate, f.plan, restart, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		var underlying core.CommandExecutor = executor
 		if f.wrap != nil {
 			underlying = f.wrap(executor)
