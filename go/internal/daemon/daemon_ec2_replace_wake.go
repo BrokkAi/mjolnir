@@ -86,13 +86,17 @@ func (w *ec2ReplacementWakes) clearRetry(name string) {
 		w.clearRetryLocked(t)
 	}
 }
-func (w *ec2ReplacementWakes) scheduleRetry(name string, delay time.Duration) {
+func (w *ec2ReplacementWakes) scheduleRetry(name string, delay time.Duration, hint bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed || w.ctx.Err() != nil {
 		return
 	}
 	t := w.targetLocked(name)
+	if t.pending {
+		t.hint = t.hint || hint
+		return
+	}
 	w.clearRetryLocked(t)
 	generation := t.retryGeneration
 	t.retryTimer = time.AfterFunc(delay, func() {
@@ -102,7 +106,7 @@ func (w *ec2ReplacementWakes) scheduleRetry(name string, delay time.Duration) {
 			return
 		}
 		t.retryTimer = nil
-		w.wakeLocked(name, t, false)
+		w.wakeLocked(name, t, hint)
 	})
 }
 

@@ -230,6 +230,8 @@ type ec2FiveEIPExecutor struct {
 	oldOp                                                     string
 	allocated, peak                                           int
 	released, allocatedAfterRelease, deletedGroup, deletedKey bool
+	transientConfirm                                          bool
+	confirmAttempts                                           int
 }
 
 func (e *ec2FiveEIPExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
@@ -241,6 +243,12 @@ func (e *ec2FiveEIPExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput,
 	case strings.Contains(args, "get-caller-identity"):
 		return output(`{"Account":"123"}`)
 	case strings.Contains(args, "describe-instances"):
+		if !e.released {
+			e.confirmAttempts++
+			if e.transientConfirm && e.confirmAttempts == 1 {
+				return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (RequestLimitExceeded) when calling Test: retry")}, nil
+			}
+		}
 		if !e.released {
 			return output(`{"Reservations":[{"Instances":[{"InstanceId":"i-old","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`)
 		}
@@ -282,11 +290,18 @@ func (e *ec2FiveEIPExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput,
 	return core.CommandOutput{}, fmt.Errorf("unexpected AWS command %v", cmd.Args)
 }
 
-func TestEc2ReplacementEndToEndAndFiveEipLimit(t *testing.T) { testEc2ReplacementEndToEnd(t, false) }
-func TestEc2ReplacementRetriesRecoverablePhaseErrorAfterFencing(t *testing.T) {
-	testEc2ReplacementEndToEnd(t, true)
+func TestEc2ReplacementEndToEndAndFiveEipLimit(t *testing.T) {
+	testEc2ReplacementEndToEnd(t, false, "")
 }
-func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool) {
+func TestEc2ReplacementRetriesRecoverablePhaseErrorAfterFencing(t *testing.T) {
+	testEc2ReplacementEndToEnd(t, true, "")
+}
+func TestEc2ReplacementServiceRetriesTransientClaim(t *testing.T) {
+	for _, mode := range []string{"unreachable", "hint"} {
+		t.Run(mode, func(t *testing.T) { testEc2ReplacementEndToEnd(t, false, mode) })
+	}
+}
+func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode string) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -309,11 +324,15 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool) {
 	if err := rec.Save(root); err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []struct {
+	sessions := []struct {
 		id     string
 		state  core.SessionState
 		mirror bool
-	}{{"mirrored", core.SessionStateRunning, true}, {"unmirrored", core.SessionStateRunning, false}, {"stopped", core.SessionStateStopped, false}} {
+	}{{"mirrored", core.SessionStateRunning, true}, {"unmirrored", core.SessionStateRunning, false}, {"stopped", core.SessionStateStopped, false}}
+	if claimMode == "hint" {
+		sessions = nil
+	}
+	for _, v := range sessions {
 		session := runtimeTestSession(v.id, core.DefaultWorkspaceID, v.state)
 		session.TargetTemplateID = "spot"
 		session.Target = core.TargetLocatorSshBare{Host: "old.example", Workspace: "/work/" + v.id}
@@ -333,11 +352,13 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := store.PublishGeneration("mirrored", 1, 1, "build", "{}", false); err != nil {
-		t.Fatal(err)
+	if len(sessions) > 0 {
+		if _, err := store.PublishGeneration("mirrored", 1, 1, "build", "{}", false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	r := testRuntimeStateLoadingTheStore(t)
-	fake := &ec2FiveEIPExecutor{oldOp: oldOp, allocated: 5, peak: 5}
+	fake := &ec2FiveEIPExecutor{oldOp: oldOp, allocated: 5, peak: 5, transientConfirm: claimMode != ""}
 	limitResult, err := fake.Execute(&core.CommandSpec{Args: []string{"allocate-address"}})
 	if err != nil || limitResult.Status == 0 || !strings.Contains(string(limitResult.Stderr), "AddressLimitExceeded") {
 		t.Fatalf("EIP ceiling not enforced: %+v %v", limitResult, err)
@@ -346,7 +367,7 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool) {
 	var resumeCh = make(chan core.Ec2ResumeCandidate, 1)
 	prestage := make(chan struct{}, 1)
 	notices := make(chan string, 10)
-	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: 200 * time.Millisecond, retryMaxBackoff: 200 * time.Millisecond, executorFactory: func(context.Context) core.CommandExecutor { return fake }, isAttached: func(context.Context, string) (bool, error) { return false, nil }, newID: func() (string, error) {
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: 200 * time.Millisecond, retryMaxBackoff: 200 * time.Millisecond, debounce: 10 * time.Millisecond, executorFactory: func(context.Context) core.CommandExecutor { return fake }, isAttached: func(context.Context, string) (bool, error) { return false, nil }, newID: func() (string, error) {
 		if ids.Add(1) == 1 {
 			return replacementID, nil
 		}
@@ -413,7 +434,11 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool) {
 	}})
 	r.setEc2ReplacementService(s)
 	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
-	r.NotifySpotInterruptionHint("spot")
+	if claimMode == "unreachable" {
+		r.NotifySessionUnreachable("mirrored")
+	} else {
+		r.NotifySpotInterruptionHint("spot")
+	}
 	var row *core.Ec2HostReplacementRecord
 	pollDaemonTest(t, 10*time.Second, "replacement completion", func() bool {
 		var err error
@@ -423,6 +448,9 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool) {
 	s.stop()
 	r.setEc2ReplacementService(nil)
 	fake.mu.Lock()
+	if claimMode != "" && fake.confirmAttempts < 2 {
+		t.Errorf("transient confirmation was not retried: %d", fake.confirmAttempts)
+	}
 	if fake.peak != 5 || !fake.allocatedAfterRelease || !fake.deletedGroup || !fake.deletedKey {
 		t.Errorf("AWS state: %+v", fake)
 	}
@@ -447,22 +475,24 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool) {
 		t.Fatal(err)
 	}
 	release()
-	select {
-	case c := <-resumeCh:
-		mirrored, err := store.ReadDurableSessionRecord("mirrored")
-		if err != nil || mirrored == nil || c.SessionID != "mirrored" || c.ExpectedUpdatedAt != mirrored.UpdatedAt || row.ResumedSessions[c.SessionID] != "resumed" {
-			t.Fatalf("candidate %+v row %+v", c, row)
+	if len(sessions) > 0 {
+		select {
+		case c := <-resumeCh:
+			mirrored, err := store.ReadDurableSessionRecord("mirrored")
+			if err != nil || mirrored == nil || c.SessionID != "mirrored" || c.ExpectedUpdatedAt != mirrored.UpdatedAt || row.ResumedSessions[c.SessionID] != "resumed" {
+				t.Fatalf("candidate %+v row %+v", c, row)
+			}
+		default:
+			t.Fatal("resume missing")
 		}
-	default:
-		t.Fatal("resume missing")
-	}
-	for _, v := range []struct {
-		id    string
-		state core.SessionState
-	}{{"unmirrored", core.SessionStateLost}, {"stopped", core.SessionStateStopped}} {
-		record, err := store.ReadDurableSessionRecord(v.id)
-		if err != nil || record == nil || record.State != v.state || (v.id == "unmirrored" && record.Target != nil) {
-			t.Fatalf("session %s: %+v %v", v.id, record, err)
+		for _, v := range []struct {
+			id    string
+			state core.SessionState
+		}{{"unmirrored", core.SessionStateLost}, {"stopped", core.SessionStateStopped}} {
+			record, err := store.ReadDurableSessionRecord(v.id)
+			if err != nil || record == nil || record.State != v.state || (v.id == "unmirrored" && record.Target != nil) {
+				t.Fatalf("session %s: %+v %v", v.id, record, err)
+			}
 		}
 	}
 	if _, err := os.Stat(filepath.Join(root, oldOp)); !os.IsNotExist(err) {
@@ -489,5 +519,71 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool) {
 	}
 	if !found {
 		t.Fatal("summary missing")
+	}
+}
+
+type ec2RetryVerdictExecutor struct {
+	core.ProcessExecutor
+	attempts atomic.Int32
+}
+
+func (e *ec2RetryVerdictExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	if strings.Contains(strings.Join(cmd.Args, " "), "describe-instances") {
+		if e.attempts.Add(1) == 1 {
+			return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (InternalError) when calling Test: retry")}, nil
+		}
+		return core.CommandOutput{Stdout: []byte(`{"Reservations":[{"Instances":[{"InstanceId":"i-old","State":{"Name":"running"}}]}]}`)}, nil
+	}
+	return core.CommandOutput{}, fmt.Errorf("unexpected AWS command %v", cmd.Args)
+}
+func TestEc2ReplacementServiceStopsRetryAfterHealthyVerdict(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	op := strings.Repeat("a", 32)
+	key := filepath.Join(root, op, "id_ed25519")
+	id := "i-old"
+	ssh := core.SshConnection{Host: "old", IdentityFile: &key}
+	cfg := core.DefaultConfig()
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rec := controller.Ec2Record{Operation: op, Target: "spot", Region: "region", Account: "123", InstanceID: &id, Spot: true, AutoReplace: true, State: controller.Ec2RecordStateActive, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman", InstanceTypes: []string{"m5"}, Zones: []string{"z"}}}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeState(t)
+	fake := &ec2RetryVerdictExecutor{}
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: 20 * time.Millisecond, retryMaxBackoff: 20 * time.Millisecond, executorFactory: func(context.Context) core.CommandExecutor { return fake }, isAttached: func(context.Context, string) (bool, error) { return false, nil }})
+	defer s.stop()
+	s.notifySpotHint("spot")
+	pollDaemonTest(t, 5*time.Second, "healthy verdict after retry", func() bool {
+		if fake.attempts.Load() != 2 {
+			return false
+		}
+		s.wakes.mu.Lock()
+		target := s.wakes.targets["spot"]
+		idle := target != nil && !target.running && target.retryTimer == nil
+		s.wakes.mu.Unlock()
+		return idle
+	})
+	s.mu.Lock()
+	attempts := s.retryAttempts["spot"]
+	s.mu.Unlock()
+	if attempts != 0 {
+		t.Fatalf("retry attempts not reset: %d", attempts)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := fake.attempts.Load(); got != 2 {
+		t.Fatalf("continued retrying healthy host: %d", got)
+	}
+	row, err := store.LoadEc2HostReplacement("spot")
+	if err != nil || row != nil {
+		t.Fatalf("unexpected row %+v %v", row, err)
 	}
 }

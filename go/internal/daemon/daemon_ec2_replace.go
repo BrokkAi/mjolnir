@@ -134,12 +134,18 @@ func (s *ec2ReplacementService) resetRetry(name string) {
 	s.wakes.clearRetry(name)
 }
 func (s *ec2ReplacementService) scheduleInFlightRetry(ctx context.Context, name string) {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || core.UpgradeIsDraining() {
 		return
 	}
 	current, err := store.LoadEc2HostReplacement(name)
 	if err == nil && (current == nil || !current.Phase.IsInFlight()) {
 		s.resetRetry(name)
+		return
+	}
+	s.scheduleRetry(ctx, name, false)
+}
+func (s *ec2ReplacementService) scheduleRetry(ctx context.Context, name string, hint bool) {
+	if ctx.Err() != nil || core.UpgradeIsDraining() {
 		return
 	}
 	s.mu.Lock()
@@ -158,21 +164,23 @@ func (s *ec2ReplacementService) scheduleInFlightRetry(ctx context.Context, name 
 		delay = s.cfg.retryMaxBackoff
 	}
 	slog.Info("EC2 replacement retry scheduled", "target_id", name, "attempt", attempt, "delay_ms", delay.Milliseconds())
-	s.wakes.scheduleRetry(name, delay)
+	s.wakes.scheduleRetry(name, delay, hint)
 }
 func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint bool) {
 	row, err := store.LoadEc2HostReplacement(name)
 	if err != nil {
 		s.logError(ctx, name, err)
-		s.scheduleInFlightRetry(ctx, name)
+		s.scheduleRetry(ctx, name, hint)
 		return
 	}
 	if row == nil || !row.Phase.IsInFlight() {
 		res, e := claimEc2HostReplacement(ctx, s.state, name, hint, s.claimEIPDeps())
 		if e != nil {
 			s.logError(ctx, name, e)
+			s.scheduleRetry(ctx, name, hint)
 			return
 		}
+		s.resetRetry(name)
 		if !res.Claimed {
 			return
 		}

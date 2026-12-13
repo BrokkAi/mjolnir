@@ -55,6 +55,8 @@ func TestEc2ReplacementResumeOriginGuardsAndPostStartFailure(t *testing.T) {
 	}
 	delete(c.Config.Targets, "box")
 	check(false)
+	c.Config.Targets["box"] = core.TargetTemplateLocalBare{}
+	check(false)
 	c.Config.Targets["box"] = core.TargetTemplateSshPodman{SSH: ssh}
 	delete(c.Config.Machines, "box")
 	check(false)

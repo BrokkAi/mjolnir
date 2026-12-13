@@ -95,7 +95,11 @@ func runEc2ReplacementSwapPhase(ctx context.Context, r *RuntimeState, row core.E
 	machine, machineOK := cfg.Machines[core.MachineID(row.TargetName)].(core.MachineSsh)
 	target, targetOK := cfg.Targets[row.TargetName].(core.TargetTemplateSshPodman)
 	_, disabled := cfg.DisabledTargets[row.TargetName]
-	resolved, resolvedOK := core.TargetMachineID(target, cfg.Machines)
+	var resolved core.MachineID
+	var resolvedOK bool
+	if targetOK {
+		resolved, resolvedOK = core.TargetMachineID(target, cfg.Machines)
+	}
 	targetOK = targetOK && !disabled && resolvedOK && resolved == core.MachineID(row.TargetName)
 	match := func(p *string, key string) bool { return p != nil && core.HostPathEqual(*p, key) }
 	input := core.Ec2SwapInput{MachineMatchesOld: machineOK && match(machine.SSH.IdentityFile, oldKey), MachineMatchesNew: machineOK && match(machine.SSH.IdentityFile, newKey), TargetMatchesOld: targetOK && match(target.SSH.IdentityFile, oldKey), TargetMatchesNew: targetOK && match(target.SSH.IdentityFile, newKey)}

@@ -57,7 +57,7 @@ func TestEc2SwapPreservesRuntimeConfigurationAndRejectsRedirect(t *testing.T) {
 }
 
 func TestEc2SwapRejectsMissingOrRedirectedConfiguration(t *testing.T) {
-	for _, changed := range []string{"missing machine", "redirected machine", "missing target", "redirected target"} {
+	for _, changed := range []string{"missing machine", "redirected machine", "missing target", "wrong target type", "redirected target"} {
 		t.Run(changed, func(t *testing.T) {
 			root := t.TempDir()
 			path := filepath.Join(root, "config.toml")
@@ -75,6 +75,8 @@ func TestEc2SwapRejectsMissingOrRedirectedConfiguration(t *testing.T) {
 					c.Machines["box"] = m
 				case "missing target":
 					delete(c.Targets, "box")
+				case "wrong target type":
+					c.Targets["box"] = core.TargetTemplateLocalBare{}
 				case "redirected target":
 					v := c.Targets["box"].(core.TargetTemplateSshPodman)
 					v.SSH.Host = "elsewhere"

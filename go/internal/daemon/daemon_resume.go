@@ -56,7 +56,11 @@ func replacementResumeEligible(c *controller.Controller, sessionID, targetName s
 	machine, machineOK := c.Config.Machines[machineID].(core.MachineSsh)
 	target, targetOK := c.Config.Targets[targetName].(core.TargetTemplateSshPodman)
 	_, disabled := c.Config.DisabledTargets[targetName]
-	resolved, resolvedOK := core.TargetMachineID(target, c.Config.Machines)
+	var resolved core.MachineID
+	var resolvedOK bool
+	if targetOK {
+		resolved, resolvedOK = core.TargetMachineID(target, c.Config.Machines)
+	}
 	key := filepath.Join(core.Ec2RecordsDir(), origin.expectedNewOperation, "id_ed25519")
 	matches := machineOK && targetOK && !disabled && resolvedOK && resolved == machineID && machine.SSH.IdentityFile != nil && target.SSH.IdentityFile != nil && core.HostPathEqual(*machine.SSH.IdentityFile, key) && core.HostPathEqual(*target.SSH.IdentityFile, key)
 	d := core.Ec2ResumeOriginDecision(core.Ec2ResumeOriginInput{State: session.State, HasTarget: session.Target != nil, UpdatedAt: session.UpdatedAt, ExpectedUpdatedAt: origin.expectedUpdatedAt, PublishedMirrorAtMs: session.PublishedMirrorAtMs, OwnedCheckout: !borrowed && (!known || owner == sessionID), AdditionalMounts: len(session.AdditionalMounts), DestinationMatches: matches, MirrorVerified: true})

@@ -81,7 +81,7 @@ func TestEc2ReplacementWakeReconnectKeepsRetryAndStopCancels(t *testing.T) {
 	started := make(chan bool, 2)
 	w := newEc2ReplacementWakes(context.Background(), 30*time.Millisecond, func(_ context.Context, _ string, hint bool) { started <- hint })
 	w.unreachable("host")
-	w.scheduleRetry("host", 70*time.Millisecond)
+	w.scheduleRetry("host", 70*time.Millisecond, false)
 	w.reconnected("host")
 	select {
 	case <-started:
@@ -93,11 +93,56 @@ func TestEc2ReplacementWakeReconnectKeepsRetryAndStopCancels(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("retry was cancelled by reconnect")
 	}
-	w.scheduleRetry("host", 30*time.Millisecond)
+	w.scheduleRetry("host", 30*time.Millisecond, false)
 	w.stop()
 	select {
 	case <-started:
 		t.Fatal("retry ran after stop")
 	case <-time.After(60 * time.Millisecond):
+	}
+}
+
+func TestEc2ReplacementWakeRetryPreservesHintAndMergesPending(t *testing.T) {
+	started := make(chan bool, 3)
+	release := make(chan struct{})
+	w := newEc2ReplacementWakes(context.Background(), time.Hour, func(ctx context.Context, _ string, hint bool) {
+		started <- hint
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+	defer w.stop()
+	w.scheduleRetry("first", time.Millisecond, true)
+	select {
+	case hint := <-started:
+		if !hint {
+			t.Fatal("retry lost hint")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("retry missing")
+	}
+	release <- struct{}{}
+	w.wake("second", false)
+	if <-started {
+		t.Fatal("unexpected hint")
+	}
+	w.wake("second", false)
+	w.scheduleRetry("second", time.Hour, true)
+	w.mu.Lock()
+	target := w.targets["second"]
+	scheduled := target.retryTimer != nil
+	w.mu.Unlock()
+	if scheduled {
+		t.Fatal("queued wake acquired redundant retry timer")
+	}
+	release <- struct{}{}
+	select {
+	case hint := <-started:
+		if !hint {
+			t.Fatal("queued wake lost retry hint")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued wake missing")
 	}
 }

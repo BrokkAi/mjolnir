@@ -39,8 +39,11 @@ func Ec2SwapTargetConfigLockedWithAdmission(ctx context.Context, root, configPat
 		machine, ok := config.Machines[machineID].(core.MachineSsh)
 		target, targetOK := config.Targets[targetName].(core.TargetTemplateSshPodman)
 		_, disabled := config.DisabledTargets[targetName]
+		if !ok || !targetOK || disabled || machine.SSH.IdentityFile == nil || target.SSH.IdentityFile == nil {
+			return struct{}{}, ErrEc2SwapTargetChanged
+		}
 		resolved, resolvedOK := core.TargetMachineID(target, config.Machines)
-		if !ok || !targetOK || disabled || !resolvedOK || resolved != machineID || machine.SSH.IdentityFile == nil || target.SSH.IdentityFile == nil {
+		if !resolvedOK || resolved != machineID {
 			return struct{}{}, ErrEc2SwapTargetChanged
 		}
 		if core.HostPathEqual(*machine.SSH.IdentityFile, newKey) && core.HostPathEqual(*target.SSH.IdentityFile, newKey) {

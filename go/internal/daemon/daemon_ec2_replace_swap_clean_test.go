@@ -49,13 +49,15 @@ func TestEc2ReplacementManualDestroyLineageAndSwapGuard(t *testing.T) {
 	installIsolatedWriter(t)
 	r := testRuntimeState(t)
 	for _, tc := range []struct {
-		name                                  string
-		oldDestroyed, newExists, removeConfig bool
-		want                                  core.Ec2HostReplacementPhase
+		name                                                           string
+		oldDestroyed, newExists, removeConfig, wrongType, removeTarget bool
+		want                                                           core.Ec2HostReplacementPhase
 	}{
-		{"disarmed old", true, true, false, core.Ec2ReplacementPhasePaused},
-		{"destroyed new", false, false, false, core.Ec2ReplacementPhaseCancelled},
-		{"ambiguous", false, true, true, core.Ec2ReplacementPhasePaused},
+		{"disarmed old", true, true, false, false, false, core.Ec2ReplacementPhasePaused},
+		{"destroyed new", false, false, false, false, false, core.Ec2ReplacementPhaseCancelled},
+		{"ambiguous", false, true, true, false, false, core.Ec2ReplacementPhasePaused},
+		{"wrong type", false, true, false, true, false, core.Ec2ReplacementPhasePaused},
+		{"missing target", false, true, false, false, true, core.Ec2ReplacementPhasePaused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -69,6 +71,12 @@ func TestEc2ReplacementManualDestroyLineageAndSwapGuard(t *testing.T) {
 				if !tc.removeConfig {
 					c.Machines[core.MachineID(target)] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
 					c.Targets[target] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+				}
+				if tc.wrongType {
+					c.Targets[target] = core.TargetTemplateLocalBare{}
+				}
+				if tc.removeTarget {
+					delete(c.Targets, target)
 				}
 				return struct{}{}, nil
 			})
