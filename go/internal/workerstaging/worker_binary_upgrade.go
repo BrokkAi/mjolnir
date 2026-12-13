@@ -199,6 +199,21 @@ func (p *PreparedWorkerBinary) InstallWithExecutor(owner *store.WorkerPermit, ex
 // Name is the private staging name in the worker root (Rust: Deref<str>).
 func (p *PreparedWorkerBinary) Name() string { return p.name }
 
+// Executable names the prepared worker on its target before promotion.
+func (p *PreparedWorkerBinary) Executable() (string, error) {
+	root, err := core.WorkerRoot(&p.locator, p.sessionID)
+	if err != nil {
+		return "", err
+	}
+	if windows, ok := targets.WindowsTargetOf(&p.locator); ok {
+		if windows.Local() {
+			return filepath.Join(root, p.name), nil
+		}
+		return targets.WindowsWorkerFile(root, p.name), nil
+	}
+	return core.Text(core.Join(root, p.name)), nil
+}
+
 // Close discards the private staging files, then unregisters the staging
 // (Rust: Drop).
 func (p *PreparedWorkerBinary) Close() {
@@ -608,7 +623,10 @@ func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 			prepared.Close()
 		}
 	}()
-	executable := windowsJoin(root, prepared.Name())
+	executable, err := prepared.Executable()
+	if err != nil {
+		return err
+	}
 	// The store sweep retains this config while its registered pin is live.
 	config := windowsJoin(root, prepared.Name()+".store-harness-config")
 	storeRoot, err := StoreRoot(locator, sessionID)
