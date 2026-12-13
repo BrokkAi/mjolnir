@@ -491,14 +491,15 @@ func ReadWorkerExitRecord(output []byte) (*WorkerExitRecord, error) {
 }
 
 func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
-	if err := admitWorkerStart(owner, executor, locator, workerRoot, github); err != nil {
+	if err := AdmitWorkerStart(owner, executor, locator, workerRoot, github); err != nil {
 		return err
 	}
 	_, err := targets.ExecuteChecked(executor, StartWorkerCommand(locator, workerRoot))
 	return err
 }
 
-func admitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
+// AdmitWorkerStart verifies placement and installs credentials before dispatch.
+func AdmitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
 	root, err := core.WorkerRoot(locator, owner.SessionID())
 	if err != nil {
 		return err
@@ -702,7 +703,7 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if err := store.AdvanceWorkerRestart(ctx, id, owner.BootID(), store.WorkerRestartPhase(before.Phase)); err != nil {
 		return err
 	}
-	if err := admitWorkerStart(owner, executor, locator, workerRoot, github); err != nil {
+	if err := AdmitWorkerStart(owner, executor, locator, workerRoot, github); err != nil {
 		return err
 	}
 	command := StartFencedWorkerCommand(locator, workerRoot, record.BootInputs, record.OperationID, record.Revision)

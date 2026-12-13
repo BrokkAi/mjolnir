@@ -653,6 +653,26 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 			if record.BootInputs == "" {
 				return nil, errors.New("pending recovery launch has no boot inputs")
 			}
+			// AwaitingReadiness is durable before admission, so every pending
+			// redispatch must repeat admission, including credential installation.
+			config, admissionErr := core.ConfigLoad()
+			if admissionErr == nil {
+				admissionErr = workerstaging.AdmitWorkerStart(owner, executor, &plan.LaunchLocator, plan.LaunchRoot, &config.Github)
+			}
+			if admissionErr != nil {
+				result, err := workerstaging.RevokeLaunchFence(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, executable, record)
+				if err != nil {
+					return nil, errors.Join(admissionErr, err)
+				}
+				switch result {
+				case worker.LaunchOccupied, worker.LaunchAlreadyAccepted:
+					return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+				case worker.LaunchDidRevoke, worker.LaunchAlreadyRevoked:
+					return nil, errors.Join(admissionErr, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID))
+				default:
+					return nil, errors.Join(admissionErr, fmt.Errorf("worker launch revocation: %s", result))
+				}
+			}
 			command := workerstaging.StartFencedWorkerCommand(&plan.LaunchLocator, plan.LaunchRoot, record.BootInputs, record.OperationID, record.Revision)
 			if _, err := targets.ExecuteChecked(executor, command); err != nil {
 				return nil, err

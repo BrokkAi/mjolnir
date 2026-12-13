@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,6 +36,16 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 	}
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: session.Target, LaunchRoot: root, LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}}
 	ctx := context.Background()
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenPath, []byte("test-token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(core.ConfigPath()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(core.ConfigPath(), []byte(fmt.Sprintf("version = 25\n[github]\nsession_token_path = %q\n", tokenPath)), 0600); err != nil {
+		t.Fatal(err)
+	}
 	run := func(f func(context.Context) error) {
 		t.Helper()
 		_, err := store.WorkerTestRunBlocking(ctx, id, "test recovery", core.ProcessExecutor{}, func(ctx context.Context) (struct{}, error) { return struct{}{}, f(ctx) })
@@ -49,9 +60,11 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 		wantStart           int
 		wantKind            *WorkerRecoveryOutcomeKind
 		wantIntent          bool
+		refuse              bool
 	}{
 		{name: "pending redispatch", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
 		{name: "pending starting redispatch", state: worker.LaunchPending, live: "starting", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
+		{name: "admission refuses", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), revoke: string(worker.LaunchDidRevoke), refuse: true},
 		{name: "pending occupied", state: worker.LaunchPending, live: "alive", build: core.WorkerBuildID(), wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
 		{name: "accepted occupied", state: worker.LaunchAccepted, live: "alive", wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
 		{name: "accepted dead", state: worker.LaunchAccepted, live: "dead", revoke: string(worker.LaunchAlreadyAccepted)},
@@ -59,6 +72,16 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 		{name: "pending wrong build", state: worker.LaunchPending, live: "dead", build: "different", revoke: string(worker.LaunchDidRevoke)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.refuse {
+				if err := os.Remove(tokenPath); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := os.WriteFile(tokenPath, []byte("test-token"), 0600); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
 			intent := store.WorkerRestartIntent{OperationID: "worker-owner-original", Target: session.Target}
 			run(func(ctx context.Context) error {
 				if err := store.BeginWorkerRestart(ctx, id, &intent); err != nil {
@@ -71,6 +94,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 			})
 			record := worker.LaunchRecord{Revision: 4, OperationID: intent.OperationID, State: tc.state, BuildID: core.WorkerBuildID(), BootInputs: root + "/boot"}
 			starts := 0
+			installed := false
 			executor := &ctExecutor{}
 			executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 				args := strings.Join(cmd.Args, " ")
@@ -86,11 +110,17 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 					}
 					return core.CommandOutput{Stdout: []byte(tc.revoke)}, nil
 				case cmd.Purpose == "start detached Mjolnir worker":
+					if !installed {
+						return core.CommandOutput{}, fmt.Errorf("dispatched before token installation")
+					}
 					if !strings.Contains(args, intent.OperationID) || !strings.Contains(args, "--launch-revision") {
 						return core.CommandOutput{}, fmt.Errorf("wrong launch: %s", args)
 					}
 					starts++
 					record.State = worker.LaunchAccepted
+					return core.CommandOutput{}, nil
+				case cmd.Purpose == "install configured session GitHub token":
+					installed = true
 					return core.CommandOutput{}, nil
 				default:
 					return core.CommandOutput{}, fmt.Errorf("unexpected command %s %s", cmd.Program, args)
@@ -98,6 +128,12 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 			}
 			run(func(ctx context.Context) error {
 				outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live)
+				if tc.refuse {
+					if err == nil {
+						return fmt.Errorf("expected admission refusal")
+					}
+					return nil
+				}
 				if err != nil {
 					return err
 				}
