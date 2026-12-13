@@ -615,12 +615,15 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	if !fenced || record.State == worker.LaunchCutover {
 		return nil, nil // No published launch: the recovery path publishes it.
 	}
-	if staged != nil && !preparedControl && liveness == "dead" {
+	if !preparedControl && liveness == "dead" {
 		_, capable, err := workerstaging.ReadInstalledLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
 		if err != nil {
 			return nil, err
 		}
 		if !capable {
+			if staged == nil {
+				return nil, &launchfence.WorkerInstallRequired{Root: plan.LaunchRoot}
+			}
 			executable, err = staged.Executable()
 			if err != nil {
 				return nil, err

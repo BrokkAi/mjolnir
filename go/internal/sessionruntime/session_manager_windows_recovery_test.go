@@ -149,6 +149,8 @@ type blockedCleanupRecoveryExecutor struct {
 
 func (e *blockedCleanupRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	switch command.Purpose {
+	case "inspect worker launch state":
+		return core.CommandOutput{Status: 1}, nil
 	case "link shared Mjolnir worker":
 		if err := os.WriteFile(e.pinPath, []byte("linked"), 0600); err != nil {
 			return core.CommandOutput{}, err
