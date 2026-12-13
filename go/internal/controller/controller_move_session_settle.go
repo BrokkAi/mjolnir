@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -140,11 +141,11 @@ func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, execu
 			&backend,
 			id,
 			root,
-			fmt.Sprintf("%s/%s/launch.json", core.ReloadCandidatesDir, pending.CandidateID),
+			fmt.Sprintf("%s/%s/%s", core.FencedReloadCandidatesDir, pending.CandidateID, core.FencedWorkerSettingsFile),
 			executor,
 		)
 	}
-	launch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, root, "launch.json", executor)
+	launch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, root, core.FencedWorkerSettingsFile, executor)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
@@ -171,11 +172,21 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	exit, found, err := readWire[workerstaging.WorkerExitRecord](&backend, id, root, core.WorkerExitFile, executor)
+	record, found, err := readWire[worker.LaunchRecord](&backend, id, root, worker.WorkerLaunchStateFile, executor)
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	if !found || exit.HarnessStartupFailure == nil {
+	if !found || record.State != worker.LaunchAccepted {
+		return committedReloadFailure{}, false, nil
+	}
+	exit, found, err := readWire[struct {
+		LaunchID              string                            `json:"launch_id"`
+		HarnessStartupFailure *core.WorkerHarnessStartupFailure `json:"harness_startup_failure"`
+	}](&backend, id, root, core.FencedWorkerExitFile, executor)
+	if err != nil {
+		return committedReloadFailure{}, false, err
+	}
+	if !found || exit.LaunchID != record.OperationID || exit.HarnessStartupFailure == nil {
 		return committedReloadFailure{}, false, nil
 	}
 	failure := exit.HarnessStartupFailure

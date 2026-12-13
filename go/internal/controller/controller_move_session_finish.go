@@ -767,7 +767,7 @@ func (c *Controller) ReconcileCancelledInPlaceMove(ctx context.Context, admissio
 			if pending {
 				return nil, fmt.Errorf("cannot reopen dead Move worker in checkpoint-only mode while %s is pending roll-forward", core.PendingReloadFile)
 			}
-			recordedLaunch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, workerRoot, "launch.json", executor)
+			recordedLaunch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, workerRoot, core.FencedWorkerSettingsFile, executor)
 			if err != nil {
 				return nil, err
 			}

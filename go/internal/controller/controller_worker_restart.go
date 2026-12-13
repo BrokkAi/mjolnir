@@ -1164,6 +1164,13 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 					return err
 				}
 			}
+			if restart.Settings == nil && restart.Launch != nil {
+				var err error
+				restart.Settings, err = workerstaging.EncodeWorkerLaunchSettings(restart.Launch)
+				if err != nil {
+					return err
+				}
+			}
 			var started error
 			if target != nil {
 				started = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github, restart.StagedAwsProfile, restart.Settings)
