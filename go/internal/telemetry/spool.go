@@ -340,6 +340,13 @@ func WriteActive(e Event, destination string) error {
 }
 
 // DiscardPendingExisting does not create a spool when collection is disabled.
+// PruneExisting prunes an existing spool by age without creating it, for a
+// start with collection turned off: events already collected still expire
+// with the daemon logs that govern their retention.
+func PruneExisting(dataDir string, cutoff time.Time) error {
+	return (&Spool{root: filepath.Join(dataDir, "telemetry")}).Prune(cutoff)
+}
+
 func DiscardPendingExisting(dataDir, consent string) error {
 	return (&Spool{root: filepath.Join(dataDir, "telemetry"), consent: consent}).DiscardPending()
 }

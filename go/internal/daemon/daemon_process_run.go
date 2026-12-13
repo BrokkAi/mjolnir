@@ -306,6 +306,13 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		if err := telemetry.DiscardPendingExisting(layout.Root(), ""); err != nil {
 			slog.Warn("could not discard pending telemetry", "error", err)
 		}
+		if oldest, err := client.OldestRetainedDaemonLog(layout.LogsDir()); err != nil {
+			slog.Warn("could not inspect retained daemon logs", "error", err)
+		} else if !oldest.IsZero() {
+			if err := telemetry.PruneExisting(layout.Root(), oldest); err != nil {
+				slog.Warn("could not prune telemetry spool", "error", err)
+			}
+		}
 	}
 	setupDaemonCrashCapture(layout.LogsDir(), logFile)
 	sidecar := core.CurrentDataLayout().DaemonLaunchSidecar()

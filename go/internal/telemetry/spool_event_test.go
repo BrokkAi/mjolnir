@@ -277,3 +277,32 @@ func TestSpoolWarningsRepeatOnlyAfterPublish(t *testing.T) {
 		t.Fatalf("warnings after recovery: %d: %s", got, logs.String())
 	}
 }
+
+func TestPruneExistingExpiresEventsWithoutCreatingTheSpool(t *testing.T) {
+	missing := t.TempDir()
+	if err := PruneExisting(missing, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(missing, "telemetry")); !os.IsNotExist(err) {
+		t.Fatalf("pruning created the spool: %v", err)
+	}
+	data := t.TempDir()
+	local := filepath.Join(data, "telemetry", DestinationLocal)
+	if err := os.MkdirAll(local, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(local, "old.json")
+	if err := os.WriteFile(old, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := PruneExisting(data, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("an expired event survived: %v", err)
+	}
+}
