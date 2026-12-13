@@ -172,9 +172,10 @@ func (s *teSourceStop) retryStale() {
 	controller.Config.Targets["removed-local"] = core.TargetTemplateLocalBare{}
 	marker := filepath.Join(root, "source-restarted")
 	proxy := LatchRelayProxyCommand(filepath.Join(s.dataDirectory(), "relay"))
+	run, proxy := teRestartGate(t, root, proxy, false)
 	core.InstallFakeWorker(root, "hel", teRestartScript(
 		fmt.Sprintf("if [ -e '%s' ]; then echo alive; else echo dead; fi", marker),
-		fmt.Sprintf("touch '%s'", marker),
+		run,
 		proxy,
 	))
 	operation.CancellationRequested = false
@@ -217,13 +218,17 @@ func (s *teSourceStop) deadOrLive() {
 	marker := filepath.Join(root, "source-restarted")
 	proxy := LatchRelayProxyCommand(filepath.Join(s.dataDirectory(), "relay"))
 	live := mode == "live_disconnected"
+	run := fmt.Sprintf("touch '%s'", marker)
+	if !live {
+		run, proxy = teRestartGate(t, root, proxy, false)
+	}
 	liveWord := "false"
 	if live {
 		liveWord = "true"
 	}
 	script := teRestartScript(
 		fmt.Sprintf("if %s || [ -e '%s' ]; then echo alive; else echo dead; fi", liveWord, marker),
-		fmt.Sprintf("touch '%s'", marker),
+		run,
 		proxy,
 	)
 	if live {
@@ -332,10 +337,12 @@ func (s *teSourceStop) reconcile() {
 		controller.Config.Targets["removed-local"] = core.TargetTemplateLocalBare{}
 		marker := filepath.Join(root, "source-restarted")
 		proxy := LatchRelayProxyCommand(filepath.Join(s.dataDirectory(), "relay"))
-		run := fmt.Sprintf("touch '%s'; sleep 0.3", marker)
+		var run string
 		liveness := fmt.Sprintf("if [ -e '%s' ]; then echo alive; else echo dead; fi", marker)
 		if mode == "restart_failure" {
 			proxy, run, liveness = "exit 1", "exit 1", "exit 1"
+		} else {
+			run, proxy = teRestartGate(t, root, proxy, mode == "recorded_cancel_during_restart")
 		}
 		core.InstallFakeWorker(root, "hel", teRestartScript(liveness, run, proxy))
 	}
@@ -358,7 +365,7 @@ func (s *teSourceStop) reconcile() {
 				return
 			}
 			cancelled.Store(true)
-			canceller <- nil
+			canceller <- os.WriteFile(filepath.Join(root, "restart-gate"), []byte("ready\n"), 0o600)
 		}()
 	}
 	recovered, err := teTimeout(t, 15*time.Second, mode+": source-stop reconciliation must finish", func(ctx context.Context) (core.MoveOutcome, error) {
