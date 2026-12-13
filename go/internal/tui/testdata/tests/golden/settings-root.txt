@@ -29,10 +29,10 @@
 │                     │                                                                                              │  ───────────────────╯
 │                     │   Privacy                                                                                    │  ───────────────────╮
 │                     │   Jev (hosted service)            On · sends turn text for classification                    │                     │
-│                     │                                                                                              │                     │
-│                     │   Other                                                                                      │  ───────────────────╯
-│                     │   GitHub events                   On · GitHub activity                                       │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │         Add machine │
+│                     │   Telemetry                       1 setting  ›                                               │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │   Other                                                                                      │  ──────────── ▁   ▄ ╮
+│                     │   GitHub events                   On · GitHub activity                                       │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │   Save and Close                                                                             │  ──────────── ▁   ▄ ╮
 │                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │

@@ -815,15 +815,17 @@ func TestBulkAndControlUseIndependentRealMastersAndPreserveLegacyCleanup(t *test
 		}
 	}
 	stop(legacy)
-	// A crashed old master can leave a socket inode with no listener.
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: legacy, Net: "unix"})
+	// Use a separate path: ssh -O exit can return before its master unlinks
+	// the old socket. A crashed master leaves an inode with no listener.
+	stale := filepath.Join(sockets, "0123456789abcdef-8")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	listener.SetUnlinkOnClose(false)
 	listener.Close()
 	removeStaleMasterLocksIn(sockets)
-	if fileExists(legacy) || fileExists(legacy+".lock") {
+	if fileExists(stale) || fileExists(stale+".lock") {
 		t.Fatal("a dead legacy master is swept")
 	}
 

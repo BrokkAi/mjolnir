@@ -410,3 +410,55 @@ func TestASessionWhoseMasterDiedIsRetriedOnAReopenedMaster(t *testing.T) {
 		}
 	}
 }
+
+// stdinFailingAfterLeaderReaped fails once the command's leader has been
+// reaped, so the supervisor already holds its exit status while a
+// descendant still reads stdin.
+type stdinFailingAfterLeaderReaped struct {
+	failAfterReader
+	leaderPID string
+	reaped    bool
+}
+
+func (r *stdinFailingAfterLeaderReaped) Read(p []byte) (int, error) {
+	if r.remaining > 0 {
+		return r.failAfterReader.Read(p)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		// A zombie still answers signal 0; only a reaped leader is gone.
+		if text, err := os.ReadFile(r.leaderPID); err == nil {
+			if pid, err := strconv.Atoi(string(text)); err == nil && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+				r.reaped = true
+				break
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return 0, errors.New("simulated upstream disconnect")
+}
+
+// Hard-won: #2106: a reaped leader released stdin before its descendants were killed.
+func TestStreamedStdinReadErrorKillsLocalDescendantBeforeEOF(t *testing.T) {
+	dir := t.TempDir()
+	leaderPID := filepath.Join(dir, "leader.pid")
+	published := filepath.Join(dir, "published")
+	// The descendant publishes the leader's PID atomically, then reads the
+	// shared stdin; the leader exits once the PID is published.
+	script := `exec 3<&0; (printf %s "$$" > "$1.tmp" && mv "$1.tmp" "$1"; cat <&3 >/dev/null; printf done > "$2") & while [ ! -f "$1" ]; do :; done`
+	command := NewCommandSpec("sh", []string{"-c", script, "test", leaderPID, published})
+	executor := NewCancellableProcessExecutor(new(atomic.Bool))
+	input := &stdinFailingAfterLeaderReaped{failAfterReader: failAfterReader{remaining: 128 * 1024}, leaderPID: leaderPID}
+	_, err := executor.ExecuteWithStdin(&command, input)
+	if err == nil {
+		t.Fatal("expected stdin read error")
+	}
+	if !input.reaped {
+		t.Fatal("the leader was not reaped before the input failed")
+	}
+	if _, err := os.Stat(published); err == nil {
+		t.Fatal("descendant acted on EOF before its process group was killed")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
