@@ -29,6 +29,9 @@ func ResetRoot(root string, reset RootReset) (LaunchResult, error) {
 			return "", err
 		}
 		if reset.Mode == "replace" {
+			if reset.PreviousProfileRoot == "" {
+				return "", errors.New("previous profile root is required")
+			}
 			profile, err := filepath.Abs(reset.PreviousProfileRoot)
 			if err != nil {
 				return "", err

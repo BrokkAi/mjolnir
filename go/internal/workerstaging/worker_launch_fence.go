@@ -73,23 +73,9 @@ func RevokeLaunchFence(ctx context.Context, owner *store.WorkerPermit, executor 
 // FenceDeadWorker prevents an observed-dead launch from starting after its
 // durable intent is settled. Occupied or changed state must be observed again.
 func FenceDeadWorker(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) error {
-	executable := root + "/hel"
-	windows, isWindows := targets.WindowsTargetOf(locator)
-	if isWindows {
-		executable = targets.WindowsWorkerBinary(root)
-	}
-	build, err := InstalledWorkerBuildID(executor, locator, executable)
-	var runner *WindowsStoreRunner
-	if err != nil || build != core.WorkerBuildID() {
-		if isWindows && !windows.Local() {
-			runner, err = NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
-		} else {
-			err = (ControlWorker{}).StageControlWorker(executor, locator, owner.SessionID(), root)
-			executable = targets.ControlWorkerPath(root)
-		}
-		if err != nil {
-			return err
-		}
+	executable, runner, err := fenceControlWorker(executor, locator, owner.SessionID(), root)
+	if err != nil {
+		return err
 	}
 	var record worker.LaunchRecord
 	if runner == nil {
@@ -135,6 +121,56 @@ func FenceDeadWorker(ctx context.Context, owner *store.WorkerPermit, executor co
 	default:
 		return fmt.Errorf("worker launch cannot be settled as dead: %s", result)
 	}
+}
+
+func fenceControlWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, root string) (string, *WindowsStoreRunner, error) {
+	executable := root + "/hel"
+	windows, isWindows := targets.WindowsTargetOf(locator)
+	if isWindows {
+		executable = targets.WindowsWorkerBinary(root)
+	}
+	build, err := InstalledWorkerBuildID(executor, locator, executable)
+	var runner *WindowsStoreRunner
+	if err != nil || build != core.WorkerBuildID() {
+		if isWindows && !windows.Local() {
+			runner, err = NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
+		} else {
+			err = (ControlWorker{}).StageControlWorker(executor, locator, sessionID, root)
+			executable = targets.ControlWorkerPath(root)
+		}
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	return executable, runner, nil
+}
+
+// ResetWorkerRoot runs the reset as one operation under the target's root lock.
+func ResetWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, root, mode, profile string) error {
+	executable, runner, err := fenceControlWorker(executor, locator, sessionID, root)
+	if err != nil {
+		return err
+	}
+	args := []string{"reset-root", "--root", root, "--mode", mode}
+	if profile != "" {
+		args = append(args, "--profile", profile)
+	}
+	var output core.CommandOutput
+	if runner != nil {
+		output, err = runner.Run(args)
+	} else {
+		output, err = targets.ExecuteChecked(executor, launchFenceCommand(locator, executable, args...))
+	}
+	if err != nil {
+		return err
+	}
+	if output.Status != 0 {
+		return fmt.Errorf("reset worker root: %s", output.Stderr)
+	}
+	if worker.LaunchResult(strings.TrimSpace(string(output.Stdout))) != worker.LaunchDidRevoke {
+		return fmt.Errorf("reset worker root: %s", strings.TrimSpace(string(output.Stdout)))
+	}
+	return nil
 }
 
 // PublishLaunchFence asks the target to compare and publish under its root lock.
