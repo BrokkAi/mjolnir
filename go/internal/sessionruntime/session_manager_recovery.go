@@ -93,7 +93,11 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	paths := core.SessionStoragePathsOf(plan.SourceTarget, id, workspace)
 	host := paths.Host
 
-	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
+	locator, root := &plan.LaunchLocator, plan.LaunchRoot
+	if plan.WindowsProbeLocator != nil {
+		locator, root = plan.WindowsProbeLocator, plan.WindowsProbeRoot
+	}
+	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, locator, root)
 	if err != nil {
 		return nil, fmt.Errorf("read worker evidence layout: %w", err)
 	}
@@ -133,7 +137,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	if sessionID == nil {
 		return nil, nil
 	}
-	expected, err := workerstaging.ExpectedWorkerLaunchID(executor, &plan.LaunchLocator, plan.LaunchRoot, *sessionID)
+	expected, err := workerstaging.ExpectedWorkerLaunchID(executor, locator, root, *sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("identify the dead worker's launch: %w", err)
 	}

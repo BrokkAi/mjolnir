@@ -693,6 +693,9 @@ type missingWindowsEvidenceExecutor struct {
 }
 
 func (e *missingWindowsEvidenceExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "read worker launch state" {
+		return core.CommandOutput{Status: 2, Stderr: []byte("unrecognized subcommand")}, nil
+	}
 	switch command.Purpose {
 	case "probe Mjolnir worker daemon liveness":
 		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
