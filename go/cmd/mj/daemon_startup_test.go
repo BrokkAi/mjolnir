@@ -472,3 +472,52 @@ func rerunTest(t testing.TB, name string) *exec.Cmd {
 	}
 	return newCommand(executable, "-test.run=^"+name+"$", "-test.count=1")
 }
+
+func TestDaemonUnreadableConfigPreservesTelemetryConsent(t *testing.T) {
+	t.Setenv("CI", "false")
+	t.Setenv("DO_NOT_TRACK", "0")
+	storage := upgradeStorage(t)
+	config := filepath.Join(storage.path(), "config", "config.toml")
+	if err := os.Remove(config); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(storage.path(), "data", "telemetry")
+	consent := strings.Repeat("a", 32)
+	pending := filepath.Join(root, "pending", consent, "event.json")
+	if err := os.MkdirAll(filepath.Dir(pending), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "consent"), []byte(consent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pending, []byte("pending"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := runCaptured(t, upgradeCommand(t, storage, "daemon-run"))
+	if result.Status.Success() {
+		t.Fatal("daemon accepted unreadable config")
+	}
+	if !strings.Contains(string(result.Stderr), config) {
+		t.Fatalf("config path missing from error: %s", result.Stderr)
+	}
+	logs, err := filepath.Glob(filepath.Join(storage.path(), "data", "logs", "mj-daemon-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("daemon logs: %v %v", logs, err)
+	}
+	diagnostic, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(diagnostic), "telemetry decided") || !strings.Contains(string(diagnostic), "configuration error") {
+		t.Fatalf("telemetry decision missing: %s", diagnostic)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "consent")); err != nil || string(data) != consent {
+		t.Fatalf("consent changed: %q %v", data, err)
+	}
+	if data, err := os.ReadFile(pending); err != nil || string(data) != "pending" {
+		t.Fatalf("pending changed: %q %v", data, err)
+	}
+}

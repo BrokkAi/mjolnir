@@ -169,6 +169,53 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		t.Fatalf("logs: %s", got)
 	}
 
+	// A failed spool write leaves the report for the next attachment.
+	spoolRoot := t.TempDir()
+	spool, err := telemetry.OpenSpool(spoolRoot, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDecision := telemetry.StartDecision()
+	telemetry.SetStartDecision(telemetry.Decision{Collect: true, Destination: telemetry.DestinationLocal})
+	telemetry.SetActiveSpool(spool, telemetry.DestinationLocal)
+	defer func() { telemetry.SetStartDecision(oldDecision); telemetry.SetActiveSpool(nil, "") }()
+	retryID := newID()
+	header := telemetry.NewCrashHeader("worker", retryID)
+	header.Version, header.Revision, header.Channel = "1.2.3", "abcdef0", "development"
+	header.Capture = telemetry.CaptureLocal
+	raw, err := json.Marshal(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path(retryID), append(append([]byte("mj-crash "), raw...), []byte("\npanic: x\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(spoolRoot, "telemetry", "local")
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
+	}
+	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path(retryID)); err != nil {
+		t.Fatalf("failed write acknowledged crash: %v", err)
+	}
+	if err := os.Mkdir(local, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path(retryID)); !os.IsNotExist(err) {
+		t.Fatalf("retry not acknowledged: %v", err)
+	}
+	events, err := os.ReadDir(local)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("retry events %v: %v", events, err)
+	}
+	telemetry.SetStartDecision(telemetry.Decision{})
+	telemetry.SetActiveSpool(nil, "")
+
 	// 4 KiB samples made of control bytes expand sixfold in JSON. Together
 	// they exceed one relay frame even though their files are much smaller.
 	const total = 400

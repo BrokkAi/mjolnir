@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -27,12 +29,13 @@ type queuedEvent struct {
 
 // Spool owns event files and the in-memory queue for log events.
 type Spool struct {
-	root    string
-	consent string
-	writeMu sync.Mutex
-	queueMu sync.Mutex
-	queue   []queuedEvent
-	wake    chan struct{}
+	root     string
+	consent  string
+	writeMu  sync.Mutex
+	failures map[string]map[spoolFailure]bool
+	queueMu  sync.Mutex
+	queue    []queuedEvent
+	wake     chan struct{}
 }
 
 // OpenSpool creates the private spool directories.
@@ -49,10 +52,52 @@ func OpenSpool(dataDir, consent string) (*Spool, error) {
 	return &Spool{root: root, consent: consent, wake: make(chan struct{}, 1)}, nil
 }
 
+type spoolFailure struct {
+	errno    syscall.Errno
+	kind     reflect.Type
+	sentinel string
+}
+
+func classifySpoolFailure(err error) spoolFailure {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return spoolFailure{errno: errno}
+	}
+	for _, pair := range []struct {
+		err  error
+		name string
+	}{{fs.ErrPermission, "permission"}, {fs.ErrNotExist, "not_exist"}, {fs.ErrExist, "exist"}, {fs.ErrClosed, "closed"}} {
+		if errors.Is(err, pair.err) {
+			return spoolFailure{sentinel: pair.name}
+		}
+	}
+	for errors.Unwrap(err) != nil {
+		err = errors.Unwrap(err)
+	}
+	return spoolFailure{kind: reflect.TypeOf(err)}
+}
+
 // WriteNow publishes an event once across all spool directories.
 func (s *Spool) WriteNow(e Event, destination string) (err error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	published := false
 	defer func() {
-		if err != nil {
+		if err == nil {
+			if published {
+				delete(s.failures, destination)
+			}
+			return
+		}
+		cause := classifySpoolFailure(err)
+		if s.failures == nil {
+			s.failures = make(map[string]map[spoolFailure]bool)
+		}
+		if s.failures[destination] == nil {
+			s.failures[destination] = make(map[spoolFailure]bool)
+		}
+		if !s.failures[destination][cause] {
+			s.failures[destination][cause] = true
 			slog.Warn("telemetry spool write failed", "directory", destination, "error", err)
 		}
 	}()
@@ -62,8 +107,6 @@ func (s *Spool) WriteNow(e Event, destination string) (err error) {
 	if !eventIDPattern.MatchString(e.EventID) {
 		return fmt.Errorf("invalid event id")
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	name := e.EventID + ".json"
 	dirs := []string{DestinationLocal, "sent", "rejected", DestinationPending}
 	entries, err := os.ReadDir(filepath.Join(s.root, DestinationPending))
@@ -113,6 +156,7 @@ func (s *Spool) WriteNow(e Event, destination string) (err error) {
 		}
 		return publishErr
 	}
+	published = true
 	return nil
 }
 
@@ -288,10 +332,11 @@ func QueueActive(e Event) {
 		a.spool.Queue(e, a.destination)
 	}
 }
-func WriteActive(e Event, destination string) {
+func WriteActive(e Event, destination string) error {
 	if a := active.Load(); a != nil {
-		_ = a.spool.WriteNow(e, destination)
+		return a.spool.WriteNow(e, destination)
 	}
+	return errors.New("telemetry spool unavailable")
 }
 
 // DiscardPendingExisting does not create a spool when collection is disabled.

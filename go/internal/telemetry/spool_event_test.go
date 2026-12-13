@@ -1,12 +1,15 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -214,5 +217,63 @@ func TestDiscardPendingDoesNotFollowLinks(t *testing.T) {
 	_ = DiscardPendingExisting(data, "")
 	if _, err := os.Stat(kept); err != nil {
 		t.Fatalf("a file behind the link was removed: %v", err)
+	}
+}
+
+func TestSpoolWarningsRepeatOnlyAfterPublish(t *testing.T) {
+	if classifySpoolFailure(fmt.Errorf("first.json: %w", syscall.EACCES)) != classifySpoolFailure(fmt.Errorf("second.json: %w", syscall.EACCES)) {
+		t.Fatal("file names split the same failure cause")
+	}
+	root := t.TempDir()
+	spool, err := OpenSpool(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "telemetry", "local")
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	event := func(i int) Event { return Event{EventID: fmt.Sprintf("%032x", i)} }
+	for _, i := range []int{1, 2} {
+		if err := spool.WriteNow(event(i), DestinationLocal); err == nil {
+			t.Fatal("write succeeded")
+		}
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, event(3).EventID+".json"), []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := spool.WriteNow(event(3), DestinationLocal); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := spool.WriteNow(event(4), DestinationLocal); err == nil {
+		t.Fatal("write succeeded")
+	}
+	if got := strings.Count(logs.String(), "telemetry spool write failed"); got != 1 {
+		t.Fatalf("warnings before recovery: %d: %s", got, logs.String())
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := spool.WriteNow(event(5), DestinationLocal); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := spool.WriteNow(event(6), DestinationLocal); err == nil {
+		t.Fatal("write succeeded")
+	}
+	if got := strings.Count(logs.String(), "telemetry spool write failed"); got != 2 {
+		t.Fatalf("warnings after recovery: %d: %s", got, logs.String())
 	}
 }

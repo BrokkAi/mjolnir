@@ -265,12 +265,17 @@ func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID str
 			attempts := make([]string, 0, len(found.Reports))
 			samples := make(map[string]string, len(found.Reports))
 			for _, report := range found.Reports {
+				if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", telemetry.StartDecision()); ok {
+					if err := telemetry.WriteActive(event, destination); err != nil {
+						continue
+					}
+				}
 				attempts = append(attempts, report.Attempt)
 				samples[report.Attempt] = report.Sample
-				if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", telemetry.StartDecision()); ok {
-					// A lost event must not turn into a repeated log line.
-					telemetry.WriteActive(event, destination)
-				}
+			}
+			cursor = found.Reports[len(found.Reports)-1].Attempt
+			if len(attempts) == 0 {
+				continue
 			}
 			acknowledged, err := client.CrashReports(ctx, attempts, "")
 			if err != nil {
@@ -282,7 +287,6 @@ func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID str
 					slog.Error("session worker crashed", slog.String("session_id", sessionID), slog.String("category", category), telemetry.DoNotReport())
 				}
 			}
-			cursor = found.Reports[len(found.Reports)-1].Attempt
 		}
 	}()
 	if err == nil {

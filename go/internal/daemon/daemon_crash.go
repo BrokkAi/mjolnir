@@ -70,8 +70,9 @@ func setupDaemonCrashCapture(logs string, logFile *string) {
 				continue
 			}
 			if event, destination, ok := telemetry.CrashEvent(sample, "daemon", telemetry.StartDecision()); ok {
-				// A lost event must not turn into a repeated log line.
-				telemetry.WriteActive(event, destination)
+				if err := telemetry.WriteActive(event, destination); err != nil {
+					continue
+				}
 			}
 			if err := os.Rename(path, path+".handled"); err != nil {
 				slog.Warn("could not mark daemon crash file handled", "file", path, "error", err)

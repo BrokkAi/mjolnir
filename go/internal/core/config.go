@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"iter"
 	"log/slog"
 	"math"
@@ -2819,13 +2820,13 @@ func ConfigLanguageFrom(path string) (language string, ok bool) {
 }
 
 // ConfigLoadFrom reads the config from path, returning DefaultConfig when the
-// file is missing and an error when it is malformed or was written by a newer
-// Mjolnir.
+// file is missing and an error when it cannot be read, is malformed, or was
+// written by a newer Mjolnir.
 func ConfigLoadFrom(path string) (Config, error) {
-	if _, err := os.Stat(path); err != nil {
+	contents, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return DefaultConfig(), nil
 	}
-	contents, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read Mjolnir config %s: %w", path, err)
 	}

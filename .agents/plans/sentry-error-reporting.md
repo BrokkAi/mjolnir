@@ -188,6 +188,18 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
   Rationale: review round 3 found that the worker wrote its header before it saw these values (production starts pass the configuration by path, and Windows never re-executes), so every worker header said `off`, and that values in the generic environment maps reached the harness. New top-level fields would fail older running workers, whose configuration decoding rejects unknown fields; the existing map is accepted by them. Older workers that are still running until their idle replacement pass the two values to their harness; they are not secrets, and those workers do not record them. Creating the crash file at the first configuration read moves the start of worker capture after root preparation and the startup record.
   Date/Author: 2026-12-13, owner (at the Milestone 3 round 3 check-in), Milestone 3.
 
+- Decision: the config loader returns defaults only for a missing file and reports any other read error. The daemon then reports an unreadable configuration instead of starting with default settings, and its telemetry decision treats the error as 'collect nothing this run' while keeping the consent and the unsent events.
+  Rationale: review round 6 found that every failure to inspect the file returned defaults, so an opted-in daemon read a temporarily inaccessible configuration as a deliberate opt-out, retired its consent and deleted unsent events. One read decides for the daemon and for telemetry, so the two cannot disagree; starting quietly with defaults also ignored the user's real settings, which the 'fail visibly' rule forbids.
+  Date/Author: 2026-12-13, owner, at the second Milestone 3 review check-in.
+
+- Decision: a crash's event is written before the crash is retired. When the write fails, the daemon leaves its crash file for the next scan and the worker report is not acknowledged for that attempt (it is reported at the next attachment); a crash that deliberately has no event (collection off, a signal, a header that fails its checks) is retired as before. This replaces the round 4 choice to retire after a failed write.
+  Rationale: retiring after a failed write lost the event for good for an opted-in user. The round 4 reason, that crash logging should not depend on the spool, does not hold for the likely cause, a full disk, which also stops the daemon's log; and the spool's own warning reports the failed write.
+  Date/Author: 2026-12-13, owner, at the second Milestone 3 review check-in.
+
+- Decision: the spool warns about a failed write once per destination and cause (the error's kind, not its text, which names each event's file) until a write to that destination publishes again.
+  Rationale: on a full disk every daemon ERROR added a second, identical warning.
+  Date/Author: 2026-12-13, Milestone 3 review.
+
 - Decision: the daemon prunes `.crash.handled` files to `client.RetainedLogs`, the count the shared log pruner keeps, exported for this; the daemon's crash file is named from the launch key it reads from its own log file name.
   Rationale: one owner for the retention count and for the launch key.
   Date/Author: 2026-12-11, Milestone 2.

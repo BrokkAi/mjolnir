@@ -13,7 +13,7 @@ import (
 )
 
 // The previous daemon may die after writing the event and before the rename.
-func TestDaemonCrashScanAfterEventWritten(t *testing.T) {
+func testDaemonCrashScan(t *testing.T, failFirst bool) {
 	root := t.TempDir()
 	logs := filepath.Join(root, "logs")
 	if err := os.MkdirAll(logs, 0700); err != nil {
@@ -42,18 +42,38 @@ func TestDaemonCrashScanAfterEventWritten(t *testing.T) {
 	if !ok {
 		t.Fatal("no crash event")
 	}
-	if err := spool.WriteNow(event, destination); err != nil {
-		t.Fatal(err)
+	if !failFirst {
+		if err := spool.WriteNow(event, destination); err != nil {
+			t.Fatal(err)
+		}
 	}
 	path := filepath.Join(root, "telemetry", "local", event.EventID+".json")
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	var before []byte
+	if !failFirst {
+		before, err = os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	var log bytes.Buffer
 	oldLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	if failFirst {
+		if err := os.Remove(filepath.Dir(path)); err != nil {
+			t.Fatal(err)
+		}
+		setupDaemonCrashCapture(logs, nil)
+		if _, err := os.Stat(crash); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(log.String(), "previous daemon crashed") {
+			t.Fatal(log.String())
+		}
+		if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	setupDaemonCrashCapture(logs, nil)
 	setupDaemonCrashCapture(logs, nil)
 	after, err := os.ReadFile(path)
@@ -64,7 +84,7 @@ func TestDaemonCrashScanAfterEventWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(before, after) || len(entries) != 1 {
+	if (!failFirst && !bytes.Equal(before, after)) || len(entries) != 1 {
 		t.Fatalf("event duplicated or rewritten: %v", entries)
 	}
 	if _, err := os.Stat(crash + ".handled"); err != nil {
@@ -74,3 +94,6 @@ func TestDaemonCrashScanAfterEventWritten(t *testing.T) {
 		t.Fatalf("crash log: %s", log.String())
 	}
 }
+
+func TestDaemonCrashScanAfterEventWritten(t *testing.T)  { testDaemonCrashScan(t, false) }
+func TestDaemonCrashScanRetriesFailedWrite(t *testing.T) { testDaemonCrashScan(t, true) }
