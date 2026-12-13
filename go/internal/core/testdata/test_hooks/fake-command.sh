@@ -28,7 +28,7 @@ if [ "${1:-}" = worker ]; then
             MJ_TEST_FENCE_COMMAND=1 exec "$MJ_TEST_FENCE_WORKER" -test.run=^TestFencedWorkerFixture$ -- "$@"
         fi
         ;;
-    publish-launch | revoke-launch)
+    publish-launch | revoke-launch | reset-root)
         if [ -n "${MJ_TEST_FENCE_WORKER:-}" ]; then
             MJ_TEST_FENCE_COMMAND=1 exec "$MJ_TEST_FENCE_WORKER" -test.run=^TestFencedWorkerFixture$ -- "$@"
         fi

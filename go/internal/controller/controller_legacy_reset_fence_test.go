@@ -28,6 +28,10 @@ func TestRestoreResetCutsOverLegacyAndMissingWorker(t *testing.T) {
 			if err := os.MkdirAll(root, 0700); err != nil {
 				t.Fatal(err)
 			}
+			review := filepath.Join(root, core.ReviewUntrackedFile)
+			if err := os.WriteFile(review, []byte("original review record"), 0600); err != nil {
+				t.Fatal(err)
+			}
 			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 			if fenced {
 				if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
@@ -54,6 +58,9 @@ func TestRestoreResetCutsOverLegacyAndMissingWorker(t *testing.T) {
 			}
 			if err := resetWorkerRoot(locator, session, root, workerRootResetFreshTarget{}, core.ProcessExecutor{}); err != nil {
 				t.Fatal(err)
+			}
+			if body, err := os.ReadFile(review); err != nil || string(body) != "original review record" {
+				t.Fatalf("review record: %q %v", body, err)
 			}
 			record, err := worker.ReadLaunchRecord(root)
 			if err != nil || record.State != worker.LaunchCutover {
