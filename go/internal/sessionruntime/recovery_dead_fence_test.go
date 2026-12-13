@@ -214,3 +214,97 @@ func TestRecoveryRevokesBeforeSettlingDeadIntent(t *testing.T) {
 		t.Fatalf("dead intent was not replaced: %+v", intent)
 	}
 }
+
+func TestRecoveryMissingInstalledWorkerRevokesBeforePromoteAndStart(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_RECOVERY_MISSING_INSTALLED_FULL_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	id := core.LeasedRelaySession
+	root := filepath.Join(t.TempDir(), id)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	session, err := store.ReadDurableSessionRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	if err := store.SaveSession(session); err != nil {
+		t.Fatal(err)
+	}
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, workerstaging.StampedWorker([]byte("fixture worker")), 0700); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := workerstaging.StageWorkerBinaryForUpgrade(core.ProcessExecutor{}, &locator, id, workerstaging.WorkerInstallHost{Path: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Close()
+	preparedPath, err := prepared.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := worker.LaunchRecord{Revision: 4, State: worker.LaunchPending, OperationID: "old"}
+	body, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	executor := newFencedRestartExecutor(false)
+	executor.record = record
+	executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		args := strings.Join(cmd.Args, " ")
+		switch {
+		case strings.Contains(args, "read-launch"):
+			if cmd.Program == filepath.Join(root, "hel") {
+				if _, err := os.Stat(cmd.Program); os.IsNotExist(err) {
+					executor.commands = append(executor.commands, "missing")
+					return core.CommandOutput{}, os.ErrNotExist
+				}
+			} else if cmd.Program != preparedPath {
+				return core.CommandOutput{}, fmt.Errorf("unexpected reader: %s", cmd.Program)
+			}
+			executor.commands = append(executor.commands, "read")
+			body, err := json.Marshal(executor.record)
+			return core.CommandOutput{Stdout: body}, err
+		case strings.Contains(args, "revoke-launch"):
+			if cmd.Program != preparedPath {
+				return core.CommandOutput{}, fmt.Errorf("revoked using %s", cmd.Program)
+			}
+			executor.commands = append(executor.commands, "revoke")
+			executor.record.State = worker.LaunchRevoked
+			return core.CommandOutput{Stdout: []byte(worker.LaunchDidRevoke)}, nil
+		case cmd.Purpose == "install the prepared Mjolnir worker":
+			executor.commands = append(executor.commands, "promote")
+			return (core.ProcessExecutor{}).Execute(cmd)
+		case strings.Contains(args, "build-id"):
+			executor.commands = append(executor.commands, "build-id")
+			return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+		case cmd.Purpose == "start detached Mjolnir worker":
+			if !strings.Contains(args, executor.record.OperationID) {
+				return core.CommandOutput{}, fmt.Errorf("wrong start identity: %s", args)
+			}
+			executor.commands = append(executor.commands, "start")
+			return core.CommandOutput{}, nil
+		default:
+			return core.CommandOutput{}, fmt.Errorf("unexpected command: %s %v", cmd.Program, cmd.Args)
+		}
+	}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: session.Target, LaunchRoot: root, LaunchLocator: locator, LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte("{}")}}
+	_, err = store.WorkerTestRunBlocking(context.Background(), id, "recover with prepared worker", executor, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, restartOwnedWorkerWithPrepared(ctx, &plan, &id, executor, true, windowsRecoveryBinaryNotPrepared, prepared)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(executor.commands, ","); got != "missing,read,revoke,promote,build-id,read,publish-launch,read,start" {
+		t.Fatalf("commands = %s", got)
+	}
+}
