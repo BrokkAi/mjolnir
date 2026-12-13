@@ -600,3 +600,115 @@ func TestEc2ImdsReconnectDuringIneligibleExitRechecks(t *testing.T) {
 		t.Fatal("original watcher did not recheck")
 	}
 }
+
+func TestEc2ImdsWatcherStalledFlushDoesNotBlockOtherSessionsOrFallbackWake(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	for _, id := range []string{"stalled", "healthy"} {
+		session := f.session
+		session.ID = id
+		session.Target = core.TargetLocatorSshBare{Host: "example", Workspace: "/work/" + id}
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notices := make(chan string, 20)
+	healthy := make(chan bool, 20)
+	firstStarted := make(chan struct{})
+	firstDone := make(chan struct{})
+	thirdStarted := make(chan struct{})
+	wakes := make(chan bool, 20)
+	var attempts atomic.Int32
+	c := f.config()
+	c.imdsFlushInterval = 2 * time.Second
+	c.imdsFallbackWakeDelay = 500 * time.Millisecond
+	c.notify = func(msg string) { notices <- msg }
+	c.triggerLiveSync = func(ctx context.Context, id, trigger string) bool {
+		if id == "healthy" {
+			stalledAlreadyDone := false
+			select {
+			case <-firstDone:
+				stalledAlreadyDone = true
+			default:
+			}
+			select {
+			case healthy <- stalledAlreadyDone:
+			default:
+			}
+			return true
+		}
+		switch attempts.Add(1) {
+		case 1:
+			close(firstStarted)
+			<-ctx.Done()
+			close(firstDone)
+			return false
+		case 2:
+			return true
+		case 3:
+			close(thirdStarted)
+			<-ctx.Done()
+			return false
+		default:
+			<-ctx.Done()
+			return false
+		}
+	}
+	s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), c)
+	s.wakes.stop()
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+	defer s.stop()
+	s.ensureImdsWatcher("spot", f.newOp)
+	f.waitProbe(t)
+	f.responses <- 0
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stalled dispatch did not start")
+	}
+	select {
+	case late := <-healthy:
+		if late {
+			t.Fatal("healthy dispatch waited for stalled dispatch")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("healthy dispatch did not start")
+	}
+	select {
+	case hint := <-wakes:
+		if !hint {
+			t.Fatal("fallback wake lacked hint")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("stalled dispatch delayed fallback")
+	}
+	select {
+	case <-thirdStarted:
+	case <-time.After(6 * time.Second):
+		t.Fatal("retry did not reach cancellation round")
+	}
+	done := make(chan struct{})
+	go func() { s.stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("watcher did not stop after cancellation")
+	}
+	stalledNotices := 0
+	for len(notices) > 0 {
+		notice := <-notices
+		if strings.Contains(notice, "Could not queue pre-termination mirror flush") {
+			if strings.Contains(notice, "healthy") {
+				t.Fatalf("healthy reported failure: %s", notice)
+			}
+			if strings.Contains(notice, "stalled") {
+				stalledNotices++
+			}
+		}
+	}
+	if stalledNotices != 1 {
+		t.Fatalf("wanted one stalled notice, got %d", stalledNotices)
+	}
+}

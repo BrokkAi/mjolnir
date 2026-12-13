@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -315,25 +316,54 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			if ctx.Err() != nil {
 				return
 			}
-			for _, id := range sessions {
-				if !s.cfg.triggerLiveSync(ctx, id, "ec2_spot_interruption") {
-					if !flushFailed[id] {
-						flushFailed[id] = true
-						slog.Warn("EC2 Spot interruption mirror flush could not be queued", "target_id", name, "operation", op, "session_id", id)
-						s.emitNotice(l10n.F("Could not queue pre-termination mirror flush for session %s on %s; retrying.", id, name))
-					}
-				} else {
-					delete(flushFailed, id)
-				}
-			}
+			roundStart := time.Now()
 			wait := s.cfg.imdsFlushInterval
-			if time.Since(started) >= s.cfg.imdsFallbackWakeDelay {
+			dispatchTimeout := s.cfg.imdsFlushInterval
+			if elapsed := time.Since(started); elapsed >= s.cfg.imdsFallbackWakeDelay {
 				fallbackAttempts++
 				s.wakes.wake(name, true)
 				wait = ec2ImdsBackoff(s.cfg.imdsFlushInterval, fallbackAttempts)
+			} else if untilFallback := s.cfg.imdsFallbackWakeDelay - elapsed; untilFallback < wait {
+				wait = untilFallback
+				if untilFallback < dispatchTimeout {
+					dispatchTimeout = untilFallback
+				}
 			}
-			if !ec2ImdsWait(ctx, wait) {
-				return
+			if dispatchTimeout <= 0 {
+				dispatchTimeout = 5 * time.Second
+			}
+			if len(sessions) > 0 {
+				dispatchCtx, cancel := context.WithTimeout(ctx, dispatchTimeout)
+				results := make([]bool, len(sessions))
+				var wg sync.WaitGroup
+				for index, id := range sessions {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						results[index] = s.cfg.triggerLiveSync(dispatchCtx, id, "ec2_spot_interruption")
+					}()
+				}
+				wg.Wait()
+				cancel()
+				if ctx.Err() != nil {
+					return
+				}
+				for index, id := range sessions {
+					if !results[index] {
+						if !flushFailed[id] {
+							flushFailed[id] = true
+							slog.Warn("EC2 Spot interruption mirror flush could not be queued", "target_id", name, "operation", op, "session_id", id)
+							s.emitNotice(l10n.F("Could not queue pre-termination mirror flush for session %s on %s; retrying.", id, name))
+						}
+					} else {
+						delete(flushFailed, id)
+					}
+				}
+			}
+			if remaining := wait - time.Since(roundStart); remaining > 0 {
+				if !ec2ImdsWait(ctx, remaining) {
+					return
+				}
 			}
 			for {
 				clearRecheck()
