@@ -242,7 +242,7 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 				workerstaging.LaunchHistoryStored{},
 			)
 			workerLaunchMust(t, err)
-			candidateSettings := workerLaunchReadFile(t, filepath.Join(root, "reload-candidates", candidateID, "launch.json"))
+			candidateSettings := workerLaunchReadFile(t, filepath.Join(root, core.FencedReloadCandidatesDir, candidateID, core.FencedWorkerSettingsFile))
 			if !bytes.Equal(staged.Settings, candidateSettings) {
 				t.Fatal("returned settings differ from the staged candidate")
 			}
@@ -255,8 +255,8 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 			t.Fatalf("bin/%s = %q, want the live shim", name, got)
 		}
 	}
-	candidate := filepath.Join(root, "reload-candidates/candidate")
-	launch := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(filepath.Join(candidate, "launch.json")))
+	candidate := filepath.Join(root, core.FencedReloadCandidatesDir, "candidate")
+	launch := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(filepath.Join(candidate, core.FencedWorkerSettingsFile)))
 	memory := launch.ProjectMemory
 	if memory == nil {
 		t.Fatal("the candidate's launch has no project memory")
@@ -277,7 +277,7 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 		{"new-worker", core.RelayProtocolVersion, false},
 	} {
 		stageCandidate(step.candidateID, step.protocol)
-		overlay := filepath.Join(root, "reload-candidates", step.candidateID, "profile")
+		overlay := filepath.Join(root, core.FencedReloadCandidatesDir, step.candidateID, "profile")
 		for _, path := range []string{memory.Root, memory.BaselineRoot} {
 			relative, ok := core.PathStripPrefix(path, home)
 			if !ok {
@@ -297,7 +297,7 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 		t.Fatalf("accepted reload operation = %v, want move", launch.AcceptedReloadOperationID)
 	}
 	for _, name := range []string{
-		"launch.json",
+		core.FencedWorkerSettingsFile,
 		"ownership.json",
 		"peer.json",
 		"manifest.json",

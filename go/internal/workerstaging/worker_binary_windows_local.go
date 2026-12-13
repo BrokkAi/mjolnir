@@ -34,7 +34,7 @@ func localWindows(locator *core.TargetsTargetLocator) bool {
 // installLocalWindowsWorkerFiles creates the worker root and copies the
 // launch configuration, ownership marker and peer metadata into it, as the
 // POSIX local install does with `mkdir` and `cp`.
-func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer string) error {
+func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer, settingsName string) error {
 	if err := os.MkdirAll(workerRoot, 0o700); err != nil {
 		return fmt.Errorf("create local worker directory %s: %w", workerRoot, rustIOError(err))
 	}
@@ -42,7 +42,7 @@ func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer st
 	if err != nil {
 		return fmt.Errorf("read local worker launch configuration: %w", err)
 	}
-	if err := ApplyWorkerLaunchReplacement(nil, &sessiontypes.WorkerLaunchRefreshPlan{LocalPath: filepath.Join(workerRoot, "launch.json"), Settings: launchBody}); err != nil {
+	if err := ApplyWorkerLaunchReplacement(nil, &sessiontypes.WorkerLaunchRefreshPlan{LocalPath: filepath.Join(workerRoot, settingsName), Settings: launchBody}); err != nil {
 		return fmt.Errorf("install local worker launch configuration: %w", err)
 	}
 	for _, file := range []struct{ source, name, what string }{

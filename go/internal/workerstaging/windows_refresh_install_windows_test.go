@@ -55,7 +55,7 @@ func TestWindowsReloadCandidateWritesManifestLocally(t *testing.T) {
 	if err := InstallReloadCandidate(core.ProcessExecutor{}, locator, "session", root, "candidate", filepath.Join(stage, "manifest.json"), staged); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(root, core.ReloadCandidatesDir, "candidate", "manifest.json")
+	path := filepath.Join(root, core.FencedReloadCandidatesDir, "candidate", "manifest.json")
 	if body, err := os.ReadFile(path); err != nil || string(body) != "candidate" {
 		t.Fatalf("manifest = %q, %v", body, err)
 	}

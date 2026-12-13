@@ -68,7 +68,7 @@ func TestWindowsRefreshAndCandidateStageProjectMemory(t *testing.T) {
 		})
 		settingsPath := filepath.Join(root, "launch.json")
 		if preparation.Kind == workerstaging.WorkerFilePreparationStageCandidate {
-			settingsPath = filepath.Join(root, core.ReloadCandidatesDir, preparation.CandidateID, "launch.json")
+			settingsPath = filepath.Join(root, core.FencedReloadCandidatesDir, preparation.CandidateID, core.FencedWorkerSettingsFile)
 		}
 		settings, err := os.ReadFile(settingsPath)
 		if err != nil || !bytes.Equal(staged.Settings, settings) {
@@ -97,7 +97,7 @@ func TestWindowsRefreshAndCandidateStageProjectMemory(t *testing.T) {
 		}
 		previousSequence = string(sequence)
 	}
-	if _, err := os.Stat(filepath.Join(root, core.ReloadCandidatesDir, "candidate", "manifest.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, core.FencedReloadCandidatesDir, "candidate", "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 }
