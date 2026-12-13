@@ -217,8 +217,8 @@ func stagedRunCase(t *testing.T, mode string) {
 		stagedAssertCandidatesEmpty(t, fixture.WorkerRoot)
 		record, err := worker.ReadLaunchRecord(fixture.WorkerRoot)
 		requireNoError(t, err)
-		if record.Revision != 3 || record.State != worker.LaunchAccepted {
-			t.Fatalf("launch record after reload = %+v, want accepted revision 3", record)
+		if record.Revision != 4 || record.State != worker.LaunchAccepted {
+			t.Fatalf("launch record after reload = %+v, want accepted revision 4", record)
 		}
 		launch, err := core.WorkerLaunchConfigRead(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile))
 		requireNoError(t, err)

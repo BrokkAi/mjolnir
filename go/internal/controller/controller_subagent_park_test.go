@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 const (
@@ -241,6 +242,21 @@ func (c *parkContainer) answer(command *core.CommandSpec) (core.CommandOutput, b
 		return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, true
 	}
 	args := command.Args
+	for i, arg := range args {
+		if arg == "read-launch" {
+			for j := i + 1; j+1 < len(args); j++ {
+				if args[j] == "--root" {
+					record, err := worker.ReadLaunchRecord(c.path(args[j+1]))
+					if err != nil {
+						return done(nil, err)
+					}
+					data, err := json.Marshal(record)
+					return done(data, err)
+				}
+			}
+			return done(nil, errors.New("read-launch missing root"))
+		}
+	}
 	if _, rest, ok := strings.Cut(strings.Join(args, " "), "mj-read-suspend-records"); ok {
 		fields := strings.Fields(rest)
 		root := strings.Trim(fields[0], "'")

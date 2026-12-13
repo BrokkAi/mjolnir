@@ -753,6 +753,9 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		}
 		launch.ParkedMove = &parkedMove
 		requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
+		settings, err := os.ReadFile(filepath.Join(workerRoot, "launch.json"))
+		requireNoError(t, err)
+		executor.settings.With(func(data *[]byte) { *data = settings })
 		owner, err := store.WorkerTestPermit(ctx, core.LatchRelaySession, "interrupted parked Move boot")
 		requireNoError(t, err)
 		if owner == nil {
@@ -781,7 +784,9 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	if pendingBoot {
 		outcome, err := controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
-		requireNoError(t, err)
+		if err != nil {
+			t.Fatalf("recovery: %v, purposes: %v", err, executor.recordedPurposes())
+		}
 		if outcome.Outcome != "completed" {
 			t.Fatalf("%+v, error: %v", outcome, optionalString(outcome.Error))
 		}
