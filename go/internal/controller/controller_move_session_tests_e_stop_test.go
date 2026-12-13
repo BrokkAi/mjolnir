@@ -222,15 +222,7 @@ func teRecoverMoveSourceStopMode(t *testing.T, mode string) {
 		requireNoError(t, err)
 		relay.Shutdown()
 	}
-	controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateClosing, false)
-	defer func() {
-		if err := channels.Shutdown.Shutdown(ctx); err != nil {
-			t.Errorf("shut down session manager: %v", err)
-		}
-		if err := sessionruntime.RelayProxiesEndedForTest(ctx); err != nil {
-			t.Errorf("wait for relay processes: %v", err)
-		}
-	}()
+	controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateClosing, false)
 	id := core.LatchRelaySession
 	root := os.Getenv("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT")
 	checkout := filepath.Join(root, "origin", ".mj/clones", id)

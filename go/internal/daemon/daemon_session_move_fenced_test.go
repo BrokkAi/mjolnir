@@ -615,8 +615,7 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 				root = placeInStandInContainer(t, config, session)
 			}
 		}
-		loaded, channels, _ := controller.CloseCutControllerPlaced(t.Context(), core.SessionStateClosing, false, place)
-		t.Cleanup(channels.Shutdown.Close)
+		loaded, channels, _ := controller.CloseCutControllerPlaced(t, t.Context(), core.SessionStateClosing, false, place)
 		id := core.LatchRelaySession
 		session := loaded.State.Sessions.GetMut(id)
 		if session == nil {
@@ -689,7 +688,6 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		fencedMustNoError(t, "shut the session manager down", channels.Shutdown.Shutdown(t.Context()))
 	})
 }
 
