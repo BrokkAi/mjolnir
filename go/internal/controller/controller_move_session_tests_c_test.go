@@ -215,7 +215,12 @@ func stagedRunCase(t *testing.T, mode string) {
 			t.Fatalf("state = %q, want running", session.State)
 		}
 		stagedAssertCandidatesEmpty(t, fixture.WorkerRoot)
-		launch, err := core.WorkerLaunchConfigRead(filepath.Join(fixture.WorkerRoot, "launch.json"))
+		record, err := worker.ReadLaunchRecord(fixture.WorkerRoot)
+		requireNoError(t, err)
+		if record.Revision != 3 || record.State != worker.LaunchAccepted {
+			t.Fatalf("launch record after reload = %+v, want accepted revision 3", record)
+		}
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile))
 		requireNoError(t, err)
 		if launch.AcceptedReloadOperationID == nil || *launch.AcceptedReloadOperationID != operation.OperationID {
 			t.Fatalf("accepted reload operation id = %v, want %q", launch.AcceptedReloadOperationID, operation.OperationID)
@@ -444,7 +449,7 @@ func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing
 	if session := tcLoadSession(t); session.LastProfile != InPlaceSourceProfile {
 		t.Fatalf("last profile = %q, want %q", session.LastProfile, InPlaceSourceProfile)
 	}
-	receipt, err := core.WorkerLaunchConfigRead(filepath.Join(fixture.WorkerRoot, "launch.json"))
+	receipt, err := core.WorkerLaunchConfigRead(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile))
 	requireNoError(t, err)
 	if receipt.AcceptedReloadOperationID == nil || *receipt.AcceptedReloadOperationID != operation.OperationID {
 		t.Fatalf("accepted reload operation id = %v, want %q", receipt.AcceptedReloadOperationID, operation.OperationID)

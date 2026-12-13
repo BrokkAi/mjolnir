@@ -23,6 +23,8 @@ package worker
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -434,6 +436,17 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 							ExpectedStoreID: restart.ExpectedStoreID,
 							CandidateID:     *restart.CandidateID,
 						}
+						if evidenceLaunchID != "" {
+							owner, err := WorkerRootOwnerAcquire(workerRoot)
+							if err != nil {
+								return err
+							}
+							defer owner.Release()
+							err = owner.AdvanceSettingsRevision()
+							if err != nil {
+								return err
+							}
+						}
 						if err := commitPendingReload(workerRoot, &pending); err != nil {
 							return err
 						}
@@ -677,6 +690,9 @@ func ServeLatchRelay() {
 	root, ok := os.LookupEnv(core.LatchRelayRoot)
 	if !ok {
 		return
+	}
+	if os.Getenv("MJ_TEST_FENCED_RELAY") == "1" {
+		SetEvidenceLaunchID("stand-in-launch")
 	}
 	if runLatchRelayDaemonIfAsked(root) {
 		return
@@ -1597,6 +1613,26 @@ func SeedContextClear(root, old, new string) {
 
 // SeedSourceRelay is the source relay journal an in-place move starts from.
 func SeedSourceRelay(workerRoot string) string {
+	if os.Getenv("MJ_TEST_FENCED_RELAY") == "1" {
+		settings, err := os.ReadFile(filepath.Join(workerRoot, "launch.json"))
+		standInMust(err, "read fixture launch settings")
+		digest := sha256.Sum256(settings)
+		result, err := PublishSettingsLaunch(workerRoot, 0, "", "stand-in-launch", "stand-in-build", settings, hex.EncodeToString(digest[:]))
+		standInMust(err, "publish fixture launch")
+		if result != LaunchPublished {
+			panic(fmt.Sprintf("publish fixture launch: %s", result))
+		}
+		record, err := ReadLaunchRecord(workerRoot)
+		standInMust(err, "read fixture launch")
+		owner, err := WorkerRootOwnerAcquire(workerRoot)
+		standInMust(err, "acquire fixture worker root")
+		result, err = owner.AcceptLaunch(record.Revision, record.OperationID, record.BuildID, record.BootInputs)
+		standInMust(err, "accept fixture launch")
+		owner.Release()
+		if result != LaunchDidAccept {
+			panic(fmt.Sprintf("accept fixture launch: %s", result))
+		}
+	}
 	sourceRelay := filepath.Join(filepath.Dir(workerRoot), "source-relay")
 	standInMust(os.MkdirAll(sourceRelay, 0o777), "create the source relay")
 	standInMust(os.WriteFile(filepath.Join(sourceRelay, "staged-worker-root"), []byte(workerRoot), 0o666),

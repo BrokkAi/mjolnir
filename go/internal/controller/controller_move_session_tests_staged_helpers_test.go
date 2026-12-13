@@ -48,6 +48,10 @@ func stagedIsolated(t *testing.T) bool {
 		Env("MJ_WORKER_BINARY", FakeWorkerDispatcher()).
 		Env(core.LatchRecordSubagentAdmission, "1").
 		IsolatedStore(t.TempDir())
+	switch t.Name() {
+	case "TestInPlaceMoveStagedSuccessPromotesDestinationAndRemovesCandidate", "TestInPlaceMoveUsesLiveNativeSessionID", "TestSubagentMoveLiveSameHarnessKeepsCurrentModel", "TestSubagentMoveLiveCrossHarnessDiscardsSpawnModel", "TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery", "TestInPlaceMoveInterruptDuringReloadReturnsPromptlyAndRecoverySettles", "TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHandoff":
+		child.Env("MJ_TEST_FENCED_RELAY", "1")
+	}
 	// A worker restart runs `worker prepare-harness` on the staged binary.
 	// The bare dispatcher has no behavior file beside it, so these cases
 	// install a complete fake worker and name it for the child.
@@ -67,8 +71,12 @@ func stagedIsolated(t *testing.T) bool {
 func stagedLiveFiles(t *testing.T, root string) [][]byte {
 	t.Helper()
 	files := [][]byte{}
+	settings := "launch.json"
+	if os.Getenv("MJ_TEST_FENCED_RELAY") == "1" {
+		settings = core.FencedWorkerSettingsFile
+	}
 	for _, name := range []string{
-		"launch.json",
+		settings,
 		"ownership.json",
 		"profile/settings.json",
 		"profile/source-only.txt",
@@ -85,7 +93,11 @@ func stagedLiveFiles(t *testing.T, root string) [][]byte {
 // Rust: `staged_in_place_tests::assert_candidates_empty`.
 func stagedAssertCandidatesEmpty(t *testing.T, root string) {
 	t.Helper()
-	path := filepath.Join(root, core.ReloadCandidatesDir)
+	candidates := core.ReloadCandidatesDir
+	if os.Getenv("MJ_TEST_FENCED_RELAY") == "1" {
+		candidates = core.FencedReloadCandidatesDir
+	}
+	path := filepath.Join(root, candidates)
 	if _, err := os.Stat(path); err == nil {
 		entries, err := os.ReadDir(path)
 		if err != nil {
