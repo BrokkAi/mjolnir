@@ -73,7 +73,8 @@ func TestRemoteWindowsReadLaunchConfigUsesNativeProbe(t *testing.T) {
 				}
 				return core.CommandOutput{Stdout: []byte(record), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 			}
-			if !strings.Contains(line, digest) || !strings.Contains(line, "windows-probe") || !strings.Contains(line, "settings") {
+			layout := core.WorkerRootLayouts(id == "fenced")
+			if !strings.Contains(line, digest) || !strings.Contains(line, "windows-probe") || !strings.Contains(line, "--settings-name") || !strings.Contains(line, layout.Settings) {
 				t.Fatalf("unexpected Windows command: %s", line)
 			}
 			return core.CommandOutput{Stdout: body, Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil

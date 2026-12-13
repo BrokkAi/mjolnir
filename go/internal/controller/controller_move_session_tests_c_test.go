@@ -287,9 +287,10 @@ func stagedRunCase(t *testing.T, mode string) {
 		stagedAssertCandidatesEmpty(t, fixture.WorkerRoot)
 	case "failed", "legacy-failed":
 		if mode == "failed" {
-			// The legacy relay fixture writes its exit in the old layout; carry its
-			// failure into fenced evidence for the accepted fixture worker.
-			exit := tbReadFile(t, filepath.Join(fixture.WorkerRoot, core.WorkerExitFile))
+			// The stand-in writes the failure in the root's selected layout.
+			layout, err := core.LocalWorkerRootLayout(fixture.WorkerRoot)
+			requireNoError(t, err)
+			exit := tbReadFile(t, filepath.Join(fixture.WorkerRoot, layout.ExitEvidence))
 			var evidence map[string]any
 			requireNoError(t, json.Unmarshal(exit, &evidence))
 			evidence["launch_id"] = "older-launch"

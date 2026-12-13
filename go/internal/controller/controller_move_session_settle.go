@@ -138,7 +138,12 @@ func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, execu
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
-	pending, found, err := pendingMoveReload(&backend, id, root, layout, executor)
+	return committedInPlaceLaunchWithLayout(operation, &backend, root, layout, executor)
+}
+
+func committedInPlaceLaunchWithLayout(operation *core.MoveOperation, backend *core.TargetsTargetLocator, root string, layout core.WorkerRootLayout, executor core.CommandExecutor) (core.WorkerLaunchConfig, bool, error) {
+	id := operation.Selection.SessionID
+	pending, found, err := pendingMoveReload(backend, id, root, layout, executor)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
@@ -147,14 +152,14 @@ func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, execu
 			return core.WorkerLaunchConfig{}, false, err
 		}
 		return readWire[core.WorkerLaunchConfig](
-			&backend,
+			backend,
 			id,
 			root,
 			fmt.Sprintf("%s/%s/%s", layout.ReloadCandidates, pending.CandidateID, layout.Settings),
 			executor,
 		)
 	}
-	launch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, root, layout.Settings, executor)
+	launch, found, err := readWire[core.WorkerLaunchConfig](backend, id, root, layout.Settings, executor)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
@@ -185,7 +190,7 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	record, _, err := launchfence.ReadWorkerRoot(executor, &backend, root)
+	record, _, err := launchfence.ReadWorkerRootWithLayout(executor, &backend, root, layout)
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
@@ -213,7 +218,7 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) != "dead" {
 		return committedReloadFailure{}, false, nil
 	}
-	launch, found, err := c.committedInPlaceLaunch(operation, executor)
+	launch, found, err := committedInPlaceLaunchWithLayout(operation, &backend, root, layout, executor)
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}

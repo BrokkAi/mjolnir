@@ -902,11 +902,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		// Windows probes do not inspect records while the root is held.
 	} else if ok && !windows.Local() {
 		var output core.CommandOutput
-		mode := "exit"
-		if layout.RequireLaunchID {
-			mode = "fenced-exit"
-		}
-		output, exitErr = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, mode)
+		output, exitErr = workerstaging.RunWindowsWorkerProbeWithLayout(executor, backend, workerRoot, "exit", layout, false)
 		if exitErr == nil && output.Status != 0 {
 			exitErr = fmt.Errorf("read fenced Windows worker exit: %s", output.Stderr)
 		}
