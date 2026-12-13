@@ -266,7 +266,7 @@ func (o *WorkerRootOwner) RecordExitError(err error) bool {
 
 // ClearStartupRecords clears records left by an earlier owner of this root.
 func (o *WorkerRootOwner) ClearStartupRecords() {
-	for _, name := range []string{core.WorkerExitFile, core.WorkerStartupFile} {
+	for _, name := range []string{exitEvidenceFile(), startupEvidenceFile()} {
 		err := os.Remove(filepath.Join(o.root, name))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			core.DiagnosticStderr("Mjolnir: could not clear worker diagnostic %s: %v", name, err)

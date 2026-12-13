@@ -104,9 +104,13 @@ func acquireRootOwner(root string, _ *int32, _ bool) (*worker.WorkerRootOwner, e
 	if err != nil {
 		return nil, err
 	}
+	return owner, nil
+}
+
+func prepareRootOwner(owner *worker.WorkerRootOwner, _ bool) error {
 	owner.ClearStartupRecords()
 	owner.PrepareCrashOutput()
-	return owner, nil
+	return nil
 }
 
 // bootstrapLoginEnvironmentReexec is unreachable: bootstrapLoginEnvironment

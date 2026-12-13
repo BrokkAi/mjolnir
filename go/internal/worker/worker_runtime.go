@@ -35,6 +35,23 @@ func supportsToolCache() bool {
 	return runtime.GOOS != "windows"
 }
 
+// evidenceLaunchID is set once by worker run before startup preparation.
+var evidenceLaunchID string
+
+func SetEvidenceLaunchID(id string) { evidenceLaunchID = id }
+func startupEvidenceFile() string {
+	if evidenceLaunchID != "" {
+		return core.FencedWorkerStartupFile
+	}
+	return core.WorkerStartupFile
+}
+func exitEvidenceFile() string {
+	if evidenceLaunchID != "" {
+		return core.FencedWorkerExitFile
+	}
+	return core.WorkerExitFile
+}
+
 // RecordStartupStep records which startup step this worker is on, in
 // `worker-startup.json` in the worker root.
 //
@@ -52,7 +69,7 @@ func RecordStartupStep(root string, step string) {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return
 	}
-	path := filepath.Join(root, core.WorkerStartupFile)
+	path := filepath.Join(root, startupEvidenceFile())
 	at := time.Now().UTC().Format(startupRecordTimeFormat)
 	var steps []any
 	if body, err := os.ReadFile(path); err == nil {
@@ -92,6 +109,9 @@ func RecordStartupStep(root string, step string) {
 		{Key: "version", Value: core.PackageVersion},
 		{Key: "steps", Value: steps},
 	}
+	if evidenceLaunchID != "" {
+		record.Set("launch_id", evidenceLaunchID)
+	}
 	body, err := workerRuntimeMarshalPretty(record)
 	if err != nil {
 		core.DiagnosticStderr("Mjolnir: could not serialize startup step %s: %v", step, err)
@@ -121,7 +141,7 @@ func RecordStartupFailure(root string, step string, errorText string) {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return
 	}
-	path := filepath.Join(root, core.WorkerStartupFile)
+	path := filepath.Join(root, startupEvidenceFile())
 	record := jsonvalue.Object{}
 	if body, err := os.ReadFile(path); err == nil {
 		if value, err := jsonvalue.Parse(body); err == nil {
@@ -144,6 +164,9 @@ func RecordStartupFailure(root string, step string, errorText string) {
 		{Key: "error", Value: boundedError},
 		{Key: "at", Value: time.Now().UTC().Format(startupRecordTimeFormat)},
 	})
+	if evidenceLaunchID != "" {
+		record.Set("launch_id", evidenceLaunchID)
+	}
 	body, err := workerRuntimeMarshalPretty(record)
 	if err != nil {
 		core.DiagnosticStderr("Mjolnir: could not serialize startup failure at %s: %v", step, err)
