@@ -58,7 +58,11 @@ func TestLaunchStateLongPathConcurrentReader(t *testing.T) {
 			t.Errorf("read: %v", err)
 		}
 	}()
-	revision := uint64(1)
+	record, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision := record.Revision
 	id := "worker-owner-initial"
 	for i := range 50 {
 		// Keep the destination open across the replace, forcing the shared-reader case.
