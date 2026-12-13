@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -35,7 +37,7 @@ type LaunchRecord struct {
 
 // PublishSettingsLaunch validates and applies settings during publication.
 func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState LaunchState, operationID, buildID string, input []byte, expectedDigest string) (LaunchResult, error) {
-	if !core.ValidCommandID(operationID) || buildID == "" {
+	if !validLaunchID(operationID) || buildID == "" {
 		return "", errors.New("valid launch ID and build ID are required")
 	}
 	digest := sha256.Sum256(input)
@@ -134,6 +136,18 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 		}
 		return LaunchPublished, nil
 	})
+}
+
+func validLaunchID(id string) bool {
+	if core.ValidCommandID(id) {
+		return true
+	}
+	base, suffix, ok := strings.Cut(id, ".")
+	if !ok || !core.ValidCommandID(base) {
+		return false
+	}
+	n, err := strconv.ParseUint(suffix, 10, 64)
+	return err == nil && n >= 2 && strconv.FormatUint(n, 10) == suffix
 }
 
 func readFencedReload(root string) (*core.PendingInPlaceReload, error) {

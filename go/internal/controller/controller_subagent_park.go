@@ -580,16 +580,16 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			if err := owner.BeginRestart(ctx, target, ""); err != nil {
 				return struct{}{}, err
 			}
-			if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
+			if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
 				return struct{}{}, err
 			}
-			if err := store.RecordWorkerRestartAwsProfile(ctx, sessionID, owner.OperationID(), awsProfile); err != nil {
+			if err := store.RecordWorkerRestartAwsProfile(ctx, sessionID, owner.BootID(), awsProfile); err != nil {
 				return struct{}{}, err
 			}
 			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, output.Stdout); err != nil {
 				return struct{}{}, explainProcessExhaustion(fmt.Errorf("%s: %w", restartFromParked.Start, err), &backend, sessionID)
 			}
-			activeOperationID = owner.OperationID()
+			activeOperationID = owner.BootID()
 		}
 		if err := executor.BeginResumableWork(); err != nil {
 			return struct{}{}, err
@@ -784,11 +784,7 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 			destination = moveDestination.V0
 		}
 		stagedAws := staged.AwsProfile
-		if err := store.BeginSubagentUnpark(ctx, sessionID, &store.WorkerRestartIntent{
-			OperationID:  owner.OperationID(),
-			Target:       target,
-			DesiredBuild: "",
-		}, destination, &stagedAws); err != nil {
+		if err := owner.BeginUnpark(ctx, target, destination, &stagedAws); err != nil {
 			return struct{}{}, err
 		}
 		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
@@ -821,7 +817,7 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		}
 		// Rust keeps the observing connection until the closure ends.
 		defer observed.Close()
-		if err := store.ActivateWorkerRestart(ctx, sessionID, owner.OperationID()); err != nil {
+		if err := store.ActivateWorkerRestart(ctx, sessionID, owner.BootID()); err != nil {
 			return struct{}{}, err
 		}
 		active, err := store.LoadSessionRecord(sessionID)
@@ -950,7 +946,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
 			return err
 		}
-		if err := store.FailSubagentUnpark(ctx, sessionID, owner.OperationID(),
+		if err := store.FailSubagentUnpark(ctx, sessionID, owner.BootID(),
 			store.SubagentUnparkFailureWorkingDirectoryUnavailable{Value: missingDirectory.Message}); err != nil {
 			return err
 		}
@@ -972,7 +968,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		if moveDestination != nil {
 			rollback = previousSession
 		}
-		if err := store.FailSubagentUnparkWithRollback(ctx, sessionID, owner.OperationID(),
+		if err := store.FailSubagentUnparkWithRollback(ctx, sessionID, owner.BootID(),
 			store.SubagentUnparkFailureRetryable{Detail: detail, Evidence: evidence}, rollback); err != nil {
 			return err
 		}

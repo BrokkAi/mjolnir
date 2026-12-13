@@ -100,7 +100,7 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 
 	directory := t.TempDir()
 	workerRoot := filepath.Join(directory, "worker root")
-	exitPath := filepath.Join(workerRoot, core.WorkerExitFile)
+	exitPath := filepath.Join(workerRoot, core.FencedWorkerExitFile)
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
 	exitRecord := workerstaging.WorkerExitRecordReadOf(backend, workerRoot)
 	executor := core.ProcessExecutor{}
@@ -170,7 +170,12 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 			}
 		}
 
+		intent, err := store.LoadWorkerRestart(id)
+		if err != nil || intent == nil {
+			t.Fatalf("missing launch intent: %v", err)
+		}
 		marked, err := json.Marshal(map[string]any{
+			"launch_id":               intent.OperationID,
 			"reason":                  "worker exited",
 			"harness_startup_failure": map[string]string{"message": cause},
 		})

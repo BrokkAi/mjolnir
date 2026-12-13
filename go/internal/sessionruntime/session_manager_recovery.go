@@ -822,7 +822,7 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 		if err := owner.BeginRestart(ctx, plan.SourceTarget, ""); err != nil {
 			return err
 		}
-		if err := store.AdvanceWorkerRestart(ctx, owner.SessionID(), owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
+		if err := store.AdvanceWorkerRestart(ctx, owner.SessionID(), owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
 			return err
 		}
 	}
@@ -849,7 +849,7 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 	if errors.Is(err, workerstaging.ErrWorkerLaunchOccupied) {
 		// Publication did not create this intent's launch. Release it so the
 		// incumbent can reconnect and go through the normal idle swap.
-		if settleErr := store.FinishWorkerRestart(ctx, owner.SessionID(), owner.OperationID()); settleErr != nil {
+		if settleErr := store.FinishWorkerRestart(ctx, owner.SessionID(), owner.BootID()); settleErr != nil {
 			return settleErr
 		}
 	}

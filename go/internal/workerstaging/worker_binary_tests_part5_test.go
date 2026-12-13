@@ -1371,7 +1371,7 @@ func TestReloadCandidateInstallAndCleanupLeaveLiveFilesIntact(t *testing.T) {
 	commands := slices.Clone(recorder.commands)
 	recorder.mu.Unlock()
 	if len(commands) != 1 || commands[0].Program != "rm" ||
-		!slices.Equal(commands[0].Args, []string{"-rf", "--", "/var/lib/hel/workers/test-session/reload-candidates/candidate"}) {
+		!slices.Equal(commands[0].Args, []string{"-rf", "--", "/var/lib/hel/workers/test-session/fenced-reload-candidates/candidate"}) {
 		t.Fatalf("commands %v", commands)
 	}
 
@@ -1412,8 +1412,8 @@ func checkLocalReloadCandidateFiles(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	candidate := filepath.Join(root, "reload-candidates/candidate")
-	for _, name := range []string{"launch.json", "ownership.json", "peer.json", "manifest.json", "profile/config.toml"} {
+	candidate := filepath.Join(root, "fenced-reload-candidates/candidate")
+	for _, name := range []string{"worker-settings.json", "ownership.json", "peer.json", "manifest.json", "profile/config.toml"} {
 		info, err := os.Stat(filepath.Join(candidate, name))
 		if err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("%s: %v", name, err)

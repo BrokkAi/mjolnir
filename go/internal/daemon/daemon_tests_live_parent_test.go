@@ -109,6 +109,7 @@ func (p *liveParent) transcript(t *testing.T) string {
 // the parent's worker root, which fails the way a full disk does.
 func liveParentWithAWorkingSubAgent(t *testing.T, recoveryCopy parentRecoveryCopy) *liveParent {
 	t.Helper()
+	enableFencedWorkerFixture(t)
 	directory := liveTestDirectory(t)
 	// A LocalBare worker root ends in its session id.
 	workerRoot := filepath.Join(directory, core.LatchRelaySession)
@@ -120,7 +121,8 @@ func liveParentWithAWorkingSubAgent(t *testing.T, recoveryCopy parentRecoveryCop
 	}
 	seedLiveSession(t, directory, relayRoot)
 	core.InstallScriptOnlyFake(workerRoot, "hel",
-		"#!/bin/sh\n[ \"$2\" = stop ] && exit 0\n"+
+		"#!/bin/sh\ncase \"$2\" in read-launch|publish-launch|revoke-launch) MJ_TEST_FENCE_COMMAND=1 exec \"$MJ_TEST_FENCE_WORKER\" -test.run=^TestFencedWorkerFixture$ -- \"$@\";; run) MJ_TEST_FENCE_COMMAND=1 exec \"$MJ_TEST_FENCE_WORKER\" -test.run=^TestFencedWorkerFixture$ -- \"$@\";; build-id) echo '"+core.WorkerBuildID()+"'; exit 0;; esac\n"+
+			"[ \"$2\" = stop ] && exit 0\n"+
 			"[ \"$2\" = proxy ] && { grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"harness\"' \"$(dirname \"$0\")/launch.json\" && unset "+core.LatchCheckpointOnly+"; "+
 			controller.LatchRelayProxyCommand(relayRoot)+"; exit 0; }\n"+
 			"cat >/dev/null\necho 'No space left on device' >&2\nexit 1\n")

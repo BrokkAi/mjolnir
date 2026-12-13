@@ -176,6 +176,9 @@ func PublishLaunchFence(ctx context.Context, owner *store.WorkerPermit, executor
 	if err := store.RecordWorkerRestartBuild(ctx, owner.SessionID(), operationID, buildID); err != nil {
 		return "", err
 	}
+	if err := owner.MarkBootPublished(operationID); err != nil {
+		return "", err
+	}
 	digest := sha256.Sum256(settings)
 	args := []string{"publish-launch", "--root", root,
 		"--expected-revision", strconv.FormatUint(previous.Revision, 10), "--expected-state", string(previous.State),
