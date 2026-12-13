@@ -109,8 +109,6 @@ func (o *WorkerRootOwner) finishRootReset() error {
 		names := []string{"launch.json", "ownership.json"}
 		if reset.Mode == "retain" {
 			names = append(names, core.NativeSessionIdentityFile)
-		} else {
-			names = append(names, "hel", "hel.exe")
 		}
 		for _, name := range names {
 			if err := os.RemoveAll(filepath.Join(o.root, name)); err != nil {

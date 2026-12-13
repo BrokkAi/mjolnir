@@ -71,3 +71,25 @@ func TestPublicationFinishesInterruptedReset(t *testing.T) {
 		t.Fatalf("reset record remains: %v", err)
 	}
 }
+
+func TestReplaceResetKeepsInstalledWorkerForInterruptedRecovery(t *testing.T) {
+	root := t.TempDir()
+	profile := filepath.Join(t.TempDir(), "profile")
+	if err := os.MkdirAll(profile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	installed := filepath.Join(root, "hel")
+	if err := os.WriteFile(installed, []byte("installed"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ResetRoot(root, RootReset{Mode: "replace", PreviousProfileRoot: profile})
+	if err != nil || result != LaunchDidRevoke {
+		t.Fatalf("reset = %s, %v", result, err)
+	}
+	if _, err := os.Stat(installed); err != nil {
+		t.Fatalf("installed worker lost: %v", err)
+	}
+	if _, err := os.Stat(profile); !os.IsNotExist(err) {
+		t.Fatalf("profile remains: %v", err)
+	}
+}
