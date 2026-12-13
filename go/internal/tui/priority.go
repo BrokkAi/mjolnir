@@ -18,6 +18,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -62,6 +63,8 @@ type priorityCardKey struct {
 type priorityTabState struct {
 	// active is the card the keyboard is on; nil while the stream's last card is.
 	active *priorityCardKey
+	// collapsed keeps the last active position without selecting a card.
+	collapsed bool
 	// scroll is the first virtual row of the stream the viewport shows.
 	scroll int
 	// reveal asks the next frame to bring the active card into view, once.
@@ -69,6 +72,11 @@ type priorityTabState struct {
 	// revealInput asks the same frame to keep the card's Quick Reply row in
 	// view when the card is taller than the viewport.
 	revealInput bool
+	// previewed is the active card when the last frame drew it as a preview.
+	// When that card's live form replaces the preview (its conversation
+	// attached, or the pane grew), the frame reveals it once, so the form
+	// is not left half out of view where it cannot be answered.
+	previewed *priorityCardKey
 	// anchor is the card at the top of the viewport and how far into it the
 	// viewport starts, so that a card above that grows, shrinks or resolves
 	// moves the window with it instead of leaving it over other content. Nil
@@ -95,14 +103,36 @@ type priorityScrollAnchor struct {
 // priorityState is the Priority view's own state. It survives a trip to a
 // session: leaving Priority changes only [DashboardState.mainView].
 type priorityState struct {
-	tab  PriorityTab
-	tabs [2]priorityTabState
+	tab            PriorityTab
+	tabs           [2]priorityTabState
+	previews       map[priorityPreviewKey]*priorityPreview
+	previewGesture *priorityPreviewGesture
+	previewClick   *priorityPreviewClick
 }
 
 func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
 
+// priorityPreviewGesture owns a press until its release, even if the card reflows.
+type priorityPreviewGesture struct {
+	key          priorityPreviewKey
+	inactive     bool
+	transitioned bool
+	ignored      bool
+	moved        bool
+	x, y         int
+}
+
+// priorityPreviewClick is the latest completed preview click. Its follow-up
+// window belongs to the card, not the request the preview showed: whatever
+// live form replaces that preview, a new question's included, is guarded.
+type priorityPreviewClick struct {
+	card         priorityCardKey
+	completed    time.Time
+	transitioned bool
+}
+
 // prioritySnapshot is one frame's shared Priority work: the candidates,
-// displayable entries, tab decks, counts and sidebar summary, each built
+// displayable entries, tab decks and counts, each built
 // at most once however many readers the frame has. It lives only for the
 // frame (see beginSurfaceFrame); outside one, readers compute fresh.
 type prioritySnapshot struct {
@@ -115,8 +145,6 @@ type prioritySnapshot struct {
 	countsAll        int
 	countsDecisions  int
 	countsBuilt      bool
-	summaries        [2]prioritySidebarSummary
-	summariesBuilt   [2]bool
 }
 
 var (
@@ -173,6 +201,7 @@ const (
 	priorityControlStep
 	// priorityControlWaiting shows Priority from a conversation.
 	priorityControlWaiting
+	priorityControlSidebarTab
 )
 
 func (SurfaceControlPriority) isSurfaceControl() {}
@@ -272,117 +301,52 @@ func (d *DashboardState) PriorityWaiting() int {
 	return all
 }
 
-// prioritySidebarSummary is what the Sessions pane's Priority row says about
-// what waits, made in one pass over the cards without ordering them.
-type prioritySidebarSummary struct {
-	// sessions is how many sessions wait: those with an open Decision Card,
-	// or, when there are none, those with anything waiting.
-	sessions int
-	// open is the open Decision Cards of the newest one's session; zero when
-	// no Decision Card is open.
-	open int
-	// title and recencyMs are the newest card's session title and time.
-	title     string
-	recencyMs int64
-}
-
-// prioritySidebarSummary summarizes what waits, sharing one computation
-// per frame per detail level when a frame snapshot is live.
-func (d *DashboardState) prioritySidebarSummary(includeDetail bool) prioritySidebarSummary {
-	if snapshot := d.frameSnapshot; snapshot != nil {
-		index := 0
-		if includeDetail {
-			index = 1
-		}
-		if !snapshot.summariesBuilt[index] {
-			snapshot.summaries[index] = d.buildPrioritySidebarSummary(includeDetail)
-			snapshot.summariesBuilt[index] = true
-		}
-		return snapshot.summaries[index]
-	}
-	return d.buildPrioritySidebarSummary(includeDetail)
-}
-
-// buildPrioritySidebarSummary summarizes what waits from lightweight
-// candidates without building full deck entries, scanning notification
-// stacks, or resolving project names. Decision Cards and vanilla
-// elicitations come first: they are what the person must answer. When
-// includeDetail is false (1-row or minimized sidebar), only the session
-// count is computed.
-func (d *DashboardState) buildPrioritySidebarSummary(includeDetail bool) prioritySidebarSummary {
-	var (
-		withDecisions     map[string]int
-		waiting           map[string]struct{}
-		newestDecision    *priorityCandidate
-		newestDecisionRec uint64
-		newestDecisionKey string
-		newestOther       *priorityCandidate
-		newestOtherRec    uint64
-	)
+// newestDecisionPreview is the Priority band's second row: the newest
+// waiting decision's headline (a Decision Card's, or a question's title or
+// first message line) and time. The band draws with every frame, so it finds
+// it in one pass over the lightweight candidates instead of building and
+// ordering the Decisions deck.
+func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64, ok bool) {
+	var newest *priorityCandidate
+	var newestRec uint64
+	newestKey := ""
 	candidates := d.priorityCandidates()
 	for index := range candidates {
 		candidate := &candidates[index]
-		if d.candidateIsDecision(candidate) {
-			if withDecisions == nil {
-				withDecisions = map[string]int{}
-			}
-			withDecisions[candidate.id]++
-			if includeDetail {
-				rec, key := uint64(0), candidate.id
-				if candidate.decision != nil {
-					rec = uint64(max(candidate.decision.CreatedAtMs, 0))
-					key = candidate.decision.DecisionID
-				} else {
-					rec = d.elicitationRecency(candidate.id, nil, candidate.published)
-				}
-				if newestDecision == nil || cmp.Or(
-					cmp.Compare(rec, newestDecisionRec),
-					cmp.Compare(combinedFlag(newestDecision.decision == nil), combinedFlag(candidate.decision == nil)),
-					strings.Compare(newestDecisionKey, key),
-				) > 0 {
-					newestDecision, newestDecisionRec, newestDecisionKey = candidate, rec, key
-				}
-			}
+		if !d.candidateIsDecision(candidate) {
 			continue
 		}
-		// Once a decision or elicitation exists, other cards affect
-		// neither the session count nor the preview; the scan continues
-		// because elicitations sit among the other candidates.
-		if withDecisions != nil {
-			continue
+		// The same time and sort ID the decks order entries by.
+		rec, key := uint64(0), candidate.id
+		if candidate.decision != nil {
+			rec, key = uint64(max(candidate.decision.CreatedAtMs, 0)), candidate.decision.DecisionID
+		} else {
+			rec = d.elicitationRecency(candidate.id, nil, candidate.published)
 		}
-		if waiting == nil {
-			waiting = map[string]struct{}{}
-		}
-		waiting[candidate.id] = struct{}{}
-		if includeDetail {
-			rec := d.notificationRecency(candidate.id, nil, candidate.published)
-			if newestOther == nil || rec > newestOtherRec ||
-				(rec == newestOtherRec && candidate.id < newestOther.id) {
-				newestOther = candidate
-				newestOtherRec = rec
-			}
+		if newest == nil || priorityRecencyOrder(rec, newestRec, candidate.decision != nil, newest.decision != nil, key, newestKey) < 0 {
+			newest, newestRec, newestKey = candidate, rec, key
 		}
 	}
-	if len(withDecisions) > 0 {
-		summary := prioritySidebarSummary{sessions: len(withDecisions)}
-		if includeDetail && newestDecision != nil {
-			summary.open = withDecisions[newestDecision.id]
-			summary.recencyMs = int64(newestDecisionRec)
-			if session := d.state.Get().Sessions.GetShared(newestDecision.id); session != nil {
-				summary.title = session.ListedTitle()
-			}
-		}
-		return summary
+	if newest == nil {
+		return "", 0, false
 	}
-	summary := prioritySidebarSummary{sessions: len(waiting)}
-	if includeDetail && newestOther != nil {
-		summary.recencyMs = int64(newestOtherRec)
-		if session := d.state.Get().Sessions.GetShared(newestOther.id); session != nil {
-			summary.title = session.ListedTitle()
+	if newest.decision != nil {
+		return newest.decision.Headline, int64(newestRec), true
+	}
+	entry := NotificationEntry{sessionID: newest.id, level: newest.level, published: newest.published}
+	requestID, _ := d.elicitationRequestID(newest.id, newest.level, newest.published)
+	if question := d.entryElicitationRequest(d.notificationFormDestination(&entry), requestID); question != nil {
+		if question.Title != nil {
+			title = *question.Title
+		}
+		if title == "" {
+			title = strings.SplitN(question.Message, "\n", 2)[0]
 		}
 	}
-	return summary
+	if title == "" && newest.published != nil && newest.published.Form != nil {
+		title = strings.SplitN(newest.published.Form.Message, "\n", 2)[0]
+	}
+	return title, int64(newestRec), true
 }
 
 // prioritySidebarVisible is whether the Sessions pane shows its pinned
@@ -394,8 +358,8 @@ func (d *DashboardState) prioritySidebarVisible() bool {
 }
 
 // prioritySidebarRows is the rows the Priority row takes in the Sessions
-// pane: two while something waits, for what is newest, and one when nothing
-// does or the pane is minimized. It is the one owner of that height.
+// pane: a text row and shaded top padding, plus a preview while a decision
+// waits. Minimized panes use one text row. It owns the requested height.
 func (d *DashboardState) prioritySidebarRows(minimized bool) int {
 	if !d.prioritySidebarVisible() {
 		return 0
@@ -403,10 +367,10 @@ func (d *DashboardState) prioritySidebarRows(minimized bool) int {
 	if minimized {
 		return priorityRowHeight
 	}
-	if waiting, _ := d.priorityCounts(); waiting > 0 {
-		return priorityRowHeight + 1
+	if _, decisions := d.priorityCounts(); decisions > 0 {
+		return priorityRowHeight + 2
 	}
-	return priorityRowHeight
+	return priorityRowHeight + 1
 }
 
 // prioritySidebarHeight is [DashboardState.prioritySidebarRows] for the pane
@@ -451,11 +415,7 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 		}
 	}
 	byRecency := func(a, b NotificationEntry) int {
-		return cmp.Or(
-			cmp.Compare(b.recency, a.recency),
-			cmp.Compare(combinedFlag(a.decision == nil), combinedFlag(b.decision == nil)),
-			strings.Compare(a.sortID(), b.sortID()),
-		)
+		return priorityRecencyOrder(a.recency, b.recency, a.decision != nil, b.decision != nil, a.sortID(), b.sortID())
 	}
 	if tab != PriorityTabDecisions {
 		slices.SortStableFunc(entries, byRecency)
@@ -527,6 +487,17 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 	return ordered
 }
 
+// priorityRecencyOrder orders cards newest first; at the same time a
+// Decision Card comes before anything else, then the smaller sort ID. The
+// decks and the Priority band's preview share it.
+func priorityRecencyOrder(aRecency, bRecency uint64, aDecisionCard, bDecisionCard bool, aID, bID string) int {
+	return cmp.Or(
+		cmp.Compare(bRecency, aRecency),
+		cmp.Compare(combinedFlag(!aDecisionCard), combinedFlag(!bDecisionCard)),
+		strings.Compare(aID, bID),
+	)
+}
+
 // sortID is the id a tie in time is broken by.
 func (e *NotificationEntry) sortID() string {
 	if e.decision != nil {
@@ -562,6 +533,9 @@ func (d *DashboardState) priorityActiveIndex(deck []NotificationEntry) int {
 // one owner.
 func (d *DashboardState) notificationEntries() []NotificationEntry {
 	deck := d.priorityDeck()
+	if d.notifications.priority.current().collapsed {
+		return nil
+	}
 	if active := d.priorityActiveIndex(deck); active > 0 {
 		head := deck[active]
 		copy(deck[1:active+1], deck[:active])
@@ -582,6 +556,7 @@ func (d *DashboardState) focusPriorityCard(key priorityCardKey) bool {
 		d.notifications.decisions.qaArmed = false
 	}
 	state.active = &key
+	state.collapsed = false
 	return true
 }
 
@@ -603,12 +578,18 @@ func (d *DashboardState) movePriorityCard(delta int) {
 func (d *DashboardState) clearPriorityActive() {
 	state := d.notifications.priority.current()
 	state.active = nil
+	state.collapsed = false
 	state.reveal = true
 }
 
 func (d *DashboardState) priorityNavigationAvailable(delta int) Availability {
 	deck := d.priorityDeck()
 	index := d.priorityActiveIndex(deck) + delta
+	// With nothing selected, either direction selects a card again; at an
+	// end of the stream it selects the collapsed card itself.
+	if len(deck) > 0 && d.notifications.priority.current().collapsed {
+		return AvailabilityReady{}
+	}
 	if len(deck) == 0 || index < 0 || index >= len(deck) {
 		return AvailabilityHidden{}
 	}
@@ -629,12 +610,23 @@ func (d *DashboardState) togglePriorityTab() DashboardAction {
 func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority) DashboardAction {
 	switch control.Kind {
 	case priorityControlCard:
-		// A card that resolved before the release is gone, and nothing
-		// takes its place under the pointer.
-		if d.focusPriorityCard(priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}) {
+		key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID}
+		state := d.notifications.priority.current()
+		deck := d.priorityDeck()
+		if d.PriorityTab() == PriorityTabActivity && control.Index == priorityCardHeader && !state.collapsed && len(deck) > 0 && deck[d.priorityActiveIndex(deck)].key() == key {
+			state.active = &key
+			state.collapsed = true
+			state.reveal, state.revealInput = false, false
+			// Deselecting ends whatever the card's keys had started, like
+			// moving to another card does.
+			d.notifications.decisions.qaArmed = false
+			d.syncNotificationSelection(nil)
+			d.focus = FocusNotifications
+			return DashboardActionNone{}
+		}
+		if d.focusPriorityCard(key) {
 			state := d.notifications.priority.current()
 			state.reveal = true
-			// A click in the Quick reply is about to type there.
 			state.revealInput = control.Index == priorityCardReply
 			d.focus = FocusNotifications
 		}
@@ -645,6 +637,11 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 		d.SetPriorityTab(PriorityTab(control.Index))
 	case priorityControlWaiting:
 		d.ShowPriority()
+	case priorityControlSidebarTab:
+		// A count opens its tab. Like every surface control, its click has
+		// already ended any session-row click pairing (handleSurfaceMouse).
+		d.showPriorityFromBand()
+		d.SetPriorityTab(PriorityTab(control.Index))
 	}
 	return DashboardActionNone{}
 }

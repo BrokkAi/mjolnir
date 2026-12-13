@@ -106,6 +106,9 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 			} else if woken != 1 {
 				return struct{}{}, errors.New("only a parked sub-agent can accept a wake")
 			}
+			if err := clearSubagentAutoSuspendAndParkedAt(tx, sessionID); err != nil {
+				return struct{}{}, err
+			}
 		}
 		if destination != nil {
 			if err := updateUnparkDestination(tx, destination); err != nil {

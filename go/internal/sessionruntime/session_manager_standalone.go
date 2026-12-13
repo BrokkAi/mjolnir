@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -243,52 +244,57 @@ func ConnectStandaloneSession(ctx context.Context, target *sessiontypes.RelaySes
 	return connectStandaloneInner(ctx, target, nil, nil)
 }
 
-// reportWorkerCrashes logs the crashes of earlier worker attempts on this
-// root once each. It returns an error only when the connection can no longer
-// be used (a call timed out, was cancelled or lost its transport), which
-// fails the attachment as a failed Status would; an error the worker reports
-// is logged and leaves the attachment as it was.
-func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID string) error {
-	if client.ProtocolVersion() < core.RelayCrashReportsProtocol {
-		return nil
-	}
-	err := func() error {
-		cursor := ""
-		for {
-			found, err := client.CrashReports(ctx, []string{}, cursor)
-			if err != nil {
+// reportWorkerCrashPages processes an already-read page and subsequent pages.
+func reportWorkerCrashPages(ctx context.Context, client *RelayClient, sessionID string, found core.RelayResponsePayloadCrashReports) error {
+	for len(found.Reports) != 0 {
+		attempts := make([]string, 0, len(found.Reports))
+		samples := make(map[string]string, len(found.Reports))
+		for _, report := range found.Reports {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if len(found.Reports) == 0 {
-				return nil
+			decision := telemetry.StartDecision()
+			if decision.Unavailable {
+				continue
 			}
-			attempts := make([]string, 0, len(found.Reports))
-			samples := make(map[string]string, len(found.Reports))
-			for _, report := range found.Reports {
-				attempts = append(attempts, report.Attempt)
-				samples[report.Attempt] = report.Sample
+			if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", decision); ok {
+				if err := telemetry.WriteActive(ctx, event, destination); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					continue
+				}
 			}
-			// Milestone 3 writes the crash event before acknowledging it.
-			acknowledged, err := client.CrashReports(ctx, attempts, "")
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			attempts = append(attempts, report.Attempt)
+			samples[report.Attempt] = report.Sample
+		}
+		cursor := found.Reports[len(found.Reports)-1].Attempt
+		if len(attempts) != 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			// Sending the acknowledgement commits retirement; finish its bounded reply
+			// even if this task is superseded, so every acknowledged crash is logged.
+			acknowledged, err := client.CrashReports(context.WithoutCancel(ctx), attempts, "")
 			if err != nil {
 				return err
 			}
 			for _, id := range acknowledged.Acknowledged {
 				if sample, ok := samples[id]; ok {
 					category, _ := telemetry.CrashCategory([]byte(sample))
-					slog.Error("session worker crashed", "session_id", sessionID, "category", category)
+					slog.Error("session worker crashed", slog.String("session_id", sessionID), slog.String("category", category), telemetry.DoNotReport())
 				}
 			}
-			cursor = found.Reports[len(found.Reports)-1].Attempt
 		}
-	}()
-	if err == nil {
-		return nil
+		var err error
+		found, err = client.CrashReports(ctx, []string{}, cursor)
+		if err != nil {
+			return err
+		}
 	}
-	if client.abandoned != nil || RelayTransportDeadMarks(err) || ctx.Err() != nil {
-		return err
-	}
-	slog.Warn("could not report session worker crashes", "session_id", sessionID, "error", err)
 	return nil
 }
 
@@ -444,9 +450,6 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 				return nil, err
 			}
 		}
-	}
-	if err := reportWorkerCrashes(ctx, client, sessionID); err != nil {
-		return nil, err
 	}
 	connected = true
 	return connection, nil
@@ -2440,3 +2443,54 @@ func errorChainAny(err error, visit func(error) bool) bool {
 	}
 	return false
 }
+
+// crashReportOwner belongs to one session actor, across its reconnects.
+// Its mutex decides which attachment's task is current. Overlapping writes
+// are safe: the spool writer deduplicates event IDs across all destinations,
+// and the worker's acknowledgement decides which caller logs.
+// A cancelled task stops waiting for the spool writer and never acknowledges.
+type crashReportOwner struct {
+	mu         sync.Mutex
+	sessionID  string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	taskCancel context.CancelFunc
+	task       *core.JoinHandle[struct{}]
+}
+type crashReportOwnerKey struct{}
+
+func newCrashReportOwner(parent context.Context, sessionID string) *crashReportOwner {
+	ctx, cancel := context.WithCancel(parent)
+	return &crashReportOwner{ctx: ctx, cancel: cancel, sessionID: sessionID}
+}
+func (o *crashReportOwner) start(target sessiontypes.RelaySessionTarget, page core.RelayResponsePayloadCrashReports) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.ctx.Err() != nil {
+		return
+	}
+	if o.taskCancel != nil {
+		o.taskCancel()
+	}
+	taskCtx, cancel := context.WithCancel(o.ctx)
+	o.taskCancel = cancel
+	spec := target.Spec.Clone()
+	o.task = core.Spawn(func() struct{} {
+		defer cancel()
+		defer func() {
+			if failure := recover(); failure != nil {
+				slog.Error("session worker crash reporting task panicked", "session_id", target.SessionID, "error", fmt.Sprint(failure))
+			}
+		}()
+		client, err := ConnectRelayClient(taskCtx, &spec, target.SessionID)
+		if err == nil {
+			defer client.Close()
+			err = reportWorkerCrashPages(taskCtx, client, target.SessionID, page)
+		}
+		if err != nil && taskCtx.Err() == nil {
+			slog.Warn("session worker crash reporting failed; reports remain for the next attachment", "session_id", target.SessionID, "error", err)
+		}
+		return struct{}{}
+	})
+}
+func (o *crashReportOwner) stop() { o.cancel() }

@@ -13,6 +13,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"os"
 	"slices"
 	"strings"
@@ -68,7 +71,7 @@ type dmState struct {
 
 // clone copies the state, so that a transition never edits the state it
 // starts from.
-func (s dmState) clone() dmState {
+func (s dmState) Clone() dmState {
 	c := s
 	c.machine = s.machine.Clone()
 	c.durable = s.durable.Clone()
@@ -79,6 +82,10 @@ func (s dmState) clone() dmState {
 	}
 	c.send = cloneStringPtr(s.send)
 	c.received = slices.Clone(s.received)
+	for i := range c.received {
+		c.received[i].ContinuedFrom = cloneStringPtr(s.received[i].ContinuedFrom)
+		c.received[i].Rendered = dmCloneBlocks(s.received[i].Rendered)
+	}
 	c.outcomePending = cloneStringPtr(s.outcomePending)
 	return c
 }
@@ -114,31 +121,29 @@ func dmNormalized(value any, key string) any {
 }
 
 // dmImage is serde_json::to_value of the snapshot with dmNormalized applied.
-func dmImage(t testing.TB, snapshot *RelaySnapshot) any {
-	t.Helper()
+func dmImage(snapshot *RelaySnapshot) any {
 	encoded, err := relayMarshalJSON(snapshot)
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
 	decoder.UseNumber()
 	var value any
 	if err := decoder.Decode(&value); err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	return dmNormalized(value, "")
 }
 
-func dmJSON(t testing.TB, value any) string {
-	t.Helper()
+func dmJSON(value any) string {
 	encoded, err := json.Marshal(value)
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	return string(encoded)
 }
 
-func (s dmState) key(t testing.TB) string {
+func (s dmState) Key() string {
 	var pending any
 	if s.machine.pending != nil {
 		if s.machine.pending.journal {
@@ -155,21 +160,21 @@ func (s dmState) key(t testing.TB) string {
 	if s.write != nil {
 		switch s.write.kind {
 		case dmWriteClaim:
-			write = []any{"claim", dmImage(t, &s.write.snapshot), s.write.id}
+			write = []any{"claim", dmImage(&s.write.snapshot), s.write.id}
 		case dmWriteJournal:
-			write = []any{"journal", dmImage(t, &s.write.snapshot), s.write.id, s.write.interruption}
+			write = []any{"journal", dmImage(&s.write.snapshot), s.write.id, s.write.interruption}
 		case dmWriteCloseRecovery:
-			write = []any{"close", dmImage(t, &s.write.snapshot)}
+			write = []any{"close", dmImage(&s.write.snapshot)}
 		}
 	}
 	var committed any
 	if s.machine.committed != nil {
-		committed = dmImage(t, s.machine.committed.snapshot)
+		committed = dmImage(s.machine.committed.snapshot)
 	}
-	return dmJSON(t, []any{
+	return dmLines([]any{
 		s.withClose,
 		committed,
-		dmImage(t, &s.durable),
+		dmImage(&s.durable),
 		pending,
 		write,
 		s.send,
@@ -258,10 +263,10 @@ func dmApply(t testing.TB, snapshot *RelaySnapshot, observation RelayObservation
 	ordinal := snapshot.LatestOrdinal + 1
 	stateful, ok := RelayObservationStateful(observation)
 	if !ok {
-		t.Fatalf("%T is not stateful", observation)
+		panic(fmt.Sprintf("%T is not stateful", observation))
 	}
 	if err := snapshot.ApplyStatefulObservation(stateful, ordinal, 0, "digest"); err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	snapshot.AdvanceFrontier(ordinal, "digest")
 }
@@ -382,8 +387,6 @@ func (m *dmRelayModel) InitStates() []dmState {
 	return []dmState{dmFixture(false, m), dmFixture(true, m)}
 }
 
-func (m *dmRelayModel) Key(s dmState) string { return s.key(m.t) }
-
 func (m *dmRelayModel) Actions(s dmState) []dmAction {
 	var out []dmAction
 	if m.mutant == dmMutantLivelock {
@@ -445,7 +448,7 @@ func (m *dmRelayModel) Actions(s dmState) []dmAction {
 
 func (m *dmRelayModel) NextState(old dmState, action dmAction) (dmState, bool) {
 	t := m.t
-	s := old.clone()
+	s := old.Clone()
 	switch action.kind {
 	case dmActionLivelock:
 	case dmActionReply:
@@ -723,88 +726,99 @@ func (m *dmRelayModel) NextState(old dmState, action dmAction) (dmState, bool) {
 	return s, true
 }
 
-func (m *dmRelayModel) Properties() []ModelProperty[dmState] {
-	properties := []ModelProperty[dmState]{
-		ModelAlwaysProperty("original_input_rendered_once", func(s dmState) bool {
-			return s.originalInputCount <= 1
-		}),
-		ModelAlwaysProperty("never_sent_twice", func(s dmState) bool {
-			for _, receipt := range s.received {
-				if receipt.CommandID == "close" {
-					continue
-				}
-				count := 0
-				for _, other := range s.received {
-					if other.CommandID == receipt.CommandID {
-						count++
-					}
-				}
-				if count > 1 {
-					return false
+func (m *dmRelayModel) system() *modelcheck.System[dmState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m)
+	sys.Invariant("original_input_rendered_once", dmInvariant(func(s dmState) bool {
+		return s.originalInputCount <= 1
+	}))
+	sys.Invariant("never_sent_twice", dmInvariant(func(s dmState) bool {
+		for _, receipt := range s.received {
+			if receipt.CommandID == "close" {
+				continue
+			}
+			count := 0
+			for _, other := range s.received {
+				if other.CommandID == receipt.CommandID {
+					count++
 				}
 			}
-			return true
-		}),
-		ModelAlwaysProperty("send_implies_native_use_recorded", func(s dmState) bool {
-			for _, receipt := range s.received {
-				if dmOriginal(receipt.CommandID) == "prompt" {
-					return s.durable.NativeUseEvidence != nil && s.durable.NativeUseEvidence.Usage != NativeSessionUseUnused
-				}
-			}
-			return true
-		}),
-		ModelAlwaysProperty("same_id_same_result", func(s dmState) bool { return s.replyValid }),
-		ModelAlwaysProperty("no_claim_under_hold", func(s dmState) bool { return !s.claimedUnderHold }),
-		ModelAlwaysProperty("terminal_commands_settled", func(s dmState) bool {
-			if !isTerminal[dmState, dmAction](m, s) {
-				return true
-			}
-			ids := []string{"prompt"}
-			if s.withClose {
-				ids = append(ids, "close")
-			}
-			for _, id := range slices.Sorted(mapKeys(s.machine.snapshot().HandledCommands)) {
-				if !slices.Contains(ids, id) {
-					ids = append(ids, id)
-				}
-			}
-			for _, id := range ids {
-				if handled, ok := s.durable.HandledCommands[id]; ok && handled.TerminalOrdinal != nil {
-					continue
-				}
-				dispatch, ok := s.durable.Dispatches[id]
-				if s.durable.Execution == RelayExecutionStateClosed && ok && dispatch.State == RelayDispatchStateQueued &&
-					slices.ContainsFunc(s.durable.QueuedPrompts, func(p QueuedRelayPrompt) bool { return p.CommandID == id }) {
-					continue
-				}
+			if count > 1 {
 				return false
 			}
+		}
+		return true
+	}))
+	sys.Invariant("send_implies_native_use_recorded", dmInvariant(func(s dmState) bool {
+		for _, receipt := range s.received {
+			if dmOriginal(receipt.CommandID) == "prompt" {
+				return s.durable.NativeUseEvidence != nil && s.durable.NativeUseEvidence.Usage != NativeSessionUseUnused
+			}
+		}
+		return true
+	}))
+	sys.Invariant("same_id_same_result", dmInvariant(func(s dmState) bool { return s.replyValid }))
+	sys.Invariant("no_claim_under_hold", dmInvariant(func(s dmState) bool { return !s.claimedUnderHold }))
+	sys.Invariant("terminal_commands_settled", dmInvariant(func(s dmState) bool {
+		if len(m.Actions(s)) != 0 {
 			return true
-		}),
-		ModelSometimesProperty("command_completed", func(s dmState) bool { return s.completed }),
-		ModelSometimesProperty("closed_with_preserved_queue", func(s dmState) bool {
-			dispatch, ok := s.durable.Dispatches["prompt"]
-			return s.durable.Execution == RelayExecutionStateClosed &&
-				ok && dispatch.State == RelayDispatchStateQueued &&
-				slices.ContainsFunc(s.durable.QueuedPrompts, func(p QueuedRelayPrompt) bool { return p.CommandID == "prompt" })
-		}),
-		ModelSometimesProperty("terminal_reached", func(s dmState) bool {
-			return isTerminal[dmState, dmAction](m, s)
-		}),
+		}
+		ids := []string{"prompt"}
+		if s.withClose {
+			ids = append(ids, "close")
+		}
+		for _, id := range slices.Sorted(mapKeys(s.machine.snapshot().HandledCommands)) {
+			if !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+		for _, id := range ids {
+			if handled, ok := s.durable.HandledCommands[id]; ok && handled.TerminalOrdinal != nil {
+				continue
+			}
+			dispatch, ok := s.durable.Dispatches[id]
+			if s.durable.Execution == RelayExecutionStateClosed && ok && dispatch.State == RelayDispatchStateQueued &&
+				slices.ContainsFunc(s.durable.QueuedPrompts, func(p QueuedRelayPrompt) bool { return p.CommandID == id }) {
+				continue
+			}
+			return false
+		}
+		return true
+	}))
+	sys.Reachable("command_completed", func(s dmState) bool { return s.completed })
+	sys.Reachable("closed_with_preserved_queue", func(s dmState) bool {
+		dispatch, ok := s.durable.Dispatches["prompt"]
+		return s.durable.Execution == RelayExecutionStateClosed &&
+			ok && dispatch.State == RelayDispatchStateQueued &&
+			slices.ContainsFunc(s.durable.QueuedPrompts, func(p QueuedRelayPrompt) bool { return p.CommandID == "prompt" })
+	})
+	sys.Reachable("terminal_reached", func(s dmState) bool {
+		return len(m.Actions(s)) == 0
+	})
+	if m.crashes > 0 {
+		sys.Reachable("crash_with_inflight", func(s dmState) bool { return s.crashedInflight })
 	}
 	if m.crashes > 0 {
-		properties = append(properties,
-			ModelSometimesProperty("crash_with_inflight", func(s dmState) bool { return s.crashedInflight }),
-			ModelSometimesProperty("crash_after_claim_before_receipt", func(s dmState) bool { return s.crashedBeforeReceipt }),
-		)
+		sys.Reachable("crash_after_claim_before_receipt", func(s dmState) bool { return s.crashedBeforeReceipt })
 	}
 	if m.drops > 0 {
-		properties = append(properties, ModelSometimesProperty("resend_after_lost_reply", func(s dmState) bool { return s.lostThenResent }))
+		sys.Reachable("resend_after_lost_reply", func(s dmState) bool { return s.lostThenResent })
 	}
 	if m.holds > 0 {
-		properties = append(properties, ModelSometimesProperty("move_hold_reached", func(s dmState) bool { return s.holdSeen }))
+		sys.Reachable("move_hold_reached", func(s dmState) bool { return s.holdSeen })
 	}
-	return properties
+	return sys
+}
+
+func (m *dmRelayModel) Name() string { return "dispatch" }
+func (m *dmRelayModel) Moves(s dmState) iter.Seq2[string, dmState] {
+	return func(yield func(string, dmState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("step %v", action), next) {
+				return
+			}
+		}
+	}
 }
 
 func dmModel(t *testing.T, mutant dmMutant) *dmRelayModel {
@@ -814,8 +828,7 @@ func dmModel(t *testing.T, mutant dmMutant) *dmRelayModel {
 func TestAcceptedRelayCommandsAreSafeAndSettle(t *testing.T) {
 	t.Parallel()
 	model := dmModel(t, dmMutantNone)
-	assertAcyclic[dmState, dmAction](t, model)
-	ModelCheckBFS[dmState, dmAction](model).AssertProperties(t)
+	dmCheck(t, model.system().Acyclic("settles"), model.witnesses()...)
 }
 
 func TestQueuedCommandsRespectMoveHold(t *testing.T) {
@@ -824,8 +837,7 @@ func TestQueuedCommandsRespectMoveHold(t *testing.T) {
 	model.crashes = 0
 	model.drops = 0
 	model.holds = 1
-	assertAcyclic[dmState, dmAction](t, model)
-	ModelCheckBFS[dmState, dmAction](model).AssertProperties(t)
+	dmCheck(t, model.system().Acyclic("settles"), model.witnesses()...)
 }
 
 // Rust: #[ignore = "deeper fault configuration; run with --ignored"]. It runs
@@ -838,8 +850,7 @@ func TestAcceptedRelayCommandsSettleWithCommitFailures(t *testing.T) {
 	model := dmModel(t, dmMutantNone)
 	model.failures = 1
 	model.holds = 1
-	assertAcyclic[dmState, dmAction](t, model)
-	ModelCheckBFS[dmState, dmAction](model).AssertProperties(t)
+	dmCheck(t, model.system().Acyclic("settles"), model.witnesses()...)
 }
 
 func TestHistoricalAndPreservedQueueMutantsAreCaught(t *testing.T) {
@@ -860,8 +871,7 @@ func TestHistoricalAndPreservedQueueMutantsAreCaught(t *testing.T) {
 		if mutant.mutant == dmMutantNative || mutant.mutant == dmMutantPreservedQueue {
 			model.crashes = 0
 		}
-		checker := ModelCheckBFS[dmState, dmAction](model)
-		t.Logf("%s: %+v", mutant.name, checker.AssertAnyDiscovery(t, mutant.property).IntoActions())
+		dmMutantCheck(t, model.system(), mutant.property)
 	}
 }
 
@@ -871,11 +881,15 @@ func TestLivelockMutantIsCaught(t *testing.T) {
 	model.crashes = 0
 	model.drops = 0
 	model.holds = 0
-	report, found := findCycle[dmState, dmAction](model)
+	res := model.system().Acyclic("livelock").Explore(modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("livelock exploration truncated")
+	}
+	report, found := res.Violation("livelock")
 	if !found {
 		t.Fatal("livelock must be caught")
 	}
-	t.Log(report)
+	t.Log(modelcheck.FormatViolation(report))
 }
 
 func mapKeys[K comparable, V any](m map[K]V) func(func(K) bool) {
@@ -886,4 +900,76 @@ func mapKeys[K comparable, V any](m map[K]V) func(func(K) bool) {
 			}
 		}
 	}
+}
+
+func dmLines(values []any) string {
+	var out strings.Builder
+	for _, value := range values {
+		out.WriteString(dmJSON(value))
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
+func dmInvariant[S any](ok func(S) bool) func(S) error {
+	return func(s S) error {
+		if !ok(s) {
+			return fmt.Errorf("invariant failed")
+		}
+		return nil
+	}
+}
+func dmCheck[S modelcheck.State[S]](t *testing.T, sys *modelcheck.System[S], witnesses ...string) {
+	t.Helper()
+	res := sys.Explore(modelcheck.Options{})
+	if res.Truncated {
+		t.Error("exploration truncated")
+	}
+	for _, v := range res.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
+	for _, name := range witnesses {
+		if _, ok := res.Witness(name); !ok {
+			t.Errorf("missing witness %s", name)
+		}
+	}
+}
+func dmMutantCheck[S modelcheck.State[S]](t *testing.T, sys *modelcheck.System[S], name string) {
+	t.Helper()
+	res := sys.Explore(modelcheck.Options{StopOnProperty: name})
+	v, ok := res.Violation(name)
+	if !ok {
+		t.Fatalf("mutant did not violate %s (truncated=%v)", name, res.Truncated)
+	}
+	t.Log(modelcheck.FormatViolation(v))
+}
+
+func (m *dmRelayModel) witnesses() []string {
+	names := []string{"command_completed", "closed_with_preserved_queue", "terminal_reached"}
+	if m.crashes > 0 {
+		names = append(names, "crash_with_inflight", "crash_after_claim_before_receipt")
+	}
+	if m.drops > 0 {
+		names = append(names, "resend_after_lost_reply")
+	}
+	if m.holds > 0 {
+		names = append(names, "move_hold_reached")
+	}
+	return names
+}
+
+// Receipts contain ACP union pointers as well as slices.
+func dmCloneBlocks(blocks []acpschema.ContentBlock) []acpschema.ContentBlock {
+	if blocks == nil {
+		return nil
+	}
+	data, err := json.Marshal(blocks)
+	if err != nil {
+		panic(err)
+	}
+	var result []acpschema.ContentBlock
+	if err := json.Unmarshal(data, &result); err != nil {
+		panic(err)
+	}
+	return result
 }

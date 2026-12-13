@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -1523,6 +1524,36 @@ func (k SubagentKind) StartupRequestKey(key string) string {
 	return role + "-" + key
 }
 
+// subagentRole names what a child is for: orchestrator, reviewer, oracle,
+// subtle or straightforward. category is the stored task category, which
+// stands in for a task type the record does not carry.
+func subagentRole(kind SubagentKind, orchestrator bool, taskType, category *string) string {
+	if taskType == nil {
+		taskType = category
+	}
+	switch {
+	case orchestrator, taskType != nil && (*taskType == subagentTaskTypeOrchestratorWire || *taskType == string(SubagentTaskTypeOrchestrator)):
+		return string(SubagentTaskTypeOrchestrator)
+	case kind == SubagentKindReviewer:
+		return string(SubagentKindReviewer)
+	case kind == SubagentKindOracle, taskType != nil && *taskType == string(SubagentTaskTypeOracle):
+		return string(SubagentKindOracle)
+	case taskType != nil && *taskType == string(SubagentTaskTypeSubtle):
+		return string(SubagentTaskTypeSubtle)
+	}
+	return string(SubagentTaskTypeStraightforward)
+}
+
+// Role is the child's role; see subagentRole.
+func (r *SubagentRecord) Role(category *string) string {
+	return subagentRole(r.Kind, r.Orchestrator, r.TaskType, category)
+}
+
+// Role is the child's role; see subagentRole.
+func (m *SubagentMetadata) Role() string {
+	return subagentRole(m.Kind, m.Orchestrator, m.TaskType, nil)
+}
+
 // SubagentRecord is durable ownership and launch intent for one child
 // session.
 type SubagentRecord struct {
@@ -1568,7 +1599,9 @@ type SubagentRecord struct {
 	Orchestrator bool `json:"supervisor,omitempty"`
 	// ResumeWithParent: the parent suspended this child and should resume
 	// it with its own worker.
-	ResumeWithParent bool `json:"resume_with_parent,omitempty"`
+	ResumeWithParent bool    `json:"resume_with_parent,omitempty"`
+	ParkedAt         *string `json:"parked_at,omitempty"`
+	AutoSuspended    bool    `json:"auto_suspended,omitempty"`
 }
 
 func (r *SubagentRecord) UnmarshalJSON(data []byte) error {
@@ -1613,7 +1646,11 @@ type SubagentMetadata struct {
 	HandbackTool     bool                    `json:"handback_tool" serde:"default"`
 	// Orchestrator is serialized as supervisor and also read as
 	// orchestrator.
-	Orchestrator bool `json:"supervisor,omitempty"`
+	Orchestrator  bool    `json:"supervisor,omitempty"`
+	ParkedAt      *string `json:"parked_at,omitempty"`
+	AutoSuspended bool    `json:"auto_suspended,omitempty"`
+	// TaskType is the record's resolved task category; absent historically.
+	TaskType *string `json:"task_type,omitempty"`
 }
 
 func (m *SubagentMetadata) UnmarshalJSON(data []byte) error {
@@ -1640,6 +1677,8 @@ func (m *SubagentMetadata) UnmarshalJSON(data []byte) error {
 
 func SubagentMetadataFrom(record *SubagentRecord) SubagentMetadata {
 	return SubagentMetadata{
+		ParkedAt:         cloneStringPtr(record.ParkedAt),
+		AutoSuspended:    record.AutoSuspended,
 		Kind:             record.Kind,
 		ChildSessionID:   record.ChildSessionID,
 		ParentSessionID:  record.ParentSessionID,
@@ -1654,6 +1693,7 @@ func SubagentMetadataFrom(record *SubagentRecord) SubagentMetadata {
 		ReportedFinish:   record.ReportedFinish,
 		HandbackTool:     record.HandbackTool,
 		Orchestrator:     record.Orchestrator,
+		TaskType:         record.TaskType,
 	}
 }
 
@@ -1679,6 +1719,8 @@ func (m *SubagentMetadata) ApplyTo(record *SubagentRecord) {
 // launch helpers.
 func (m *SubagentMetadata) ToRecordView() SubagentRecord {
 	return SubagentRecord{
+		ParkedAt:         cloneStringPtr(m.ParkedAt),
+		AutoSuspended:    m.AutoSuspended,
 		ResumeWithParent: false,
 		Kind:             m.Kind,
 		ReviewerLaunch:   nil,
@@ -2926,4 +2968,46 @@ func BuildCompletedWorkerReport(input CompletedWorkerReportInput) SubagentFinish
 		Truncated:      truncated,
 		Facts:          &facts,
 	}
+}
+
+// IsAutoSuspendedChild identifies a resumable idle suspension.
+func IsAutoSuspendedChild(record *SessionRecord, closeKind *CloseKind, autoSuspended bool) bool {
+	return record != nil && record.State == SessionStateStopped && autoSuspended && closeKind != nil && *closeKind == CloseKindSuspend
+}
+func IsAutoSuspendingChild(record *SessionRecord, closeKind *CloseKind, autoSuspended bool) bool {
+	return record != nil && (record.State == SessionStateClosing || record.State == SessionStateDestroying) && autoSuspended && (closeKind == nil || *closeKind != CloseKindClose)
+}
+func CanReceiveChildWorkWithAutoSuspend(record *SessionRecord, closeKind *CloseKind, autoSuspended bool) bool {
+	return (record != nil && record.State.CanReceiveChildWork()) || IsAutoSuspendedChild(record, closeKind, autoSuspended) || IsAutoSuspendingChild(record, closeKind, autoSuspended)
+}
+func ParkedSince(record *SessionRecord, parkedAt *string) (time.Time, string, bool) {
+	if record == nil {
+		return time.Time{}, "", false
+	}
+	episode := record.UpdatedAt
+	if parkedAt != nil && strings.TrimSpace(*parkedAt) != "" {
+		episode = strings.TrimSpace(*parkedAt)
+	}
+	t, err := time.Parse(time.RFC3339Nano, episode)
+	return t, episode, err == nil
+}
+func RecoverySubagentCloseKind(closeKind *CloseKind, isSubagent, resumeWithParent, autoSuspended bool) (CloseKind, bool) {
+	if closeKind != nil {
+		return *closeKind, *closeKind == CloseKindClose
+	}
+	if isSubagent && !resumeWithParent && !autoSuspended {
+		return CloseKindClose, true
+	}
+	return CloseKindSuspend, false
+}
+func SubagentAutoSuspendBlockedKey(parentSessionID, childSessionID, episode string) string {
+	encoded, err := SerdeJSON([]any{parentSessionID, childSessionID, episode})
+	if err != nil {
+		panic(err)
+	}
+	digest := sha256.Sum256(encoded)
+	return "subagent-auto-suspend-blocked-" + LowerHex(digest[:])
+}
+func SubagentAutoSuspendBlockedMessage(taskName, childSessionID, reason string) string {
+	return fmt.Sprintf("Mjolnir: could not auto-suspend idle orchestrator %s (%s): %s. If finished with this session, call close(child_session_id: %q); close checkpoints tracked commits and discards untracked files.", taskName, childSessionID, reason, childSessionID)
 }

@@ -177,7 +177,9 @@ func TestUnpublishedCreateCancellationLogsAtDebug(t *testing.T) {
 	if err := state.startCreateLifecycle(t.Context(), session.ID, control, createInputs{publication: publication}, nil); err != nil {
 		t.Fatal(err)
 	}
-	pollDaemonTest(t, 10*time.Second, "create admission", func() bool { return len(state.sessionGate().ForegroundReservationLabels(session.ID)) > 0 })
+	// The pending publication keeps the admitted lifecycle registered until we capture its result.
+	result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch { return owner.lifecycle[session.ID].result.Clone() })
+	defer result.Close()
 	if !control.RequestCancel("person") {
 		t.Fatal("cancel refused")
 	}
@@ -189,6 +191,10 @@ func TestUnpublishedCreateCancellationLogsAtDebug(t *testing.T) {
 	}
 	if _, ok := outcome.(createWaitFailed); !ok {
 		t.Fatalf("outcome = %#v, want cancellation failure", outcome)
+	}
+	// The stored create outcome can precede the lifecycle outcome log.
+	if _, err := runtimeStateWaitLifecycleResult(ctx, result); err == nil || ctx.Err() != nil {
+		t.Fatalf("lifecycle result error = %v, context error = %v", err, ctx.Err())
 	}
 	found := false
 	for _, line := range strings.Split(logs.String(), "\n") {
@@ -285,7 +291,9 @@ func TestUnpublishedCreatePublicationFailureLogsAtError(t *testing.T) {
 	if err := state.startCreateLifecycle(t.Context(), session.ID, control, createInputs{publication: publication}, nil); err != nil {
 		t.Fatal(err)
 	}
-	pollDaemonTest(t, 10*time.Second, "create admission", func() bool { return len(state.sessionGate().ForegroundReservationLabels(session.ID)) > 0 })
+	// The pending publication keeps the admitted lifecycle registered until we capture its result.
+	result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch { return owner.lifecycle[session.ID].result.Clone() })
+	defer result.Close()
 	if !publisher.Send(async.Result[struct{}]{Err: errors.New("fixture publication failure")}) {
 		t.Fatal("publication receiver dropped")
 	}
@@ -297,6 +305,10 @@ func TestUnpublishedCreatePublicationFailureLogsAtError(t *testing.T) {
 	}
 	if _, ok := outcome.(createWaitFailed); !ok {
 		t.Fatalf("outcome = %#v, want cancellation failure", outcome)
+	}
+	// The stored create outcome can precede the lifecycle outcome log.
+	if _, err := runtimeStateWaitLifecycleResult(ctx, result); err == nil || ctx.Err() != nil {
+		t.Fatalf("lifecycle result error = %v, context error = %v", err, ctx.Err())
 	}
 	found := false
 	for _, line := range strings.Split(logs.String(), "\n") {

@@ -328,7 +328,7 @@ func teSourceStopRemoteProbeCase(t *testing.T, restart bool, parked bool) {
 	skipWhenUnported(t, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		controller, channels, _ := CloseCutControllerWith(ctx, core.SessionStateClosing, false)
+		controller, channels, _ := CloseCutControllerWith(t, ctx, core.SessionStateClosing, false)
 		id := core.LatchRelaySession
 		checkout := "/remote/origin/.mj/clones/" + id
 		template := core.TargetTemplateSshBare{
@@ -465,7 +465,6 @@ func teSourceStopRemoteProbeCase(t *testing.T, restart bool, parked bool) {
 				t.Fatalf("state = %v, want Closing", got)
 			}
 		}
-		requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	})
 }
 
@@ -489,7 +488,7 @@ func TestLegacyCancelledSourceStopSettlesDeadAndLiveWorkers(t *testing.T) { //no
 			requireNoError(t, os.MkdirAll(relayRoot, 0o777))
 			requireNoError(t, os.WriteFile(filepath.Join(relayRoot, "test-native-not-ready"), []byte("not ready"), 0o666))
 		}
-		controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateClosing, false)
+		controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateClosing, false)
 		id := core.LatchRelaySession
 		root := os.Getenv("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT")
 		requireNoError(t, os.MkdirAll(root, 0o777))
@@ -573,6 +572,5 @@ func TestLegacyCancelledSourceStopSettlesDeadAndLiveWorkers(t *testing.T) { //no
 		) {
 			t.Fatal("the Move still awaits source stop reconciliation")
 		}
-		requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	})
 }

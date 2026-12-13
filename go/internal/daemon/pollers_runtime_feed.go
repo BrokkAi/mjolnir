@@ -23,8 +23,9 @@ import (
 // RuntimeLaunchConfigFrom is Rust's `From<&RuntimeMetadata>`.
 func RuntimeLaunchConfigFrom(metadata *wiretypes.RuntimeMetadata) daemonfeed.RuntimeLaunchConfig {
 	return daemonfeed.RuntimeLaunchConfig{
-		Config:       metadata.InstalledConfig(),
-		Availability: metadata.Availability,
+		Config:                metadata.InstalledConfig(),
+		ProfileCapabilityKeys: maps.Clone(metadata.ProfileCapabilityKeys),
+		Availability:          metadata.Availability,
 	}
 }
 

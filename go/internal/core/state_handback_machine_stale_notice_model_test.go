@@ -5,6 +5,10 @@
 package core
 
 import (
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"testing"
 )
@@ -204,66 +208,71 @@ func (m staleNoticeModel) NextState(s snImage, action snAction) (snImage, bool) 
 	return n, true
 }
 
-func (m staleNoticeModel) Properties() []ModelProperty[snImage] {
-	properties := []ModelProperty[snImage]{
-		ModelAlwaysProperty("marker_and_row", func(s snImage) bool { return s.marker == s.row }),
-		ModelAlwaysProperty("writers_settle", func(s snImage) bool {
-			return (s.noticed && s.row && s.daemonUp && s.workerUp) || !modelIsTerminal(m, s)
-		}),
+func (s snImage) Clone() snImage { return s }
+func (s snImage) Key() string {
+	return fmt.Sprintf("faults=%d/%d\nprocess=%t/%t/%t\nmarker=%t row=%t noticed=%t\nread=%t/%t captured=%t/%t\nnotice_reply=%t settlement_reply=%t\n", s.faults.allowed, s.faults.fired, s.daemonUp, s.daemonReady, s.workerUp, s.marker, s.row, s.noticed, s.readReply.value, s.readReply.some, s.capturedMarker.value, s.capturedMarker.some, s.noticeReply, s.settlementReply)
+}
+func (m staleNoticeModel) Name() string { return "stale notice" }
+func (m staleNoticeModel) Moves(s snImage) iter.Seq2[string, snImage] {
+	return func(yield func(string, snImage) bool) {
+		for _, a := range m.Actions(s) {
+			n, ok := m.NextState(s, a)
+			if ok && !yield(fmt.Sprintf("action %d", a), n) {
+				return
+			}
+		}
 	}
+}
+func (m staleNoticeModel) terminal(s snImage) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m staleNoticeModel) system() (*modelcheck.System[snImage], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	hbInvariant(sys, "marker_and_row", func(s snImage) bool { return s.marker == s.row })
+	hbInvariant(sys, "writers_settle", func(s snImage) bool { return (s.noticed && s.row && s.daemonUp && s.workerUp) || !m.terminal(s) })
+	var names []string
 	for _, entry := range snActions {
 		for _, fault := range entry.faults {
-			var property ModelProperty[snImage]
+			var name string
 			switch fault {
 			case hbFaultDaemonCrash:
-				property = ModelSometimesProperty("daemon_crash_reachable", func(s snImage) bool {
-					return s.faults.hasFired(hbFaultDaemonCrash)
-				})
+				name = "daemon_crash_reachable"
 			case hbFaultWorkerCrash:
-				property = ModelSometimesProperty("worker_crash_reachable", func(s snImage) bool {
-					return s.faults.hasFired(hbFaultWorkerCrash)
-				})
+				name = "worker_crash_reachable"
 			case hbFaultSnapshotRead:
-				property = ModelSometimesProperty("snapshot_read_loss_reachable", func(s snImage) bool {
-					return s.faults.hasFired(hbFaultSnapshotRead)
-				})
+				name = "snapshot_read_loss_reachable"
 			case hbFaultNotice:
-				property = ModelSometimesProperty("notice_reply_loss_reachable", func(s snImage) bool {
-					return s.faults.hasFired(hbFaultNotice)
-				})
+				name = "notice_reply_loss_reachable"
 			case hbFaultSettlement:
-				property = ModelSometimesProperty("settlement_reply_loss_reachable", func(s snImage) bool {
-					return s.faults.hasFired(hbFaultSettlement)
-				})
+				name = "settlement_reply_loss_reachable"
 			default:
 				panic("fault is not used by the stale writer scenario")
 			}
-			properties = append(properties, property)
+			names = append(names, name)
+			sys.Reachable(name, func(s snImage) bool { return s.faults.hasFired(fault) })
 		}
 	}
-	return properties
+	return sys, names
 }
-
-func (m staleNoticeModel) Key(s snImage) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m staleNoticeModel) ValueKey(s snImage) any { return s }
 
 func TestNoticedAndSettlementWritersPreserveTheMarkerAcrossCrashes(t *testing.T) {
 	t.Parallel()
 	model := staleNoticeModel{staleWrite: false}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys, faults := model.system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	for _, v := range checker.Violations {
+		t.Error(modelcheck.FormatViolation(v))
+	}
 }
 
 func TestNoticedWriterUsesAStaleSnapshotMutant(t *testing.T) {
 	t.Parallel()
-	checker := modelCheck(staleNoticeModel{staleWrite: true}, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "marker_and_row").IntoActions())
+	sys, faults := (staleNoticeModel{staleWrite: true}).system()
+	checker := sys.Explore(modelcheck.Options{})
+	hbRequireFaults(t, checker, faults)
+	hbRequireViolation(t, checker, "marker_and_row")
 }

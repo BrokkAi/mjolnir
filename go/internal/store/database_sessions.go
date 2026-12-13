@@ -613,9 +613,8 @@ func ListSubagentDetails(parent string) ([]SubagentListingDetails, error) {
 		return nil, err
 	}
 	defer connection.Close()
-	rows, err := connection.Query(`SELECT c.record_json, a.category, t.model, t.effort
+	rows, err := connection.Query(`SELECT c.record_json, `+storedSubagentCategorySQL+`, t.model, t.effort
          FROM subagent_sessions c
-         LEFT JOIN subagent_accounting a USING (child_session_id)
          LEFT JOIN sessions s ON s.session_id = c.child_session_id
          LEFT JOIN session_turn_selections t ON t.rowid = (
              SELECT rowid FROM session_turn_selections
@@ -1562,13 +1561,18 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 			}
 		}
 	}
-	if err := updateLifecycleFields(tx, session); err != nil {
-		return err
+	if session.State == core.SessionStateRunning {
+		if err := clearSubagentAutoSuspendAndParkedAt(tx, session.ID); err != nil {
+			return err
+		}
 	}
 	if session.State == core.SessionStateStopped {
 		if err := settleCloseKindWith(tx, session.ID, closeKind); err != nil {
 			return err
 		}
+	}
+	if err := updateLifecycleFields(tx, session); err != nil {
+		return err
 	}
 	if err := settleRecipientKeep(tx, session.ID); err != nil {
 		return err
@@ -1651,9 +1655,6 @@ func SaveLifecycleSessionWithCloseKind(session *core.SessionRecord, closeKind co
 			return unitResult{}, err
 		}
 		defer tx.Rollback()
-		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
-			return unitResult{}, err
-		}
 		combined, err := combineCloseKind(tx, sessionCopy.ID, closeKind)
 		if err != nil {
 			return unitResult{}, err
@@ -1662,6 +1663,9 @@ func SaveLifecycleSessionWithCloseKind(session *core.SessionRecord, closeKind co
 			if err := clearSubagentResumeWithParent(tx, sessionCopy.ID); err != nil {
 				return unitResult{}, err
 			}
+		}
+		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
+			return unitResult{}, err
 		}
 		if err := settleRecipientKeep(tx, sessionCopy.ID); err != nil {
 			return unitResult{}, err
@@ -1692,6 +1696,9 @@ func SaveCheckpointRollback(session *core.SessionRecord) error {
 			return unitResult{}, err
 		}
 		if _, err := tx.Exec("UPDATE sessions SET close_kind=NULL WHERE session_id=?1", sessionCopy.ID); err != nil {
+			return unitResult{}, err
+		}
+		if _, err := tx.Exec("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.auto_suspended') WHERE child_session_id=?1", sessionCopy.ID); err != nil {
 			return unitResult{}, err
 		}
 		if err := settleRecipientKeep(tx, sessionCopy.ID); err != nil {
@@ -2068,6 +2075,55 @@ func SaveSuspensionIntentWithOrigins(session *core.SessionRecord, readyMove *cor
 // without its own environment is destroyed, and returns the session as it was
 // before the intent.
 func SaveSuspensionIntentWithOriginsWithCommit(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit func() error) (core.SessionRecord, error) {
+	return saveSuspensionIntent(session, readyMove, consent, acceptedOrigins, requireIdleQueues, resumeWithParent, closeKind, commit, nil, nil)
+}
+
+// SaveSuspensionIntentWithOriginsWithCommitPromoted reports whether the prior
+// durable state was already permanently closed, under the same writer lock.
+func SaveSuspensionIntentWithOriginsWithCommitPromoted(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit func() error) (core.SessionRecord, bool, error) {
+	var already bool
+	previous, err := saveSuspensionIntent(session, readyMove, consent, acceptedOrigins, requireIdleQueues, resumeWithParent, closeKind, commit, nil, &already)
+	return previous, already, err
+}
+
+var ErrIdleParkedNotEligible = errors.New("parked sub-agent is not eligible for idle auto-suspend")
+
+func SaveIdleParkedSuspensionIntentWithCommit(session *core.SessionRecord, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, expectedEpisode string, commit func() error) (core.SessionRecord, error) {
+	return saveSuspensionIntent(session, nil, consent, acceptedOrigins, false, nil, core.CloseKindSuspend, commit, &expectedEpisode, nil)
+}
+func verifyIdleParkedEpisodeWith(tx Queryer, sessionID, episode string, expectedParent *string) (bool, error) {
+	record, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
+	if err != nil {
+		return false, err
+	}
+	if record == nil || record.State != core.SessionStateParked || record.Target == nil {
+		return false, nil
+	}
+	var raw string
+	err = tx.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", sessionID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var child core.SubagentRecord
+	if err := json.Unmarshal([]byte(raw), &child); err != nil {
+		return false, err
+	}
+	if expectedParent != nil && child.ParentSessionID != *expectedParent {
+		return false, nil
+	}
+	_, current, ok := core.ParkedSince(record, child.ParkedAt)
+	if !ok || current != episode {
+		return false, nil
+	}
+	var eligible bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM environments e JOIN environment_bindings b ON b.environment_id=e.environment_id WHERE e.owner_session_id=?1 AND e.phase='active' AND b.session_id=?1)`, sessionID).Scan(&eligible)
+	return eligible, err
+}
+
+func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit func() error, episode *string, alreadyClosed *bool) (core.SessionRecord, error) {
 	if closeKind == core.CloseKindRestart {
 		return core.SessionRecord{}, errors.New("restart is not a durable close kind")
 	}
@@ -2121,10 +2177,91 @@ func SaveSuspensionIntentWithOriginsWithCommit(session *core.SessionRecord, read
 			return core.SessionRecord{}, err
 		}
 		if loaded == nil {
+			if episode != nil {
+				return core.SessionRecord{}, ErrIdleParkedNotEligible
+			}
 			return core.SessionRecord{}, fmt.Errorf("unknown session %s", sessionID)
 		}
 		record := *loaded
 		previous := record
+		if alreadyClosed != nil {
+			var kind *string
+			if err := tx.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", sessionID).Scan(&kind); err != nil {
+				return core.SessionRecord{}, err
+			}
+			var parsedKind *core.CloseKind
+			if kind != nil {
+				if value, ok := core.CloseKindFromStored(*kind); ok {
+					parsedKind = &value
+				}
+			}
+			var autoFlag bool
+			if err := tx.QueryRow(`SELECT COALESCE((SELECT json_extract(record_json,'$.auto_suspended') FROM subagent_sessions WHERE child_session_id=?1),0)`, sessionID).Scan(&autoFlag); err != nil {
+				return core.SessionRecord{}, err
+			}
+			*alreadyClosed = record.State == core.SessionStateStopped && !core.IsAutoSuspendedChild(&record, parsedKind, autoFlag)
+		}
+		if episode != nil {
+			eligible, err := verifyIdleParkedEpisodeWith(tx, sessionID, *episode, nil)
+			if err != nil {
+				return core.SessionRecord{}, err
+			}
+			if !eligible {
+				return core.SessionRecord{}, ErrIdleParkedNotEligible
+			}
+			activeMove, err := loadMoveOperationWith(tx, sessionID)
+			if err != nil {
+				return core.SessionRecord{}, err
+			}
+			if activeMove != nil && !activeMove.IsResolved() {
+				return core.SessionRecord{}, ErrIdleParkedNotEligible
+			}
+			rows, err := tx.Query(`SELECT s.session_id, s.state FROM environment_bindings owner JOIN environments e ON e.environment_id=owner.environment_id JOIN environment_bindings b ON b.environment_id=e.environment_id JOIN sessions s ON s.session_id=b.session_id WHERE owner.session_id=?1 AND e.owner_session_id=?1 AND e.phase='active' AND b.session_id<>?1`, sessionID)
+			if err != nil {
+				return core.SessionRecord{}, err
+			}
+			var borrowers []string
+			for rows.Next() {
+				var id, state string
+				if err := rows.Scan(&id, &state); err != nil {
+					rows.Close()
+					return core.SessionRecord{}, err
+				}
+				parsed, ok := core.SessionStateFromStored(state)
+				if !ok || parsed.IsActive() {
+					rows.Close()
+					return core.SessionRecord{}, ErrIdleParkedNotEligible
+				}
+				borrowers = append(borrowers, id)
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return core.SessionRecord{}, err
+			}
+			for _, id := range append(borrowers, sessionID) {
+				pending, err := hasPendingStartupDeliveryWith(tx, id)
+				if err != nil {
+					return core.SessionRecord{}, err
+				}
+				mail, err := sessionHasUndeliveredMailboxEventsWith(tx, id)
+				if err != nil {
+					return core.SessionRecord{}, err
+				}
+				if pending || mail {
+					return core.SessionRecord{}, ErrIdleParkedNotEligible
+				}
+			}
+			if commit != nil {
+				if err := commit(); err != nil {
+					return core.SessionRecord{}, err
+				}
+			}
+			if _, err := tx.Exec("UPDATE subagent_sessions SET record_json=json_set(json_remove(record_json, '$.resume_with_parent'), '$.auto_suspended', json('true'), '$.parked_at', ?2) WHERE child_session_id=?1", sessionID, *episode); err != nil {
+				return core.SessionRecord{}, err
+			}
+			allowOwnerClosing = true
+		}
 		switch record.State {
 		case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing:
 			record.State = core.SessionStateClosing
@@ -2174,12 +2311,14 @@ func SaveSuspensionIntentWithOriginsWithCommit(session *core.SessionRecord, read
 		if err := validateSessionRecord(&record); err != nil {
 			return core.SessionRecord{}, err
 		}
-		if err := updateLifecycleFields(tx, &record); err != nil {
-			return core.SessionRecord{}, err
-		}
 		effective := closeKind
 		if persistsCloseKind(record.State) {
 			if effective, err = combineCloseKind(tx, record.ID, closeKind); err != nil {
+				return core.SessionRecord{}, err
+			}
+		}
+		if effective == core.CloseKindClose {
+			if err := clearSubagentAutoSuspendAndParkedAt(tx, sessionID); err != nil {
 				return core.SessionRecord{}, err
 			}
 		}
@@ -2191,6 +2330,9 @@ func SaveSuspensionIntentWithOriginsWithCommit(session *core.SessionRecord, read
 			if err := clearSubagentResumeWithParent(tx, sessionID); err != nil {
 				return core.SessionRecord{}, err
 			}
+		}
+		if err := updateLifecycleFields(tx, &record); err != nil {
+			return core.SessionRecord{}, err
 		}
 		if persistsCloseKind(record.State) {
 			if err := settleRecipientKeep(tx, record.ID); err != nil {
@@ -2269,11 +2411,6 @@ func RecordPermanentChildCloseIntentWithCommit(sessionID string, commit func() e
 		if err := transitionParkedForCloseWith(tx, &record, true, commit); err != nil {
 			return core.SessionRecord{}, err
 		}
-		if wasParked {
-			if err := updateLifecycleFields(tx, &record); err != nil {
-				return core.SessionRecord{}, err
-			}
-		}
 		if persistsCloseKind(record.State) {
 			if _, err := combineCloseKind(tx, sessionID, core.CloseKindClose); err != nil {
 				return core.SessionRecord{}, err
@@ -2284,7 +2421,19 @@ func RecordPermanentChildCloseIntentWithCommit(sessionID string, commit func() e
 			return core.SessionRecord{}, err
 		}
 		if isChild {
+			if err := clearSubagentAutoSuspendAndParkedAt(tx, sessionID); err != nil {
+				return core.SessionRecord{}, err
+			}
 			if err := setSubagentResumeWithParentWith(tx, sessionID, false); err != nil {
+				return core.SessionRecord{}, err
+			}
+		}
+		if wasParked {
+			if err := updateLifecycleFields(tx, &record); err != nil {
+				return core.SessionRecord{}, err
+			}
+		} else {
+			if err := pruneChildMailboxAfterStateWith(tx, &record); err != nil {
 				return core.SessionRecord{}, err
 			}
 		}
@@ -2376,6 +2525,9 @@ func RollbackSuspensionAcceptance(previous *core.SessionRecord, parent bool) err
 		if _, err := tx.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", previousCopy.ID); err != nil {
 			return unitResult{}, err
 		}
+		if _, err := tx.Exec("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.auto_suspended') WHERE child_session_id=?1", previousCopy.ID); err != nil {
+			return unitResult{}, err
+		}
 		if parent {
 			changed, err := changedRows(tx.Exec("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.resume_with_parent') WHERE child_session_id=?1", previousCopy.ID))
 			if err != nil {
@@ -2434,6 +2586,11 @@ func SaveFailedClose(session *core.SessionRecord, preserveCloseIntent bool) (cor
 		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
 			return core.SessionRecord{}, err
 		}
+		if sessionCopy.State == core.SessionStateError {
+			if _, err := tx.Exec("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.auto_suspended') WHERE child_session_id=?1", sessionCopy.ID); err != nil {
+				return core.SessionRecord{}, err
+			}
+		}
 		// Verified teardown and an accepted worker stop both remain owned
 		// until cleanup or stop observation settles them.
 		if !preserveCloseIntent && sessionCopy.State != core.SessionStateDestroying {
@@ -2469,7 +2626,7 @@ func PromoteDurableCloseKindIfClosing(sessionID string) (bool, error) {
 				return false, err
 			}
 			if _, err := tx.Exec(`UPDATE subagent_sessions
-                     SET record_json = json_remove(record_json, '$.resume_with_parent')
+                     SET record_json = json_remove(record_json, '$.resume_with_parent', '$.auto_suspended', '$.parked_at')
                      WHERE child_session_id = ?1`, sessionID); err != nil {
 				return false, err
 			}
@@ -2497,6 +2654,9 @@ func PromoteDurableCloseKind(sessionID string) error {
 func combineCloseKind(tx Queryer, sessionID string, requested core.CloseKind) (core.CloseKind, error) {
 	var stored *string
 	if err := tx.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", sessionID).Scan(&stored); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("unknown session %s", sessionID)
+		}
 		return "", err
 	}
 	var existing *core.CloseKind
@@ -2515,28 +2675,37 @@ func combineCloseKind(tx Queryer, sessionID string, requested core.CloseKind) (c
 }
 
 func clearSubagentResumeWithParent(tx Queryer, sessionID string) error {
-	_, err := tx.Exec("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.resume_with_parent') WHERE child_session_id=?1", sessionID)
+	_, err := tx.Exec("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.resume_with_parent', '$.auto_suspended', '$.parked_at') WHERE child_session_id=?1", sessionID)
 	return err
 }
 
 func settleCloseKind(tx Queryer, sessionID string) error {
 	var stored *string
 	if err := tx.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", sessionID).Scan(&stored); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("unknown session %s", sessionID)
+		}
 		return err
 	}
 	if stored != nil {
-		if _, ok := core.CloseKindFromStored(*stored); !ok {
+		kind, ok := core.CloseKindFromStored(*stored)
+		if !ok {
 			return errors.New("invalid stored close kind")
+		}
+		if kind == core.CloseKindClose {
+			return clearSubagentResumeWithParent(tx, sessionID)
 		}
 		return nil
 	}
-	var closedChild bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1 AND COALESCE(json_extract(record_json, '$.resume_with_parent'),0)=0)", sessionID).Scan(&closedChild); err != nil {
+	var child, resume, auto bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1), COALESCE((SELECT json_extract(record_json,'$.resume_with_parent') FROM subagent_sessions WHERE child_session_id=?1),0), COALESCE((SELECT json_extract(record_json,'$.auto_suspended') FROM subagent_sessions WHERE child_session_id=?1),0)`, sessionID).Scan(&child, &resume, &auto); err != nil {
 		return err
 	}
-	kind := core.CloseKindSuspend
-	if closedChild {
-		kind = core.CloseKindClose
+	kind, permanent := core.RecoverySubagentCloseKind(nil, child, resume, auto)
+	if permanent {
+		if err := clearSubagentResumeWithParent(tx, sessionID); err != nil {
+			return err
+		}
 	}
 	_, err := combineCloseKind(tx, sessionID, kind)
 	return err
@@ -2639,13 +2808,13 @@ func saveClosedSessionWith(session *core.SessionRecord, suspended bool, closeKin
 				}
 			}
 		}
-		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
-			return unitResult{}, err
-		}
 		if persistsCloseKind(sessionCopy.State) {
 			if err := settleCloseKindWith(tx, sessionCopy.ID, closeKind); err != nil {
 				return unitResult{}, err
 			}
+		}
+		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
+			return unitResult{}, err
 		}
 		if err := settleRecipientKeep(tx, sessionCopy.ID); err != nil {
 			return unitResult{}, err
@@ -2701,10 +2870,10 @@ func saveSuspendedSessionWith(session *core.SessionRecord, closeKind *core.Close
 			return unitResult{}, err
 		}
 		defer tx.Rollback()
-		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
+		if err := settleCloseKindWith(tx, sessionCopy.ID, closeKind); err != nil {
 			return unitResult{}, err
 		}
-		if err := settleCloseKindWith(tx, sessionCopy.ID, closeKind); err != nil {
+		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
 			return unitResult{}, err
 		}
 		if err := settleRecipientKeep(tx, sessionCopy.ID); err != nil {
@@ -3503,6 +3672,9 @@ func markSessionWorkerConnectedWith(tx *sql.Tx, sessionID string, nativeSessionI
          WHERE session_id = ?1`, sessionID, nativeSessionID, updatedAt); err != nil {
 		return err
 	}
+	if err := clearSubagentAutoSuspendAndParkedAt(tx, sessionID); err != nil {
+		return err
+	}
 	// The create commits in this write: nothing is left for a later daemon.
 	return settleCreateIntentForState(tx, sessionID, core.SessionStateRunning)
 }
@@ -3641,6 +3813,11 @@ func saveLifecycleSessionTo(path string, session *core.SessionRecord) error {
 	defer tx.Rollback()
 	if err := updateLifecycleFields(tx, session); err != nil {
 		return err
+	}
+	if session.State == core.SessionStateRunning {
+		if err := clearSubagentAutoSuspendAndParkedAt(tx, session.ID); err != nil {
+			return err
+		}
 	}
 	// The session_rows_destroyed trigger already purges outbox rows.
 	switch session.State {
@@ -3973,7 +4150,83 @@ func DismissRecordedFailure(sessionID string, failure core.FailureIdentity) erro
 // SessionResumeOptions is what a resume may change about the session it
 // restarts. A nil AdditionalMounts or ResourceAllocation is no request.
 type SessionResumeOptions struct {
-	AdditionalMounts   *[]core.AdditionalMount
-	ResourceAllocation core.SessionResourceAllocation
-	DiscardQueue       bool
+	RequireVerifiedMirror bool
+	AdditionalMounts      *[]core.AdditionalMount
+	ResourceAllocation    core.SessionResourceAllocation
+	DiscardQueue          bool
+}
+
+func clearSubagentAutoSuspendAndParkedAt(tx Queryer, sessionID string) error {
+	_, err := tx.Exec("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.auto_suspended', '$.parked_at') WHERE child_session_id=?1", sessionID)
+	return err
+}
+func ClearSubagentParkedAt(id string) error {
+	_, err := submitDatabaseWrite("clear parked timestamp", func(c *Connection) (unitResult, error) {
+		_, err := c.Exec("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.parked_at') WHERE child_session_id=?1", id)
+		return unitResult{}, err
+	})
+	return err
+}
+func SaveParkedSubagentSession(session *core.SessionRecord, parkedAt string) error {
+	copy := *session
+	_, err := submitDatabaseWrite("save parked subagent", func(c *Connection) (unitResult, error) {
+		if err := validateSessionRecord(&copy); err != nil {
+			return unitResult{}, err
+		}
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		if err := updateLifecycleFields(tx, &copy); err != nil {
+			return unitResult{}, err
+		}
+		n, err := changedRows(tx.Exec("UPDATE subagent_sessions SET record_json=json_set(json_remove(record_json, '$.auto_suspended'), '$.parked_at', ?2) WHERE child_session_id=?1", copy.ID, parkedAt))
+		if err != nil {
+			return unitResult{}, err
+		}
+		if n != 1 {
+			return unitResult{}, fmt.Errorf("unknown sub-agent session %s", copy.ID)
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+func RollbackAutoSuspendedClosing(previous *core.SessionRecord) error {
+	copy := *previous
+	_, err := submitDatabaseWrite("rollback auto suspend", func(c *Connection) (unitResult, error) {
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		current, err := loadSessionWith(tx, copy.ID, configuredSessionsRoot())
+		if err != nil {
+			return unitResult{}, err
+		}
+		if current == nil || current.State != core.SessionStateClosing || !reflect.DeepEqual(current.Target, copy.Target) || !reflect.DeepEqual(current.Checkpoint, copy.Checkpoint) {
+			return unitResult{}, errors.New("auto-suspend no longer owns the session")
+		}
+		var generation bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id=?1)", copy.ID).Scan(&generation); err != nil {
+			return unitResult{}, err
+		}
+		if generation {
+			return unitResult{}, errors.New("auto-suspend generation still exists")
+		}
+		if err := updateLifecycleFields(tx, &copy); err != nil {
+			return unitResult{}, err
+		}
+		if _, err := tx.Exec("UPDATE sessions SET close_kind=NULL, closing_consent=NULL WHERE session_id=?1", copy.ID); err != nil {
+			return unitResult{}, err
+		}
+		if _, err := tx.Exec("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.auto_suspended') WHERE child_session_id=?1", copy.ID); err != nil {
+			return unitResult{}, err
+		}
+		if err := settleRecipientKeep(tx, copy.ID); err != nil {
+			return unitResult{}, err
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
 }

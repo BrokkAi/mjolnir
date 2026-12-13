@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"iter"
 	"log/slog"
 	"math"
@@ -1019,6 +1020,32 @@ func (c *legacyBuildCacheConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// DefaultTelemetryEnabled is the default for telemetry collection.
+const DefaultTelemetryEnabled = false
+
+type TelemetryConfig struct {
+	Enabled bool `json:"enabled" toml:"enabled"`
+}
+
+func DefaultTelemetryConfig() TelemetryConfig {
+	return TelemetryConfig{Enabled: DefaultTelemetryEnabled}
+}
+func (t TelemetryConfig) isDefault() bool { return t == DefaultTelemetryConfig() }
+func (t TelemetryConfig) MarshalJSON() ([]byte, error) {
+	var object serdeObject
+	object.fieldUnless(t.isDefault(), "enabled", t.Enabled)
+	return object.finish()
+}
+func (t *TelemetryConfig) UnmarshalJSON(data []byte) error {
+	type plain TelemetryConfig
+	value := plain(DefaultTelemetryConfig())
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	*t = TelemetryConfig(value)
+	return nil
+}
+
 // JevConfig is the settings for the hosted Jev service. When it is off,
 // Mjolnir sends nothing to Jev: no turn or GitHub-item classification and no
 // quota recovery. `[jev] enabled = false`.
@@ -1241,7 +1268,11 @@ func (c Config) CapabilityDemandKey() string {
 	for id := range c.EnabledProfiles() {
 		selected[id] = c.SelectedModels(id)
 	}
-	return sha256JSONHex([]any{c.ProfilesDiscoveryKey(), selected}, "capability demand serializes")
+	profiles := make(map[string]ProfileDiscoveryInputs)
+	for id, profile := range c.EnabledProfiles() {
+		profiles[id] = profile.DiscoveryInputs()
+	}
+	return sha256JSONHex([]any{profiles, selected}, "capability demand serializes")
 }
 
 // SubagentDiscoveryKey is an opaque identity safe to send to control surfaces
@@ -1614,6 +1645,7 @@ type Config struct {
 	Sessionwiki   SessionWikiConfig
 	Subagents     SubagentConfig
 	Jev           JevConfig
+	Telemetry     TelemetryConfig
 	Quota         QuotaConfig
 	Keys          KeysConfig
 	LegacyStartup struct{}
@@ -1701,6 +1733,7 @@ type storedConfig struct {
 	Subagents    SubagentConfig           `json:"subagents" toml:"subagents"`
 	BuildCache   legacyBuildCacheConfig   `json:"build_cache" toml:"build_cache"`
 	Jev          JevConfig                `json:"jev" toml:"jev"`
+	Telemetry    TelemetryConfig          `json:"telemetry" toml:"telemetry"`
 	Quota        QuotaConfig              `json:"quota" toml:"quota"`
 	Keys         KeysConfig               `json:"keys" toml:"keys"`
 	// LegacyStartup is the retired [startup] section, read whole and dropped.
@@ -1733,6 +1766,7 @@ func (s storedConfig) MarshalJSON() ([]byte, error) {
 	object.fieldUnless(s.Sessionwiki.isDefault(), "sessionwiki", s.Sessionwiki)
 	object.fieldUnless(s.Subagents.isDefault(), "subagents", s.Subagents)
 	object.fieldUnless(s.Jev.isDefault(), "jev", s.Jev)
+	object.fieldUnless(s.Telemetry.isDefault(), "telemetry", s.Telemetry)
 	object.fieldUnless(s.Quota.isDefault(), "quota", s.Quota)
 	object.fieldUnless(s.Keys.IsDefault(), "keys", s.Keys)
 	object.fieldUnless(len(s.Profiles) == 0, "profiles", s.Profiles)
@@ -1767,6 +1801,7 @@ func (s *storedConfig) UnmarshalJSON(data []byte) error {
 		Subagents:    DefaultSubagentConfig(),
 		BuildCache:   defaultLegacyBuildCacheConfig(),
 		Jev:          DefaultJevConfig(),
+		Telemetry:    DefaultTelemetryConfig(),
 		Keys:         DefaultKeysConfig(),
 		Profiles:     map[string]HarnessProfile{},
 		Bundles:      map[string]ProjectBundle{},
@@ -1796,6 +1831,7 @@ func (s *storedConfig) UnmarshalJSON(data []byte) error {
 		"subagents":             &value.Subagents,
 		"build_cache":           &value.BuildCache,
 		"jev":                   &value.Jev,
+		"telemetry":             &value.Telemetry,
 		"quota":                 &value.Quota,
 		"keys":                  &value.Keys,
 		"profiles":              &value.Profiles,
@@ -2174,6 +2210,7 @@ func configFromStored(stored storedConfig) (Config, error) {
 		Sessionwiki:     stored.Sessionwiki,
 		Subagents:       stored.Subagents,
 		Jev:             stored.Jev,
+		Telemetry:       stored.Telemetry,
 		Quota:           stored.Quota,
 		Keys:            stored.Keys,
 		Profiles:        profiles,
@@ -2252,6 +2289,7 @@ func storedConfigFrom(config Config) storedConfig {
 		Subagents:    config.Subagents,
 		BuildCache:   defaultLegacyBuildCacheConfig(),
 		Jev:          config.Jev,
+		Telemetry:    config.Telemetry,
 		Quota:        config.Quota,
 		Keys:         config.Keys,
 		Profiles:     config.Profiles,
@@ -2280,6 +2318,7 @@ func DefaultConfig() Config {
 		Guardian:        DefaultGuardianConfig(),
 		Subagents:       DefaultSubagentConfig(),
 		Jev:             DefaultJevConfig(),
+		Telemetry:       DefaultTelemetryConfig(),
 		Keys:            DefaultKeysConfig(),
 		Profiles:        map[string]HarnessProfile{},
 		Bundles:         map[string]ProjectBundle{},
@@ -2781,13 +2820,13 @@ func ConfigLanguageFrom(path string) (language string, ok bool) {
 }
 
 // ConfigLoadFrom reads the config from path, returning DefaultConfig when the
-// file is missing and an error when it is malformed or was written by a newer
-// Mjolnir.
+// file is missing and an error when it cannot be read, is malformed, or was
+// written by a newer Mjolnir.
 func ConfigLoadFrom(path string) (Config, error) {
-	if _, err := os.Stat(path); err != nil {
+	contents, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return DefaultConfig(), nil
 	}
-	contents, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read Mjolnir config %s: %w", path, err)
 	}

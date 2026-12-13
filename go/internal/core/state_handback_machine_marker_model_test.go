@@ -5,6 +5,10 @@
 package core
 
 import (
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"testing"
 )
@@ -320,15 +324,30 @@ func (m markerModel) NextState(s markerState, action markerAction) (markerState,
 	return n, true
 }
 
-func (m markerModel) Properties() []ModelProperty[markerState] {
-	props := []ModelProperty[markerState]{
-		ModelAlwaysProperty("unanswered_not_dropped", func(s markerState) bool {
-			return !s.reconciled || s.unansweredTold
-		}),
-		ModelAlwaysProperty("marker_differs_with_old_row", func(s markerState) bool {
-			return !(s.plainA && s.markerB)
-		}),
+func (s markerState) Clone() markerState { return s }
+func (s markerState) Key() string {
+	return fmt.Sprintf("faults=%v\nplainA=%v\nmarkerB=%v\nunparked=%v\nunanswered=%v\nreconciled=%v\nunansweredTold=%v\ndaemonUp=%v\nworkerUp=%v\nneedsRecovery=%v\naborted=%v\nphase=%v\ncapturedFailed=%v\ncapturedOriginal=%v\nreply=%v\n", s.faults, s.plainA, s.markerB, s.unparked, s.unanswered, s.reconciled, s.unansweredTold, s.daemonUp, s.workerUp, s.needsRecovery, s.aborted, s.phase, s.capturedFailed, s.capturedOriginal, s.reply)
+}
+func (m markerModel) Name() string { return "marker" }
+func (m markerModel) Moves(s markerState) iter.Seq2[string, markerState] {
+	return func(yield func(string, markerState) bool) {
+		for _, a := range m.Actions(s) {
+			n, ok := m.NextState(s, a)
+			if ok && !yield(fmt.Sprintf("action %d", a), n) {
+				return
+			}
+		}
 	}
+}
+func (m markerModel) system() (*modelcheck.System[markerState], []string) {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	var names []string
+	hbInvariant(sys, "unanswered_not_dropped", func(s markerState) bool {
+		return !s.reconciled || s.unansweredTold
+	})
+	hbInvariant(sys, "marker_differs_with_old_row", func(s markerState) bool {
+		return !(s.plainA && s.markerB)
+	})
 	faultProperties := map[hbFault]string{
 		hbFaultDaemonCrash:          "daemon_crash_reachable",
 		hbFaultWorkerCrash:          "worker_crash_reachable",
@@ -345,39 +364,35 @@ func (m markerModel) Properties() []ModelProperty[markerState] {
 			if !ok {
 				panic("fault is not used in marker scenario")
 			}
-			props = append(props, ModelSometimesProperty(name, func(s markerState) bool {
+			names = append(names, name)
+			sys.Reachable(name, func(s markerState) bool {
 				return s.faults.hasFired(fault)
-			}))
+			})
 		}
 	}
-	return props
+	return sys, names
 }
-
-func (markerModel) Key(s markerState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (markerModel) ValueKey(s markerState) any { return s }
 
 // #1810: a conditional same-ordinal marker replacement can skip a stale correction.
 func TestSameOrdinalMarkerReplacementCanSkipAStaleCorrection(t *testing.T) {
 	t.Parallel()
 	model := markerModel{}
-	modelAssertAcyclic(t, model)
-	var required []string
-	for _, property := range model.Properties() {
-		if property.Expectation == ModelSometimes && !slices.Contains(required, property.Name) {
-			required = append(required, property.Name)
-		}
+	sys, faults := model.system()
+	// Check the full graph for livelock, then seek every required discovery.
+	cycle := sys.Explore(modelcheck.Options{})
+	if cycle.Truncated {
+		t.Fatal("exploration truncated")
 	}
-	for _, name := range []string{"marker_differs_with_old_row", "unanswered_not_dropped"} {
+	if v, ok := cycle.Violation("acyclic"); ok {
+		t.Fatal(modelcheck.FormatViolation(v))
+	}
+	required := []string{"marker_differs_with_old_row", "unanswered_not_dropped"}
+	for _, name := range faults {
 		if !slices.Contains(required, name) {
 			required = append(required, name)
 		}
 	}
-	checker := hbCheckUntil[markerState, markerAction](model, required)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	for _, property := range required {
-		t.Logf("%v", checker.AssertAnyDiscovery(t, property).IntoActions())
+	for _, name := range required {
+		hbRequireNamed(t, sys, name)
 	}
 }

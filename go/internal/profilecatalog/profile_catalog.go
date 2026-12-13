@@ -2141,7 +2141,7 @@ func (c *ProfileCatalog) ReadyCandidates(model string) ([]ProfileCandidate, erro
 	}
 	snapshot := c.Snapshot()
 	published := snapshot.Get()
-	identity := published.ModelID(&config, model)
+	identity := core.DaemonCapabilitiesView(published, &config).ModelID(model)
 	candidates := []ProfileCandidate{}
 	for id, profile := range config.EnabledProfiles() {
 		capabilities, ok := published.Profiles[profile.CapabilitiesKey(id)]

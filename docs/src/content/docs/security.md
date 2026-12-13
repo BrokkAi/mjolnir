@@ -21,6 +21,7 @@ following.
 | Feature | What is sent | Where it goes | How to turn it off |
 | --- | --- | --- | --- |
 | Jev classifier (Fastino's GLiDE) | The completed-turn verdict sends recent user/assistant conversation and live activity facts; the handback check sends handback evidence; the AFK repeated-question check sends the current question and previously declined questions; the question locator sends the latest user message and candidate assistant replies. | The hosted proxy `https://mj-jev-proxy.eng-admin-a63.workers.dev`, a Brokk-run proxy that forwards requests to Fastino's GLiDE classifier. | `[jev] enabled = false`, or **Settings → Privacy → Jev (hosted service)**. |
+| Error reporting | Structured error and crash events; uploading is not enabled yet. | A later release will send eligible events to Sentry. See [Error reporting](/telemetry/). | `[telemetry] enabled = false` or `DO_NOT_TRACK=1`. |
 | Update check | The installed version's channel is asked for the latest release. No session content is sent. | GitHub Releases, the npm registry, or the Homebrew tap on GitHub. | Set `MJOLNIR_NO_UPDATE_CHECK`. |
 
 One switch stops every Jev request: set `enabled = false` under `[jev]` in

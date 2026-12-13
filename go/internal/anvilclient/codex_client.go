@@ -582,7 +582,7 @@ func fetchChatgptModels(ctx context.Context, client *http.Client, credentials *c
 	for _, model := range models {
 		slugs = append(slugs, model.Slug)
 	}
-	slog.Info("ChatGPT /models returned slugs after filtering", "count", len(models), "slugs", slugs)
+	slog.Debug("ChatGPT /models returned slugs after filtering", "count", len(models), "slugs", slugs)
 	metadata := make([]ModelMetadata, 0, len(models))
 	for _, model := range models {
 		levels := []ReasoningLevelPreset{}

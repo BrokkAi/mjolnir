@@ -29,6 +29,7 @@ import (
 // including off-screen rows.
 type SelectableText struct {
 	source string
+	exact  bool
 	width  int
 	rows   []Line
 	copies []rowCopy
@@ -44,13 +45,60 @@ func NewSelectableText(source string, width int) SelectableText {
 		rows = append(rows, wrapped...)
 		copies = append(copies, copied...)
 	}
-	return SelectableText{source: source, width: width, rows: rows, copies: copies}
+	return SelectableText{source: source, exact: true, width: width, rows: rows, copies: copies}
+}
+
+// NewSelectableLine keeps a line that was already laid out as one row.
+func NewSelectableLine(line Line, width int) SelectableText {
+	return SelectableText{width: width, rows: []Line{ClipLineToWidth(line, width)}, copies: []rowCopy{{}}}
+}
+
+// NewSelectableStyledText wraps a styled logical line with copy metadata.
+func NewSelectableStyledText(line Line, width, continuationIndent int) SelectableText {
+	rows, _, copies := wrapStyledLineForCopy(line, max(width, 1), continuationIndent)
+	return SelectableText{width: width, rows: rows, copies: copies}
+}
+
+// Prefix retains the first rows and their original soft-wrap copy metadata.
+func (t SelectableText) Prefix(rows int) SelectableText {
+	rows = min(max(rows, 0), len(t.rows))
+	return SelectableText{width: t.width, rows: append([]Line(nil), t.rows[:rows]...), copies: append([]rowCopy(nil), t.copies[:rows]...)}
+}
+
+// ClipLastRow removes cells hidden by a decoration from the copied layout.
+func (t SelectableText) ClipLastRow(width int) SelectableText {
+	t = t.Prefix(len(t.rows))
+	if len(t.rows) > 0 {
+		last := len(t.rows) - 1
+		t.rows[last] = ClipLineToWidth(t.rows[last], max(width, 0))
+		if last > 0 && t.rows[last].Width() == 0 {
+			t.copies[last].joins = &rowCopyJoinCut
+		}
+	}
+	return t
+}
+
+// JoinSelectableTexts joins parts as separate logical lines at one width.
+func JoinSelectableTexts(width int, parts ...SelectableText) SelectableText {
+	joined := SelectableText{width: width}
+	for _, part := range parts {
+		if part.width != width {
+			panic("selectable text width mismatch")
+		}
+		start := len(joined.copies)
+		joined.rows = append(joined.rows, part.rows...)
+		joined.copies = append(joined.copies, part.copies...)
+		if start < len(joined.copies) {
+			joined.copies[start].joins = nil
+		}
+	}
+	return joined
 }
 
 // Matches reports whether a cached row space still describes this text and
 // width.
 func (t *SelectableText) Matches(source string, width int) bool {
-	return t.source == source && t.width == width
+	return t.exact && t.source == source && t.width == width
 }
 
 // Rows is the wrapped rows for rendering and scroll extent.

@@ -1740,7 +1740,7 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	configuration := config()
 	configuration.Subagents.Primary = append(configuration.Subagents.Primary, core.SubagentChoice{Model: "claude-sonnet"})
 	configuration.Profiles["kimi-1"] = wzKimiProfile()
-	claudeKey := configuration.Profiles["claude-1"].CapabilitiesKey("claude-1")
+	claudeKey := testProfileKey("claude-1", configuration.Profiles["claude-1"])
 	configuration.Subagents.Straightforward = slices.Clone(configuration.Subagents.Primary)
 	remembered := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
 	state := core.NewStateState()
@@ -1753,6 +1753,7 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	state.LastSubagentPolicies[""] = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 	configuration.Subagents.Oracle = slices.Clone(configuration.Subagents.Primary)
 	dashboard := wzNewDashboard(configuration, state)
+	dashboard.SetRuntimeConfigWithKeys(configuration, core.SharedSnapshot[wiretypes.RuntimeAvailability]{}, core.DaemonCapabilityKeys(&configuration))
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{
 		Profiles: map[string]core.ProfileCapabilities{
 			claudeKey: {

@@ -694,13 +694,14 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 				SessionCPU:        r.sessionManager.SessionCPU.Borrow(),
 				Moves:             moves,
 				Metadata: wiretypes.RuntimeMetadata{
-					OperatorPresence:  controllerView.State.OperatorPresence,
-					Config:            owner.configSnapshot,
-					DefaultTargets:    maps.Clone(controllerView.Config.DefaultTargets),
-					ContainerSizes:    controllerView.State.ContainerSizes,
-					MountHistory:      controllerView.State.MountHistory,
-					LaunchPreferences: controllerView.State.LaunchPreferences(),
-					Lifecycles:        lifecycles,
+					OperatorPresence:      controllerView.State.OperatorPresence,
+					Config:                owner.configSnapshot,
+					ProfileCapabilityKeys: owner.configKeys,
+					DefaultTargets:        maps.Clone(controllerView.Config.DefaultTargets),
+					ContainerSizes:        controllerView.State.ContainerSizes,
+					MountHistory:          controllerView.State.MountHistory,
+					LaunchPreferences:     controllerView.State.LaunchPreferences(),
+					Lifecycles:            lifecycles,
 					ContainerCapacities: history.capacity.project(
 						r,
 						&controllerView.State.Sessions,
@@ -1154,7 +1155,7 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 			// A timeout and a closed feed both just end the wait.
 			waitStarted := time.Now()
 			_ = revisions.Changed(waitCtx)
-			server.RecordRuntimeWait(ctx, time.Since(waitStarted))
+			server.RecordRequestWait(ctx, time.Since(waitStarted))
 			cancel()
 			if err := ctx.Err(); err != nil {
 				return wiretypes.RuntimeFrame{}, err

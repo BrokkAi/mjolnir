@@ -4,15 +4,16 @@
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮││ ! Important update · hel · a 1 of 1 │
 │ Create   Open   Filter: _____________│││ Important update                    │
-│› ? Priority                 1 session│││ Quick reply:                  Send  │
-│  <age>       Newest question  1 open │││  Go to Session                      │
 │                                      ││                                      │
-│hel ──────────────────────────────────││┃ ? Newest que 2 of 2 Previous  Next  │
-│  ! Important update                ⋯ ││┃ Loading form…                       │
-│  Idle  podman [1]  codex-1           ││┃ Which approach should we take?      │
-│  │ No messages yet                   ││┃ The question stays here until you   │
-│  │                                   ││┃ answer or clear it.                 │
-│                                      ││┃  Go to Session                      │
+│› Priority  1 decision · 1 update     ││┃ ? Newest que 2 of 2 Previous  Next  │
+│  <age>       Which approach should w…││┃ Loading form…                       │
+│                                      ││┃ Which approach should we take?      │
+│hel ──────────────────────────────────││┃ The question stays here until you   │
+│  ! Important update                ⋯ ││┃ answer or clear it.                 │
+│  Idle  podman [1]  codex-1           ││┃  Go to Session                      │
+│  │ No messages yet                   ││                                      │
+│  │                                   ││                                      │
+│                                      ││                                      │
 │  ? Newest question                 ⋯ ││                                      │
 │  Question  podman [2]  codex-1       ││                                      │
 │  │ No messages yet                   ││                                      │
@@ -22,7 +23,6 @@
 │  Question  podman [3]  codex-1       ││                                      │
 │  │ No messages yet                   ││                                      │
 │  │                                   ││                                      │
-│                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
@@ -49,14 +49,15 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                               1 of 1 │
 │ Create   Open   Filter: _____________│││ Important update                                                            │
-│› ? Priority                 1 session│││ Quick reply:                                                          Send  │
-│  <age>       Newest question  1 open │││  Go to Session                                                              │
 │                                      ││                                                                              │
-│hel ──────────────────────────────────││┃ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
-│  ! Important update                ⋯ ││┃ Loading form…                                                               │
-│  Idle  podman [1]  codex-1           ││┃ Which approach should we take?                                              │
-│  │ No messages yet                   ││┃ The question stays here until you answer or clear it.                       │
-│  │                                   ││┃  Go to Session                                                              │
+│› Priority  1 decision · 1 update     ││┃ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
+│  <age>       Which approach should w…││┃ Loading form…                                                               │
+│                                      ││┃ Which approach should we take?                                              │
+│hel ──────────────────────────────────││┃ The question stays here until you answer or clear it.                       │
+│  ! Important update                ⋯ ││┃  Go to Session                                                              │
+│  Idle  podman [1]  codex-1           ││                                                                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │  ? Newest question                 ⋯ ││                                                                              │
 │  Question  podman [2]  codex-1       ││                                                                              │
@@ -67,7 +68,6 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? 
 │  Question  podman [3]  codex-1       ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -96,14 +96,14 @@ open Rename action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                               ✦  M J O L N I R                               │
-│                                      ││                                                                              │
-│hel ──────────────────────────────────││                  Select a session to open its conversation.                  │
-│› · ACP pretty name                 ⋯ ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│  Priority — nothing needs you        ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty name                                                                                                   │
 │  Idle  podman  codex                                                                                                 │
-│  │ No messages yet                                                                                                   │
-│  │                    ╭ × Rename session ────────────────────────────────────────────────────╮                       │
-│                       │Session: ACP pretty name                                              │                       │
+│  │ No messages yet    ╭ × Rename session ────────────────────────────────────────────────────╮                       │
+│  │                    │Session: ACP pretty name                                              │                       │
 │                       │                                                                      │                       │
 │                       │ACP pretty name                                                       │                       │
 │                       │                                                                      │  ─────────────────────╯
@@ -127,10 +127,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________▐│                                                                              │
-│○ Priority                            ▐│                                                                              │
-│                                      ▐│                               ✦  M J O L N I R                               │
-│[1] proj00 ───────────────────────────▐│                                                                              │
-│  · ACP pretty name                 ⋯ ▐│                  Select a session to open its conversation.                  │
+│                                      ▐│                                                                              │
+│  Priority — nothing needs you        ▐│                               ✦  M J O L N I R                               │
+│                                      ▐│                                                                              │
+│[1] proj00 ───────────────────────────▐│                  Select a session to open its conversation.                  │
+│  · ACP pretty name                 ⋯ ▐│                                                                              │
 │  Idle  podman [1]  codex-1           ▐│                                                                              │
 │  │ No messages yet                   ▐│                                                                              │
 │  │                                   ▐│                                                                              │
@@ -138,20 +139,19 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  · ACP pretty name                 ⋯ ▐│                                                                              │
 │  Idle  podman [2]  codex-1           ▐│                                                                              │
 │  │ No messages yet                   ▐│                                                                              │
-│  │                                   ▐│                                                                              │
-│                                      ▐╰──────────────────────────────────────────────────────────────────────────────╯
-│[2] proj01 ───────────────────────────▐╭ No conversation open ────────────────────────────────────────────────────────╮
-│  · ACP pretty name                 ⋯ ▐│No conversation open.                                                         │
-│  Idle  podman [1]  codex-1           ▐│Press Tab for Sessions, then Enter on the one to open.                        │
-│  │ No messages yet                   ▐╰──────────────────────────────────────────────────────────────────────────────╯
-│  │                                   ▐╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ▐│  Host / fleet  Targets  CPU  RAM                                 Add machine │
-│  · ACP pretty name                 ⋯ ▐╰──────────────────────────────────────────────────────────────────────────────╯
-│  Idle  podman [2]  codex-1           │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
-│  │ No messages yet                   ││ANTHROPIC                                                                     │
-│  │                                   ││ + refreshing…                                                                │
-│                                      ││OPENAI                                                                        │
-│[3] proj02 ───────────────────────────││ + 2 refreshing…                                                              │
+│  │                                   ▐╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      ▐╭ No conversation open ────────────────────────────────────────────────────────╮
+│[2] proj01 ───────────────────────────▐│No conversation open.                                                         │
+│  · ACP pretty name                 ⋯ ▐│Press Tab for Sessions, then Enter on the one to open.                        │
+│  Idle  podman [1]  codex-1           │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │ No messages yet                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  │                                   ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│  · ACP pretty name                 ⋯ │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│  Idle  podman [2]  codex-1           ││ANTHROPIC                                                                     │
+│  │ No messages yet                   ││ + refreshing…                                                                │
+│  │                                   ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 standard transcript area at height 32: Rect { x: 40, y: 0, width: 80, height: 18 }
@@ -162,7 +162,7 @@ compact pane preset action: None
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
-│○ Priority        ││                                                                                                  │
+│  Priority — noth…││                                                                                                  │
 │[1] proj00 ───────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
@@ -197,10 +197,11 @@ restore pane preset action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________▐│                                                                              │
-│○ Priority                            ▐│                                                                              │
-│                                      ▐│                               ✦  M J O L N I R                               │
-│[1] proj00 ───────────────────────────▐│                                                                              │
-│  · ACP pretty name                 ⋯ ▐│                  Select a session to open its conversation.                  │
+│                                      ▐│                                                                              │
+│  Priority — nothing needs you        ▐│                               ✦  M J O L N I R                               │
+│                                      ▐│                                                                              │
+│[1] proj00 ───────────────────────────▐│                  Select a session to open its conversation.                  │
+│  · ACP pretty name                 ⋯ ▐│                                                                              │
 │  Idle  podman [1]  codex-1           ▐│                                                                              │
 │  │ No messages yet                   ▐│                                                                              │
 │  │                                   ▐│                                                                              │
@@ -208,20 +209,19 @@ restore pane preset action: None
 │  · ACP pretty name                 ⋯ ▐│                                                                              │
 │  Idle  podman [2]  codex-1           ▐│                                                                              │
 │  │ No messages yet                   ▐│                                                                              │
-│  │                                   ▐│                                                                              │
-│                                      ▐╰──────────────────────────────────────────────────────────────────────────────╯
-│[2] proj01 ───────────────────────────▐╭ No conversation open ────────────────────────────────────────────────────────╮
-│  · ACP pretty name                 ⋯ ▐│No conversation open.                                                         │
-│  Idle  podman [1]  codex-1           ▐│Press Tab for Sessions, then Enter on the one to open.                        │
-│  │ No messages yet                   ▐╰──────────────────────────────────────────────────────────────────────────────╯
-│  │                                   ▐╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ▐│  Host / fleet  Targets  CPU  RAM                                 Add machine │
-│  · ACP pretty name                 ⋯ ▐╰──────────────────────────────────────────────────────────────────────────────╯
-│  Idle  podman [2]  codex-1           │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
-│  │ No messages yet                   ││ANTHROPIC                                                                     │
-│  │                                   ││ + refreshing…                                                                │
-│                                      ││OPENAI                                                                        │
-│[3] proj02 ───────────────────────────││ + 2 refreshing…                                                              │
+│  │                                   ▐╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      ▐╭ No conversation open ────────────────────────────────────────────────────────╮
+│[2] proj01 ───────────────────────────▐│No conversation open.                                                         │
+│  · ACP pretty name                 ⋯ ▐│Press Tab for Sessions, then Enter on the one to open.                        │
+│  Idle  podman [1]  codex-1           │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │ No messages yet                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  │                                   ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│  · ACP pretty name                 ⋯ │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│  Idle  podman [2]  codex-1           ││ANTHROPIC                                                                     │
+│  │ No messages yet                   ││ + refreshing…                                                                │
+│  │                                   ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 restored transcript area at height 32: Rect { x: 40, y: 0, width: 80, height: 18 }
@@ -231,16 +231,17 @@ restored transcript area at height 32: Rect { x: 40, y: 0, width: 80, height: 18
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │[1] proj00 ───────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
-│  · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman [2]  codex-1           ││                  Select a session to open its conversation.                  │
+│  │                                   ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│  · ACP pretty name                 ⋯ ││                  Select a session to open its conversation.                  │
+│  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
@@ -254,18 +255,17 @@ restored transcript area at height 32: Rect { x: 40, y: 0, width: 80, height: 18
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
-│[3] proj02 ───────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
-│  · ACP pretty name                 ⋯ │╭ No conversation open ────────────────────────────────────────────────────────╮
-│  Idle  podman [1]  codex-1           ││No conversation open.                                                         │
-│  │ No messages yet                   ││Press Tab for Sessions, then Enter on the one to open.                        │
-│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  · ACP pretty name                 ⋯ ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
-│  Idle  podman [2]  codex-1           │╰──────────────────────────────────────────────────────────────────────────────╯
-│  │ No messages yet                   │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
-│  │                                   ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│[3] proj02 ───────────────────────────│╭ No conversation open ────────────────────────────────────────────────────────╮
+│  · ACP pretty name                 ⋯ ││No conversation open.                                                         │
+│  Idle  podman [1]  codex-1           ││Press Tab for Sessions, then Enter on the one to open.                        │
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│  · ACP pretty name                 ⋯ │╰──────────────────────────────────────────────────────────────────────────────╯
+│  Idle  podman [2]  codex-1           │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│  │ No messages yet                   ││ANTHROPIC                                                                     │
+│  │                                   ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
@@ -278,7 +278,7 @@ compact pane preset action: None
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
-│○ Priority        ││                                                                                                  │
+│  Priority — noth…││                                                                                                  │
 │[1] proj00 ───────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
@@ -325,16 +325,17 @@ restore pane preset action: None
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│  Priority — nothing needs you        ││                                                                              │
 │                                      ││                                                                              │
 │[1] proj00 ───────────────────────────││                                                                              │
 │  · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman [1]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
-│  · ACP pretty name                 ⋯ ││                                                                              │
-│  Idle  podman [2]  codex-1           ││                  Select a session to open its conversation.                  │
+│  │                                   ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│  · ACP pretty name                 ⋯ ││                  Select a session to open its conversation.                  │
+│  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
@@ -348,18 +349,17 @@ restore pane preset action: None
 │  Idle  podman [2]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
-│[3] proj02 ───────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
-│  · ACP pretty name                 ⋯ │╭ No conversation open ────────────────────────────────────────────────────────╮
-│  Idle  podman [1]  codex-1           ││No conversation open.                                                         │
-│  │ No messages yet                   ││Press Tab for Sessions, then Enter on the one to open.                        │
-│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  · ACP pretty name                 ⋯ ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
-│  Idle  podman [2]  codex-1           │╰──────────────────────────────────────────────────────────────────────────────╯
-│  │ No messages yet                   │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
-│  │                                   ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│[3] proj02 ───────────────────────────│╭ No conversation open ────────────────────────────────────────────────────────╮
+│  · ACP pretty name                 ⋯ ││No conversation open.                                                         │
+│  Idle  podman [1]  codex-1           ││Press Tab for Sessions, then Enter on the one to open.                        │
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│  · ACP pretty name                 ⋯ │╰──────────────────────────────────────────────────────────────────────────────╯
+│  Idle  podman [2]  codex-1           │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│  │ No messages yet                   ││ANTHROPIC                                                                     │
+│  │                                   ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
@@ -403,7 +403,7 @@ dashboard geometry at 59 columns: (None, None, false)
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Sessions ─────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                      │
-│○ Priority                                                          │
+│  Priority — nothing needs you                                      │
 │hel ────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                               ⋯ │
 │  Idle  podman  codex-1                                             │
@@ -435,14 +435,14 @@ dashboard geometry at 70 columns: (Some([Rect { x: 0, y: 3, width: 70, height: 7
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││           ✦  M J O L N I R           │
-│                                      ││                                      │
-│hel ──────────────────────────────────││Select a session to open its conversat│
+│                                      ││           ✦  M J O L N I R           │
+│  Priority — nothing needs you        ││                                      │
+│                                      ││Select a session to open its conversat│
+│hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
 │  Idle  podman  codex-1               ││                                      │
 │  │ No messages yet                   ││                                      │
 │  │                                   ││                                      │
-│                                      ││                                      │
 │                                      ││                                      │
 │                                      │╰──────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────╮
@@ -468,14 +468,14 @@ daemon stamp changes for a Go daemon: true
 ╰─────────────── daemon 3.1.0+6a2a0713 ╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││           ✦  M J O L N I R           │
-│                                      ││                                      │
-│hel ──────────────────────────────────││Select a session to open its conversat│
+│                                      ││           ✦  M J O L N I R           │
+│  Priority — nothing needs you        ││                                      │
+│                                      ││Select a session to open its conversat│
+│hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
 │  Idle  podman  codex-1               ││                                      │
 │  │ No messages yet                   ││                                      │
 │  │                                   ││                                      │
-│                                      ││                                      │
 │                                      ││                                      │
 │                                      │╰──────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────╮
@@ -500,14 +500,14 @@ daemon stamp changes for a daemon that names no build: true
 ╰─────────────────────── daemon 2.21.0 ╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││           ✦  M J O L N I R           │
-│                                      ││                                      │
-│hel ──────────────────────────────────││Select a session to open its conversat│
+│                                      ││           ✦  M J O L N I R           │
+│  Priority — nothing needs you        ││                                      │
+│                                      ││Select a session to open its conversat│
+│hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
 │  Idle  podman  codex-1               ││                                      │
 │  │ No messages yet                   ││                                      │
 │  │                                   ││                                      │
-│                                      ││                                      │
 │                                      ││                                      │
 │                                      │╰──────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────╮
@@ -532,14 +532,14 @@ daemon stamp changes for no daemon answering: true
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│○ Priority                            ││           ✦  M J O L N I R           │
-│                                      ││                                      │
-│hel ──────────────────────────────────││Select a session to open its conversat│
+│                                      ││           ✦  M J O L N I R           │
+│  Priority — nothing needs you        ││                                      │
+│                                      ││Select a session to open its conversat│
+│hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
 │  Idle  podman  codex-1               ││                                      │
 │  │ No messages yet                   ││                                      │
 │  │                                   ││                                      │
-│                                      ││                                      │
 │                                      ││                                      │
 │                                      │╰──────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────╮

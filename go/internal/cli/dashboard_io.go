@@ -83,8 +83,9 @@ type dashboardIoUpdateOperatorAway struct {
 }
 
 type dashboardIoUpdateProfileHydration struct {
-	key string
-	err error
+	generation uint64
+	keys       map[string]string
+	err        error
 }
 
 type dashboardIoUpdateSessionUsageFinished struct {
@@ -1872,7 +1873,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateWorkerDiagnosis:
 		c.applyWorkerDiagnosis(update.sessionID, update.episodeID, update.diagnosis, update.err)
 	case dashboardIoUpdateProfileHydration:
-		c.dashboard.ApplyProfileHydration(update.key, update.err)
+		c.dashboard.ApplyProfileHydration(update.generation, update.keys, update.err)
 	case dashboardIoUpdateProjectDiscovery:
 		c.dashboard.ApplyProjectDiscovery(update.context, update.discovery, update.err)
 	case dashboardIoUpdatePathCompletions:

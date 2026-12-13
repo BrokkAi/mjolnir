@@ -6,8 +6,6 @@
 package tui
 
 import (
-	"encoding/json"
-	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -257,14 +255,15 @@ func (d *ReviewSettingsDialog) prepareDialogState() {
 	d.form.SetDefaultAction(ReviewSettingsFocusSave{})
 }
 
-func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core.ProfileCapabilitiesSnapshot, usagePriced map[string]struct{}) {
-	models := snapshot.Options(config, nil)
-	offers := snapshot.ModelOffers(config, func(profile string) bool {
+func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core.ProfileCapabilitiesSnapshot, usagePriced map[string]struct{}, keys map[string]string) {
+	view := core.ProfileCapabilitiesView{Snapshot: snapshot, Config: config, Keys: keys}
+	models := view.Options(nil)
+	offers := view.ModelOffers(func(profile string) bool {
 		_, priced := usagePriced[profile]
 		return priced
 	})
 	efforts := func(model string) ([]core.SessionConfigChoice, bool) {
-		return knownEfforts(snapshot, config, model)
+		return knownEfforts(view, model)
 	}
 	d.modelsKnown = models != nil
 	if models != nil {
@@ -292,8 +291,8 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 		ready := true
 		for _, choice := range pendingChoices {
 			model := choice.Model
-			options := snapshot.Options(config, &model)
-			if options == nil || (len(snapshot.EffortBlockers(config, choice.Model)) != 0 &&
+			options := view.Options(&model)
+			if options == nil || (len(view.EffortBlockers(choice.Model)) != 0 &&
 				(choice.Effort == nil || !sessionConfigChoicesOffer(options.Efforts, *choice.Effort))) {
 				ready = false
 				break
@@ -315,8 +314,8 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 			for index := range resolved {
 				choice := &resolved[index]
 				model := choice.Model
-				offered := snapshot.Options(config, &model)
-				blockers := snapshot.EffortBlockers(config, choice.Model)
+				offered := view.Options(&model)
+				blockers := view.EffortBlockers(choice.Model)
 				unknown := offered == nil || (len(blockers) != 0 &&
 					(choice.Effort == nil || !sessionConfigChoicesOffer(offered.Efforts, *choice.Effort)))
 				if !unknown {
@@ -357,7 +356,7 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 	d.effortFailures = []string{}
 	for _, reviewer := range d.review.Reviewers {
 		model := reviewer.Model
-		if options := snapshot.Options(config, &model); options != nil {
+		if options := view.Options(&model); options != nil {
 			d.effortFailures = append(d.effortFailures, strings.Join(options.Unavailable, "; "))
 			d.effortsPartial = append(d.effortsPartial, len(options.Unavailable) > 0)
 			d.efforts = append(d.efforts, options.Efforts)
@@ -587,7 +586,7 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 		}
 	}
 	refresh := func(config *core.Config) {
-		d.updateChoices(config, &dashboard.profileCapabilities, dashboard.usagePricedProfiles(config))
+		d.updateChoices(config, &dashboard.profileCapabilities, dashboard.usagePricedProfiles(config), dashboard.draftCapabilities(config).Keys)
 	}
 	switch interaction := interaction.(type) {
 	case chat.InteractionComboBoxCommit[ReviewSettingsFocus]:
@@ -637,28 +636,18 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 				updated := *config
 				updated.Review.Reviewers = slices.Clone(reviewers)
 				updated.Review.ClearLegacy()
-				capabilities := &dashboard.profileCapabilities
+				capabilities := dashboard.draftCapabilities(&updated)
 				unknown := slices.ContainsFunc(reviewers, func(choice core.SubagentChoice) bool {
 					model := choice.Model
-					options := capabilities.Options(&updated, &model)
+					options := capabilities.Options(&model)
 					if options == nil {
 						return true
 					}
-					return len(capabilities.EffortBlockers(&updated, choice.Model)) != 0 &&
+					return len(capabilities.EffortBlockers(choice.Model)) != 0 &&
 						choice.Effort != nil && !sessionConfigChoicesOffer(options.Efforts, *choice.Effort)
 				})
 				if unknown {
-					key := updated.CapabilityDemandKey()
-					dashboard.profileHydrationSent = &key
-					if dashboard.profileHydrationRequests == nil {
-						dashboard.profileHydrationRequests = map[string]map[string]struct{}{}
-					}
-					dashboard.profileHydrationRequests[key] = map[string]struct{}{}
-					encoded, err := json.Marshal(updated)
-					if err != nil {
-						panic(fmt.Sprintf("config serializes: %v", err))
-					}
-					action = DashboardActionWarmProfileCapabilities{Key: key, Config: string(encoded)}
+					action = dashboard.requestDraftCapabilities(&updated)
 					d.pendingAutoconfigure = &pendingAutoconfigure{choices: reviewers, started: time.Now()}
 				} else {
 					d.review.Reviewers = reviewers
@@ -903,9 +892,9 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 // knownEfforts is a model's offered efforts, or false while a profile that
 // may offer the model has not reported them. Profiles that do not offer the
 // model are irrelevant to this.
-func knownEfforts(snapshot *core.ProfileCapabilitiesSnapshot, config *core.Config, model string) ([]core.SessionConfigChoice, bool) {
-	options := snapshot.Options(config, &model)
-	if options == nil || len(snapshot.EffortBlockers(config, model)) != 0 {
+func knownEfforts(view core.ProfileCapabilitiesView, model string) ([]core.SessionConfigChoice, bool) {
+	options := view.Options(&model)
+	if options == nil || len(view.EffortBlockers(model)) != 0 {
 		return nil, false
 	}
 	return options.Efforts, true

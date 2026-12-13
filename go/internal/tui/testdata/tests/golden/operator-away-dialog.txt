@@ -4,22 +4,22 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
-│? Prior  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
-│  5m ag  │                                                                              │         │
-│         │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
-│hel ───  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
-│  ? Exp  │                       ║     ██████  █████   █████     ╱━━                    │         │
-│  Quest  │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-│  │ Cho  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
-│  │      │                                                                              │         │
-│         │   While you are away, an agent that asks a question or needs permission is   │         │
-│  ? Cla  │  told that you are away and asked to do other useful work first. If it asks  │         │
-│  Quest  │               the same thing again, the request waits for you.               │         │
-│  │ I n  │                                                                              │         │
-│  │      │                             Waiting for you:                                 │  ───────╯
-│         │                               Explicit question                              │  ───────╮
-│  ○ Ord  │                               Classifier failure                             │         │
-│  Idle   │                               Classifier question                            │  en.    │
+│         ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
+│  Prior  │                                                                              │         │
+│  5m ag  │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
+│         │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
+│hel ───  │                       ║     ██████  █████   █████     ╱━━                    │         │
+│  ? Exp  │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
+│  Quest  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
+│  │ Cho  │                                                                              │         │
+│  │      │   While you are away, an agent that asks a question or needs permission is   │         │
+│         │  told that you are away and asked to do other useful work first. If it asks  │         │
+│  ? Cla  │               the same thing again, the request waits for you.               │         │
+│  Quest  │                                                                              │         │
+│  │ I n  │                             Waiting for you:                                 │  ───────╯
+│  │      │                               Explicit question                              │  ───────╮
+│         │                               Classifier failure                             │         │
+│  ○ Ord  │                               Classifier question                            │  en.    │
 ╰───────  │                                                                              │  ───────╯
 ╭ Target  │                        Close this window to come back.                       │   ▁   ▄ ╮
 │  Host   │                                                                              │  achine │
@@ -37,8 +37,8 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
-│? Prior  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
-│  5m ag  │                                                                              │         │
+│         ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
+│  Prior  │                                                                              │         │
 │         │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
 │hel ───  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
 │  ○ Exp  │                       ║     ██████  █████   █████     ╱━━                    │         │
@@ -70,22 +70,22 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
-│○ Prior  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
-│         │                                                                              │         │
-│hel ───  │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
-│  ○ Exp  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
-│  Idle   │                       ║     ██████  █████   █████     ╱━━                    │         │
-│  │ I n  │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-│  │      │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
-│         │                                                                              │         │
-│  ○ Cla  │   While you are away, an agent that asks a question or needs permission is   │         │
-│  Idle   │  told that you are away and asked to do other useful work first. If it asks  │         │
-│  │ I n  │               the same thing again, the request waits for you.               │         │
+│         ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
+│  Prior  │                                                                              │         │
+│         │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
+│hel ───  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
+│  ○ Exp  │                       ║     ██████  █████   █████     ╱━━                    │         │
+│  Idle   │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
+│  │ I n  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
 │  │      │                                                                              │         │
-│         │                       No sessions are waiting for you.                       │  ───────╯
-│  ○ Ord  │                                                                              │  ───────╮
-│  Idle   │                        Close this window to come back.                       │         │
-│  │ I n  │                                                                              │  en.    │
+│         │   While you are away, an agent that asks a question or needs permission is   │         │
+│  ○ Cla  │  told that you are away and asked to do other useful work first. If it asks  │         │
+│  Idle   │               the same thing again, the request waits for you.               │         │
+│  │ I n  │                                                                              │         │
+│  │      │                       No sessions are waiting for you.                       │  ───────╯
+│         │                                                                              │  ───────╮
+│  ○ Ord  │                        Close this window to come back.                       │         │
+│  Idle   │                                                                              │  en.    │
 ╰───────  │                                                                              │  ───────╯
 ╭ Target  │                                                                              │   ▁   ▄ ╮
 │  Host   │                                                                              │  achine │
@@ -103,22 +103,22 @@
 +--------------------------------------+|                                                          |
 + Sessio                                                                                           |
 | Create                                                                                           |
-|? Prior  + x  AFK  ---------------------------------------------------------------------+         |
-|  5m ag  |                                                                              |         |
-|         |                    .=====.  /####\  ######  ##   ##     //                   |         |
-|hel ---  |                    '==+=='  ##  ##  ##      ##  ##     //                    |         |
-|  ? Exp  |                       |     ######  #####   #####     /==                    |         |
-|  Quest  |                       |     ##  ##  ##      ##  ##     //                    |         |
-|  | Cho  |                      [_]    ##  ##  ##      ##   ##   //                     |         |
-|  |      |                                                                              |         |
-|         |   While you are away, an agent that asks a question or needs permission is   |         |
-|  ? Cla  |  told that you are away and asked to do other useful work first. If it asks  |         |
-|  Quest  |               the same thing again, the request waits for you.               |         |
-|  | I n  |                                                                              |         |
-|  |      |                             Waiting for you:                                 |  -------+
-|         |                               Explicit question                              |  -------+
-|  - Ord  |                               Classifier failure                             |         |
-|  Idle   |                               Classifier question                            |  en.    |
+|         + x  AFK  ---------------------------------------------------------------------+         |
+|  Prior  |                                                                              |         |
+|  5m ag  |                    .=====.  /####\  ######  ##   ##     //                   |         |
+|         |                    '==+=='  ##  ##  ##      ##  ##     //                    |         |
+|hel ---  |                       |     ######  #####   #####     /==                    |         |
+|  ? Exp  |                       |     ##  ##  ##      ##  ##     //                    |         |
+|  Quest  |                      [_]    ##  ##  ##      ##   ##   //                     |         |
+|  | Cho  |                                                                              |         |
+|  |      |   While you are away, an agent that asks a question or needs permission is   |         |
+|         |  told that you are away and asked to do other useful work first. If it asks  |         |
+|  ? Cla  |               the same thing again, the request waits for you.               |         |
+|  Quest  |                                                                              |         |
+|  | I n  |                             Waiting for you:                                 |  -------+
+|  |      |                               Explicit question                              |  -------+
+|         |                               Classifier failure                             |         |
+|  - Ord  |                               Classifier question                            |  en.    |
 +-------  |                                                                              |  -------+
 + Target  |                        Close this window to come back.                       |   -   = +
 |  Host   |                                                                              |  achine |

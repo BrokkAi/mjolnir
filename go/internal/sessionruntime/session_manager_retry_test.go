@@ -50,6 +50,10 @@ func TestBackgroundLiveSyncRetryAndFinalBypass(t *testing.T) {
 		t.Fatal("failure should set backoff without fabricating a pending trigger")
 	}
 	first := a.liveRetryAt
+	a.dropConnection()
+	if a.liveFailures != 1 || !a.liveRetryAt.Equal(first) {
+		t.Fatal("reconnecting must not reset live sync backoff")
+	}
 	a.livePending = &trigger
 	complete(errors.New("failed again"))
 	if a.livePending == nil || a.liveFailures != 2 || !a.liveRetryAt.After(first) {

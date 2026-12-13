@@ -4,14 +4,14 @@
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
 │ Create   Open   Fi  │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
-│○ Priority           │ its build cache settings.                                                                    │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │ SSH destination: user@host, or a Host from your SSH config                           Apply   │                     │
+│                     │ its build cache settings.                                                                    │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ SSH destination: user@host, or a Host from your SSH config                           Apply   │                     │
+│hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
-│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -40,14 +40,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
-│○ Priority           │                                                                                              │                     │
 │                     │                                                                                              │                     │
-│hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
-│› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
-│  Stopped  podman    │ SSH username                      dev                                                        │                     │
-│  │ No messages yet  │ SSH key file                      Default                                                    │                     │
-│  │                  │   SSH arguments                   0 entries  ›                                               │                     │
-│                     │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Type                              SSH host ▾                                        Remove   │                     │
+│hel ───────────────  │ SSH host                          builder.example.test                              Test     │                     │
+│› ■ ACP pretty name  │ SSH username                      dev                                                        │                     │
+│  Stopped  podman    │ SSH key file                      Default                                                    │                     │
+│  │ No messages yet  │   SSH arguments                   0 entries  ›                                               │                     │
+│  │                  │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
 │                     │   Build caches                    Enabled by default · automatic budget  ›                   │                     │
 │                     │                                                                                              │                     │
 │                     │ Asking dev@builder.example.test what it can run…                                             │                     │
@@ -76,14 +76,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
-│○ Priority           │                                                                                              │                     │
 │                     │                                                                                              │                     │
-│hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
-│› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
-│  Stopped  podman    │ SSH username                      dev                                                        │                     │
-│  │ No messages yet  │ SSH key file                      Default                                                    │                     │
-│  │                  │   SSH arguments                   0 entries  ›                                               │                     │
-│                     │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Type                              SSH host ▾                                        Remove   │                     │
+│hel ───────────────  │ SSH host                          builder.example.test                              Test     │                     │
+│› ■ ACP pretty name  │ SSH username                      dev                                                        │                     │
+│  Stopped  podman    │ SSH key file                      Default                                                    │                     │
+│  │ No messages yet  │   SSH arguments                   0 entries  ›                                               │                     │
+│  │                  │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
 │                     │   Build caches                    Enabled by default · automatic budget  ›                   │                     │
 │                     │                                                                                              │                     │
 │                     │ SSH to dev@builder.example.test failed. `ssh dev@builder.example.test true`                  │                     │
@@ -112,14 +112,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
 │ Create   Open   Fi  │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
-│○ Priority           │ its build cache settings.                                                                    │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │   nas                             No runtime  ›                                Add machine   │                     │
-│› ■ ACP pretty name  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out.                  │                     │
-│  Stopped  podman    │ Check that nas is up.                                                                        │                     │
-│  │ No messages yet  │   local                           1 setting  ›                                               │                     │
-│  │                  │   builder                         No runtime  ›                                              │                     │
-│                     │ SSH to builder failed. `ssh dev@builder.example.test true` failed:                           │                     │
+│                     │ its build cache settings.                                                                    │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │   nas                             No runtime  ›                                Add machine   │                     │
+│hel ───────────────  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out.                  │                     │
+│› ■ ACP pretty name  │ Check that nas is up.                                                                        │                     │
+│  Stopped  podman    │   local                           1 setting  ›                                               │                     │
+│  │ No messages yet  │   builder                         No runtime  ›                                              │                     │
+│  │                  │ SSH to builder failed. `ssh dev@builder.example.test true` failed:                           │                     │
 │                     │ Permission denied (publickey). Install your public key on the host with                      │                     │
 │                     │ `ssh-copy-id dev@builder.example.test`.                                                      │                     │
 │                     │                                                                                              │                     │
@@ -148,14 +148,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
 │ Create   Open   Fi  │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
-│○ Priority           │ hosts under Machines.                                                                        │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │   podman                          13 settings  ›                         Add                 │                     │
-│› ■ ACP pretty name  │   builder                         4 settings  ›                          Detect runtimes     │                     │
-│  Stopped  podman    │   builder-docker                  13 settings  ›                         Machines            │                     │
-│  │ No messages yet  │                                                                          Detection results   │                     │
+│                     │ hosts under Machines.                                                                        │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │   podman                          13 settings  ›                         Add                 │                     │
+│hel ───────────────  │   builder                         4 settings  ›                          Detect runtimes     │                     │
+│› ■ ACP pretty name  │   builder-docker                  13 settings  ›                         Machines            │                     │
+│  Stopped  podman    │                                                                          Detection results   │                     │
+│  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
-│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -184,14 +184,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ─────────────────────────────────────────────────────────────── Detection results ╮                     │
 ╭ Sessions ─────────  │ Why the last Detect runtimes left each one out. Esc returns to Runtimes.                     │                     │
 │ Create   Open   Fi  │                                                                                              │                     │
-│○ Priority           │                                                                                              │                     │
-│                     │ Podman on builder                                                                            │                     │
-│hel ───────────────  │ Podman is not installed.                                                                     │                     │
-│› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │ nas                                                                                          │                     │
-│  │ No messages yet  │ `ssh dev@nas.example.test true` failed: Connection timed out                                 │                     │
-│  │                  │   Fix: Check that nas.example.test is up.                                                    │                     │
 │                     │                                                                                              │                     │
+│  Priority — nothin  │ Podman on builder                                                                            │                     │
+│                     │ Podman is not installed.                                                                     │                     │
+│hel ───────────────  │                                                                                              │                     │
+│› ■ ACP pretty name  │ nas                                                                                          │                     │
+│  Stopped  podman    │ `ssh dev@nas.example.test true` failed: Connection timed out                                 │                     │
+│  │ No messages yet  │   Fix: Check that nas.example.test is up.                                                    │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -220,14 +220,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
 │ Create   Open   Fi  │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
-│○ Priority           │ hosts under Machines.                                                                        │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │   podman                          13 settings  ›                         Add                 │                     │
-│› ■ ACP pretty name  │   builder                         4 settings  ›                          Detect runtimes     │                     │
-│  Stopped  podman    │   builder-docker                  13 settings  ›                         Machines            │                     │
-│  │ No messages yet  │                                                                          Detection results   │                     │
+│                     │ hosts under Machines.                                                                        │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │   podman                          13 settings  ›                         Add                 │                     │
+│hel ───────────────  │   builder                         4 settings  ›                          Detect runtimes     │                     │
+│› ■ ACP pretty name  │   builder-docker                  13 settings  ›                         Machines            │                     │
+│  Stopped  podman    │                                                                          Detection results   │                     │
+│  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
-│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -256,14 +256,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
 │ Create   Open   Fi  │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
-│○ Priority           │ its build cache settings.                                                                    │                     │
-│                     │                                                                                              │                     │
-│hel ───────────────  │   nas                             No runtime  ›                                Add machine   │                     │
-│› ■ ACP pretty name  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out.                  │                     │
-│  Stopped  podman    │ Check that nas is up.                                                                        │                     │
-│  │ No messages yet  │   local                           1 setting  ›                                               │                     │
-│  │                  │   builder                         7 settings  ›                                              │                     │
-│                     │                                                                                              │                     │
+│                     │ its build cache settings.                                                                    │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │   nas                             No runtime  ›                                Add machine   │                     │
+│hel ───────────────  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out.                  │                     │
+│› ■ ACP pretty name  │ Check that nas is up.                                                                        │                     │
+│  Stopped  podman    │   local                           1 setting  ›                                               │                     │
+│  │ No messages yet  │   builder                         7 settings  ›                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -292,14 +292,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
-│○ Priority           │                                                                                              │                     │
 │                     │                                                                                              │                     │
-│hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
-│› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
-│  Stopped  podman    │ SSH username                      dev                                                        │                     │
-│  │ No messages yet  │ SSH key file                      Default                                                    │                     │
-│  │                  │   SSH arguments                   0 entries  ›                                               │                     │
-│                     │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Type                              SSH host ▾                                        Remove   │                     │
+│hel ───────────────  │ SSH host                          builder.example.test                              Test     │                     │
+│› ■ ACP pretty name  │ SSH username                      dev                                                        │                     │
+│  Stopped  podman    │ SSH key file                      Default                                                    │                     │
+│  │ No messages yet  │   SSH arguments                   0 entries  ›                                               │                     │
+│  │                  │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
 │                     │   Build caches                    Enabled by default · automatic budget  ›                   │                     │
 │                     │                                                                                              │                     │
 │                     │ dev@builder.example.test answered. Added its runtimes: builder, builder-docker.              │                     │
@@ -328,14 +328,14 @@ Enter open · / searc                                                           
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
-│○ Priority           │                                                                                              │                     │
 │                     │                                                                                              │                     │
-│hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
-│› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
-│  Stopped  podman    │ SSH username                      dev                                                        │                     │
-│  │ No messages yet  │ SSH key file                      Default                                                    │                     │
-│  │                  │   SSH arguments                   0 entries  ›                                               │                     │
-│                     │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
+│  Priority — nothin  │                                                                                              │                     │
+│                     │ Type                              SSH host ▾                                        Remove   │                     │
+│hel ───────────────  │ SSH host                          builder.example.test                              Test     │                     │
+│› ■ ACP pretty name  │ SSH username                      dev                                                        │                     │
+│  Stopped  podman    │ SSH key file                      Default                                                    │                     │
+│  │ No messages yet  │   SSH arguments                   0 entries  ›                                               │                     │
+│  │                  │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
 │                     │   Build caches                    Enabled by default · automatic budget  ›                   │                     │
 │                     │                                                                                              │                     │
 │                     │ dev@builder.example.test answered. Its runtimes: builder, builder-docker.                    │                     │

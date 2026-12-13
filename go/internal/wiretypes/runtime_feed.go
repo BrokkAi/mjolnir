@@ -941,11 +941,12 @@ type RuntimeMetadata struct {
 	// FormHolders is whose form the person answers for each row: the
 	// session itself takes precedence over a descendant holding a
 	// person-owned form.
-	FormHolders         core.SnapshotMap[string, string]                      `json:"form_holders"`
-	SessionAttention    core.SnapshotMap[string, core.SessionAttention]       `json:"session_attention"`
-	OperatorPresence    core.OperatorPresence                                 `json:"operator_presence"`
-	ProfileCapabilities core.SharedSnapshot[core.ProfileCapabilitiesSnapshot] `json:"profile_capabilities"`
-	Config              core.SharedSnapshot[core.Config]                      `json:"config"`
+	FormHolders           core.SnapshotMap[string, string]                      `json:"form_holders"`
+	SessionAttention      core.SnapshotMap[string, core.SessionAttention]       `json:"session_attention"`
+	OperatorPresence      core.OperatorPresence                                 `json:"operator_presence"`
+	ProfileCapabilities   core.SharedSnapshot[core.ProfileCapabilitiesSnapshot] `json:"profile_capabilities"`
+	ProfileCapabilityKeys map[string]string                                     `json:"profile_capability_keys,omitempty"`
+	Config                core.SharedSnapshot[core.Config]                      `json:"config"`
 	// Availability is the daemon's verdict on every profile and target.
 	// Absent from a daemon that predates it, which reads as nothing known.
 	Availability core.SharedSnapshot[RuntimeAvailability] `json:"availability"`

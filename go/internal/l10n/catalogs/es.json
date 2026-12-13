@@ -266,9 +266,6 @@
       "signaled (unknown signal)": "terminado por señal (señal desconocida)",
       "timed out": "tiempo agotado"
     },
-    "short age": {
-      "now": "ahora"
-    },
     "short refreshing status": {
       "check": "verif",
       "refresh": "refresc."
@@ -499,6 +496,10 @@
       "one": "hace %d día",
       "other": "hace %d días"
     },
+    "%d decision": {
+      "one": "%d decisión",
+      "other": "%d decisiones"
+    },
     "%d draft": {
       "one": "%d borrador",
       "other": "%d borradores"
@@ -573,10 +574,6 @@
       "other": "%d activadas"
     },
     "%d on %s": "%d en %s",
-    "%d open": {
-      "one": "%d abierta",
-      "other": "%d abiertas"
-    },
     "%d queued": {
       "one": "%d en cola",
       "other": "%d en cola"
@@ -597,7 +594,6 @@
       "other": "%d revisiones · Local %d %% · Etapa 2 %d %% · %s"
     },
     "%d seconds since the Unix epoch": "%d segundos desde la época Unix",
-    "%d sess": "%d ses",
     "%d session": {
       "one": "%d sesión",
       "other": "%d sesiones"
@@ -657,6 +653,10 @@
     "%d untracked file will not be kept (ignored files are never kept):": {
       "one": "%d archivo sin seguimiento no se conservará (los archivos ignorados nunca se conservan):",
       "other": "%d archivos sin seguimiento no se conservarán (los archivos ignorados nunca se conservan):"
+    },
+    "%d update": {
+      "one": "%d novedad",
+      "other": "%d novedades"
     },
     "%d waiting": {
       "one": "%d en espera",
@@ -948,6 +948,7 @@
     },
     "+%d more": "+%d más",
     ", disabled": ", desactivado",
+    "--auto-replace requires --spot and --runtime podman": "--auto-replace requiere --spot y --runtime podman",
     "--bundle ID or --project-directory PATH": "--bundle ID o --project-directory PATH",
     "--env %s must be KEY=VALUE": "--env %s debe tener el formato KEY=VALUE",
     "--finished-only can only be combined with --role agent": "--finished-only solo se puede combinar con --role agent",
@@ -1009,8 +1010,10 @@
     "API events endpoint did not return an event stream": "el endpoint de eventos de la API no devolvió un flujo de eventos",
     "AWS CLI credential profile (independent of an mj harness profile)": "Perfil de credenciales de AWS CLI (independiente de un perfil de harness de mj)",
     "AWS CLI default profile": "Perfil predeterminado de AWS CLI",
+    "AWS account %s differs from expected account %s": "La cuenta de AWS %s no coincide con la cuenta esperada %s",
     "AWS account %s differs from the host's account %s; select its original credentials": "La cuenta de AWS %s difiere de la cuenta del host %s; selecciona sus credenciales originales",
     "AWS account profile": "Perfil de cuenta de AWS",
+    "AWS caller account does not match EC2 host record": "La cuenta de AWS no coincide con el registro del host EC2",
     "AWS credentials for profile %s": "Credenciales de AWS del perfil %s",
     "AWS credentials for profile %s on target %s": "Credenciales de AWS del perfil %s en el destino %s",
     "AWS identity has no ARN partition": "La identidad de AWS no tiene partición ARN",
@@ -1098,6 +1101,7 @@
     "An entry named %s already exists.": "Ya existe una entrada llamada %s.",
     "An image attachment failed; remove its marker or attach it again": "Falló una imagen adjunta; quita su marcador o adjúntala de nuevo",
     "An image upload was interrupted. Re-paste the failed attachment to retry.": "Se interrumpió la carga de una imagen. Vuelve a pegar el archivo adjunto fallido para reintentar.",
+    "Another operation remains; clean it up with mj ec2 destroy %s --region %s.": "Queda otra operación; elimínala con mj ec2 destroy %s --region %s.",
     "Answer failed: %s": "La respuesta falló: %s",
     "Answer failed: see daemon log reference %s": "La respuesta falló: consulta la referencia %s del registro del daemon",
     "Answer sent; follow-up failed: %s": "Respuesta enviada; el seguimiento falló: %s",
@@ -1164,7 +1168,13 @@
     "Autoconfigure unavailable: no supported models": "Configuración automática no disponible: ningún modelo compatible",
     "Automatic": "Automático",
     "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": "La revisión de código automática se desactivó: ninguno de tus perfiles ofrece un modelo compatible con Configurar automáticamente. Elige los revisores en Configuración › Revisión de código.",
+    "Automatic replacement of %s paused in %s with profile %s: %s": "Reemplazo automático de %s pausado en %s con el perfil %s: %s",
+    "Automatic replacement of %s stopped in %s with profile %s: %s": "Reemplazo automático de %s detenido en %s con el perfil %s: %s",
+    "Automatic replacement of %s stopped: AWS authentication failed in %s with profile %s (%s).": "Reemplazo automático de %s detenido: falló la autenticación de AWS en %s con el perfil %s (%s).",
+    "Automatic replacement of %s stopped: instance termination was not a Spot interruption (%s).": "Reemplazo automático de %s detenido: la terminación de la instancia no fue una interrupción de Spot (%s).",
+    "Automatic resume failed: %s": "La reanudación automática falló: %s",
     "Automatic review is off; /review reviews commits": "La revisión automática está desactivada; /review revisa los commits",
+    "Automatically replace an interrupted Podman Spot host": "Reemplazar automáticamente un host Spot de Podman interrumpido",
     "Available logical CPUs": "CPU lógicas disponibles",
     "BANK": "RESERVA",
     "Back": "Atrás",
@@ -1323,6 +1333,7 @@
     "Claude, Codex, DSH, and OpenCode sessions may opt in, up to %d sub-agents at once per session. Sub-agents may use any enabled profile that offers the configured model and effort.": "Las sesiones de Claude, Codex, DSH y OpenCode pueden optar por ello, con hasta %d subagentes a la vez por sesión. Los subagentes pueden usar cualquier perfil activado que ofrezca el modelo y el esfuerzo configurados.",
     "Clean cache": "Limpiar la caché",
     "Cleanup failures warn about remaining resources; the session is still removed.": "Los fallos de limpieza avisan de los recursos restantes; la sesión se elimina de todos modos.",
+    "Cleanup of old EC2 operation %s failed: %v; retry with mj ec2 destroy %s --region %s": "Falló la limpieza de la operación EC2 anterior %s: %v; reintenta con mj ec2 destroy %s --region %s",
     "Cleanup of retained container upgrade resources failed during Destroy for session %s. Resources may remain; details are in the daemon logs.": "Falló la limpieza de los recursos conservados de la actualización del contenedor durante la destrucción de la sesión %s. Puede que queden recursos; los detalles están en los registros del daemon.",
     "Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.": "La limpieza de la sesión de harness retirado %s está incompleta. Reintenta con `mj destroy --session %s`.",
     "Clear a configured GPU index to allow automatic WebGPU selection. DirectML uses the default adapter. Takes effect when the background server next starts.": "Borrar el índice de GPU configurado para permitir la selección automática de WebGPU. DirectML usa el adaptador predeterminado. Se aplica al iniciar de nuevo el servidor en segundo plano.",
@@ -1364,6 +1375,7 @@
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Solo Codex: el nombre de un archivo de perfil en el directorio de la cuenta, como ds para ds.config.toml, aplicado sobre config.toml como codex -p ds.",
     "Codex profile": "Perfil de Codex",
     "Codex with a custom provider: newest-flash, session (the session's model), or a model name. Blank: newest-flash.": "Codex con un proveedor personalizado: newest-flash, session (el modelo de la sesión) o un nombre de modelo. Vacío: newest-flash.",
+    "Collect error reports. Changes take effect when the daemon restarts.": "Recopilar informes de errores. Los cambios se aplican al reiniciar el daemon.",
     "Column %d": "Columna %d",
     "Command": "Comando",
     "Command palette": "Paleta de comandos",
@@ -1786,10 +1798,18 @@
     "EC2 Nitro sandbox": "sandbox EC2 Nitro",
     "EC2 destination cleanup will retry automatically: %s": "La limpieza del destino EC2 se reintentará automáticamente: %s",
     "EC2 directories stream as tar.gz through one SSH connection into the destination.": "Los directorios de EC2 se transmiten como tar.gz por una sola conexión SSH hasta el destino.",
+    "EC2 host %s record %s could not be read: %s": "No se pudo leer el registro %[2]s del host EC2 %[1]s: %[3]s",
+    "EC2 host fencing skipped because another operation owns these sessions: %s": "Se omitió el aislamiento del host EC2 porque otra operación es propietaria de estas sesiones: %s",
     "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": "EC2 está esperando a que se propague el perfil de instancia de IAM %s. Reintentando en %s.",
     "EC2 launch template": "Plantilla de lanzamiento de EC2",
+    "EC2 operation %s (%s) in region %s is not configured and requires manual cleanup: mj ec2 destroy %s --region %s": "La operación EC2 %s (%s) en la región %s no está configurada y requiere limpieza manual: mj ec2 destroy %s --region %s",
     "EC2 provisioning task failed: %w": "Falló la tarea de aprovisionamiento de EC2: %w",
     "EC2 record has mismatched operation ID": "El registro de EC2 tiene un ID de operación que no coincide",
+    "EC2 replacement attempt %s in account %s, region %s needs attention. Run mj ec2 destroy %s --region %s": "El intento de reemplazo EC2 %s en la cuenta %s, región %s requiere atención. Ejecuta mj ec2 destroy %s --region %s",
+    "EC2 replacement for %s in account %s, region %s has an invalid placement index": "El reemplazo EC2 de %s en la cuenta %s, región %s tiene un índice de ubicación no válido",
+    "EC2 replacement for %s in region %s failed": "Falló el reemplazo EC2 de %s en la región %s",
+    "EC2 replacement for %s in region %s failed: %s": "Falló el reemplazo EC2 de %s en la región %s: %s",
+    "EC2 replacement for %s paused: limit of 2 replacements per hour reached; run mj ec2 destroy %s to clean up the old host": "Reemplazo EC2 de %s pausado: se alcanzó el límite de 2 reemplazos por hora; ejecuta mj ec2 destroy %s para limpiar el host anterior",
     "EC2 selector changed targets while waiting for its lock": "El selector de EC2 cambió de destino mientras esperaba su bloqueo",
     "EC2 still lists instance %s; run destroy without --forget-uncertain": "EC2 todavía lista la instancia %s; ejecuta destroy sin --forget-uncertain",
     "Earlier messages": "Mensajes anteriores",
@@ -1808,6 +1828,7 @@
     "Effort %d": "Esfuerzo %d",
     "Effort unavailable for this model": "Esfuerzo no disponible para este modelo",
     "Elapsed: %s · Profile: %s": "Transcurrido: %s · Perfil: %s",
+    "Elastic IP allocation outcome is uncertain for operation %s; inspect AWS before cleanup": "El resultado de la asignación de IP elástica es incierto para la operación %s; revisa AWS antes de limpiar",
     "Email:": "Correo:",
     "Emit a machine-readable array of prerequisite checks": "Emitir un array legible por máquina con las comprobaciones de requisitos previos",
     "Emit exactly one JSON object containing control credentials": "Emitir exactamente un objeto JSON con las credenciales de control",
@@ -2938,7 +2959,9 @@
     "Replace an existing destination session history index": "Reemplazar un índice del historial de sesiones existente en el destino",
     "Replace the container where supported, or save for its next creation.": "Reemplazar el contenedor donde se admita, o guardar para su próxima creación.",
     "Replace the file if it already exists": "Reemplazar el archivo si ya existe",
+    "Replaced Spot host %s (%s -> %s) and resumed %d of %d sessions.": "Se reemplazó el host Spot %s (%s -> %s) y se reanudaron %d de %d sesiones.",
     "Replaced an earlier fence to %s.": "Se reemplazó una barrera anterior hacia %s.",
+    "Replacement operation %s in account %s, region %s requires manual cleanup: mj ec2 destroy %s --region %s": "La operación de reemplazo %s en la cuenta %s, región %s requiere limpieza manual: mj ec2 destroy %s --region %s",
     "Replay events after this sequence; omit to follow new events only": "Reproducir los eventos posteriores a esta secuencia; omítelo para seguir solo los eventos nuevos",
     "Reply or open session": "Responder o abrir la sesión",
     "Report EC2 SSH ingress gaps without changing security groups": "Informar de las reglas de entrada SSH que faltan en EC2 sin modificar los grupos de seguridad",
@@ -3358,6 +3381,7 @@
     "Spinner: %s. Next spinner style to change it.": "Indicador de actividad: %s. Siguiente estilo de indicador de actividad para cambiarlo.",
     "Split down": "Dividir hacia abajo",
     "Split right": "Dividir hacia la derecha",
+    "Spot capacity exhausted for %s in region %s": "Capacidad Spot agotada para %s en la región %s",
     "Stable SSH destination that the new host can use to reach this host": "Dirección SSH estable que el nuevo host puede usar para llegar a este host",
     "Stable producer-chosen identity; repeat it after an ambiguous reply": "Identificador estable elegido por el productor; repítelo tras una respuesta ambigua",
     "Stage 2": "Etapa 2",
@@ -3547,6 +3571,7 @@
     "Targets pane": "Panel Destinos",
     "Targets pane menu": "Menú del panel Destinos",
     "Tasks (%d)": "Tareas (%d)",
+    "Telemetry": "Telemetría",
     "Tell agents the operator is away until this window is closed.": "Indicar a los agentes que el operador está ausente hasta que se cierre esta ventana.",
     "Template version": "Versión de la plantilla",
     "Terminal": "Terminal",
@@ -3566,6 +3591,8 @@
     "The AWS credential chain failed (exit %d): %s": "La cadena de credenciales de AWS falló (salida %d): %s",
     "The AWS credential chain is available; model access is checked by the harness.": "La cadena de credenciales de AWS está disponible; el acceso a los modelos lo comprueba el harness.",
     "The Apple container check exited with status %d: %s": "La comprobación del contenedor de Apple terminó con el estado %d: %s",
+    "The EC2 host was interrupted.": "El host EC2 se interrumpió.",
+    "The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.": "El host EC2 se interrumpió. Se omitió la reanudación automática porque los montajes del host no se trasladan a una nueva VM de EC2. Para reanudar manualmente en Podman, indica montajes de reemplazo o bórralos.",
     "The EC2 instance will be created and checked after you confirm Move.": "La instancia EC2 se creará y comprobará después de que confirmes el traslado.",
     "The Mjolnir daemon at %s has not answered for %ds and is still running; waiting for it to answer or exit.": "El daemon de Mjolnir en %s no responde desde hace %d s y sigue en ejecución; esperando a que responda o termine.",
     "The Mjolnir daemon is being replaced by an upgrade; following the new daemon.": "El daemon de Mjolnir se está reemplazando por una actualización; siguiendo al nuevo daemon.",
@@ -4144,6 +4171,7 @@
     "check controller ownership after failing to read daemon.json: %w": "comprobar la propiedad del controlador tras fallar al leer daemon.json: %w",
     "check refused": "comprobación rechazada",
     "checking project directory %s": "comprobación del directorio de proyecto %s",
+    "child session is closing or stopped; queued message was not delivered": "la sesión hija se está cerrando o está detenida; el mensaje en cola no se entregó",
     "choose": "elegir",
     "choose --owner or one or more --repo values, not both": "elige --owner o uno o más valores de --repo, no ambos",
     "clear resource sizing cannot be combined with an explicit allocation": "borrar el dimensionamiento de recursos no se puede combinar con una asignación explícita",
@@ -4592,6 +4620,7 @@
       "other": "nota: %d workers creados por otras instancias o por instancias desconocidas no se listaron; pasa --all-instances para incluirlos"
     },
     "note: %s": "nota: %s",
+    "nothing needs you": "nada necesita tu atención",
     "nothing to recover": "nada que recuperar",
     "nothing to recover for this instance": "nada que recuperar para esta instancia",
     "notification card not found": "tarjeta de notificación no encontrada",
@@ -4615,6 +4644,7 @@
     "open setup lock: %w": "apertura del bloqueo de la configuración inicial: %w",
     "open superseded Mjolnir daemon: %w": "abrir el daemon de Mjolnir reemplazado: %w",
     "open the conversation to interrupt its shell": "abre la conversación para interrumpir su shell",
+    "operation %s owns more than one Elastic IP; inspect its AWS tags": "la operación %s posee más de una IP elástica; revisa sus etiquetas de AWS",
     "operation %s owns more than one VM; inspect its AWS tags before destroying it": "la operación %s posee más de una VM; inspecciona sus etiquetas de AWS antes de destruirla",
     "operation cancelled": "operación cancelada",
     "operation observation is unavailable; check session status": "el seguimiento de la operación no está disponible; comprueba el estado de la sesión",
@@ -4824,6 +4854,7 @@
     "same-host pipe": "canal en el mismo host",
     "save fast-start setup; session has not been started: %w": "guardado de la configuración del inicio rápido; la sesión no se ha iniciado: %w",
     "save project workspace task failed: %w": "falló la tarea de guardado del espacio de trabajo del proyecto: %w",
+    "saved Elastic IP allocation %s is not visible; retry later": "la asignación de IP elástica guardada %s no está visible; inténtalo más tarde",
     "saved instance %s exists without expected ownership tags; restore its tags before destroying it": "la instancia guardada %s existe sin las etiquetas de propiedad esperadas; restaura sus etiquetas antes de destruirla",
     "saved instance %s is not visible in EC2; a recent launch can be absent from inventory briefly. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": "la instancia guardada %s no es visible en EC2; un lanzamiento reciente puede estar ausente del inventario por un breve tiempo. Reintenta destroy más tarde, o comprueba AWS y usa --forget-uncertain para eliminar solo el registro local y las claves",
     "saved instance %s matched more than one EC2 instance; inspect its AWS tags before destroying it": "la instancia guardada %s coincidió con más de una instancia de EC2; inspecciona sus etiquetas de AWS antes de destruirla",

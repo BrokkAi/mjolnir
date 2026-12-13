@@ -5017,6 +5017,10 @@ func (s *StateState) BundleRemovalRefusal(bundleID string) (string, bool) {
 // ValidateSetupUpdate: setup may add replacements under new names, but must
 // not rewrite dependencies still owned by active sessions.
 func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
+	// Every blocking session is gathered first, so one refusal names them
+	// all instead of the user meeting them one save at a time.
+	var used []string
+	var blockers []*SessionRecord
 	for session := range s.Sessions.Values() {
 		if !session.State.IsActive() {
 			continue
@@ -5059,27 +5063,75 @@ func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
 		// Named as the screen names them: the session by its title, the
 		// project by its name rather than the internal bundle id, and only
 		// the parts this change touches.
-		var used []string
 		if protected {
-			used = append(used, "agent profile "+debugString(session.LastProfile))
+			used = appendUnique(used, "agent profile "+debugString(session.LastProfile))
 		}
 		if bundleChanged {
-			used = append(used, "project "+debugString(session.ProjectName(before)))
+			used = appendUnique(used, "project "+debugString(session.ProjectName(before)))
 		}
 		if targetChanged {
-			used = append(used, "runtime "+debugString(session.TargetTemplateID))
+			used = appendUnique(used, "runtime "+debugString(session.TargetTemplateID))
 		}
-		usedText := used[0]
-		if len(used) > 1 {
-			usedText = strings.Join(used[:len(used)-1], ", ") + " and " + used[len(used)-1]
-		}
-		named := "the running session " + debugString(session.ListedTitle())
-		if session.IsNamedByID() {
-			named = "a running session in project " + debugString(session.ProjectName(before))
-		}
-		return fmt.Errorf("Setup would change the %s that %s uses. Save the new settings under a new name, or stop the session first.", usedText, named)
+		blockers = append(blockers, session)
 	}
-	return nil
+	if len(blockers) == 0 {
+		return nil
+	}
+	usedText := used[0]
+	if len(used) > 1 {
+		usedText = strings.Join(used[:len(used)-1], ", ") + " and " + used[len(used)-1]
+	}
+	// Live covers parked sessions too: their worker is stopped, but they
+	// come back on the next message, so they still hold their settings.
+	usedBy := "a live session still uses"
+	if len(blockers) > 1 {
+		usedBy = fmt.Sprintf("%d live sessions still use", len(blockers))
+	}
+	paths, nested := s.setupBlockerPaths(blockers, before)
+	listed := "Sessions using it"
+	if nested {
+		listed = "Sessions using it, each after the sessions you open to reach it"
+	}
+	// The action comes first: the terminal notice cuts off what does not
+	// fit its height, and a long list must not hide what to do.
+	return fmt.Errorf("Setup would change the %s, which %s. Stop those sessions first, or save the new settings under a new name. %s: %s.",
+		usedText, usedBy, listed, strings.Join(paths, "; "))
+}
+
+// setupBlockerPaths names every blocking session by the path the user
+// follows to reach it. Only top-level sessions are on the session lists,
+// and a session's sub-agent view lists only its direct children, so a
+// sub-agent is named after each of its parents, starting at the top-level
+// one. nested reports whether any path has more than one session.
+func (s *StateState) setupBlockerPaths(blockers []*SessionRecord, config *Config) (paths []string, nested bool) {
+	name := func(session *SessionRecord) string {
+		if session.IsNamedByID() {
+			return "a session in project " + debugString(session.ProjectName(config))
+		}
+		return debugString(session.ListedTitle())
+	}
+	for _, session := range blockers {
+		path := []string{name(session)}
+		for relation := s.Subagents.GetShared(session.ID); relation != nil; relation = s.Subagents.GetShared(relation.ParentSessionID) {
+			parent := s.Sessions.GetShared(relation.ParentSessionID)
+			if parent == nil {
+				break
+			}
+			path = append(path, name(parent))
+		}
+		slices.Reverse(path)
+		nested = nested || len(path) > 1
+		paths = append(paths, strings.Join(path, " › "))
+	}
+	slices.Sort(paths)
+	return paths, nested
+}
+
+func appendUnique(items []string, item string) []string {
+	if slices.Contains(items, item) {
+		return items
+	}
+	return append(items, item)
 }
 
 // ValidateAgainstConfig is strict validation for callers that need all

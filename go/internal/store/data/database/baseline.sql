@@ -204,7 +204,7 @@ CREATE TABLE subagent_sessions (
     child_session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
     parent_session_id TEXT NOT NULL REFERENCES sessions(session_id),
     request_key TEXT NOT NULL,
-    record_json TEXT NOT NULL CHECK(json_valid(record_json)), notification_epoch INTEGER NOT NULL DEFAULT 0 CHECK(notification_epoch >= 0),
+    record_json TEXT NOT NULL CHECK(json_valid(record_json)), notification_epoch INTEGER NOT NULL DEFAULT 0 CHECK(notification_epoch >= 0), parked_host_loss_suppressed INTEGER NOT NULL DEFAULT 0,
     CHECK(child_session_id <> parent_session_id),
     UNIQUE(parent_session_id, request_key)
 ) STRICT;

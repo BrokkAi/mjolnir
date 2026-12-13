@@ -13,6 +13,7 @@
 package chat
 
 import (
+	"strings"
 	"unicode"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -553,6 +554,64 @@ func (p Paragraph) LineCount(width int) int {
 		}
 	}
 	return count + top + bottom
+}
+
+// WrappedTextRow carries a painted row and its source line for selection.
+type WrappedTextRow struct {
+	Paint        string
+	Text         string
+	Continuation bool
+}
+
+// transcriptTextRows wraps text with the selectable transcript layout, so
+// each painted row and the logical line it copies come from one layout.
+func transcriptTextRows(text Text, width int) []WrappedTextRow {
+	if width < 1 {
+		return nil
+	}
+	var rows []WrappedTextRow
+	for _, logical := range text.Lines {
+		for index, line := range WrapStyledLine(logical, width, 0) {
+			row := WrappedTextRow{Paint: line.String(), Continuation: index > 0}
+			if index == 0 {
+				row.Text = logical.String()
+			}
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+// clippedStyledRow uses the paragraph's normal clipping without an ellipsis.
+func (p Paragraph) clippedStyledRow(width int) Line {
+	truncator := lineTruncator{lines: p.styledLines(p.Text.Style), maxWidth: width}
+	graphemes, _, alignment, ok := truncator.nextLine()
+	if !ok {
+		return Line{}
+	}
+	return styledParagraphRow(graphemes, alignment)
+}
+
+func styledParagraphRow(graphemes []styledGrapheme, alignment Alignment) Line {
+	var spans []Span
+	var content strings.Builder
+	var style Style
+	haveStyle := false
+	for _, grapheme := range graphemes {
+		if displayWidth(grapheme.symbol) == 0 {
+			continue
+		}
+		if haveStyle && style != grapheme.style {
+			spans = append(spans, StyledSpan(content.String(), style))
+			content.Reset()
+		}
+		style, haveStyle = grapheme.style, true
+		content.WriteString(grapheme.symbol)
+	}
+	if haveStyle {
+		spans = append(spans, StyledSpan(content.String(), style))
+	}
+	return Line{Spans: spans, Alignment: alignment}
 }
 
 // Render draws the paragraph.

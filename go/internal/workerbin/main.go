@@ -216,6 +216,9 @@ type workerCommandEnsureDirectory struct {
 	excludeIn     *string
 }
 
+type workerCommandPublishLaunch struct{ root, operationID, revision, state, digest, inputs string }
+type workerCommandRevokeLaunch struct{ root, operationID, revision string }
+
 // workerCommandWritePrivateFile atomically installs private bytes from stdin.
 type workerCommandWritePrivateFile struct {
 	path string
@@ -494,6 +497,8 @@ func (workerCommandBuildID) isWorkerCommand()                {}
 func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
+func (workerCommandPublishLaunch) isWorkerCommand()          {}
+func (workerCommandRevokeLaunch) isWorkerCommand()           {}
 func (workerCommandEnsureDirectory) isWorkerCommand()        {}
 func (workerCommandClearWindowsProfile) isWorkerCommand()    {}
 func (workerCommandWritePrivateFile) isWorkerCommand()       {}
@@ -606,7 +611,14 @@ func bootstrapLoginEnvironment(parsed *cli, owner *worker.WorkerRootOwner) error
 	case workerCommandRun:
 		launch, err := core.WorkerLaunchConfigRead(command.config)
 		if err != nil {
+			if owner != nil {
+				owner.PrepareCrashOutput("", "")
+			}
 			return err
+		}
+		capture, consent := worker.ConsumeWorkerTelemetry(&launch)
+		if owner != nil {
+			owner.PrepareCrashOutput(capture, consent)
 		}
 		needsLogin = launch.RunMode != core.WorkerRunModeCheckpointOnly
 	case workerCommandPrepareHarness, workerCommandDiscoverConfig, workerCommandDiff, workerCommandBundle, workerCommandPushBranch:
@@ -912,8 +924,11 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		}
 		launch, err := core.WorkerLaunchConfigRead(command.config)
 		if err != nil {
+			owner.PrepareCrashOutput("", "")
 			return err
 		}
+		capture, consent := worker.ConsumeWorkerTelemetry(&launch)
+		owner.PrepareCrashOutput(capture, consent)
 		return worker.RunDaemonOwned(ctx, owner, launch)
 	case workerCommandPrepareHarness:
 		launch, err := core.WorkerLaunchConfigRead(command.config)
@@ -936,6 +951,28 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return nil
 		}
 		return os.MkdirAll(command.path, 0700)
+	case workerCommandPublishLaunch:
+		revision, err := strconv.ParseUint(command.revision, 10, 64)
+		if err != nil {
+			return err
+		}
+		result, err := worker.PublishLaunch(command.root, revision, worker.LaunchState(command.state), command.operationID, command.digest, command.inputs)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(os.Stdout, result)
+		return err
+	case workerCommandRevokeLaunch:
+		revision, err := strconv.ParseUint(command.revision, 10, 64)
+		if err != nil {
+			return err
+		}
+		result, err := worker.RevokeLaunch(command.root, revision, command.operationID)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(os.Stdout, result)
+		return err
 	case workerCommandWritePrivateFile:
 		return writePrivateFile(command.path, command.size, os.Stdin)
 	case workerCommandWindowsStore:

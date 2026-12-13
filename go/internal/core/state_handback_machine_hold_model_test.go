@@ -5,6 +5,10 @@
 package core
 
 import (
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"slices"
 	"testing"
 )
@@ -187,37 +191,54 @@ func (m holdModel) NextState(s holdState, action holdAction) (holdState, bool) {
 	return n, true
 }
 
-func (m holdModel) Properties() []ModelProperty[holdState] {
-	properties := []ModelProperty[holdState]{
-		ModelAlwaysProperty("held_child_settles", func(s holdState) bool {
-			return s.sent || !modelIsTerminal(m, s)
-		}),
-	}
-	for _, entry := range holdActions {
-		for _, fault := range entry.faults {
-			switch fault {
-			case hbFaultDaemonCrash:
-				properties = append(properties, ModelSometimesProperty("daemon_crash_reachable", func(s holdState) bool {
-					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
-			case hbFaultWorkerCrash:
-				properties = append(properties, ModelSometimesProperty("worker_crash_reachable", func(s holdState) bool {
-					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
-			case hbFaultQuery:
-				properties = append(properties, ModelSometimesProperty("query_reply_loss_reachable", func(s holdState) bool {
-					return s.faults.hasFired(hbFaultQuery)
-				}))
-			case hbFaultFollowUp:
-				properties = append(properties, ModelSometimesProperty("followup_reply_loss_reachable", func(s holdState) bool {
-					return s.faults.hasFired(hbFaultFollowUp)
-				}))
-			default:
-				panic("fault is not used in held-child scenario")
+func (s holdState) Clone() holdState { return s }
+func (s holdState) Key() string {
+	return fmt.Sprintf("faults=%d/%d\nalive=%t expired=%t daemon=%t worker=%t\nobserved=%t observed_alive=%t query_alive=%t query_reply=%t\naccepted=%t followup_reply=%t sent=%t forgotten=%t\n", s.faults.allowed, s.faults.fired, s.alive, s.expired, s.daemonUp, s.workerUp, s.observed, s.observedAlive, s.queryAlive, s.queryReply, s.accepted, s.followupReply, s.sent, s.forgotten)
+}
+func (m holdModel) Name() string { return "hold" }
+func (m holdModel) Moves(s holdState) iter.Seq2[string, holdState] {
+	return func(yield func(string, holdState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("action %d", action), next) {
+				return
 			}
 		}
 	}
-	return properties
+}
+func (m holdModel) terminal(s holdState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
+func (m holdModel) system() *modelcheck.System[holdState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	sys.Invariant("held_child_settles", func(s holdState) error {
+		if !s.sent && m.terminal(s) {
+			return fmt.Errorf("held child did not settle")
+		}
+		return nil
+	})
+	for _, entry := range holdActions {
+		for _, fault := range entry.faults {
+			var name string
+			switch fault {
+			case hbFaultDaemonCrash:
+				name = "daemon_crash_reachable"
+			case hbFaultWorkerCrash:
+				name = "worker_crash_reachable"
+			case hbFaultQuery:
+				name = "query_reply_loss_reachable"
+			case hbFaultFollowUp:
+				name = "followup_reply_loss_reachable"
+			default:
+				panic("fault is not used in held-child scenario")
+			}
+			sys.Reachable(name, func(s holdState) bool { return s.faults.hasFired(fault) })
+		}
+	}
+	return sys
 }
 
 func (m holdModel) decision(s holdState) ReminderDecision {
@@ -244,26 +265,29 @@ func (m holdModel) decision(s holdState) ReminderDecision {
 	return ReminderStep(state, now, nil)
 }
 
-func (m holdModel) Key(s holdState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m holdModel) ValueKey(s holdState) any { return s }
-
 func TestHeldChildIsRecoveredAfterDaemonCrash(t *testing.T) {
 	t.Parallel()
 	model := holdModel{forgetOnCrash: false}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	res := model.system().Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 func TestDaemonRestartForgetsHeldChildMutant(t *testing.T) {
 	t.Parallel()
-	checker := modelCheck(holdModel{forgetOnCrash: true}, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "held_child_settles").IntoActions())
+	res := (holdModel{forgetOnCrash: true}).system().Explore(modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	for _, name := range []string{"daemon_crash_reachable", "worker_crash_reachable", "query_reply_loss_reachable", "followup_reply_loss_reachable"} {
+		if _, ok := res.Witness(name); !ok {
+			t.Errorf("missing fault witness %s", name)
+		}
+	}
+	if v, ok := res.Violation("held_child_settles"); !ok {
+		t.Fatal("mutant survived")
+	} else {
+		t.Log(modelcheck.FormatViolation(v))
+	}
 }

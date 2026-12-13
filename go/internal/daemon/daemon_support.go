@@ -125,9 +125,6 @@ func (d *daemonStageReportingExecutor[E]) staged(command *core.CommandSpec, stre
 		stage = command.Stage.Label()
 	}
 	level := slog.LevelDebug
-	if err != nil || result.Status != 0 {
-		level = slog.LevelInfo
-	}
 	attrs := []any{"session_id", d.sessionID, "stage", stage, "purpose", command.Purpose,
 		"duration_ms", time.Since(started).Milliseconds(), "succeeded", err == nil && result.Status == 0}
 	if streaming {

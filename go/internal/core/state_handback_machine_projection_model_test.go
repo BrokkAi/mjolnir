@@ -6,6 +6,10 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"reflect"
 	"sync"
 	"testing"
@@ -203,38 +207,60 @@ func (m projectionModel) NextState(s projImage, action projAction) (projImage, b
 	return n, true
 }
 
-func (m projectionModel) Properties() []ModelProperty[projImage] {
-	return []ModelProperty[projImage]{
-		ModelAlwaysProperty("newest_prompt_owed", func(s projImage) bool {
-			return s.closing || s.newest == 0 || s.answered >= s.newest || !m.project(s, s.failedDelivery).Done
-		}),
-		ModelAlwaysProperty("unknown_is_not_empty", func(s projImage) bool {
-			return s.closing || s.newest != 0 || !m.project(s, s.failedDelivery).Done
-		}),
-		ModelAlwaysProperty("answered_turn_can_finish", func(s projImage) bool {
-			return s.closing || s.queued || s.retry || s.answered == 0 || s.answered < s.newest ||
-				m.project(s, s.failedDelivery).Done
-		}),
-		ModelAlwaysProperty("worker_retry_holds_completion", func(s projImage) bool {
-			return s.closing || !s.retry || !m.project(s, s.failedDelivery).Done
-		}),
-		ModelAlwaysProperty("status_and_handed_back_agree", func(s projImage) bool {
-			return s.closing || s.queued || s.retry || m.handedBack(s) == m.project(s, false).Done
-		}),
-		ModelAlwaysProperty("close_owns_child", func(s projImage) bool {
-			return !s.closing || m.project(s, s.failedDelivery).State == "stopping"
-		}),
-		ModelAlwaysProperty("failed_delivery_does_not_change_state", func(s projImage) bool {
-			return !s.failedDelivery || reflect.DeepEqual(m.project(s, true), m.project(s, false))
-		}),
+func (s projImage) Clone() projImage { return s }
+
+func (s projImage) Key() string {
+	return fmt.Sprintf("newest=%d answered=%d\nclosing=%t queued=%t failed=%t\nreminder=%t retry=%t predicted=%t\n", s.newest, s.answered, s.closing, s.queued, s.failedDelivery, s.reminder, s.retry, s.daemonPredictsRetry)
+}
+
+func (m projectionModel) Name() string { return "projection" }
+
+func (m projectionModel) Moves(s projImage) iter.Seq2[string, projImage] {
+	return func(yield func(string, projImage) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("action %d", action), next) {
+				return
+			}
+		}
 	}
 }
 
-func (m projectionModel) Key(s projImage) string { return modelKey(s) }
+func projInvariant(sys *modelcheck.System[projImage], name string, ok func(projImage) bool) {
+	sys.Invariant(name, func(s projImage) error {
+		if !ok(s) {
+			return fmt.Errorf("%s failed", name)
+		}
+		return nil
+	})
+}
 
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m projectionModel) ValueKey(s projImage) any { return s }
+func (m projectionModel) system() *modelcheck.System[projImage] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m)
+	projInvariant(sys, "newest_prompt_owed", func(s projImage) bool {
+		return s.closing || s.newest == 0 || s.answered >= s.newest || !m.project(s, s.failedDelivery).Done
+	})
+	projInvariant(sys, "unknown_is_not_empty", func(s projImage) bool {
+		return s.closing || s.newest != 0 || !m.project(s, s.failedDelivery).Done
+	})
+	projInvariant(sys, "answered_turn_can_finish", func(s projImage) bool {
+		return s.closing || s.queued || s.retry || s.answered == 0 || s.answered < s.newest ||
+			m.project(s, s.failedDelivery).Done
+	})
+	projInvariant(sys, "worker_retry_holds_completion", func(s projImage) bool {
+		return s.closing || !s.retry || !m.project(s, s.failedDelivery).Done
+	})
+	projInvariant(sys, "status_and_handed_back_agree", func(s projImage) bool {
+		return s.closing || s.queued || s.retry || m.handedBack(s) == m.project(s, false).Done
+	})
+	projInvariant(sys, "close_owns_child", func(s projImage) bool {
+		return !s.closing || m.project(s, s.failedDelivery).State == "stopping"
+	})
+	projInvariant(sys, "failed_delivery_does_not_change_state", func(s projImage) bool {
+		return !s.failedDelivery || reflect.DeepEqual(m.project(s, true), m.project(s, false))
+	})
+	return sys.Acyclic("acyclic")
+}
 
 // projViewHasFinished reuses the same production projection when a process
 // model supplies a lagging view (Rust: view_has_finished).
@@ -245,17 +271,23 @@ func projViewHasFinished(newest, answered uint64) bool {
 func TestChildProjectionProperties(t *testing.T) {
 	t.Parallel()
 	model := projectionModel{mutant: projMutantNone}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	t.Logf("%d states (%d unique)", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	res := model.system().Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
 }
 
 func projCaught(t *testing.T, mutant projMutant, property string) {
 	t.Helper()
-	checker := modelCheck(projectionModel{mutant: mutant}, 0)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, property).IntoActions())
+	res := (projectionModel{mutant: mutant}).system().Explore(modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	if v, ok := res.Violation(property); !ok {
+		t.Fatalf("mutant survived %s", property)
+	} else {
+		t.Log(modelcheck.FormatViolation(v))
+	}
 }
 
 func TestNewestAcceptedPromptIsIgnoredMutant(t *testing.T) {

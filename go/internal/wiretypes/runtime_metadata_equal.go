@@ -31,7 +31,7 @@ func (m *RuntimeMetadata) Equal(other *RuntimeMetadata) bool {
 	if m == other {
 		return true
 	}
-	if m.AlertHighSequence != other.AlertHighSequence ||
+	if !maps.Equal(m.ProfileCapabilityKeys, other.ProfileCapabilityKeys) || m.AlertHighSequence != other.AlertHighSequence ||
 		m.OperatorPresence != other.OperatorPresence {
 		return false
 	}

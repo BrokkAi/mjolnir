@@ -1643,6 +1643,32 @@ func appendTrimmedEllipsis(line *Line, preservedSpans int) {
 	line.Spans = append(line.Spans, StyledSpan(ThemeGlyphs().Ellipsis, style))
 }
 
+// ClipLineToWidth keeps the styled graphemes that fit, without adding a marker.
+func ClipLineToWidth(line Line, width int) Line {
+	var spans []Span
+	used := 0
+	for _, span := range line.Spans {
+		var kept strings.Builder
+		for _, grapheme := range splitGraphemes(span.Content) {
+			cells := displayWidth(grapheme.text)
+			if used+cells > width {
+				line.Spans = spans
+				if kept.Len() > 0 {
+					line.Spans = append(line.Spans, StyledSpan(kept.String(), span.Style))
+				}
+				return line
+			}
+			used += cells
+			kept.WriteString(grapheme.text)
+		}
+		if kept.Len() > 0 {
+			spans = append(spans, StyledSpan(kept.String(), span.Style))
+		}
+	}
+	line.Spans = spans
+	return line
+}
+
 // TruncateLineToWidth truncates a styled line to width terminal cells,
 // keeping each span's style and marking the cut with `…` in the style of the
 // span it landed in.

@@ -353,7 +353,7 @@ func (v *viewerPublication) snapshotAt(controllerArg *controller.Controller, wor
 	}
 	snapshot.Sessions = v.rows
 	if v.capabilitiesDirty || configChanged {
-		v.capabilities = core.NewSharedSnapshot(v.runtime.Metadata.ProfileCapabilities.Get().ForConfig(&controllerArg.Config))
+		v.capabilities = core.NewSharedSnapshot(core.DaemonCapabilitiesView(v.runtime.Metadata.ProfileCapabilities.Get(), &controllerArg.Config).ForConfig())
 		v.capabilitiesDirty = false
 	}
 	snapshot.ProfileCapabilities = v.capabilities

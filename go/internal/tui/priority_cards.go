@@ -1,6 +1,5 @@
 // The cards of the Priority stream: how a Decision Card and an ordinary
-// notification card lay out as rows. Every card is drawn in full; only the
-// active card draws a cursor.
+// notification card lay out as rows. Activity cards preview their message unless active.
 
 package tui
 
@@ -12,9 +11,87 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
+
+type priorityPreviewKey struct {
+	card                 priorityCardKey
+	sessionID, requestID string
+}
+
+type priorityPreview struct {
+	request  core.ElicitationRequest
+	draft    *chat.ElicitationDraft
+	width    int
+	theme    core.UiTheme
+	ascii    bool
+	language l10n.Localizer
+	active   *chat.ActiveChat
+	rows     []streamRow
+}
+
+func (c *streamContext) cachedElicitationPreview(entry *NotificationEntry, sessionID, requestID string, request core.ElicitationRequest) []streamRow {
+	state := &c.dashboard.notifications.priority
+	if state.previews == nil {
+		state.previews = make(map[priorityPreviewKey]*priorityPreview)
+	}
+	key := priorityPreviewKey{card: entry.key(), sessionID: sessionID, requestID: requestID}
+	active := c.chats[sessionID]
+	draft := chat.ElicitationPreviewDraft(request, active, requestID)
+	cached := state.previews[key]
+	sameDraft := cached != nil && ((cached.draft == nil && draft == nil) || (cached.draft != nil && draft != nil && cached.draft.Equal(draft)))
+	if cached != nil && cached.width == c.width && cached.theme == chat.Current() && cached.ascii == chat.ASCII() && cached.language == l10n.Current() && cached.request.Equal(&request) && sameDraft {
+		cached.active = active
+		return cached.rows
+	}
+	rendered := chat.ElicitationPreview(request, draft, c.width)
+	lines := make([]string, rendered.Buffer.Bounds().Dy())
+	for y := range lines {
+		var text strings.Builder
+		for x := range rendered.Buffer.Bounds().Dx() {
+			cell := rendered.Buffer.CellAt(x, y)
+			if cell == nil {
+				text.WriteByte(' ')
+				continue
+			}
+			if cell.Width == 0 {
+				continue
+			}
+			if cell.Content == "" {
+				text.WriteByte(' ')
+			} else {
+				text.WriteString(cell.Content)
+			}
+		}
+		lines[y] = strings.TrimRight(text.String(), " ")
+	}
+	cached = &priorityPreview{request: request, draft: draft, width: c.width, theme: chat.Current(), ascii: chat.ASCII(), language: l10n.Current(), active: active}
+	for _, line := range rendered.Message {
+		cached.rows = append(cached.rows, streamRow{text: line.Text, continuation: line.Continuation, previewMessage: true, previewPaint: line.Paint})
+	}
+	for i := range rendered.Focus {
+		line := &rendered.Focus[i]
+		row := streamRow{text: rendered.FocusText[i], continuation: rendered.FocusContinuation[i], previewFocus: line}
+
+		cached.rows = append(cached.rows, row)
+	}
+	for y, line := range lines {
+		row := streamRow{text: line, paint: func(frame *chat.Frame, area uv.Rectangle) {
+			for x := range area.Dx() {
+				// A wide glyph's continuation column (width 0) belongs to the
+				// glyph already copied; writing it would erase the glyph.
+				if cell := rendered.Buffer.CellAt(x, y); cell != nil && cell.Width > 0 {
+					frame.Buffer().SetCell(area.Min.X+x, area.Min.Y, cell)
+				}
+			}
+		}}
+		cached.rows = append(cached.rows, row)
+	}
+	state.previews[key] = cached
+	return cached.rows
+}
 
 // quickReplyLabel is the label in front of a card's Quick reply input, and the
 // columns it takes, which are the input's left edge.
@@ -67,6 +144,9 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	cardControl := c.cardControl(entry)
 
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		if dashboard.PriorityTab() == PriorityTabActivity {
+			drawActivityHeaderBand(frame, row)
+		}
 		palette := chat.ThemePalette()
 		// Header: badge, where it is from (unless a visible predecessor already named the session), how old it is, and the live state.
 		workspace := entry.project
@@ -104,8 +184,12 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 				meta = " " + age
 			}
 		}
+		badgeStyle := chat.FocusControl()
+		if dashboard.PriorityTab() == PriorityTabActivity {
+			badgeStyle = chat.Style{}.Foreground(palette.Accent).Add(chat.ModifierBold)
+		}
 		left := chat.LineFrom(
-			chat.StyledSpan(badge, chat.FocusControl()),
+			chat.StyledSpan(badge, badgeStyle),
 			chat.StyledSpan(meta, chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)),
 		)
 		if omitTitle || titleVisiblyShown(cellWidth(badge)+cellWidth(prefix), cellWidth(entry.title), left.Width(), leftWidth, true) {
@@ -122,7 +206,19 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 		}
 	})
 
-	for _, body := range dashboard.decisionBody(card, c.width) {
+	body := dashboard.decisionBody(card, c.width)
+	if dashboard.PriorityTab() == PriorityTabActivity && !active {
+		var groups []activityPreviewGroup
+		for i := 0; i < min(len(body), 5); {
+			row := body[i]
+			groups = append(groups, activityPreviewGroup{text: row.text, textHash: row.textHash, layout: *row.selectable})
+			i += len(row.selectable.Rows())
+		}
+		c.addActivityPreview(stream, index, groups, len(body))
+		return -1
+	}
+
+	for _, body := range body {
 		stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(body.line)), row)
 			if body.control != nil {
@@ -244,26 +340,38 @@ func (c *streamContext) notificationCardText(entry *NotificationEntry, active, i
 	if !dashboard.cardFormRequested(entry) || inlineForm {
 		return text
 	}
+	if status, after := c.formStatusText(sessionID, active, formOpen); after {
+		text += "\n" + status
+	} else {
+		text = status + "\n" + text
+	}
+	return text
+}
+
+// formStatusText says why a requested form is not drawn on this card, and
+// whether that goes after the card's message rather than before it.
+func (c *streamContext) formStatusText(sessionID string, active, formOpen bool) (string, bool) {
+	dashboard := c.dashboard
+	pane := &dashboard.notifications
 	switch {
 	case !active:
-		text += "\n" + l10n.T("Click this card, or move to it with Alt+[ and Alt+], to answer the form here; or use Go to Session.")
+		return l10n.T("Click this card, or move to it with Alt+[ and Alt+], to answer the form here; or use Go to Session."), true
 	case pane.formErrors[sessionID] != "":
-		text = l10n.F("Could not load form: %s. Use Go to Session to answer it there.", pane.formErrors[sessionID]) + "\n" + text
+		return l10n.F("Could not load form: %s. Use Go to Session to answer it there.", pane.formErrors[sessionID]), false
 	case c.activeChat == nil && dashboard.SessionFailed(sessionID):
 		// No attach will run for a failed session, so no attach error will
 		// arrive either; say why instead of loading forever.
-		text = l10n.F("Could not load form: %s", dashboard.sessionFailureText(sessionID)) + "\n" + text
+		return l10n.F("Could not load form: %s", dashboard.sessionFailureText(sessionID)), false
 	case c.activeChat == nil && dashboard.PaneSessionIsSuspended(sessionID):
-		text = l10n.T("Could not load form: the session is suspended.") + "\n" + text
+		return l10n.T("Could not load form: the session is suspended."), false
 	case formOpen:
 		// The question comes first: it is what a cramped card must keep.
-		text += "\n" + l10n.T("Enlarge this pane to answer here, or use Go to Session.")
+		return l10n.T("Enlarge this pane to answer here, or use Go to Session."), true
 	case c.activeChat == nil:
-		text = l10n.T("Loading form…") + "\n" + text
+		return l10n.T("Loading form…"), false
 	default:
-		text = l10n.T("Waiting for the session's form update…") + "\n" + text
+		return l10n.T("Waiting for the session's form update…"), false
 	}
-	return text
 }
 
 // addNotificationCard lays out an ordinary card: header, message (or the form
@@ -278,7 +386,11 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	sessionID := dashboard.notificationDestination(entry)
 	formRequested := dashboard.cardFormRequested(entry)
 
+	activity := dashboard.PriorityTab() == PriorityTabActivity
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		if activity {
+			drawActivityHeaderBand(frame, row)
+		}
 		now := uint64(max(c.now.Unix(), 0))
 		recencySeconds := entry.recency / 1_000
 		age := l10n.T("age unknown")
@@ -311,6 +423,11 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 			area,
 		)
 	})
+
+	if activity && !active {
+		c.addNotificationPreview(stream, index, entry.sessionID, dashboard.selectedNotificationText(entry))
+		return -1
+	}
 
 	// The form is answered inline only on the active card, only when the
 	// holder chat has the published request selected, and only when it fits
@@ -359,6 +476,25 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	return replyRow
 }
 
+// entryElicitationRequest is the pending request a card's form names, from
+// the holder session's pending requests or, for a reviewer's question, the
+// review that asked it; nil while neither has it.
+func (d *DashboardState) entryElicitationRequest(sessionID, requestID string) *core.ElicitationRequest {
+	role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
+	if detail := (*d.sessionDetails.Get())[sessionID]; detail != nil {
+		for i := range detail.pendingElicitations {
+			request := &detail.pendingElicitations[i]
+			if request.ID == requestID || reviewer && request.ID == inner {
+				return request
+			}
+		}
+	}
+	if reviewer {
+		return d.sessionReviewerQuestion(sessionID, role, inner)
+	}
+	return nil
+}
+
 // addElicitationCard renders a question in the Decisions stream.
 func (c *streamContext) addElicitationCard(stream *priorityStream, index int, entry *NotificationEntry, active bool) int {
 	dashboard := c.dashboard
@@ -368,33 +504,19 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	requestID, _ := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published)
 	formOpen := false
 	natural := 0
-	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.SelectElicitationRequest(requestID) {
+	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.HasLiveComposer() && dashboard.ChatInputAvailable(sessionID) && c.activeChat.SelectElicitationRequest(requestID) {
 		natural, formOpen = c.activeChat.ElicitationCardHeight(c.width)
 	}
 	permission := formOpen && c.activeChat.ElicitationIsToolPermission()
 	headline := ""
-	role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
-	found := false
-	if detail := (*dashboard.sessionDetails.Get())[sessionID]; detail != nil {
-		for _, request := range detail.pendingElicitations {
-			if request.ID == requestID || reviewer && request.ID == inner {
-				permission = request.ToolPermission != nil
-				if request.Title != nil {
-					headline = *request.Title
-				}
-				found = true
-				break
-			}
+	previewRequest := dashboard.entryElicitationRequest(sessionID, requestID)
+	if previewRequest != nil {
+		permission = previewRequest.ToolPermission != nil
+		if previewRequest.Title != nil {
+			headline = *previewRequest.Title
 		}
 	}
-	if !found && reviewer {
-		if request := dashboard.sessionReviewerQuestion(sessionID, role, inner); request != nil {
-			permission = request.ToolPermission != nil
-			if request.Title != nil {
-				headline = *request.Title
-			}
-		}
-	}
+
 	// The request's title stays above its form while it is answered: the
 	// borderless form draws the field and message, not the request title.
 	height := 0
@@ -409,6 +531,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			height = min(max(natural, minimum), available)
 		}
 	}
+	showPreview := height == 0 && previewRequest != nil
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		badge := " " + l10n.T("QUESTION") + " "
 		badgeStyle := chat.FocusControl()
@@ -432,7 +555,8 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 		age := decisionAge(c.now.UnixMilli(), int64(entry.recency))
 		left := chat.LineFrom(chat.StyledSpan(badge, badgeStyle), chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", entry.project, entry.title, age), chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold)))
 		area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
-		dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
+		control := c.cardControl(entry)
+		dashboard.surfaceForm.Register(control, chat.ControlKindButton{}, area, true)
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, leftWidth))), area)
 		if statusWidth > 0 {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(status, statusWidth-1, TruncatePlain), style))), uv.Rect(row.Max.X-statusWidth+1, row.Min.Y, statusWidth-1, 1))
@@ -443,6 +567,31 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	}
 	if height > 0 {
 		c.addCardFormBlock(stream, index, entry, sessionID, height, true)
+	} else if showPreview {
+		if stream.previews == nil {
+			stream.previews = make(map[int]priorityPreviewKey)
+		}
+		stream.previews[index] = priorityPreviewKey{card: entry.key(), sessionID: sessionID, requestID: requestID}
+		rows := c.cachedElicitationPreview(entry, sessionID, requestID, *previewRequest)
+		// The active card's status replaces the preview's "Click to answer"
+		// hint, the last row. Loading and failure lead, where a tall card
+		// revealed from its top shows them; the enlarge hint follows the
+		// question, as in the fallback text.
+		status, after := "", false
+		if active {
+			rows = rows[:len(rows)-1]
+			status, after = c.formStatusText(sessionID, true, formOpen)
+			if !after {
+				c.addWrappedText(stream, index, sessionID, status)
+			}
+		}
+		for _, row := range rows {
+			row.card = index
+			stream.appendRow(row)
+		}
+		if active && after {
+			c.addWrappedText(stream, index, sessionID, status)
+		}
 	} else {
 		c.addWrappedText(stream, index, entry.sessionID, c.notificationCardText(entry, active, false, formOpen, false))
 	}
@@ -459,19 +608,90 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	return -1
 }
 
-// addWrappedText adds text as wrapped rows that can be selected, reusing
-// the session's cached layout when its text and the width are unchanged.
+func activityHeaderBandStyle() chat.Style {
+	if chat.ReverseVideo() {
+		return chat.Style{}.Add(chat.ModifierReversed)
+	}
+	return chat.Style{}.Background(chat.ThemePalette().SurfaceRaised)
+}
+
+func drawActivityHeaderBand(frame *chat.Frame, row uv.Rectangle) {
+	style := activityHeaderBandStyle()
+	frame.RenderWidget(chat.NewParagraph(chat.RawText(strings.Repeat(" ", row.Dx()))).WithStyle(style), row)
+}
+
+type activityPreviewGroup struct {
+	textHash uint64
+	text     string
+	layout   chat.SelectableText
+}
+
+// addActivityPreview paints cached rows and retains their copy metadata.
+func (c *streamContext) addActivityPreview(stream *priorityStream, card int, groups []activityPreviewGroup, total int) {
+	remaining := min(total, 5)
+	for _, group := range groups {
+		if remaining == 0 {
+			break
+		}
+		lines := group.layout.Rows()
+		count := min(len(lines), remaining)
+		cut := total > 5 && count == remaining
+		selected := group.layout.Prefix(count)
+		selectionWidth := c.width
+		if cut {
+			marker := chat.ClipLineToWidth(chat.RawLine(chat.ThemeGlyphs().Ellipsis), c.width)
+			selectionWidth = max(c.width-marker.Width(), 0)
+			selected = selected.ClipLastRow(selectionWidth)
+		}
+		for i, line := range lines[:count] {
+			if cut && i == count-1 {
+				marker := chat.ClipLineToWidth(chat.RawLine(chat.ThemeGlyphs().Ellipsis), c.width)
+				line = chat.ClipLineToWidth(line, selectionWidth)
+				line.Spans = append(line.Spans, marker.Spans...)
+			}
+			row := streamRow{card: card, continuation: i > 0, paint: func(frame *chat.Frame, row uv.Rectangle) {
+				frame.RenderWidget(chat.NewParagraph(chat.TextFrom(line)), row)
+			}}
+			if i == 0 {
+				row.text = group.text
+				row.textHash = group.textHash
+				row.selectable = &selected
+				row.selectionWidth = selectionWidth
+			}
+			stream.appendRow(row)
+		}
+		remaining -= count
+	}
+}
+
+func (c *streamContext) addNotificationPreview(stream *priorityStream, card int, sessionID, text string) {
+	wrapped := c.dashboard.wrappedNotificationText(sessionID, text, c.width)
+	var groups []activityPreviewGroup
+	remaining := 5
+	for i, part := range wrapped.parts {
+		if remaining <= 0 {
+			break
+		}
+		groups = append(groups, activityPreviewGroup{text: wrapped.logical[i], textHash: wrapped.hashes[i], layout: part})
+		remaining -= len(part.Rows())
+	}
+	c.addActivityPreview(stream, card, groups, wrapped.rows)
+}
+
+// addWrappedText uses the cached layout for both paint and selection.
 func (c *streamContext) addWrappedText(stream *priorityStream, card int, sessionID, text string) {
 	wrapped := c.dashboard.wrappedNotificationText(sessionID, text, c.width)
-	for group, lines := range wrapped.lines {
-		for index, line := range lines {
-			shown := ""
-			if index == 0 {
-				shown = wrapped.logical[group]
-			}
-			stream.appendRow(streamRow{card: card, text: shown, continuation: index > 0, paint: func(frame *chat.Frame, row uv.Rectangle) {
+	for group, part := range wrapped.parts {
+		for index, line := range part.Rows() {
+			row := streamRow{card: card, continuation: index > 0, paint: func(frame *chat.Frame, row uv.Rectangle) {
 				frame.RenderWidget(chat.NewParagraph(chat.TextFrom(line)), row)
-			}})
+			}}
+			if index == 0 {
+				row.text = wrapped.logical[group]
+				row.textHash = wrapped.hashes[group]
+				row.selectable = &wrapped.parts[group]
+			}
+			stream.appendRow(row)
 		}
 	}
 }
@@ -510,6 +730,15 @@ func (c *streamContext) addCardFormBlock(stream *priorityStream, index int, entr
 		}
 		var surfaces chat.FrameSurfaces
 		if borderless {
+			// The card's live form replaced its preview, whichever question it
+			// now shows.
+			state := &dashboard.notifications.priority
+			if state.previewGesture != nil && state.previewGesture.key.card == entry.key() {
+				state.previewGesture.transitioned = true
+			}
+			if state.previewClick != nil && state.previewClick.card == entry.key() {
+				state.previewClick.transitioned = true
+			}
 			surfaces = activeChat.DrawElicitationCardIn(frame, body, c.focused && !dashboard.ModalOpen())
 		} else {
 			surfaces = activeChat.DrawElicitationIn(frame, body, c.focused && !dashboard.ModalOpen())

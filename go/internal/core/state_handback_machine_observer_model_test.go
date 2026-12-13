@@ -5,7 +5,11 @@
 package core
 
 import (
+	"fmt"
+	"iter"
 	"slices"
+
+	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"testing"
 )
 
@@ -152,49 +156,66 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 	return n, true
 }
 
-func (m observerModel) Properties() []ModelProperty[obsState] {
-	props := []ModelProperty[obsState]{
-		// A woken child's settled turn is judged again for parking (#1807).
-		ModelSometimesProperty("settled_turn_redispatched", func(s obsState) bool { return s.redispatched }),
-		ModelAlwaysProperty("waking_settles", func(s obsState) bool {
-			return !modelIsTerminal(m, s) || (s.waking && s.daemonUp && s.workerUp && s.observed)
-		}),
-	}
-	for _, entry := range obsActions {
-		for _, fault := range entry.faults {
-			switch fault {
-			case hbFaultDaemonCrash:
-				props = append(props, ModelSometimesProperty("daemon_crash_reachable", func(s obsState) bool {
-					return s.faults.hasFired(hbFaultDaemonCrash)
-				}))
-			case hbFaultWorkerCrash:
-				props = append(props, ModelSometimesProperty("worker_crash_reachable", func(s obsState) bool {
-					return s.faults.hasFired(hbFaultWorkerCrash)
-				}))
-			case hbFaultQuery:
-				props = append(props, ModelSometimesProperty("query_reply_loss_reachable", func(s obsState) bool {
-					return s.faults.hasFired(hbFaultQuery)
-				}))
-			default:
-				panic("fault is not used by observer scenario")
+func (s obsState) Clone() obsState { return s }
+
+func (s obsState) Key() string {
+	return fmt.Sprintf("faults=%d/%d\nnoticed=%d/%t\nwaking=%t daemon=%t worker=%t\nobserver=%t observed=%t query=%t redispatched=%t\n", s.faults.allowed, s.faults.fired, s.noticed.value, s.noticed.some, s.waking, s.daemonUp, s.workerUp, s.observerLive, s.observed, s.queryReply, s.redispatched)
+}
+
+func (m observerModel) Name() string { return "observer" }
+
+func (m observerModel) Moves(s obsState) iter.Seq2[string, obsState] {
+	return func(yield func(string, obsState) bool) {
+		for _, action := range m.Actions(s) {
+			next, ok := m.NextState(s, action)
+			if ok && !yield(fmt.Sprintf("action %d", action), next) {
+				return
 			}
 		}
 	}
-	return props
 }
 
-func (m observerModel) Key(s obsState) string { return modelKey(s) }
-
-// ValueKey identifies a state by its value: no field is a slice, map or
-// function.
-func (m observerModel) ValueKey(s obsState) any { return s }
+func (m observerModel) terminal(s obsState) bool {
+	for range m.Moves(s) {
+		return false
+	}
+	return true
+}
 
 func TestObserverReplacementProperties(t *testing.T) {
 	t.Parallel()
 	model := observerModel{}
-	modelAssertAcyclic(t, model)
-	checker := modelCheck(model, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	checker.AssertProperties(t)
+	sys := modelcheck.New(model.InitStates()...).Actor(model).Acyclic("acyclic")
+	sys.Reachable("settled_turn_redispatched", func(s obsState) bool { return s.redispatched })
+	sys.Invariant("waking_settles", func(s obsState) error {
+		if model.terminal(s) && !(s.waking && s.daemonUp && s.workerUp && s.observed) {
+			return fmt.Errorf("waking did not settle")
+		}
+		return nil
+	})
+	for _, entry := range obsActions {
+		for _, fault := range entry.faults {
+			var name string
+			switch fault {
+			case hbFaultDaemonCrash:
+				name = "daemon_crash_reachable"
+			case hbFaultWorkerCrash:
+				name = "worker_crash_reachable"
+			case hbFaultQuery:
+				name = "query_reply_loss_reachable"
+			default:
+				panic("fault is not used by observer scenario")
+			}
+			sys.Reachable(name, func(s obsState) bool { return s.faults.hasFired(fault) })
+		}
+	}
+	res := sys.Check(t, modelcheck.Options{})
+	if res.Truncated {
+		t.Fatal("exploration truncated")
+	}
+	for _, name := range []string{"daemon_crash_reachable", "worker_crash_reachable", "query_reply_loss_reachable"} {
+		if _, ok := res.Witness(name); !ok {
+			t.Errorf("missing fault witness %s", name)
+		}
+	}
 }

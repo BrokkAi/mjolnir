@@ -1069,6 +1069,17 @@ func execContainerDaemon(ctx context.Context, program string, spec *containerSpe
 		"--env=MJ_DAEMON_TOKEN",
 	}
 	environment := [][2]string{{"MJ_DAEMON_TOKEN", token}}
+	if instance, ok := core.InstanceName(); ok {
+		args = append(args, "--env=MJ_INSTANCE")
+		environment = append(environment, [2]string{"MJ_INSTANCE", instance})
+	}
+	for _, name := range daemonTelemetryEnvironment {
+		if value, ok := os.LookupEnv(name); ok {
+			args = append(args, "--env="+name)
+			environment = append(environment, [2]string{name, value})
+		}
+	}
+
 	if apiToken != nil {
 		args = append(args,
 			"--env=MJ_DAEMON_API_LISTEN=0.0.0.0:"+strconv.Itoa(int(containerAPIPort)),

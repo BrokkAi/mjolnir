@@ -580,7 +580,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			omittedFiltered++
 			continue
 		}
-		if hideDefault && (record == nil || record.IsCleanlyStopped()) {
+		if hideDefault && (record == nil || (record.IsCleanlyStopped() && !observation.isAutoSuspended())) {
 			omittedStopped++
 			continue
 		}
@@ -632,12 +632,12 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		if observedChild, found := summaries[childID]; found {
 			summary, progress = observedChild.summary, &observedChild.progress
 		}
-		state, output, finished := subagentStatus(cand.observation.record, summary, starts[childID], nil, cand.observation.closeRequested, progress)
+		state, output, finished := subagentStatus(cand.observation.record, summary, starts[childID], nil, cand.observation.closeRequested, progress, cand.observation.isAutoSuspended())
 		state, output, _ = inputs.Status(childID, cand.observation.record, struct {
 			V0 string
 			V1 *string
 			V2 bool
-		}{state, output, finished})
+		}{state, output, finished}, cand.observation.isAutoSuspended())
 		if stateFilter && !slices.Contains(action.State, state) {
 			omittedFiltered++
 			continue
@@ -722,7 +722,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			}
 		}
 		markParkedObserved(entry, item.observation)
-		markPromptable(entry, state, progress, item.observation.record)
+		markPromptable(entry, state, progress, item.observation.record, item.observation.isAutoSuspended())
 		if held, ok := progress.Report.(core.ReportStateHeld); ok {
 			entry.Set("waiting_on", jsonvalue.Object{
 				{Key: "processes", Value: stringsValue(held.WaitingOn)},

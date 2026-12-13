@@ -1,0 +1,363 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func TestEc2ReplacementAdmissionBlockSerializedWithClaim(t *testing.T) {
+	old := filepath.Join(core.Ec2RecordsDir(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "id_ed25519")
+	next := filepath.Join(core.Ec2RecordsDir(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "id_ed25519")
+	cfg := core.DefaultConfig()
+	cfg.Targets["primary"] = core.TargetTemplateSshBare{SSH: core.SshConnection{IdentityFile: &old}}
+	cfg.Targets["alternate"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{IdentityFile: &old}}
+	r := &RuntimeState{ownerField: async.NewMutex(newRuntimeStateOwner(controller.Controller{Config: cfg, State: core.NewStateState()}, func(string, string) {}))}
+	release, err := r.acquireEc2AdmissionGuard(&cfg, "primary")
+	if err != nil || !r.hasPreSwapAdmissionsForEc2Identity(old) {
+		t.Fatalf("admission: %v", err)
+	}
+	validated := make(chan struct{})
+	resume := make(chan struct{})
+	placed := make(chan bool, 1)
+	go func() {
+		validation, err := r.acquireEc2AdmissionGuard(&cfg, "primary")
+		if err != nil {
+			placed <- true
+			return
+		}
+		validation()
+		close(validated)
+		<-resume
+		dispatch, err := r.acquireEc2AdmissionGuard(&cfg, "primary")
+		if err == nil {
+			dispatch()
+			placed <- true
+			return
+		}
+		placed <- false
+	}()
+	<-validated
+	r.markEc2OperationDead(old, "machine", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "terminated")
+	close(resume)
+	if <-placed {
+		t.Fatal("placement crossed a dead operation claim")
+	}
+
+	for _, id := range []string{"primary", "alternate"} {
+		if _, err := r.acquireEc2AdmissionGuard(&cfg, id); err == nil {
+			t.Fatalf("dead target %s admitted", id)
+		}
+	}
+	release()
+	release()
+	if r.hasPreSwapAdmissionsForEc2Identity(old) {
+		t.Fatal("reservation leaked")
+	}
+	newCfg := cfg
+	newCfg.Targets = map[string]core.TargetTemplate{"primary": core.TargetTemplateSshBare{SSH: core.SshConnection{IdentityFile: &next}}}
+	withOwner(r, func(o *runtimeStateOwner) struct{} { o.controllerField.Config = newCfg; return struct{}{} })
+	r.clearEc2OperationDeadAfterReload(old)
+	if _, err := r.acquireEc2AdmissionGuard(&cfg, "primary"); err == nil {
+		t.Fatal("stale snapshot admitted")
+	}
+}
+
+func TestEc2ReplacementAdmissionBlockHydration(t *testing.T) {
+	isolateTestStore(t)
+	installIsolatedWriter(t)
+	cfg := core.DefaultConfig()
+	for name, operation := range map[string]string{"row": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tombstone": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "paused": "cccccccccccccccccccccccccccccccc", "failed": "dddddddddddddddddddddddddddddddd"} {
+		identity := filepath.Join(core.Ec2RecordsDir(), operation, "id_ed25519")
+		ssh := core.SshConnection{IdentityFile: &identity}
+		cfg.Machines[core.MachineID(name)] = core.MachineSsh{SSH: ssh}
+		cfg.Targets[name] = core.TargetTemplateSshBare{SSH: ssh}
+	}
+	row := core.Ec2HostReplacementRecord{TargetName: "row", ReplacementID: "r", OldOperation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	for name, phase := range map[string]core.Ec2HostReplacementPhase{"paused": core.Ec2ReplacementPhasePaused, "failed": core.Ec2ReplacementPhaseFailed} {
+		operation := "cccccccccccccccccccccccccccccccc"
+		if name == "failed" {
+			operation = "dddddddddddddddddddddddddddddddd"
+		}
+		row.TargetName, row.OldOperation = name, operation
+		if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+			t.Fatalf("claim %s: %v %v", name, ok, err)
+		}
+		if _, ok, err := store.UpdateEc2HostReplacementCAS(name, "r", core.Ec2ReplacementPhaseFencing, func(row *core.Ec2HostReplacementRecord) error { row.Phase = phase; return nil }); err != nil || !ok {
+			t.Fatalf("phase %s: %v %v", name, ok, err)
+		}
+	}
+	record := controller.Ec2Record{Operation: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Target: "tombstone", Region: "region", Account: "account", State: controller.Ec2RecordStateCleanedUp, InstanceTerminated: true, ReplacementTombstone: true}
+	if err := os.MkdirAll(filepath.Join(core.Ec2RecordsDir(), record.Operation), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := record.Save(core.Ec2RecordsDir()); err != nil {
+		t.Fatal(err)
+	}
+	r := &RuntimeState{ownerField: async.NewMutex(newRuntimeStateOwner(controller.Controller{Config: cfg, State: core.NewStateState()}, func(string, string) {}))}
+	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"row", "tombstone", "paused", "failed"} {
+		if _, err := r.acquireEc2AdmissionGuard(&cfg, id); err == nil {
+			t.Errorf("%s admitted", id)
+		}
+	}
+}
+
+func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
+	for _, kind := range []string{"row", "tombstone", "unreadable"} {
+		t.Run(kind, func(t *testing.T) {
+			if !isolatedTestStore(t, daemonTestsModule) {
+				return
+			}
+			operation := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			identity := filepath.Join(core.Ec2RecordsDir(), operation, "id_ed25519")
+			ssh := core.SshConnection{Host: "dead.example", IdentityFile: &identity}
+			config := core.DefaultConfig()
+			config.Machines[core.MachineID("spot")] = core.MachineSsh{SSH: ssh, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+			config.Targets["spot"] = core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "row" {
+				row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: operation, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+				if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+					t.Fatalf("claim: %v %v", ok, err)
+				}
+			} else if kind == "unreadable" {
+				dir := filepath.Join(core.Ec2RecordsDir(), operation)
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "resources.json"), []byte("bad json"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				record := controller.Ec2Record{Operation: operation, Target: "spot", Region: "region", Account: "account", State: controller.Ec2RecordStateCleanedUp, InstanceTerminated: true, ReplacementTombstone: true}
+				if err := os.MkdirAll(filepath.Join(core.Ec2RecordsDir(), operation), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := record.Save(core.Ec2RecordsDir()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			workspace, err := store.CreateWorkspace("Interrupted EC2 create")
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := runtimeTestSession("11111111111111111111111111111111", workspace.ID, core.SessionStateProvisioning)
+			session.TargetTemplateID = "spot"
+			if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+				t.Fatal(err)
+			}
+			intents, err := store.LoadSessionCreateIntents()
+			if err != nil || len(intents) != 1 {
+				t.Fatalf("intents %v: %v", intents, err)
+			}
+			state := testRuntimeStateLoadingTheStore(t)
+			startup, err := core.UpgradeStartupRecovery()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer startup.Release()
+			if err := state.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := state.recoverCreates(t.Context(), t.Context(), intents); err != nil {
+				t.Fatalf("startup failed: %v", err)
+			}
+			startup.Release()
+			pollDaemonTest(t, daemonTestWait, "dead create settlement", func() bool {
+				record, err := store.ReadDurableSessionRecord(session.ID)
+				return err == nil && record != nil && store.FailedFirstLaunch(record, false, nil)
+			})
+			present, err := store.HasSessionCreateIntent(session.ID)
+			if err != nil || present {
+				t.Fatalf("create intent remains: %v %v", present, err)
+			}
+		})
+	}
+}
+
+func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T) {
+	isolateTestStore(t)
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	cfg := core.DefaultConfig()
+	brokenOp := strings.Repeat("a", 32)
+	healthyOp := strings.Repeat("b", 32)
+	for name, op := range map[string]string{"broken": brokenOp, "healthy": healthyOp} {
+		identity := filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519")
+		ssh := core.SshConnection{IdentityFile: &identity}
+		cfg.Machines[core.MachineID(name)] = core.MachineSsh{SSH: ssh}
+		cfg.Targets[name] = core.TargetTemplateSshBare{SSH: ssh}
+	}
+	dir := filepath.Join(core.Ec2RecordsDir(), brokenOp)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "resources.json"), []byte("invalid json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	healthy := controller.Ec2Record{Operation: healthyOp, Target: "healthy", Region: "region", State: controller.Ec2RecordStateActive}
+	if err := healthy.Save(core.Ec2RecordsDir()); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeState(t)
+	withOwner(r, func(o *runtimeStateOwner) struct{} { o.controllerField.Config = cfg; return struct{}{} })
+	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.acquireEc2AdmissionGuard(&cfg, "broken"); err == nil {
+		t.Fatal("broken target admitted")
+	}
+	release, err := r.acquireEc2AdmissionGuard(&cfg, "healthy")
+	if err != nil {
+		t.Fatalf("healthy target blocked: %v", err)
+	}
+	release()
+	notices := r.notices.Lock()
+	found := false
+	for _, n := range *notices {
+		if strings.Contains(n.notice.Text, "broken") && strings.Contains(n.notice.Text, brokenOp) {
+			found = true
+		}
+	}
+	r.notices.Unlock()
+	if !found {
+		t.Fatal("missing broken-target notice")
+	}
+}
+
+func TestEc2AdmissionUnreadableRevalidation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	cfg := core.DefaultConfig()
+	ops := map[string]string{"healthy": strings.Repeat("a", 32), "terminated": strings.Repeat("b", 32), "row": strings.Repeat("c", 32), "concurrent": strings.Repeat("d", 32)}
+	for name, op := range ops {
+		identity := filepath.Join(root, op, "id_ed25519")
+		ssh := core.SshConnection{IdentityFile: &identity}
+		cfg.Machines[core.MachineID(name)] = core.MachineSsh{SSH: ssh}
+		cfg.Targets[name] = core.TargetTemplateSshBare{SSH: ssh}
+		dir := filepath.Join(root, op)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "resources.json"), []byte("bad json"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := core.Ec2HostReplacementRecord{TargetName: "row", ReplacementID: "r", OldOperation: ops["row"], Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim %v", err)
+	}
+	if _, ok, err := store.UpdateEc2HostReplacementCAS("row", "r", row.Phase, func(r *core.Ec2HostReplacementRecord) error { r.Phase = core.Ec2ReplacementPhasePaused; return nil }); err != nil || !ok {
+		t.Fatalf("pause %v", err)
+	}
+	r := testRuntimeState(t)
+	withOwner(r, func(o *runtimeStateOwner) struct{} { o.controllerField.Config = cfg; return struct{}{} })
+	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	expectRefusal := func(name, contains string) {
+		t.Helper()
+		_, err := r.acquireEc2AdmissionGuard(&cfg, name)
+		var refusal *ec2AdmissionError
+		if !errors.As(err, &refusal) || !strings.Contains(err.Error(), contains) {
+			t.Fatalf("%s error %v", name, err)
+		}
+	}
+	expectRefusal("healthy", "could not be read")
+	if err := os.Remove(filepath.Join(root, ops["healthy"], "resources.json")); err != nil {
+		t.Fatal(err)
+	}
+	expectRefusal("healthy", "is missing")
+	save := func(name string, dead bool) {
+		t.Helper()
+		rec := controller.Ec2Record{Operation: ops[name], Target: name, Region: "region", State: controller.Ec2RecordStateActive, InstanceTerminated: dead, ReplacementTombstone: dead}
+		if err := rec.Save(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("healthy", false)
+	release, err := r.acquireEc2AdmissionGuard(&cfg, "healthy")
+	if err != nil {
+		t.Fatalf("healthy repair %v", err)
+	}
+	release()
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{})
+	s.wakes.stop()
+	woken := make(chan string, 1)
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Second, func(_ context.Context, name string, _ bool) { woken <- name })
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	save("terminated", true)
+	expectRefusal("terminated", "terminated or replaced")
+	select {
+	case name := <-woken:
+		if name != "terminated" {
+			t.Fatalf("wake %s", name)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("replacement recovery not woken")
+	}
+	save("row", false)
+	expectRefusal("row", "terminated or replaced")
+	save("concurrent", false)
+	identity := filepath.Join(root, ops["concurrent"], "id_ed25519")
+	done := make(chan struct{})
+	go func() { r.markEc2OperationDead(identity, "concurrent", ops["concurrent"], "confirmed"); close(done) }()
+	<-done
+	r.markEc2OperationUnreadable(identity, "concurrent", ops["concurrent"], "unreadable")
+	expectRefusal("concurrent", "terminated or replaced")
+
+	for range 25 {
+		withOwner(r, func(o *runtimeStateOwner) struct{} {
+			delete(o.deadConfiguredEc2Operations, identity)
+			return struct{}{}
+		})
+		r.markEc2OperationUnreadable(identity, "concurrent", ops["concurrent"], "unreadable")
+		start := make(chan struct{})
+		marked := make(chan struct{})
+		admitted := make(chan error, 1)
+		go func() {
+			<-start
+			r.markEc2OperationDead(identity, "concurrent", ops["concurrent"], "confirmed")
+			close(marked)
+		}()
+		go func() {
+			<-start
+			release, err := r.acquireEc2AdmissionGuard(&cfg, "concurrent")
+			if err == nil {
+				release()
+			}
+			admitted <- err
+		}()
+		close(start)
+		<-marked
+		err := <-admitted
+		if err != nil {
+			var refusal *ec2AdmissionError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		}
+		expectRefusal("concurrent", "terminated or replaced")
+	}
+}

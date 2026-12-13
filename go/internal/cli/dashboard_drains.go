@@ -637,7 +637,7 @@ func (c *dashboardContext) drainRuntimeConfig() {
 		return
 	}
 	config := latest.Config
-	c.dashboard.SetRuntimeConfig(config, latest.Availability)
+	c.dashboard.SetRuntimeConfigWithKeys(config, latest.Availability, latest.ProfileCapabilityKeys)
 	c.autoAfk.setEnabled(config.Advanced.AutoAfkMinutes > 0)
 	// The chat's copy of `[review]` follows the daemon's, so `/review
 	// status` and the composer's armed indicator report what is actually

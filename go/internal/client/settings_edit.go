@@ -349,7 +349,7 @@ func (s SettingsText) StageAll(draft *any, edits []wiretypes.SettingEdit) ([][]s
 
 // ProfileChangeNotice warns when a draft edit withdraws a model or effort
 // still selected elsewhere.
-func ProfileChangeNotice(before, after any, capabilities *core.ProfileCapabilitiesSnapshot) *string {
+func ProfileChangeNotice(before, after any, capabilities *core.ProfileCapabilitiesSnapshot, beforeKeys map[string]string) *string {
 	beforeConfig, err := ConfigFromDraft(before)
 	if err != nil {
 		return nil
@@ -358,8 +358,10 @@ func ProfileChangeNotice(before, after any, capabilities *core.ProfileCapabiliti
 	if err != nil {
 		return nil
 	}
-	orphaned := capabilities.OrphanedModelUses(&beforeConfig, &afterConfig)
-	return core.FormatOrphanedModelUsesNotice(orphaned)
+	afterKeys := core.CarryCapabilityKeys(&beforeConfig, beforeKeys, &afterConfig)
+	beforeView := core.ProfileCapabilitiesView{Snapshot: capabilities, Config: &beforeConfig, Keys: beforeKeys}
+	afterView := core.ProfileCapabilitiesView{Snapshot: capabilities, Config: &afterConfig, Keys: afterKeys}
+	return core.FormatOrphanedModelUsesNotice(core.OrphanedModelUses(beforeView, afterView))
 }
 
 // Toggle flips the checkbox at path, returning a notice for a disabled

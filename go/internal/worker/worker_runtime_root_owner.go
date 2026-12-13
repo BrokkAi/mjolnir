@@ -146,16 +146,48 @@ func WorkerRootOwnerProbeUnlocked[T any](root string, inspect func() T) (RootLoc
 // lock, refusing a root another worker (or a legacy worker's control
 // socket) already owns.
 func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
+	result, err := acquireWorkerRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	switch result.status {
+	case rootOwnerHeld:
+		return nil, fmt.Errorf("a worker already owns %s", result.root)
+	case rootOwnerLegacy:
+		return nil, fmt.Errorf("a worker is already running at %s", result.root)
+	case rootOwnerAcquired:
+		return result.owner, nil
+	default:
+		panic("invalid root acquisition status")
+	}
+}
+
+type rootOwnerStatus uint8
+
+const (
+	rootOwnerAcquired rootOwnerStatus = iota
+	rootOwnerHeld
+	rootOwnerLegacy
+)
+
+type rootOwnerAcquisition struct {
+	root   string
+	owner  *WorkerRootOwner
+	status rootOwnerStatus
+}
+
+// acquireWorkerRoot is the single decision point for all root owners.
+func acquireWorkerRoot(root string) (rootOwnerAcquisition, error) {
 	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
-		return nil, fmt.Errorf("create worker root %s: %w", root, err)
+		return rootOwnerAcquisition{}, fmt.Errorf("create worker root %s: %w", root, err)
 	}
 	root, err := core.Canonicalize(root)
 	if err != nil {
-		return nil, err
+		return rootOwnerAcquisition{}, err
 	}
 	file, err := os.OpenFile(filepath.Join(root, "worker.lock"), os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
-		return nil, err
+		return rootOwnerAcquisition{}, err
 	}
 	// A lock probe briefly holds a shared lock while inspecting the root.
 	// A worker starting then sees a held lock that is not a worker's,
@@ -168,14 +200,14 @@ func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
 		locked, err := rootOwnerTryLock(file, false)
 		if err != nil {
 			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
-			return nil, fmt.Errorf("lock worker root: %w", err)
+			return rootOwnerAcquisition{}, fmt.Errorf("lock worker root: %w", err)
 		}
 		if locked {
 			break
 		}
 		if !time.Now().Before(deadline) {
 			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
-			return nil, fmt.Errorf("a worker already owns %s", root)
+			return rootOwnerAcquisition{root: root, status: rootOwnerHeld}, nil
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -185,9 +217,9 @@ func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
 	if conn, err := core.ConnectLocalStream(filepath.Join(root, "control.sock")); err == nil {
 		conn.Close()
 		owner.Release()
-		return nil, fmt.Errorf("a worker is already running at %s", root)
+		return rootOwnerAcquisition{root: root, status: rootOwnerLegacy}, nil
 	}
-	return owner, nil
+	return rootOwnerAcquisition{root: root, owner: owner, status: rootOwnerAcquired}, nil
 }
 
 // Root is the canonical worker root.

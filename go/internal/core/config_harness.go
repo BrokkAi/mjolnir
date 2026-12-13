@@ -66,6 +66,12 @@ func HarnessKindOrdinal(kind HarnessKind) int {
 	return len(HarnessKindAll)
 }
 
+// UnknownHarnessKindError identifies an unsupported stored harness.
+type UnknownHarnessKindError struct{ Err error }
+
+func (e *UnknownHarnessKindError) Error() string { return e.Err.Error() }
+func (e *UnknownHarnessKindError) Unwrap() error { return e.Err }
+
 func (k *HarnessKind) UnmarshalText(text []byte) error {
 	for _, kind := range HarnessKindAll {
 		if string(kind) == string(text) {
@@ -78,7 +84,7 @@ func (k *HarnessKind) UnmarshalText(text []byte) error {
 	for i, kind := range HarnessKindAll {
 		expected[i] = string(kind)
 	}
-	return serdeUnknownVariant(string(text), expected...)
+	return &UnknownHarnessKindError{Err: serdeUnknownVariant(string(text), expected...)}
 }
 
 // AntigravityQuotaPool is one of the independent subscription pools returned
@@ -2186,13 +2192,15 @@ func (h *HarnessProfile) UnmarshalJSON(data []byte) error {
 }
 
 // ProfileDiscoveryInputs is the inputs that change advertised models and
-// efforts. Session defaults and UI preferences are deliberately absent. Use
-// this projection in every cache.
+// efforts: saved profile configuration and the names of inherited provider
+// keys the loading process resolves. Session defaults and UI preferences are
+// deliberately absent. Use this projection in every cache.
 //
 // The managed harness pin is absent too, although an upgrade changes what a
 // harness advertises: the daemon holds discovered capabilities only in
 // memory, so its catalogue never outlives the binary whose pins probed it,
-// and a client built with other pins must still find the daemon's entries.
+// and a dashboard of another build rebuilds these keys itself (#2087) and
+// must still find the daemon's entries.
 type ProfileDiscoveryInputs struct {
 	Kind        HarnessKind                 `json:"kind"`
 	Home        string                      `json:"home"`

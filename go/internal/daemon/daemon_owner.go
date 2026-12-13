@@ -251,12 +251,15 @@ func (p *pollableWorkerInputs) prepare() []sessiontypes.RelaySessionTarget {
 // Records, control ownership and eligibility change under one lock. External
 // work receives copied inputs and reports its result back to this owner.
 type runtimeStateOwner struct {
-	controllerField controller.Controller
-	roleSync        *async.Unbounded[roleSyncRequest]
+	deadConfiguredEc2Operations map[string]deadEc2OperationInfo
+	preSwapAdmissions           map[string]int
+	controllerField             controller.Controller
+	roleSync                    *async.Unbounded[roleSyncRequest]
 	// The snapshot last handed to the persistence task. `None` after a write
 	// failed, so the next install retries the transition it swallowed.
 	lastRoleSnapshot *core.RoleAssignmentSnapshot
 	configSnapshot   core.SharedSnapshot[core.Config]
+	configKeys       map[string]string
 	lifecycle        map[string]*activeLifecycle
 	lifecycleIntents map[string][]*arcIdentity
 	// Children with input being routed to them, by count: a park refuses
@@ -621,6 +624,7 @@ func (r *runtimeStateOwner) installConfig(config core.Config) *async.OneshotRece
 			r.machineGained.NotifyOne()
 		}
 		r.configSnapshot = core.NewSharedSnapshot(config)
+		r.configKeys = core.DaemonCapabilityKeys(&config)
 		r.controllerField.Config = config
 		// Role protection is classified from global config at refresh
 		// time; wake the telemetry task so the edit applies now.
@@ -691,6 +695,7 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 		lastRoleSnapshot:    &lastRoleSnapshot,
 		roleSync:            nil,
 		configSnapshot:      core.NewSharedSnapshot(controllerArg.Config),
+		configKeys:          core.DaemonCapabilityKeys(&controllerArg.Config),
 		controllerField:     controllerArg,
 		lifecycle:           map[string]*activeLifecycle{},
 		lifecycleIntents:    map[string][]*arcIdentity{},

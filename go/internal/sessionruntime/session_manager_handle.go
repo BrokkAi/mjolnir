@@ -36,16 +36,24 @@ func (r FinalSyncReceipt) String() string { //l10n:ignore debug form for logs an
 // SessionManagerControl is the cloneable command side of a session manager.
 // Copy it by value: every field is a shared handle.
 type SessionManagerControl struct {
-	SessionGate      *core.RecoveryGate
-	CredentialWakes  *CredentialWakes
-	HarnessFailure   *async.OnceLock[HarnessFailureHandler]
-	GuardianStage1   *async.OnceLock[GuardianStage1]
-	GuardianStats    *async.OnceLock[GuardianStatsRecorder]
-	SyncRepositories *async.OnceLock[SyncRepositoryProvider]
-	ModelPolicies    *async.WatchSender[map[string]SessionModelPolicy]
-	SessionCPU       *async.WatchReceiver[SessionCpuTable]
-	Commands         async.MpscSender[ManagerCommand]
-	Launches         *async.Unbounded[StartingEvent]
+	SessionGate        *core.RecoveryGate
+	CredentialWakes    *CredentialWakes
+	HarnessFailure     *async.OnceLock[HarnessFailureHandler]
+	SessionUnreachable *async.OnceLock[func(string)]
+	GuardianStage1     *async.OnceLock[GuardianStage1]
+	GuardianStats      *async.OnceLock[GuardianStatsRecorder]
+	SyncRepositories   *async.OnceLock[SyncRepositoryProvider]
+	ModelPolicies      *async.WatchSender[map[string]SessionModelPolicy]
+	SessionCPU         *async.WatchReceiver[SessionCpuTable]
+	Commands           async.MpscSender[ManagerCommand]
+	Launches           *async.Unbounded[StartingEvent]
+}
+
+// SetOnSessionUnreachable installs the transport failure notification once.
+func (c SessionManagerControl) SetOnSessionUnreachable(fn func(string)) {
+	if !c.SessionUnreachable.Set(fn) {
+		panic("session unreachable handler installed once")
+	}
 }
 
 // StartingSessionRegistration owns a pre-commit launch registration.
@@ -111,6 +119,7 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 	}
 	reply, response := async.NewOneshot[async.Result[FinalSyncReceipt]]()
 	if err := actor.Commands.Send(ctx, ActorCommandFinalLiveSync{
+		Context:      ctx,
 		Trigger:      trigger,
 		Repositories: repositories,
 		HistoryOnly:  historyOnly,
@@ -120,6 +129,10 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 	}
 	result, err := response.Recv(ctx)
 	if err != nil {
+		response.Drop()
+		if value, pending, _ := response.TryRecv(); !pending && value.Value.SyncExclusion != nil {
+			value.Value.SyncExclusion.Release()
+		}
 		return FinalSyncReceipt{}, fmt.Errorf("session actor stopped during final live sync: %w", err)
 	}
 	return result.Value, result.Err

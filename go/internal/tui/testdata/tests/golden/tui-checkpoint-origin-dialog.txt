@@ -4,14 +4,14 @@
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions                                                                                         │
 │ Create                                                                                  .        │
-│○ Priorit  ╭ × Repository history is missing ─────────────────────────────────────────╮           │
-│           │Repository: bifrost                                                       │           │
-│hel ─────  │                                                                          │           │
-│› ■ ACP p  │The configured source does not contain checkpoint base b41dc78.           │           │
-│  Stopped  │Checkpoint origin: https://github.com/BrokkAi/bifrost.git                 │  ─────────╯
-│  │ No me  │Configured source checked: BrokkAi/bifrost-dev                            │  ─────────╮
-│  │        │                                                                          │           │
-│           │Enter a GitHub origin or absolute local path that contains this history:  │  open.    │
+│           ╭ × Repository history is missing ─────────────────────────────────────────╮           │
+│  Priorit  │Repository: bifrost                                                       │           │
+│           │                                                                          │           │
+│hel ─────  │The configured source does not contain checkpoint base b41dc78.           │           │
+│› ■ ACP p  │Checkpoint origin: https://github.com/BrokkAi/bifrost.git                 │  ─────────╯
+│  Stopped  │Configured source checked: BrokkAi/bifrost-dev                            │  ─────────╮
+│  │ No me  │                                                                          │           │
+│  │        │Enter a GitHub origin or absolute local path that contains this history:  │  open.    │
 ╰─────────  │Source:                                                                   │  ─────────╯
 ╭ Targets   │                                                                          │  ── ▁   ▄ ╮
 │  Host /   │Type or paste into Source · Tab moves · Enter checks                      │   machine │
@@ -34,14 +34,14 @@ Cancel action focused: false
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
 ╭ Sessions                                                                                         │
 │ Create                                                                                  .        │
-│○ Priorit  ╭ × Repository history is missing ─────────────────────────────────────────╮           │
-│           │Repository: bifrost                                                       │           │
-│hel ─────  │                                                                          │           │
-│› ■ ACP p  │The configured source does not contain checkpoint base b41dc78.           │           │
-│  Stopped  │Checkpoint origin: https://github.com/BrokkAi/bifrost.git                 │  ─────────╯
-│  │ No me  │Configured source checked: BrokkAi/bifrost-dev                            │  ─────────╮
-│  │        │                                                                          │           │
-│           │Enter a GitHub origin or absolute local path that contains this history:  │  open.    │
+│           ╭ × Repository history is missing ─────────────────────────────────────────╮           │
+│  Priorit  │Repository: bifrost                                                       │           │
+│           │                                                                          │           │
+│hel ─────  │The configured source does not contain checkpoint base b41dc78.           │           │
+│› ■ ACP p  │Checkpoint origin: https://github.com/BrokkAi/bifrost.git                 │  ─────────╯
+│  Stopped  │Configured source checked: BrokkAi/bifrost-dev                            │  ─────────╮
+│  │ No me  │                                                                          │           │
+│  │        │Enter a GitHub origin or absolute local path that contains this history:  │  open.    │
 ╰─────────  │Source:                                                                   │  ─────────╯
 ╭ Targets   │                                                                          │  ── ▁   ▄ ╮
 │  Host /   │Type or paste into Source · Tab moves · Enter checks                      │   machine │

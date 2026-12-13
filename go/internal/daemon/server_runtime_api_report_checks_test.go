@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"slices"
@@ -27,8 +28,24 @@ type checkedChildrenExports struct {
 func (e *checkedChildrenExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
 	e.counts.Lock()
 	e.loads[id]++
+	closing := e.closing[id]
 	e.counts.Unlock()
-	return e.parkingTestExports.ChildParkSnapshot(id)
+	record, life, closeRequested, found := e.parkingTestExports.ChildParkSnapshot(id)
+	if found && closing {
+		life = core.ChildLifeClosing
+		closeRequested = true
+	}
+	return record, life, closeRequested, found
+}
+
+func (e *checkedChildrenExports) ChildReview(ctx context.Context, id string) childReview {
+	e.counts.Lock()
+	hook := e.onClose
+	e.counts.Unlock()
+	if hook != nil && id != "parent-1" {
+		hook(id)
+	}
+	return e.parkingTestExports.ChildReview(ctx, id)
 }
 
 func (e *checkedChildrenExports) CloseIsRequested(id string) bool {
