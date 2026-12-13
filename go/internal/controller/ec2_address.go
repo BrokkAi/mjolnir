@@ -155,6 +155,13 @@ func releaseEc2OperationEIPsForAllocation(ctx context.Context, cloud *Ec2Cloud, 
 					if err != nil {
 						return err
 					}
+					for _, address := range found {
+						managedBy, hasManager := Ec2Tag(address, "mj:managed-by")
+						opTag, hasOp := Ec2Tag(address, "mj:operation")
+						if !hasManager || managedBy != ec2Manager || !hasOp || opTag != operation {
+							return fmt.Errorf("saved Elastic IP allocation %s exists without expected ownership tags; restore its tags before destroying it", *knownAllocationID)
+						}
+					}
 					addresses = append(addresses, found...)
 				}
 			}

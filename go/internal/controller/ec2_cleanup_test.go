@@ -124,15 +124,16 @@ func ptrEc2Test(s string) *string { return &s }
 
 type replayAddressExecutor struct {
 	core.ProcessExecutor
-	t                            *testing.T
-	root, operation              string
-	released, failGroup, foreign bool
-	described                    int
+	t                                      *testing.T
+	root, operation                        string
+	released, failGroup, foreign, retagged bool
+	described                              int
 }
 
 func (e *replayAddressExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
 	args := strings.Join(cmd.Args, " ")
 	result := func(s string) (core.CommandOutput, error) { return core.CommandOutput{Stdout: []byte(s)}, nil }
+	ownerTags := fmt.Sprintf(`"Tags":[{"Key":"mj:managed-by","Value":"%s"},{"Key":"mj:operation","Value":"%s"}]`, ec2Manager, e.operation)
 	switch {
 	case strings.Contains(args, "describe-instances"):
 		return result(`{"Reservations":[]}`)
@@ -141,14 +142,17 @@ func (e *replayAddressExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutp
 			if e.released {
 				return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (InvalidAllocationID.NotFound) when calling Test: gone")}, nil
 			}
-			if e.foreign {
-				return result(`{"Addresses":[{"AllocationId":"eipalloc-1","AssociationId":"assoc","InstanceId":"i-other"}]}`)
+			if e.retagged {
+				return result(`{"Addresses":[{"AllocationId":"eipalloc-1","Tags":[{"Key":"mj:managed-by","Value":"other"}]}]}`)
 			}
-			return result(`{"Addresses":[{"AllocationId":"eipalloc-1"}]}`)
+			if e.foreign {
+				return result(`{"Addresses":[{"AllocationId":"eipalloc-1","AssociationId":"assoc","InstanceId":"i-other",` + ownerTags + `}]}`)
+			}
+			return result(`{"Addresses":[{"AllocationId":"eipalloc-1",` + ownerTags + `}]}`)
 		}
 		e.described++
 		if e.described == 1 && !e.released {
-			return result(`{"Addresses":[{"AllocationId":"eipalloc-1"}]}`)
+			return result(`{"Addresses":[{"AllocationId":"eipalloc-1",` + ownerTags + `}]}`)
 		}
 		return result(`{"Addresses":[]}`)
 	case strings.Contains(args, "release-address"):
@@ -169,8 +173,16 @@ func (e *replayAddressExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutp
 	return core.CommandOutput{}, fmt.Errorf("unexpected AWS command %s", args)
 }
 func TestEc2CleanupSavedAllocationReplayAndAssociation(t *testing.T) {
-	for _, foreign := range []bool{false, true} {
-		t.Run(fmt.Sprint(foreign), func(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		foreign, retagged bool
+		wantErr           string
+	}{
+		{name: "replay"},
+		{name: "foreign", foreign: true, wantErr: "unexpected instance"},
+		{name: "retagged", retagged: true, wantErr: "without expected ownership tags"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "region", State: Ec2RecordStateActive, ReplacementTombstone: true, EipAllocationPending: true}
 			if err := Ec2SaveAttempt(rec, root); err != nil {
@@ -180,14 +192,14 @@ func TestEc2CleanupSavedAllocationReplayAndAssociation(t *testing.T) {
 			if err := os.WriteFile(cfg, []byte("version = 1\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			exec := &replayAddressExecutor{t: t, root: root, operation: rec.Operation, failGroup: true, foreign: foreign}
+			exec := &replayAddressExecutor{t: t, root: root, operation: rec.Operation, failGroup: true, foreign: tc.foreign, retagged: tc.retagged}
 			err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, NewEc2Cloud(nil, nil, exec), rec, true)
 			if err == nil {
 				t.Fatal("expected failure")
 			}
-			if foreign {
-				if exec.released || !strings.Contains(err.Error(), "unexpected instance") {
-					t.Fatalf("foreign EIP: %v released=%v", err, exec.released)
+			if tc.wantErr != "" {
+				if exec.released || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("%s EIP: %v released=%v", tc.name, err, exec.released)
 				}
 				return
 			}
