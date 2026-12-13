@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -122,24 +123,52 @@ func RemoveSubagentReports(root string, ids []string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("report root is not a directory: %s", root)
 	}
-	var removalErr error
-	for _, id := range ids {
-		if err := os.RemoveAll(filepath.Join(root, id)); err != nil {
-			removalErr = errors.Join(removalErr, fmt.Errorf("remove reports for %s: %w", id, err))
-		}
-	}
-	// Match rmdir: preserve the root if a sibling remains.
-	entries, err := os.ReadDir(root)
+	parent, err := os.OpenRoot(filepath.Dir(root))
 	if errors.Is(err, fs.ErrNotExist) {
-		return removalErr
+		return nil
 	}
 	if err != nil {
-		return errors.Join(removalErr, err)
+		return err
 	}
-	if len(entries) == 0 {
-		if err := os.Remove(root); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return errors.Join(removalErr, err)
+	defer parent.Close() //nolint:errcheck // read-only directory handle
+	report, err := parent.OpenRoot(filepath.Base(root))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	empty, removalErr := removeOpenSubagentReports(report, ids)
+	if err := report.Close(); err != nil {
+		removalErr = errors.Join(removalErr, err)
+	}
+	if empty {
+		if err := parent.Remove(filepath.Base(root)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			removalErr = errors.Join(removalErr, err)
 		}
 	}
 	return removalErr
+}
+
+// removeOpenSubagentReports operates relative to the checked report root.
+func removeOpenSubagentReports(root *os.Root, ids []string) (bool, error) {
+	var removalErr error
+	for _, id := range ids {
+		if err := root.RemoveAll(id); err != nil {
+			removalErr = errors.Join(removalErr, fmt.Errorf("remove reports for %s: %w", id, err))
+		}
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return false, errors.Join(removalErr, err)
+	}
+	defer dir.Close() //nolint:errcheck // read-only directory handle
+	_, err = dir.ReadDir(1)
+	if errors.Is(err, io.EOF) {
+		return true, removalErr
+	}
+	if err != nil {
+		return false, errors.Join(removalErr, err)
+	}
+	return false, removalErr
 }
