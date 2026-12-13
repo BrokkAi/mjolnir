@@ -125,11 +125,20 @@ func ReadLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocato
 // ReadWorkerRoot reads the record after selecting the layout independently of
 // the installed worker's capabilities.
 func ReadWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (LaunchRecord, bool, error) {
-	var record LaunchRecord
 	layout, err := ReadLayout(executor, locator, root)
-	if err != nil || !layout.RequireLaunchID {
-		return record, false, err
+	if err != nil {
+		return LaunchRecord{}, false, err
 	}
+	return ReadWorkerRootWithLayout(executor, locator, root, layout)
+}
+
+// ReadWorkerRootWithLayout reads a root using the layout selected by its caller.
+func ReadWorkerRootWithLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string, layout core.WorkerRootLayout) (LaunchRecord, bool, error) {
+	var record LaunchRecord
+	if !layout.RequireLaunchID {
+		return record, false, nil
+	}
+	var err error
 	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
 		record, capable, err := ReadInstalled(executor, locator, root)
 		if err != nil {

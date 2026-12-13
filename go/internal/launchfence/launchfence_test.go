@@ -83,3 +83,16 @@ func TestReadWorkerRootRemoteWindows(t *testing.T) {
 		})
 	}
 }
+
+func TestReadWorkerRootWithLayoutDoesNotSelectAgain(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "win", Os: core.SshHostOsWindows}}
+	executor := &windowsExecutor{outputs: []core.CommandOutput{{Stdout: []byte(`{"revision":2,"state":"accepted"}`)}}}
+	record, fenced, err := ReadWorkerRootWithLayout(executor, locator, `workers\abc`, core.WorkerRootLayouts(true))
+	if err != nil || !fenced || record.Revision != 2 || len(executor.commands) != 1 || !strings.Contains(executor.commands[0], "read-launch") {
+		t.Fatalf("record=%+v fenced=%v err=%v commands=%v", record, fenced, err, executor.commands)
+	}
+	_, fenced, err = ReadWorkerRootWithLayout(executor, locator, `workers\abc`, core.WorkerRootLayouts(false))
+	if err != nil || fenced || len(executor.commands) != 1 {
+		t.Fatalf("legacy fenced=%v err=%v commands=%v", fenced, err, executor.commands)
+	}
+}
