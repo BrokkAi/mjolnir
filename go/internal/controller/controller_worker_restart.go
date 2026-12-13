@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -221,6 +222,7 @@ type installedWorkerRestart struct {
 	Launch               *core.WorkerLaunchConfig
 	Prepared             bool
 	DiscardQueuedPrompts *string
+	Settings             []byte
 	StagedAwsProfile     **string // Rust: Option<Option<&str>>; nil is the outer None.
 	SwapAdmission        *core.UpgradeWork
 	Messages             *workerRestartMessages
@@ -302,7 +304,7 @@ func workerLivenessIsDead(output core.CommandOutput) bool {
 
 // A reconstructed pathname cannot repair a process's unlinked cwd.
 // Reuse the upgrade reservation before replacing only this parent.
-func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *string, executor core.CommandExecutor) (core.MaterializedSession, error) {
+func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor) (core.MaterializedSession, error) {
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -346,7 +348,7 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 // parent is still waiting. It reports whether the repair ran. The connection
 // and the swap admission are given up on every exit, as the loop body's
 // scope ends in Rust.
-func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string) (bool, core.MaterializedSession, error) {
+func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string) (bool, core.MaterializedSession, error) {
 	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, reconnect, sessionID, executor, backend, root, workerRestartTimeout)
 	if err != nil {
 		return false, core.MaterializedSession{}, err
@@ -1164,7 +1166,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 			}
 			var started error
 			if target != nil {
-				started = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github, restart.StagedAwsProfile, nil)
+				started = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github, restart.StagedAwsProfile, restart.Settings)
 			} else {
 				started = workerstaging.StartWorker(owner, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github)
 			}

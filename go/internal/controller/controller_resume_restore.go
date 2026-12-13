@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -207,11 +208,11 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 		return core.MaterializedSession{}, err
 	}
 
-	var stagedAwsProfile *string
+	var stagedProfile *workerlaunch.StagedWorkerProfile
 	if retainNative {
-		stagedAwsProfile, err = c.stageRetainedNativeRestore(ctx, sessionID, &backend, workerRoot, canonicalSession, queuePolicy, executor)
+		stagedProfile, err = c.stageRetainedNativeRestore(ctx, sessionID, &backend, workerRoot, canonicalSession, queuePolicy, executor)
 	} else {
-		stagedAwsProfile, err = c.restoreCheckpointIntoFreshWorker(ctx, sessionID, &backend, restoreFreshWorker{
+		stagedProfile, err = c.restoreCheckpointIntoFreshWorker(ctx, sessionID, &backend, restoreFreshWorker{
 			restore:            &restore,
 			moveTransfer:       moveTransfer,
 			legacyMoveTransfer: legacyMoveTransfer,
@@ -247,7 +248,7 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	relay, nativeSessionID, err := c.startRestoredWorker(ctx, sessionID, &spec, &backend, workerRoot, stagedAwsProfile, readinessStage, profile, reopenMoveSubagents, restore.IncludeInPlaceSubagents, promptContexts, executor)
+	relay, nativeSessionID, err := c.startRestoredWorker(ctx, sessionID, &spec, &backend, workerRoot, stagedProfile, readinessStage, profile, reopenMoveSubagents, restore.IncludeInPlaceSubagents, promptContexts, executor)
 	if err != nil {
 		return core.MaterializedSession{}, workerstaging.WorkerProbeDiagnosis(executor, &backend, workerRoot, err)
 	}
@@ -411,7 +412,7 @@ func resetWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, worke
 
 // A compatible native Move keeps its executable and native home: only the
 // worker's profile and the relay continuation seed are replaced.
-func (c *Controller) stageRetainedNativeRestore(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, canonicalSession *core.CanonicalSessionSnapshot, queuePolicy checkpoint.QueueRestorePolicy, executor core.CommandExecutor) (*string, error) {
+func (c *Controller) stageRetainedNativeRestore(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, canonicalSession *core.CanonicalSessionSnapshot, queuePolicy checkpoint.QueueRestorePolicy, executor core.CommandExecutor) (*workerlaunch.StagedWorkerProfile, error) {
 	syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	defer syncing.End()
 	staged, err := c.prepareWorkerFilesFor(
@@ -451,7 +452,7 @@ func (c *Controller) stageRetainedNativeRestore(ctx context.Context, sessionID s
 	if err := uploadCheckpointSpec(&syncing, backend, sessionID, localSeed, remoteSeed); err != nil {
 		return nil, err
 	}
-	return staged.AwsProfile, nil
+	return &staged, nil
 }
 
 // What `restoreCheckpointIntoFreshWorker` takes from `restoreIntoTargetRun`.
@@ -467,8 +468,8 @@ type restoreFreshWorker struct {
 }
 
 // Install the worker, restore the checkpoint into the target and install
-// attached resources. Returns the AWS profile staged for the worker.
-func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, fresh restoreFreshWorker, resumeNotices *[]l10n.Message, executor core.CommandExecutor) (*string, error) {
+// attached resources. Returns the profile and settings staged for the worker.
+func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, fresh restoreFreshWorker, resumeNotices *[]l10n.Message, executor core.CommandExecutor) (*workerlaunch.StagedWorkerProfile, error) {
 	restore := fresh.restore
 	moveTransfer := fresh.moveTransfer
 	canonicalSession := restore.Archive.CanonicalSession
@@ -500,31 +501,28 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 		}
 	}
 
-	var stagedAwsProfile *string
+	var stagedProfile *workerlaunch.StagedWorkerProfile
 	if moveTransfer != nil && fresh.legacyMoveTransfer {
 		// Direct cross-target Move: install destination worker
 		// binary first so `receive-move-stream` is available, then
 		// stream archive + `.mj/keep/` directly from source target
 		// to destination target without touching daemon disk.
-		staged, err := func() (*string, error) {
+		staged, err := func() (*workerlaunch.StagedWorkerProfile, error) {
 			syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 			defer syncing.End()
-			profile, found, err := c.prepareWorkerFiles(ctx, sessionID, backend, workerRoot, &syncing, workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession})
+			profile, err := c.prepareWorkerFiles(ctx, sessionID, backend, workerRoot, &syncing, workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession})
 			if err != nil {
 				return nil, err
 			}
 			if err := installInheritedGitSettings(&syncing, backend, sessionID); err != nil {
 				return nil, err
 			}
-			if !found {
-				return nil, nil
-			}
-			return &profile, nil
+			return profile, nil
 		}()
 		if err != nil {
 			return nil, err
 		}
-		stagedAwsProfile = staged
+		stagedProfile = staged
 		if !moveTransfer.AlreadyTransferred {
 			core.MoveMachineStep(moveTransfer.Operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindCapturePublished})
 			moveTransfer.Operation.UpdatedAt = now()
@@ -563,20 +561,17 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 			return nil, err
 		}
 		staged, _, err := executeConcurrentLanes(
-			func() (*string, error) {
+			func() (*workerlaunch.StagedWorkerProfile, error) {
 				syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 				defer syncing.End()
-				profile, found, err := c.prepareWorkerFiles(ctx, sessionID, backend, workerRoot, &syncing, workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession})
+				profile, err := c.prepareWorkerFiles(ctx, sessionID, backend, workerRoot, &syncing, workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession})
 				if err != nil {
 					return nil, err
 				}
 				if err := installInheritedGitSettings(&syncing, backend, sessionID); err != nil {
 					return nil, err
 				}
-				if !found {
-					return nil, nil
-				}
-				return &profile, nil
+				return profile, nil
 			},
 			func() (struct{}, error) {
 				restoring := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageRestoring})
@@ -603,7 +598,7 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 		if err != nil {
 			return nil, err
 		}
-		stagedAwsProfile = staged
+		stagedProfile = staged
 	}
 	if moveTransfer != nil && !fresh.legacyMoveTransfer && !moveTransfer.AlreadyTransferred {
 		if err := transferMoveSnapshot(moveTransfer, backend, workerRoot, fresh.remoteArchive, computedDestKeep, executor); err != nil {
@@ -633,7 +628,7 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 			return nil, err
 		}
 	}
-	return stagedAwsProfile, nil
+	return stagedProfile, nil
 }
 
 // Stream the archive and `.mj/keep/` from the Move's source target to this
@@ -706,7 +701,7 @@ func (c *Controller) runRestoreCommand(sessionID string, backend *core.TargetsTa
 // Start the restored worker and wait for its native session. The returned
 // relay is the caller's to close; on failure every connection made here is
 // already closed.
-func (c *Controller) startRestoredWorker(ctx context.Context, sessionID string, reconnect *core.CommandSpec, backend *core.TargetsTargetLocator, workerRoot string, stagedAwsProfile *string, readinessStage core.ProvisionStage, profile *core.HarnessProfile, reopenMoveSubagents bool, includeInPlaceSubagents bool, promptContexts []string, executor core.CommandExecutor) (*sessionruntime.StandaloneSession, string, error) {
+func (c *Controller) startRestoredWorker(ctx context.Context, sessionID string, reconnect *core.CommandSpec, backend *core.TargetsTargetLocator, workerRoot string, stagedProfile *workerlaunch.StagedWorkerProfile, readinessStage core.ProvisionStage, profile *core.HarnessProfile, reopenMoveSubagents bool, includeInPlaceSubagents bool, promptContexts []string, executor core.CommandExecutor) (*sessionruntime.StandaloneSession, string, error) {
 	relay, err := func() (*sessionruntime.StandaloneSession, error) {
 		starting := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageStarting})
 		defer starting.End()
@@ -718,7 +713,7 @@ func (c *Controller) startRestoredWorker(ctx context.Context, sessionID string, 
 		if session == nil || session.Target == nil {
 			return nil, errors.New("worker start has no durable target")
 		}
-		if err := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, session.Target, executor, backend, workerRoot, &c.Config.Github, &stagedAwsProfile, nil); err != nil {
+		if err := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, session.Target, executor, backend, workerRoot, &c.Config.Github, &stagedProfile.AwsProfile, stagedProfile.Settings); err != nil {
 			return nil, err
 		}
 		return sessionruntime.ConnectStartedWorker(ctx, reconnect, sessionID, executor, backend, workerRoot)

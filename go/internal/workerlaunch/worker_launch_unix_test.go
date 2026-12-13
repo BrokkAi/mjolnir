@@ -811,8 +811,13 @@ func TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi(t *testing.T) {
 		root := workerLaunchValue[string](t)(core.WorkerRoot(&backend, id))
 		host := &windowsLaunchHost{}
 		store.WorkerTestScope(ctx, id, func(ctx context.Context) struct{} {
-			_, err := PrepareWorkerFiles(ctx, &config, &state, id, &backend, root, host, workerstaging.LaunchHistoryStored{})
+			staged, err := PrepareWorkerFiles(ctx, &config, &state, id, &backend, root, host, workerstaging.LaunchHistoryStored{})
 			workerLaunchMust(t, err)
+			var settings core.WorkerLaunchConfig
+			workerLaunchMust(t, json.Unmarshal(staged.Settings, &settings))
+			if settings.SessionID != id {
+				t.Fatalf("staged settings session = %q, want %q", settings.SessionID, id)
+			}
 			return struct{}{}
 		})
 

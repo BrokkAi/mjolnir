@@ -23,12 +23,8 @@ func (c *Controller) workerPlacement(ctx context.Context, sessionID string) (cor
 	return workerlaunch.WorkerPlacement(ctx, &c.Config, &c.State, sessionID)
 }
 
-func (c *Controller) prepareWorkerFiles(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, history workerstaging.LaunchHistory) (string, bool, error) {
-	awsProfile, err := workerlaunch.PrepareWorkerFiles(ctx, &c.Config, &c.State, sessionID, backend, workerRoot, executor, history)
-	if err != nil || awsProfile == nil {
-		return "", false, err
-	}
-	return *awsProfile, true, nil
+func (c *Controller) prepareWorkerFiles(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, history workerstaging.LaunchHistory) (*workerlaunch.StagedWorkerProfile, error) {
+	return workerlaunch.PrepareWorkerFiles(ctx, &c.Config, &c.State, sessionID, backend, workerRoot, executor, history)
 }
 
 func (c *Controller) prepareWorkerFilesFor(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, preparation workerstaging.WorkerFilePreparation, history workerstaging.LaunchHistory) (workerlaunch.StagedWorkerProfile, error) {

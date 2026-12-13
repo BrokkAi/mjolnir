@@ -49,12 +49,12 @@ type retainedWorkerLive struct{}
 type retainedWorkerMissing struct{}
 
 type retainedWorkerInstalled struct {
-	value *string
+	value *workerlaunch.StagedWorkerProfile
 }
 
 type retainedWorkerReserved struct {
 	v0 *core.UpgradeWork
-	v1 *string
+	v1 *workerlaunch.StagedWorkerProfile
 }
 
 func (retainedWorkerLive) isRetainedWorker()      {}
@@ -520,12 +520,9 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			// staged just before, and a reserved swap replaces a worker
 			// that was receiving pushes.
 			installed, isInstalled := workerState.(retainedWorkerInstalled)
-			var staged *string
+			var staged *workerlaunch.StagedWorkerProfile
 			if isInstalled {
-				if installed.value != nil {
-					value := *installed.value
-					staged = &value
-				}
+				staged = installed.value
 			} else {
 				prepared, err := c.prepareWorkerFilesFor(
 					ctx,
@@ -539,10 +536,10 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err != nil {
 					return core.MaterializedSession{}, err
 				}
-				staged = prepared.AwsProfile
+				staged = &prepared
 			}
 			state := c.State
-			state.Sessions.GetMut(sessionID).StagedAwsProfile = staged
+			state.Sessions.GetMut(sessionID).StagedAwsProfile = staged.AwsProfile
 			launch, err := workerlaunch.CurrentWorkerLaunchConfig(&c.Config, &state, sessionID, &backend)
 			if err != nil {
 				return core.MaterializedSession{}, err
@@ -570,7 +567,8 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				Launch:               &launch,
 				Prepared:             isInstalled,
 				DiscardQueuedPrompts: discard,
-				StagedAwsProfile:     &staged,
+				StagedAwsProfile:     &staged.AwsProfile,
+				Settings:             staged.Settings,
 				SwapAdmission:        taken,
 				Messages:             &repair,
 			})
@@ -919,13 +917,9 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if _, mirror := source.(restoreSourceMirror); mirror {
 		history = &canonical
 	}
-	staged, hasStaged, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryRestored{Snapshot: history})
+	staged, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryRestored{Snapshot: history})
 	if err != nil {
 		return core.MaterializedSession{}, err
-	}
-	var stagedProfile *string
-	if hasStaged {
-		stagedProfile = &staged
 	}
 	// Build the argv before SSH/container wrapping. Old workers reject
 	// this explicit mode rather than treating it as a whole restore.
@@ -968,7 +962,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err := executor.EndResumableWork("resume recovered parent"); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: stagedProfile}, discardQueue, executor)
+	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor)
 }
 
 func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, root string, discardQueue bool, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession) (bool, error) {
@@ -1756,13 +1750,9 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	if err := c.prepareSubagentReportDir(sessionID, &backend, executor); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	stagedProfile, hasStagedProfile, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryStored{})
+	staged, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryStored{})
 	if err != nil {
 		return core.MaterializedSession{}, err
-	}
-	var staged *string
-	if hasStagedProfile {
-		staged = &stagedProfile
 	}
 	if shouldUploadRestoreArchive(&backend) {
 		if err := uploadCheckpointSpec(executor, &backend, sessionID, archive.ArchivePath, root+"/resume-checkout-recovery.hel.zip"); err != nil {
@@ -1937,13 +1927,9 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if err := c.prepareSubagentReportDir(sessionID, &backend, executor); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	stagedProfile, hasStagedProfile, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryStored{})
+	staged, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryStored{})
 	if err != nil {
 		return core.MaterializedSession{}, err
-	}
-	var staged *string
-	if hasStagedProfile {
-		staged = &stagedProfile
 	}
 	workspace, err := resumeCheckoutDirectory(c, sessionID, &backend)
 	if err != nil {

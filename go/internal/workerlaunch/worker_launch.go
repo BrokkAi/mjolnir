@@ -142,16 +142,16 @@ type StagedWorkerProfile struct {
 	Settings   []byte
 }
 
-// PrepareWorkerFiles installs a new worker's files and returns the AWS
-// profile staged for it (nil when none). ctx must carry the session's worker
+// PrepareWorkerFiles installs a new worker's files and returns the staged
+// profile and exact settings. ctx must carry the session's worker
 // permit (Rust: worker_lifecycle::require).
-func PrepareWorkerFiles(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, history workerstaging.LaunchHistory) (*string, error) {
+func PrepareWorkerFiles(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, history workerstaging.LaunchHistory) (*StagedWorkerProfile, error) {
 	profile, err := PrepareWorkerFilesFor(ctx, config, state, sessionID, backend, workerRoot, executor,
 		workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationInstall}, history)
 	if err != nil {
 		return nil, err
 	}
-	return profile.AwsProfile, nil
+	return &profile, nil
 }
 
 // PrepareWorkerFilesFor stages the worker's files for preparation and
