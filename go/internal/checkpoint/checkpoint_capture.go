@@ -1124,7 +1124,11 @@ func collectCheckpointRepositories(workspaceRoot string, specifications []Checkp
 }
 
 func verifyOriginDeltaCaptureScope(relayRoot string, workspaceRoot string, sessionID string, repositories []CheckpointRepositorySpec, git GitCommandRunner) error {
-	launch, err := core.WorkerLaunchConfigRead(core.Join(relayRoot, "launch.json"))
+	path, err := core.CurrentLocalWorkerSettingsPath(relayRoot)
+	if err != nil {
+		return err
+	}
+	launch, err := core.WorkerLaunchConfigRead(path)
 	if err != nil {
 		return err
 	}
@@ -1544,7 +1548,11 @@ func collectCheckpointRepository(
 // retaining the controller's requirement that the export belongs to the
 // same physical harness home.
 func CheckpointHarnessHome(relayRoot string, requested string) (string, error) {
-	installed, ok, err := core.InstalledHarnessHome(core.Join(relayRoot, "launch.json"))
+	path, err := core.CurrentLocalWorkerSettingsPath(relayRoot)
+	if err != nil {
+		return "", err
+	}
+	installed, ok, err := core.InstalledHarnessHome(path)
 	if err != nil {
 		return "", err
 	}
@@ -1630,7 +1638,10 @@ func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string
 	if err != nil {
 		return nil, CheckpointReportOmissions{}, err
 	}
-	launchPath := core.Join(relayRoot, "launch.json")
+	launchPath, err := core.CurrentLocalWorkerSettingsPath(relayRoot)
+	if err != nil {
+		return nil, CheckpointReportOmissions{}, err
+	}
 	launch, launchErr := readProjectMemoryCheckpointEndpoint(launchPath)
 	// Children share the parent's workspace; only the parent's checkpoint
 	// carries that report tree. The stable launch flag owns this
