@@ -634,6 +634,9 @@ esac
 		t.Fatalf("finished child reports = %v, want none", finished)
 	}
 
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"fixture-launch","state":"accepted"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	exitRecord := filepath.Join(root, core.FencedWorkerExitFile)
 	if err := channels.Shutdown.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
@@ -696,7 +699,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "liveness\nstop\nread-launch\nread-launch\nread-launch\nrevoke-launch\nliveness\n"; string(log) != want {
+	if want := "liveness\nstop\nread-launch\nread-launch\nrevoke-launch\nliveness\n"; string(log) != want {
 		t.Fatalf("control.log = %q, want %q", log, want)
 	}
 	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {

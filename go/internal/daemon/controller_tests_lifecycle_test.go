@@ -110,6 +110,9 @@ func (p *pausedRecoveryExecutor) ExecuteCleanupWithTimeout(command *core.Command
 
 func (p *pausedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	args := strings.Join(command.Args, " ")
+	if command.Purpose == "inspect worker launch state" {
+		return core.CommandOutput{Status: 1}, nil
+	}
 	if strings.Contains(args, "read-launch") {
 		data, err := json.Marshal(p.launch)
 		return core.CommandOutput{Stdout: data}, err

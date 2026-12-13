@@ -177,6 +177,14 @@ func (w *wakeTarget) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time
 // Rust: `CommandExecutor::execute`.
 func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	w.recordPurpose(command.Purpose)
+	if command.Purpose == "inspect worker launch state" {
+		fenced := false
+		w.launch.With(func(record *worker.LaunchRecord) { fenced = record.State != "" })
+		if !fenced {
+			return core.CommandOutput{Status: 1}, nil
+		}
+		return core.CommandOutput{}, nil
+	}
 	if slices.Contains(command.Args, "build-id") {
 		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
 	}
