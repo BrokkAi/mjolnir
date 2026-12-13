@@ -134,7 +134,7 @@ func TestCancelledUnfencedMoveRecoveryResolvesWithoutAWorker(t *testing.T) {
 		t.Fatalf("error = %v", saved.Error)
 	}
 	for _, purpose := range executor.Purposes() {
-		if !strings.Contains(purpose, "liveness") {
+		if !strings.Contains(purpose, "liveness") && purpose != "read worker launch state" {
 			t.Fatalf("a command other than the liveness probe ran: %q", purpose)
 		}
 	}
@@ -221,7 +221,7 @@ func testDeadWorkerPendingReloadRefusesReopen(t *testing.T, fenced bool) {
 	marker := core.PendingReloadFile
 	if fenced {
 		marker = core.FencedPendingReloadFile
-		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, worker.WorkerLaunchStateFile), []byte(`{}`), 0o600))
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0o600))
 	}
 	pendingPath := filepath.Join(fixture.WorkerRoot, marker)
 
@@ -250,7 +250,7 @@ func testDeadWorkerPendingReloadRefusesReopen(t *testing.T, fenced bool) {
 		}
 	}
 	for _, purpose := range executor.Purposes() {
-		if !strings.Contains(purpose, "liveness") {
+		if !strings.Contains(purpose, "liveness") && purpose != "read worker launch state" {
 			t.Fatalf("a command other than the liveness probe ran: %q", purpose)
 		}
 	}
@@ -553,7 +553,7 @@ func TestMoveCommittedPendingReloadUsesRootLayout(t *testing.T) {
 		marker, candidates, settings := core.PendingReloadFile, core.ReloadCandidatesDir, "launch.json"
 		if fenced {
 			marker, candidates, settings = core.FencedPendingReloadFile, core.FencedReloadCandidatesDir, core.FencedWorkerSettingsFile
-			requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, worker.WorkerLaunchStateFile), []byte(`{}`), 0o600))
+			requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0o600))
 		}
 		candidate := filepath.Join(fixture.WorkerRoot, candidates, "candidate")
 		requireNoError(t, os.MkdirAll(candidate, 0o700))

@@ -51,6 +51,7 @@ func ReadInstalled(executor core.CommandExecutor, locator *core.TargetsTargetLoc
 		executable = targets.WindowsWorkerBinary(root)
 	}
 	command := Command(locator, executable, "read-launch", "--root", root)
+	command.Purpose = "read worker launch state"
 	output, err := executor.Execute(&command)
 	if errors.Is(err, os.ErrNotExist) {
 		return record, false, nil

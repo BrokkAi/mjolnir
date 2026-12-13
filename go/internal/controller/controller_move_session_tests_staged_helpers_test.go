@@ -39,9 +39,11 @@ func stagedMoveExecutor() *RecordingProcessExecutor {
 func stagedIsolated(t *testing.T) bool {
 	t.Helper()
 	if _, isChild := os.LookupEnv("MJ_TEST_STAGED_MOVE_CHILD"); isChild {
-		if os.Getenv("MJ_TEST_FENCED_RELAY") == "1" {
-			enableFencedWorkerFixture(t)
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
 		}
+		t.Setenv("MJ_TEST_FENCE_READ_WORKER", executable)
 		return true
 	}
 	child := targets.NewIsolatedTest(targets.TestName("controller::move_session::tests::staged_in_place_tests", t.Name())).

@@ -33,6 +33,11 @@ import (
 // skipped child skips its parent, with the child's reason.
 func runIsolatedChild(t *testing.T, test *targets.IsolatedTest) {
 	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	test.Env("MJ_TEST_FENCE_READ_WORKER", executable)
 	var output core.ProcessOutput
 	func() {
 		defer func() {

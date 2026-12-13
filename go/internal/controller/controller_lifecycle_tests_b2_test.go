@@ -978,9 +978,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	script := fmt.Sprintf(
 		"#!/bin/sh\nif [ \"$3\" = --help ]; then exit 0; fi\ncase \"$1 $2\" in\n'worker liveness') echo alive;;\n'worker stop') exit 0;;\n'worker proxy') MJ_TEST_LATCH_CHECKPOINT_ONLY=1 %s;;\n*) exit 1;;\nesac\n",
 		proxy)
-	hel := filepath.Join(workerRoot, "hel")
-	requireNoError(t, os.WriteFile(hel, []byte(script), 0o666))
-	requireNoError(t, os.Chmod(hel, 0o755))
+	core.InstallScriptOnlyFake(workerRoot, "hel", script)
 	admission = store.SessionAdmission(core.LatchRelaySession)
 	log := core.NewCapturedLog()
 	slog.SetDefault(slog.New(log))
