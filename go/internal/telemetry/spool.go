@@ -26,16 +26,21 @@ type queuedEvent struct {
 	event       Event
 	destination string
 }
+type writeRequest struct {
+	event       Event
+	destination string
+	reply       chan error
+}
 
 // Spool owns event files and the in-memory queue for log events.
 type Spool struct {
 	root     string
 	consent  string
-	writeMu  sync.Mutex
 	failures map[string]map[spoolFailure]bool
 	queueMu  sync.Mutex
 	queue    []queuedEvent
 	wake     chan struct{}
+	requests chan writeRequest
 }
 
 // OpenSpool creates the private spool directories.
@@ -49,7 +54,7 @@ func OpenSpool(dataDir, consent string) (*Spool, error) {
 			return nil, err
 		}
 	}
-	return &Spool{root: root, consent: consent, wake: make(chan struct{}, 1)}, nil
+	return &Spool{root: root, consent: consent, wake: make(chan struct{}, 1), requests: make(chan writeRequest)}, nil
 }
 
 type spoolFailure struct {
@@ -77,10 +82,14 @@ func classifySpoolFailure(err error) spoolFailure {
 	return spoolFailure{kind: reflect.TypeOf(err)}
 }
 
-// WriteNow publishes an event once across all spool directories.
-func (s *Spool) WriteNow(e Event, destination string) (err error) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+// writeNow runs only on the spool writer after startup.
+func (s *Spool) writeNow(e Event, destination string) (err error) {
+	var publishDone func()
+	defer func() {
+		if publishDone != nil {
+			publishDone()
+		}
+	}()
 	published := false
 	defer func() {
 		if err == nil {
@@ -149,6 +158,9 @@ func (s *Spool) WriteNow(e Event, destination string) (err error) {
 		return fmt.Errorf("spool directory missing")
 	}
 	defer dir.Close() //nolint:errcheck // directory handle
+	if hook := publishHook.Load(); hook != nil {
+		publishDone = (*hook)()
+	}
 	if publishErr := dir.WriteAtomically(name, data, core.PublishCreateNew); publishErr != nil {
 		var exists core.PublishErrorAlreadyExists
 		if errors.As(publishErr, &exists) {
@@ -171,33 +183,49 @@ func (s *Spool) Queue(e Event, destination string) {
 	}
 }
 
-// Run writes queued events until the context is cancelled.
+// Run is the sole spool file writer after startup.
 func (s *Spool) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case req := <-s.requests:
+			req.reply <- s.writeNow(req.event, req.destination)
 		case <-s.wake:
-		}
-		for {
 			s.queueMu.Lock()
 			if len(s.queue) == 0 {
 				s.queueMu.Unlock()
-				break
+				continue
 			}
 			item := s.queue[0]
 			s.queue[0] = queuedEvent{}
 			s.queue = s.queue[1:]
-			s.queueMu.Unlock()
-			_ = s.WriteNow(item.event, item.destination)
-			if ctx.Err() != nil {
-				return nil
+			if len(s.queue) != 0 {
+				select {
+				case s.wake <- struct{}{}:
+				default:
+				}
 			}
+			s.queueMu.Unlock()
+			_ = s.writeNow(item.event, item.destination)
 		}
 	}
 }
 
-// Prune removes retained files older than cutoff.
+// SetPublishHookForTest installs a hook around the writer's atomic publish.
+// The returned function restores the previous hook.
+func SetPublishHookForTest(hook func() func()) func() {
+	var next *func() func()
+	if hook != nil {
+		next = &hook
+	}
+	previous := publishHook.Swap(next)
+	return func() { publishHook.Store(previous) }
+}
+
+var publishHook atomic.Pointer[func() func()]
+
+// Prune removes retained files older than cutoff, before the writer starts.
 func (s *Spool) Prune(cutoff time.Time) error {
 	return s.removeFiles([]string{DestinationLocal, "sent", "rejected"}, &cutoff)
 }
@@ -205,10 +233,8 @@ func (s *Spool) Prune(cutoff time.Time) error {
 // DiscardPending removes pending events of every generation but the
 // spool's own (all of them when it has none). It goes through confined
 // directory handles, so a link in the spool is removed itself and never
-// followed.
+// followed. It runs before the writer starts.
 func (s *Spool) DiscardPending() error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	pending, err := s.openSubdirectory(DestinationPending)
 	if err != nil || pending == nil {
 		return err
@@ -267,8 +293,6 @@ func (s *Spool) openSubdirectory(name string) (*core.ConfinedDir, error) {
 }
 
 func (s *Spool) removeFiles(dirs []string, cutoff *time.Time) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	for _, name := range dirs {
 		dir, err := s.openSubdirectory(name)
 		if err != nil {
@@ -309,34 +333,63 @@ func (s *Spool) removeFiles(dirs []string, cutoff *time.Time) error {
 	return nil
 }
 
-// activeSpool is published only after the start decision and spool are ready.
+// activeSpool publishes the spool together with its writer lifetime.
 type activeSpool struct {
 	spool       *Spool
 	destination string
+	ctx         context.Context
 }
 
 var active atomic.Pointer[activeSpool]
 
-func SetActiveSpool(s *Spool, destination string) {
-	if s == nil {
-		active.Store(nil)
-		return
-	}
-	active.Store(&activeSpool{s, destination})
+// StartSpool starts and publishes the writer; the returned function stops it.
+func StartSpool(ctx context.Context, s *Spool, destination string) context.CancelFunc {
+	writerCtx, cancel := context.WithCancel(ctx)
+	current := &activeSpool{spool: s, destination: destination, ctx: writerCtx}
+	active.Store(current)
+	go func() {
+		defer func() { active.CompareAndSwap(current, nil); cancel() }()
+		defer func() {
+			if failure := recover(); failure != nil {
+				slog.Error("telemetry spool writer panicked", "error", fmt.Sprint(failure))
+			}
+		}()
+		if err := s.Run(writerCtx); err != nil {
+			slog.Warn("telemetry spool stopped", "error", err)
+		}
+	}()
+	return func() { active.CompareAndSwap(current, nil); cancel() }
 }
 
-// QueueActive drops records before the daemon has decided to collect them.
-// Like the in-memory queue, this is an accepted best-effort gap.
+// QueueActive drops records before collection is decided, an accepted gap.
 func QueueActive(e Event) {
 	if a := active.Load(); a != nil {
 		a.spool.Queue(e, a.destination)
 	}
 }
-func WriteActive(e Event, destination string) error {
-	if a := active.Load(); a != nil {
-		return a.spool.WriteNow(e, destination)
+
+// WriteActive waits for a crash event to be written, unless either lifetime ends.
+func WriteActive(ctx context.Context, e Event, destination string) error {
+	a := active.Load()
+	if a == nil {
+		return errors.New("telemetry spool unavailable")
 	}
-	return errors.New("telemetry spool unavailable")
+	req := writeRequest{event: e, destination: destination, reply: make(chan error, 1)}
+	select {
+	case a.spool.requests <- req:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-a.ctx.Done():
+		return errors.New("telemetry spool stopped")
+	}
+	select {
+	case err := <-req.reply:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-a.ctx.Done():
+		return errors.New("telemetry spool stopped")
+	}
 }
 
 // DiscardPendingExisting does not create a spool when collection is disabled.

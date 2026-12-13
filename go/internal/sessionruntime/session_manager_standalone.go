@@ -244,10 +244,6 @@ func ConnectStandaloneSession(ctx context.Context, target *sessiontypes.RelaySes
 	return connectStandaloneInner(ctx, target, nil, nil)
 }
 
-// writeWorkerCrashEvent is replaced by crash-ingestion tests to control a
-// write that is in progress while the actor is cancelled.
-var writeWorkerCrashEvent = telemetry.WriteActive
-
 // reportWorkerCrashPages processes an already-read page and subsequent pages.
 func reportWorkerCrashPages(ctx context.Context, client *RelayClient, sessionID string, found core.RelayResponsePayloadCrashReports) error {
 	for len(found.Reports) != 0 {
@@ -262,25 +258,11 @@ func reportWorkerCrashPages(ctx context.Context, client *RelayClient, sessionID 
 				continue
 			}
 			if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", decision); ok {
-				result := make(chan error, 1)
-				go func() {
-					defer func() {
-						if failure := recover(); failure != nil {
-							slog.Error("session worker crash reporting task panicked", "session_id", sessionID, "error", fmt.Sprint(failure))
-							result <- errors.New("telemetry spool write panicked")
-						}
-					}()
-					result <- writeWorkerCrashEvent(event, destination)
-				}()
-				// An abandoned write can finish: the spool warns on failure and
-				// deduplicates a successful event when the next attachment retries.
-				select {
-				case err := <-result:
-					if err != nil {
-						continue
+				if err := telemetry.WriteActive(ctx, event, destination); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
 					}
-				case <-ctx.Done():
-					return ctx.Err()
+					continue
 				}
 			}
 			if err := ctx.Err(); err != nil {
@@ -2464,9 +2446,9 @@ func errorChainAny(err error, visit func(error) bool) bool {
 
 // crashReportOwner belongs to one session actor, across its reconnects.
 // Its mutex decides which attachment's task is current. Overlapping writes
-// are safe: Spool.WriteNow serializes and deduplicates event IDs across all
-// destinations, and the worker's acknowledgement decides which caller logs.
-// At daemon exit a blocked write is abandoned; cancellation prevents its acknowledgement if it returns.
+// are safe: the spool writer deduplicates event IDs across all destinations,
+// and the worker's acknowledgement decides which caller logs.
+// A cancelled task stops waiting for the spool writer and never acknowledges.
 type crashReportOwner struct {
 	mu         sync.Mutex
 	sessionID  string

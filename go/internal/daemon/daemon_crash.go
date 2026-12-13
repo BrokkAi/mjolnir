@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,7 +16,7 @@ import (
 )
 
 // setupDaemonCrashCapture runs only while this daemon owns the store.
-func setupDaemonCrashCapture(logs string, logFile *string) {
+func setupDaemonCrashCapture(ctx context.Context, logs string, logFile *string) {
 	current := ""
 	if logFile == nil {
 		slog.Warn("could not set up daemon crash capture", "error", "daemon log name unavailable")
@@ -74,7 +75,7 @@ func setupDaemonCrashCapture(logs string, logFile *string) {
 				continue
 			}
 			if event, destination, ok := telemetry.CrashEvent(sample, "daemon", decision); ok {
-				if err := telemetry.WriteActive(event, destination); err != nil {
+				if err := telemetry.WriteActive(ctx, event, destination); err != nil {
 					continue
 				}
 			}

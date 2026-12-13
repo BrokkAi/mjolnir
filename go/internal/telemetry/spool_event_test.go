@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -92,7 +94,7 @@ func TestSpoolPersistence(t *testing.T) {
 		if err := os.WriteFile(path, []byte("existing"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.WriteNow(Event{EventID: id}, DestinationLocal); err != nil {
+		if err := s.writeNow(Event{EventID: id}, DestinationLocal); err != nil {
 			t.Fatal(err)
 		}
 		if dir != DestinationLocal {
@@ -136,7 +138,7 @@ func TestSpoolPersistence(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("old file remains: %v", err)
 	}
-	if err := s.WriteNow(Event{EventID: fmt.Sprintf("%032x", 999)}, DestinationPending); err != nil {
+	if err := s.writeNow(Event{EventID: fmt.Sprintf("%032x", 999)}, DestinationPending); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DiscardPending(); err != nil {
@@ -165,10 +167,10 @@ func TestPendingConsentGeneration(t *testing.T) {
 	}
 	oldEvent := Event{EventID: fmt.Sprintf("%032x", 1)}
 	currentEvent := Event{EventID: fmt.Sprintf("%032x", 2)}
-	if err := previous.WriteNow(oldEvent, DestinationPending); err != nil {
+	if err := previous.writeNow(oldEvent, DestinationPending); err != nil {
 		t.Fatal(err)
 	}
-	if err := next.WriteNow(currentEvent, DestinationPending); err != nil {
+	if err := next.writeNow(currentEvent, DestinationPending); err != nil {
 		t.Fatal(err)
 	}
 	if err := next.DiscardPending(); err != nil {
@@ -183,7 +185,7 @@ func TestPendingConsentGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An old writer that finishes after cleanup can only recreate its old generation.
-	if err := previous.WriteNow(oldEvent, DestinationPending); err != nil {
+	if err := previous.writeNow(oldEvent, DestinationPending); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(oldPath); err != nil {
@@ -239,7 +241,7 @@ func TestSpoolWarningsRepeatOnlyAfterPublish(t *testing.T) {
 	defer slog.SetDefault(previous)
 	event := func(i int) Event { return Event{EventID: fmt.Sprintf("%032x", i)} }
 	for _, i := range []int{1, 2} {
-		if err := spool.WriteNow(event(i), DestinationLocal); err == nil {
+		if err := spool.writeNow(event(i), DestinationLocal); err == nil {
 			t.Fatal("write succeeded")
 		}
 	}
@@ -249,13 +251,13 @@ func TestSpoolWarningsRepeatOnlyAfterPublish(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, event(3).EventID+".json"), []byte("existing"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := spool.WriteNow(event(3), DestinationLocal); err != nil {
+	if err := spool.writeNow(event(3), DestinationLocal); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := spool.WriteNow(event(4), DestinationLocal); err == nil {
+	if err := spool.writeNow(event(4), DestinationLocal); err == nil {
 		t.Fatal("write succeeded")
 	}
 	if got := strings.Count(logs.String(), "telemetry spool write failed"); got != 1 {
@@ -264,13 +266,13 @@ func TestSpoolWarningsRepeatOnlyAfterPublish(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := spool.WriteNow(event(5), DestinationLocal); err != nil {
+	if err := spool.writeNow(event(5), DestinationLocal); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := spool.WriteNow(event(6), DestinationLocal); err == nil {
+	if err := spool.writeNow(event(6), DestinationLocal); err == nil {
 		t.Fatal("write succeeded")
 	}
 	if got := strings.Count(logs.String(), "telemetry spool write failed"); got != 2 {
@@ -304,5 +306,57 @@ func TestPruneExistingExpiresEventsWithoutCreatingTheSpool(t *testing.T) {
 	}
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatalf("an expired event survived: %v", err)
+	}
+}
+
+// A stalled writer cannot retain callers after their own or its lifetime ends.
+func TestSpoolWriterCancellationWhilePublishBlocked(t *testing.T) {
+	spool, err := OpenSpool(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release, written := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	restore := SetPublishHookForTest(func() func() { close(entered); <-release; return func() { close(written) } })
+	defer restore()
+	stop := StartSpool(context.Background(), spool, DestinationLocal)
+	var releaseOnce sync.Once
+	defer func() { stop(); releaseOnce.Do(func() { close(release) }); <-written }()
+	first := make(chan error, 1)
+	go func() {
+		first <- WriteActive(context.Background(), Event{EventID: fmt.Sprintf("%032x", 1)}, DestinationLocal)
+	}()
+	<-entered
+	ctx, cancel := context.WithCancel(context.Background())
+	waiting := make(chan error, 1)
+	go func() { waiting <- WriteActive(ctx, Event{EventID: fmt.Sprintf("%032x", 2)}, DestinationLocal) }()
+	cancel()
+	if err := <-waiting; !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting write: %v", err)
+	}
+	stop()
+	if err := <-first; err == nil {
+		t.Fatal("stalled request survived writer shutdown")
+	}
+	releaseOnce.Do(func() { close(release) })
+	<-written
+	if err := WriteActive(context.Background(), Event{EventID: fmt.Sprintf("%032x", 3)}, DestinationLocal); err == nil {
+		t.Fatal("write accepted after shutdown")
+	}
+}
+
+func TestSpoolWriterFailureReleasesRequests(t *testing.T) {
+	spool, err := OpenSpool(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := SetPublishHookForTest(func() func() { panic("test writer failure") })
+	defer restore()
+	stop := StartSpool(context.Background(), spool, DestinationLocal)
+	defer stop()
+	if err := WriteActive(context.Background(), Event{EventID: fmt.Sprintf("%032x", 1)}, DestinationLocal); err == nil {
+		t.Fatal("write succeeded after writer failed")
+	}
+	if err := WriteActive(context.Background(), Event{EventID: fmt.Sprintf("%032x", 2)}, DestinationLocal); err == nil {
+		t.Fatal("failed writer remained available")
 	}
 }

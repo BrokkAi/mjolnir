@@ -186,8 +186,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	}
 	oldDecision := telemetry.StartDecision()
 	telemetry.SetStartDecision(telemetry.Decision{Collect: true, Destination: telemetry.DestinationLocal})
-	telemetry.SetActiveSpool(spool, telemetry.DestinationLocal)
-	defer func() { telemetry.SetStartDecision(oldDecision); telemetry.SetActiveSpool(nil, "") }()
+	stopSpool := telemetry.StartSpool(ctx, spool, telemetry.DestinationLocal)
+	defer func() { telemetry.SetStartDecision(oldDecision); stopSpool() }()
 	retryID := newID()
 	header := telemetry.NewCrashHeader("worker", retryID)
 	header.Version, header.Revision, header.Channel = "1.2.3", "abcdef0", "development"
@@ -233,7 +233,6 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		t.Fatal(err)
 	}
 	telemetry.SetStartDecision(telemetry.Decision{Unavailable: true})
-	telemetry.SetActiveSpool(nil, "")
 	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +240,6 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		t.Fatalf("unavailable collection acknowledged crash: %v", err)
 	}
 	telemetry.SetStartDecision(telemetry.Decision{Collect: true, Destination: telemetry.DestinationLocal})
-	telemetry.SetActiveSpool(spool, telemetry.DestinationLocal)
 	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
@@ -262,8 +260,6 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	spec.Env["MJ_CRASH_PROXY_SOCKET"] = filepath.Join(root, "control.sock")
 	spec.Env["MJ_CRASH_PROXY_PID"] = filepath.Join(spoolRoot, "proxy.pid")
 	managedTarget := sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession, Spec: spec}
-	oldWrite := writeWorkerCrashEvent
-	defer func() { writeWorkerCrashEvent = oldWrite }()
 	runManaged := func(id string, cancel bool) {
 		t.Helper()
 		header.Launch = id
@@ -279,11 +275,27 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		enteredWrite := false
 		var releaseOnce sync.Once
 		releaseWriter := func() { releaseOnce.Do(func() { close(release) }) }
-		writeWorkerCrashEvent = func(event telemetry.Event, dest string) error {
-			defer close(writeDone)
+		restoreHook := telemetry.SetPublishHookForTest(func() func() {
 			close(entered)
 			<-release
-			return telemetry.WriteActive(event, dest)
+			return func() { close(writeDone) }
+		})
+		defer restoreHook()
+		target := managedTarget
+		var exits *os.File
+		if cancel {
+			exitPath := filepath.Join(spoolRoot, "stop-proxy-exits")
+			if err := syscall.Mkfifo(exitPath, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			exits, err = os.OpenFile(exitPath, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer exits.Close()
+			target.Spec = managedTarget.Spec.Clone()
+			target.Spec.Env["MJ_CRASH_PROXY_EXIT"] = exitPath
 		}
 		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
 		managedCtx := context.WithValue(ctx, crashReportOwnerKey{}, owner)
@@ -302,7 +314,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 				attached.Close()
 			}
 		}()
-		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &managedTarget, &attached); err != nil {
+		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &target, &attached); err != nil {
 			t.Fatal(err)
 		}
 		<-entered
@@ -317,9 +329,26 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			t.Fatalf("connection unusable while spool blocked: %v", err)
 		}
 		if cancel {
+			pidText, err := os.ReadFile(spec.Env["MJ_CRASH_PROXY_PID"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := strconv.Atoi(string(pidText))
+			if err != nil {
+				t.Fatal(err)
+			}
 			stopped := make(chan struct{})
 			go func() { owner.stop(); close(stopped) }()
 			<-stopped // stop must return while the writer remains blocked.
+			if _, err := task.Join(ctx); err != nil {
+				t.Fatal(err)
+			}
+			waitCrashProxyExit(t, exits, pid)
+			select {
+			case <-writeDone:
+				t.Fatal("writer was not blocked")
+			default:
+			}
 			if _, err := os.Stat(path(id)); err != nil {
 				t.Fatalf("cancelled report already acknowledged: %v", err)
 			}
@@ -340,7 +369,6 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	}
 
 	telemetry.SetStartDecision(telemetry.Decision{Collect: true, Destination: telemetry.DestinationLocal})
-	telemetry.SetActiveSpool(spool, telemetry.DestinationLocal)
 	firstManaged := newID()
 	logs.Reset()
 	runManaged(firstManaged, false)
@@ -353,7 +381,6 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	}
 	cancelledID := newID()
 	runManaged(cancelledID, true)
-	writeWorkerCrashEvent = oldWrite
 	reporter := newCrashReportOwner(ctx, core.LeasedRelaySession)
 	var reopened *StandaloneSession
 	if _, err := SyncActorConnection(context.WithValue(ctx, crashReportOwnerKey{}, reporter), core.NewRecoveryGate(), &managedTarget, &reopened); err != nil {
@@ -415,14 +442,15 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		var releases sync.Once
 		releaseWriter := func() { releases.Do(func() { close(release) }) }
 		var calls atomic.Int32
-		writeWorkerCrashEvent = func(event telemetry.Event, dest string) error {
+		restoreHook := telemetry.SetPublishHookForTest(func() func() {
 			if calls.Add(1) == 1 {
-				defer close(writeDone)
 				close(entered)
 				<-release
+				return func() { close(writeDone) }
 			}
-			return telemetry.WriteActive(event, dest)
-		}
+			return nil
+		})
+		defer restoreHook()
 		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
 		managedCtx := context.WithValue(ctx, crashReportOwnerKey{}, owner)
 		var first, second *StandaloneSession
@@ -479,25 +507,21 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		if _, err := firstTask.Join(ctx); err != nil {
 			t.Fatal(err)
 		}
-		reader := bufio.NewReader(exits)
-		for {
-			line, err := reader.ReadString('\n')
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.TrimSpace(line) == strconv.Itoa(pid) {
-				break
-			}
+		waitCrashProxyExit(t, exits, pid)
+		select {
+		case <-writeDone:
+			t.Fatal("writer was not blocked")
+		default:
 		}
+		releaseWriter()
+		<-writeDone
+		enteredWrite = false
 		if _, err := secondTask.Join(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(path(secondID)); !os.IsNotExist(err) {
 			t.Fatalf("new crash not acknowledged: %v", err)
 		}
-		releaseWriter()
-		<-writeDone
-		enteredWrite = false
 		if _, err := os.Stat(path(firstID)); !os.IsNotExist(err) {
 			t.Fatalf("old crash not acknowledged: %v", err)
 		}
@@ -589,53 +613,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			t.Fatalf("acknowledged crash logged %d times: %s", count, logs.String())
 		}
 	}()
-	// A task panic is reported even though production never joins the task.
-	func() {
-		logs.Reset()
-		panicID := newID()
-		header.Launch = panicID
-		raw, err := json.Marshal(header)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path(panicID), append(append([]byte("mj-crash "), raw...), []byte("\npanic: x\n")...), 0600); err != nil {
-			t.Fatal(err)
-		}
-		writeWorkerCrashEvent = func(telemetry.Event, string) error { panic("test panic") }
-		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
-		var connection *StandaloneSession
-		var task *core.JoinHandle[struct{}]
-		defer func() {
-			owner.stop()
-			if task != nil {
-				_, _ = task.Join(context.Background())
-			}
-			if connection != nil {
-				connection.Close()
-			}
-		}()
-		if _, err := SyncActorConnection(context.WithValue(ctx, crashReportOwnerKey{}, owner), core.NewRecoveryGate(), &managedTarget, &connection); err != nil {
-			t.Fatal(err)
-		}
-		owner.mu.Lock()
-		task = owner.task
-		owner.mu.Unlock()
-		if task == nil {
-			t.Fatal("missing panic test task")
-		}
-		if _, err := task.Join(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if got := logs.String(); strings.Count(got, "session worker crash reporting task panicked") != 1 || !strings.Contains(got, "level=ERROR") {
-			t.Fatalf("panic log: %s", got)
-		}
-		if err := os.Remove(path(panicID)); err != nil {
-			t.Fatal(err)
-		}
-	}()
-	writeWorkerCrashEvent = oldWrite
 	telemetry.SetStartDecision(telemetry.Decision{})
-	telemetry.SetActiveSpool(nil, "")
 
 	// 4 KiB samples made of control bytes expand sixfold in JSON. Together
 	// they exceed one relay frame even though their files are much smaller.
@@ -802,4 +780,20 @@ func TestWorkerCrashRelayProxy(t *testing.T) {
 		_ = exit.Close()
 	}
 	os.Exit(0)
+}
+
+// waitCrashProxyExit reads the proxy exit FIFO until pid is reported. Like
+// every other wait in this test, it is bounded by go test's -timeout.
+func waitCrashProxyExit(t *testing.T, exits *os.File, pid int) {
+	t.Helper()
+	reader := bufio.NewReader(exits)
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(line) == strconv.Itoa(pid) {
+			return
+		}
+	}
 }

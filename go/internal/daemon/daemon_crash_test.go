@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -22,12 +23,13 @@ func testDaemonCrashScan(t *testing.T, failFirst, unavailable bool) {
 	decision := telemetry.Decision{Collect: true, Destination: telemetry.DestinationLocal}
 	oldDecision := telemetry.StartDecision()
 	telemetry.SetStartDecision(decision)
-	t.Cleanup(func() { telemetry.SetStartDecision(oldDecision); telemetry.SetActiveSpool(nil, "") })
+	t.Cleanup(func() { telemetry.SetStartDecision(oldDecision) })
 	spool, err := telemetry.OpenSpool(root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	telemetry.SetActiveSpool(spool, decision.Destination)
+	stopSpool := telemetry.StartSpool(context.Background(), spool, decision.Destination)
+	t.Cleanup(stopSpool)
 	header := telemetry.CrashHeader{Schema: 1, Process: "daemon", Version: "1.2.3", Revision: "abcdef0", Channel: "development", OS: "linux", Arch: "amd64", Launch: "20261211T000000Z-123", Capture: telemetry.CaptureLocal}
 	b, err := json.Marshal(header)
 	if err != nil {
@@ -43,7 +45,7 @@ func testDaemonCrashScan(t *testing.T, failFirst, unavailable bool) {
 		t.Fatal("no crash event")
 	}
 	if !failFirst && !unavailable {
-		if err := spool.WriteNow(event, destination); err != nil {
+		if err := telemetry.WriteActive(context.Background(), event, destination); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -61,8 +63,7 @@ func testDaemonCrashScan(t *testing.T, failFirst, unavailable bool) {
 	t.Cleanup(func() { slog.SetDefault(oldLogger) })
 	if unavailable {
 		telemetry.SetStartDecision(telemetry.Decision{Unavailable: true})
-		telemetry.SetActiveSpool(nil, "")
-		setupDaemonCrashCapture(logs, nil)
+		setupDaemonCrashCapture(context.Background(), logs, nil)
 		if _, err := os.Stat(crash); err != nil {
 			t.Fatal(err)
 		}
@@ -70,13 +71,12 @@ func testDaemonCrashScan(t *testing.T, failFirst, unavailable bool) {
 			t.Fatal(log.String())
 		}
 		telemetry.SetStartDecision(decision)
-		telemetry.SetActiveSpool(spool, decision.Destination)
 	}
 	if failFirst {
 		if err := os.Remove(filepath.Dir(path)); err != nil {
 			t.Fatal(err)
 		}
-		setupDaemonCrashCapture(logs, nil)
+		setupDaemonCrashCapture(context.Background(), logs, nil)
 		if _, err := os.Stat(crash); err != nil {
 			t.Fatal(err)
 		}
@@ -87,8 +87,8 @@ func testDaemonCrashScan(t *testing.T, failFirst, unavailable bool) {
 			t.Fatal(err)
 		}
 	}
-	setupDaemonCrashCapture(logs, nil)
-	setupDaemonCrashCapture(logs, nil)
+	setupDaemonCrashCapture(context.Background(), logs, nil)
+	setupDaemonCrashCapture(context.Background(), logs, nil)
 	after, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

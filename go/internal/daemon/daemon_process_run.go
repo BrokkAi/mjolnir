@@ -273,7 +273,6 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		}
 	}
 	telemetry.SetStartDecision(decision)
-	telemetry.SetActiveSpool(nil, "")
 	slog.Info("telemetry decided", "collect", decision.Collect, "upload", decision.Upload, "reason", decision.Reason)
 	if spool != nil {
 		// With the current generation unknown, every pending generation
@@ -291,14 +290,8 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 				slog.Warn("could not prune telemetry spool", "error", err)
 			}
 		}
-		spoolCtx, stopSpool := context.WithCancel(ctx)
-		go func() {
-			if err := spool.Run(spoolCtx); err != nil {
-				slog.Warn("telemetry spool stopped", "error", err)
-			}
-		}()
-		telemetry.SetActiveSpool(spool, decision.Destination)
-		defer func() { telemetry.SetActiveSpool(nil, ""); stopSpool() }()
+		stopSpool := telemetry.StartSpool(ctx, spool, decision.Destination)
+		defer stopSpool()
 	} else if deliberatelyOff {
 		// Only collection turned off discards unsent events; a spool that
 		// failed to open, or a configuration that could not be read, keeps
@@ -314,7 +307,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 			}
 		}
 	}
-	setupDaemonCrashCapture(layout.LogsDir(), logFile)
+	setupDaemonCrashCapture(ctx, layout.LogsDir(), logFile)
 	sidecar := core.CurrentDataLayout().DaemonLaunchSidecar()
 	var previousLaunch *core.DaemonLaunch
 	switch bytes, readErr := os.ReadFile(sidecar); {
