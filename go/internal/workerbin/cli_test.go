@@ -68,3 +68,14 @@ func TestWindowsStoreCommandParsesArguments(t *testing.T) {
 		t.Fatalf("parsed: %#v", cmd)
 	}
 }
+
+func TestWindowsProbeNameArguments(t *testing.T) {
+	parsed, err := parseCli([]string{cliBinaryName, "worker", "windows-probe", "--root", "root", "--mode", "probe", "--settings-name", "settings", "--startup-name", "startup", "--exit-name", "exit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := parsed.command.(commandWorker).command.(workerCommandWindowsProbe)
+	if got.settingsName != "settings" || got.startupName != "startup" || got.exitName != "exit" {
+		t.Fatalf("names: %+v", got)
+	}
+}

@@ -49,15 +49,14 @@ type reloadLayout struct {
 	abandoned  string
 }
 
-var legacyReloadLayout = reloadLayout{core.ReloadCandidatesDir, core.PendingReloadFile, "launch.json", "abandoned-reload-candidates"}
-var fencedReloadLayout = reloadLayout{core.FencedReloadCandidatesDir, core.FencedPendingReloadFile, core.FencedWorkerSettingsFile, "fenced-abandoned-reload-candidates"}
-
-func runtimeReloadLayout() reloadLayout {
-	if evidenceLaunchID != "" {
-		return fencedReloadLayout
-	}
-	return legacyReloadLayout
+func reloadLayoutFor(layout core.WorkerRootLayout) reloadLayout {
+	return reloadLayout{layout.ReloadCandidates, layout.PendingReload, layout.Settings, layout.AbandonedCandidates}
 }
+
+var legacyReloadLayout = reloadLayoutFor(core.WorkerRootLayouts(false))
+var fencedReloadLayout = reloadLayoutFor(core.WorkerRootLayouts(true))
+
+func runtimeReloadLayout() reloadLayout { return reloadLayoutFor(workerRootLayout) }
 
 func validateReloadCandidate(root, candidateID, operationID, expectedStoreID string) (core.ReloadCandidateManifest, error) {
 	return validateReloadCandidateIn(root, candidateID, operationID, expectedStoreID, runtimeReloadLayout())
@@ -666,7 +665,7 @@ func rollForwardPendingReloadIn(root string, layout reloadLayout) (*string, erro
 	return operation, nil
 }
 
-const abandonedCandidatesDir = "abandoned-reload-candidates"
+var abandonedCandidatesDir = legacyReloadLayout.abandoned
 
 // retireAbandonedCandidates moves every leftover candidate out of the live
 // staging namespace before the worker serves reload requests. The renames

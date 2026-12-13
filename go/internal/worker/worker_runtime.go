@@ -39,18 +39,20 @@ func supportsToolCache() bool {
 var evidenceLaunchID string
 
 func SetEvidenceLaunchID(id string) { evidenceLaunchID = id }
-func startupEvidenceFile() string {
-	if evidenceLaunchID != "" {
-		return core.FencedWorkerStartupFile
+
+var workerRootLayout = core.WorkerRootLayouts(false)
+
+// SetWorkerRootLayout selects the layout from the root's persisted state.
+func SetWorkerRootLayout(root string) error {
+	layout, err := core.LocalWorkerRootLayout(root)
+	if err != nil {
+		return err
 	}
-	return core.WorkerStartupFile
+	workerRootLayout = layout
+	return nil
 }
-func exitEvidenceFile() string {
-	if evidenceLaunchID != "" {
-		return core.FencedWorkerExitFile
-	}
-	return core.WorkerExitFile
-}
+func startupEvidenceFile() string { return workerRootLayout.StartupEvidence }
+func exitEvidenceFile() string    { return workerRootLayout.ExitEvidence }
 
 // RecordStartupStep records which startup step this worker is on, in
 // `worker-startup.json` in the worker root.
