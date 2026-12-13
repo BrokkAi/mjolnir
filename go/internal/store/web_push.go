@@ -474,6 +474,7 @@ type PushEntry struct {
 	CompletedOrdinal *uint64
 	Paused           bool
 	PhoneEligible    bool
+	SuppressAlert    bool
 	Holder           string
 	Kind             core.NotificationKind
 	Text             *string
@@ -506,13 +507,15 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 	}
 	entries := map[string]PushEntry{}
 	for _, card := range runtime.DecisionCards.All() {
-		if record, ok := runtime.Records.Get(card.SessionID); ok && record.NotificationsIgnored {
+		if card.HiddenInPriority {
 			continue
 		}
+		record := runtime.Records.GetShared(card.SessionID)
 		headline := card.Headline
 		entries["decision:"+card.DecisionID] = PushEntry{
 			Session: card.SessionID, Holder: card.SessionID, Kind: core.NotificationKindNeedsInput,
 			Text: &headline, URL: "/#notifications", Paused: card.Suspended || unavailable(card.SessionID), PhoneEligible: true,
+			SuppressAlert: record != nil && record.NotificationsIgnored,
 		}
 	}
 	if cards == nil {

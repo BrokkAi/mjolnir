@@ -19,7 +19,7 @@ The daemon records both terminal alerts and phone delivery eligibility through t
 
 ## Decision Log
 
-The shared check belongs on `wiretypes.NotificationCard` because the card determines whether there is a live form in Decisions. The web viewer reads the computed fact from the card JSON. The daemon already publishes the open Decision Cards in a separate collection. Device delivery still honors the existing session mute setting.
+The shared form check belongs on `wiretypes.NotificationCard`. The daemon publishes the computed form eligibility and derives Decision Card visibility from the same session snapshot. Hidden Decision Cards stay in the feed so muting preserves drafts. Review check-ins stay in Decisions and can notify the phone when muted. Muting still suppresses terminal alerts.
 
 Persist phone eligibility alongside ledger visibility so ranking and scheduling can exclude Activity rows before selecting a delivery. The first observation by the new daemon fills the additive field. Keep receipt identities and test sends as they are.
 

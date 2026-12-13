@@ -521,13 +521,18 @@ func TestPushUpgradeLeavesActivityRetriesOutOfDecisionsDelivery(t *testing.T) {
 	native := wiretypes.CardFormNative("agent", 1, "request", 2, "Native input")
 	runtime.Metadata.NotificationCards.GetMut("native").Form = &native
 	runtime.DecisionCards.Insert("d1", core.DecisionCard{DecisionID: "d1", SessionID: "decision-session", Headline: "Decide"})
+	runtime.Records.Insert("muted", core.SessionRecord{NotificationsIgnored: true})
+	runtime.DecisionCards.Insert("hidden", core.DecisionCard{DecisionID: "hidden", SessionID: "muted", HiddenInPriority: true})
+	runtime.DecisionCards.Insert("checkin", core.DecisionCard{
+		DecisionID: "checkin", SessionID: "muted", Kind: core.DecisionCardKindReviewCheckin, Headline: "Review check-in",
+	})
 
 	due, next, err := pushReconcileWith(db, &runtime, 2, true)
 	schemaTestMust(t, err)
-	if len(due) != 2 || next != nil {
+	if len(due) != 3 || next != nil {
 		t.Fatalf("Decisions should send immediately, without scheduling an Activity retry: due=%+v next=%v", due, next)
 	}
-	expected := map[string]string{`["form","s","question",2]`: "Choose?", "decision:d1": "Decide"}
+	expected := map[string]string{`["form","s","question",2]`: "Choose?", "decision:d1": "Decide", "decision:checkin": "Review check-in"}
 	for _, delivery := range due {
 		notice := pushTestNotice(t, &delivery)
 		if body, ok := expected[delivery.Identity]; !ok || notice.Body != body || notice.ObservedRevision != runtime.Revision {

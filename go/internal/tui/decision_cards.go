@@ -177,14 +177,6 @@ func decisionCardsEqual(a, b []core.DecisionCard) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// decisionVisible is whether the deck can show the card: its session is
-// listed, and either not muted or the card is a review check-in, a gate that
-// only this view can answer.
-func (d *DashboardState) decisionVisible(card *core.DecisionCard) bool {
-	session := d.state.Get().Sessions.GetShared(card.SessionID)
-	return session != nil && (!session.NotificationsIgnored || card.IsReviewCheckin())
-}
-
 // decisionEntry is the deck entry of a visible card.
 func (d *DashboardState) decisionEntry(card *core.DecisionCard) NotificationEntry {
 	session := d.state.Get().Sessions.GetShared(card.SessionID)

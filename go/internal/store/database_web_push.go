@@ -412,7 +412,7 @@ func pushObserveIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map
 	// decision.
 	for _, identity := range identities {
 		entry := entries[identity]
-		if entry.Paused {
+		if entry.Paused || entry.SuppressAlert {
 			continue
 		}
 		var eligible bool

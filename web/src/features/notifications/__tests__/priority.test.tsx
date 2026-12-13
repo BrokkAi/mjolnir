@@ -103,7 +103,7 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
 // Muted summary rows must not inflate the Priority badge.
 it('counts review check-ins but not ordinary decisions on muted summary rows', () => {
   const row = { ...summaryRow('s1'), notifications_ignored: true } as SessionRow;
-  const ordinary = decision('ordinary', 's1', NOW);
+  const ordinary = decision('ordinary', 's1', NOW, { hidden_in_priority: true });
   hydrate([row], [ordinary]);
   expect(useSessionStore.getState().attentionCount).toBe(0);
   const checkin = decision('checkin', 's1', NOW, { kind: 'review_checkin' });
@@ -216,7 +216,7 @@ describe('Priority feed', () => {
       notifications_ignored: true,
       notification_card: notification(),
     });
-    const cards = [decision('plain', 's1', NOW - 1_000), decision('ck', 's1', NOW - 2_000, { kind: 'review_checkin' })];
+    const cards = [decision('plain', 's1', NOW - 1_000, { hidden_in_priority: true }), decision('ck', 's1', NOW - 2_000, { kind: 'review_checkin' })];
     expect(attentionCount([muted], undefined, [cards[0]])).toBe(0);
     expect(attentionCount([muted], undefined, cards)).toBe(1);
     hydrate([muted], cards);
@@ -492,7 +492,7 @@ describe('Decisions tab', () => {
     const muted = liveRow('s2', { title: 'Muted', notifications_ignored: true });
     hydrate(
       [liveRow('s1', { title: 'Alpha session' }), muted],
-      [decision('one', 's1', NOW - 1_000), decision('two', 's1', NOW - 2_000), decision('hidden', 's2', NOW), decision('ck', 's2', NOW - 3_000, { kind: 'review_checkin' })],
+      [decision('one', 's1', NOW - 1_000), decision('two', 's1', NOW - 2_000), decision('hidden', 's2', NOW, { hidden_in_priority: true }), decision('ck', 's2', NOW - 3_000, { kind: 'review_checkin' })],
     );
     render(<NotificationsView />);
     expect(screen.getAllByRole('article')).toHaveLength(3); // Activity: full cards, no grouping

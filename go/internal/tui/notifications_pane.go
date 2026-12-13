@@ -766,8 +766,9 @@ func (d *DashboardState) buildPriorityCandidates() []priorityCandidate {
 	var candidates []priorityCandidate
 	cards := *d.decisionCards.Get()
 	for index := range cards {
-		if d.decisionVisible(&cards[index]) {
-			candidates = append(candidates, priorityCandidate{decision: &cards[index], id: cards[index].SessionID})
+		card := &cards[index]
+		if !card.HiddenInPriority && d.state.Get().Sessions.ContainsKey(card.SessionID) {
+			candidates = append(candidates, priorityCandidate{decision: card, id: card.SessionID})
 		}
 	}
 	shown := map[string]struct{}{}
