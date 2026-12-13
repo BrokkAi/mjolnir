@@ -54,3 +54,40 @@ func TestEc2ReplacementResumeContinuesAfterCancellation(t *testing.T) {
 		t.Fatalf("state %+v calls %v", saved, calls)
 	}
 }
+
+func TestEc2ReplacementResumeHandoffLeavesCandidatePending(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := runtimeTestSession("one", core.DefaultWorkspaceID, core.SessionStateStopped)
+	old := "previous failure"
+	session.LastError = &old
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	newOp := "new"
+	row := core.Ec2HostReplacementRecord{TargetName: "host", ReplacementID: "replacement", OldOperation: "old", CompletedNewOperation: &newOp, Phase: core.Ec2ReplacementPhaseResumingSessions, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z", SessionsToResume: []core.Ec2ResumeCandidate{{SessionID: "one"}}}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v", err)
+	}
+	err := state.resumeEc2ReplacementSessions(t.Context(), row, func(context.Context, core.Ec2ResumeCandidate, string, string, string) (ec2HostResumeOutcome, error) {
+		return "failed", core.RefusalPrecondition("a daemon upgrade handoff is waiting").WithCode(core.HandoffRefusalCode)
+	})
+	if !isUpgradeHandoffRefusal(err) {
+		t.Fatalf("refusal: %v", err)
+	}
+	saved, err := store.LoadEc2HostReplacement("host")
+	if err != nil || saved.Phase != core.Ec2ReplacementPhaseResumingSessions || len(saved.ResumedSessions) != 0 {
+		t.Fatalf("row: %+v %v", saved, err)
+	}
+	persisted, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := persisted.Sessions.GetShared("one")
+	if got == nil || got.LastError == nil || *got.LastError != old {
+		t.Fatalf("session: %+v", got)
+	}
+}

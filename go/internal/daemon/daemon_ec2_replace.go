@@ -233,7 +233,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 	}
 }
 func (s *ec2ReplacementService) logError(ctx context.Context, n string, err error) {
-	if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrOperationCancelled) && !core.UpgradeIsDraining() {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrOperationCancelled) && !isUpgradeHandoffRefusal(err) && !core.IsRuntimeShuttingDown(err) && !core.UpgradeIsDraining() {
 		slog.Warn("EC2 replacement failed", "target_id", n, "error", err)
 	}
 }

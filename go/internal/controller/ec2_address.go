@@ -9,9 +9,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
-// Ec2AllocateAddressLocked reconciles the operation's address before any
-// non-idempotent allocation. The caller holds the target lock.
-func Ec2AllocateAddressLocked(cloud *Ec2Cloud, record *Ec2Record, root string) (string, string, error) {
+func ec2ReconcileAddressLocked(cloud *Ec2Cloud, record *Ec2Record, root string, requireIP bool) (string, string, error) {
 	request := Ec2Object("Filters", Ec2ManagedFilters(&record.Operation))
 	if record.EipAllocationID != nil {
 		request = Ec2Object("AllocationIds", []any{*record.EipAllocationID})
@@ -28,60 +26,138 @@ func Ec2AllocateAddressLocked(cloud *Ec2Cloud, record *Ec2Record, root string) (
 		return "", "", l10n.Errorf("operation %s owns more than one Elastic IP; inspect its AWS tags", record.Operation)
 	}
 	if len(addresses) == 0 {
+		if record.EipAllocationID != nil && (!requireIP || record.PublicIP != nil) {
+			if record.EipAllocationPending {
+				record.EipAllocationPending = false
+				if err := record.Save(root); err != nil {
+					return "", "", err
+				}
+			}
+			ip := ""
+			if record.PublicIP != nil {
+				ip = *record.PublicIP
+			}
+			return *record.EipAllocationID, ip, nil
+		}
 		if record.EipAllocationID != nil {
-			return "", "", l10n.Errorf("saved Elastic IP allocation %s is not visible; retry later", *record.EipAllocationID)
+			return "", "", fmt.Errorf("%w: %s", ErrEc2ProvisionUncertainEmpty, l10n.F("saved Elastic IP allocation %s is not visible; retry later", *record.EipAllocationID))
 		}
-		if record.EipAllocationPending {
-			return "", "", l10n.Errorf("Elastic IP allocation outcome is uncertain for operation %s; inspect AWS before cleanup", record.Operation)
-		}
-		record.EipAllocationPending = true
-		if err := record.Save(root); err != nil {
-			return "", "", err
-		}
-		address, err := cloud.Ec2("allocate-address", Ec2Object("Domain", "vpc", "TagSpecifications", []any{Ec2Tags(record, "elastic-ip")}))
+		return "", "", ErrEc2ProvisionUncertainEmpty
+	}
+	id, err := RequiredString(ValueMember(addresses[0], "AllocationId"), "AWS returned no Elastic IP allocation ID")
+	if err != nil {
+		return "", "", err
+	}
+	if record.EipAllocationID != nil && *record.EipAllocationID != id {
+		return "", "", l10n.Errorf("saved Elastic IP allocation %s is not visible; retry later", *record.EipAllocationID)
+	}
+	ip, _ := ValueString(ValueMember(addresses[0], "PublicIp"))
+	if requireIP {
+		ip, err = RequiredString(ValueMember(addresses[0], "PublicIp"), "AWS returned no Elastic IP address")
 		if err != nil {
 			return "", "", err
 		}
-		addresses = []any{address}
+		if ip == "" {
+			return "", "", errors.New("AWS returned no Elastic IP address")
+		}
 	}
-	allocation, err := RequiredString(ValueMember(addresses[0], "AllocationId"), "AWS returned no Elastic IP allocation ID")
+	record.EipAllocationID = &id
+	if ip != "" {
+		record.PublicIP = &ip
+	}
+	record.EipAllocationPending = false
+	if err := record.Save(root); err != nil {
+		return "", "", err
+	}
+	return id, ip, nil
+}
+
+// Ec2AllocateAddressLocked reconciles before non-idempotent allocation. The caller holds the target lock.
+func Ec2AllocateAddressLocked(cloud *Ec2Cloud, record *Ec2Record, root string) (string, string, error) {
+	id, ip, err := ec2ReconcileAddressLocked(cloud, record, root, true)
+	if err == nil {
+		return id, ip, nil
+	}
+	if !errors.Is(err, ErrEc2ProvisionUncertainEmpty) || record.EipAllocationPending || record.EipAllocationID != nil {
+		return "", "", err
+	}
+	record.EipAllocationPending = true
+	if err := record.Save(root); err != nil {
+		return "", "", err
+	}
+	answer, err := cloud.Ec2("allocate-address", Ec2Object("Domain", "vpc", "TagSpecifications", []any{Ec2Tags(record, "elastic-ip")}))
+	if err != nil {
+		if ec2DefinitiveAddressAllocationRejection(err) {
+			record.EipAllocationPending = false
+			if saveErr := record.Save(root); saveErr != nil {
+				return "", "", saveErr
+			}
+			return "", "", ec2PostLaunchFailure(err)
+		}
+		return "", "", err
+	}
+	id, err = RequiredString(ValueMember(answer, "AllocationId"), "AWS returned no Elastic IP allocation ID")
 	if err != nil {
 		return "", "", err
 	}
-	if record.EipAllocationID != nil && allocation != *record.EipAllocationID {
-		return "", "", l10n.Errorf("saved Elastic IP allocation %s is not visible; retry later", *record.EipAllocationID)
-	}
-	ip, err := RequiredString(ValueMember(addresses[0], "PublicIp"), "AWS returned no Elastic IP address")
+	ip, err = RequiredString(ValueMember(answer, "PublicIp"), "AWS returned no Elastic IP address")
 	if err != nil {
 		return "", "", err
 	}
-	record.EipAllocationID = &allocation
+	record.EipAllocationID = &id
 	record.PublicIP = &ip
 	record.EipAllocationPending = false
 	if err := record.Save(root); err != nil {
 		return "", "", err
 	}
-	return allocation, ip, nil
+	return id, ip, nil
 }
 
 // ReleaseEc2OperationEIPs releases only addresses still owned by this operation.
 // Ownership is checked again after an InUse response because associations can change.
 func ReleaseEc2OperationEIPs(ctx context.Context, cloud *Ec2Cloud, operation, expectedInstanceID string) error {
+	return releaseEc2OperationEIPsForAllocation(ctx, cloud, operation, expectedInstanceID, nil)
+}
+
+func releaseEc2OperationEIPsForAllocation(ctx context.Context, cloud *Ec2Cloud, operation, expectedInstanceID string, knownAllocationID *string) error {
 	cloud = cloud.withContext(ctx)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		answer, err := cloud.Ec2("describe-addresses", Ec2Object("Filters", Ec2ManagedFilters(&operation)))
-		if Ec2AwsErrorCode(err, "InvalidAllocationID.NotFound") {
-			return nil
-		}
-		if err != nil {
+		var addresses []any
+		if err != nil && !Ec2AwsErrorCode(err, "InvalidAllocationID.NotFound") {
 			return err
 		}
-		addresses, err := RequiredArray(ValueMember(answer, "Addresses"), "AWS returned no Addresses")
-		if err != nil {
-			return err
+		if err == nil {
+			addresses, err = RequiredArray(ValueMember(answer, "Addresses"), "AWS returned no Addresses")
+			if err != nil {
+				return err
+			}
+		}
+		if knownAllocationID != nil && *knownAllocationID != "" {
+			present := false
+			for _, address := range addresses {
+				id, _ := ValueString(ValueMember(address, "AllocationId"))
+				if id == *knownAllocationID {
+					present = true
+					break
+				}
+			}
+			if !present {
+				result, err := cloud.Ec2("describe-addresses", Ec2Object("AllocationIds", []any{*knownAllocationID}))
+				if err != nil && !Ec2AwsErrorCode(err, "InvalidAllocationID.NotFound") {
+					return err
+				}
+				if err == nil {
+					found, err := RequiredArray(ValueMember(result, "Addresses"), "AWS returned no Addresses")
+					if err != nil {
+						return err
+					}
+					addresses = append(addresses, found...)
+				}
+			}
 		}
 		if len(addresses) == 0 {
 			return nil

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -207,30 +208,15 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 		instanceID = *record.InstanceID
 	}
 	if progress.EipAllocationPending {
-		request := Ec2Object("Filters", Ec2ManagedFilters(&record.Operation))
-		if progress.EipAllocationID != nil {
-			request = Ec2Object("AllocationIds", []any{*progress.EipAllocationID})
-		}
-		result, err := cloud.Ec2("describe-addresses", request)
-		if err != nil {
+		if _, _, err := ec2ReconcileAddressLocked(cloud, &progress, root, false); err != nil {
+			if errors.Is(err, ErrEc2ProvisionUncertainEmpty) {
+				return l10n.Errorf("Elastic IP allocation outcome is uncertain for operation %s; inspect AWS before cleanup", record.Operation)
+			}
 			return err
-		}
-		addresses, err := RequiredArray(ValueMember(result, "Addresses"), "AWS returned no Addresses")
-		if err != nil {
-			return err
-		}
-		if len(addresses) == 0 {
-			return l10n.Errorf("Elastic IP allocation outcome is uncertain for operation %s; inspect AWS before cleanup", record.Operation)
 		}
 	}
-	if err := ReleaseEc2OperationEIPs(ctx, cloud, record.Operation, instanceID); err != nil {
+	if err := releaseEc2OperationEIPsForAllocation(ctx, cloud, record.Operation, instanceID, progress.EipAllocationID); err != nil {
 		return err
-	}
-	if progress.EipAllocationPending {
-		progress.EipAllocationPending = false
-		if err := progress.Save(root); err != nil {
-			return err
-		}
 	}
 	groups, err := cloud.Ec2("describe-security-groups", Ec2Object("Filters", Ec2ManagedFilters(&record.Operation)))
 	if err != nil {

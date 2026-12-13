@@ -786,7 +786,7 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 	// Attach the persistent address after cloud-init's package downloads
 	// finish: associating an EIP replaces the auto-assigned public IPv4 and
 	// drops in-flight outbound connections from apt-get/dnf.
-	allocation, address, err := ec2ProvisionAddress(cloud, record, root)
+	allocation, address, err := Ec2AllocateAddressLocked(cloud, record, root)
 	if err != nil {
 		return Ec2Record{}, err
 	}
@@ -1032,7 +1032,7 @@ func Ec2ProvisionPlacementLocked(ctx context.Context, root string, cloud *Ec2Clo
 	if err := record.Save(root); err != nil {
 		return *record, err
 	}
-	_, _, addressErr := ec2ReconcileProvisionAddress(cloud, record, root)
+	_, _, addressErr := ec2ReconcileAddressLocked(cloud, record, root, true)
 	if addressErr != nil && (!errors.Is(addressErr, ErrEc2ProvisionUncertainEmpty) || record.EipAllocationPending || record.EipAllocationID != nil) {
 		return *record, addressErr
 	}
@@ -1049,84 +1049,6 @@ func Ec2ProvisionPlacementLocked(ctx context.Context, root string, cloud *Ec2Clo
 		}
 	}
 	return *record, err
-}
-
-func ec2ReconcileProvisionAddress(cloud *Ec2Cloud, record *Ec2Record, root string) (string, string, error) {
-	request := Ec2Object("Filters", Ec2ManagedFilters(&record.Operation))
-	if record.EipAllocationID != nil {
-		request = Ec2Object("AllocationIds", []any{*record.EipAllocationID})
-	}
-	result, err := cloud.Ec2("describe-addresses", request)
-	if err != nil {
-		return "", "", err
-	}
-	addresses, err := RequiredArray(ValueMember(result, "Addresses"), "AWS returned no Addresses")
-	if err != nil {
-		return "", "", err
-	}
-	if len(addresses) > 1 {
-		return "", "", fmt.Errorf("operation %s owns multiple Elastic IPs", record.Operation)
-	}
-	if len(addresses) == 0 {
-		if record.EipAllocationID != nil && record.PublicIP != nil {
-			record.EipAllocationPending = false
-			if err := record.Save(root); err != nil {
-				return "", "", err
-			}
-			return *record.EipAllocationID, *record.PublicIP, nil
-		}
-		return "", "", ErrEc2ProvisionUncertainEmpty
-	}
-	id, err := RequiredString(ValueMember(addresses[0], "AllocationId"), "AWS returned no Elastic IP allocation ID")
-	if err != nil {
-		return "", "", err
-	}
-	if record.EipAllocationID != nil && *record.EipAllocationID != id {
-		return "", "", errors.New("Elastic IP allocation does not match saved ID")
-	}
-	ip, err := RequiredString(ValueMember(addresses[0], "PublicIp"), "AWS returned no Elastic IP address")
-	if err != nil {
-		return "", "", err
-	}
-	record.EipAllocationID = &id
-	record.PublicIP = &ip
-	record.EipAllocationPending = false
-	if err := record.Save(root); err != nil {
-		return "", "", err
-	}
-	return id, ip, nil
-}
-func ec2ProvisionAddress(cloud *Ec2Cloud, record *Ec2Record, root string) (string, string, error) {
-	id, ip, err := ec2ReconcileProvisionAddress(cloud, record, root)
-	if err == nil {
-		return id, ip, nil
-	}
-	if !errors.Is(err, ErrEc2ProvisionUncertainEmpty) || record.EipAllocationPending || record.EipAllocationID != nil {
-		return "", "", err
-	}
-	record.EipAllocationPending = true
-	if err := record.Save(root); err != nil {
-		return "", "", err
-	}
-	answer, err := cloud.Ec2("allocate-address", Ec2Object("Domain", "vpc", "TagSpecifications", []any{Ec2Tags(record, "elastic-ip")}))
-	if err != nil {
-		return "", "", err
-	}
-	id, err = RequiredString(ValueMember(answer, "AllocationId"), "AWS returned no Elastic IP allocation ID")
-	if err != nil {
-		return "", "", err
-	}
-	ip, err = RequiredString(ValueMember(answer, "PublicIp"), "AWS returned no Elastic IP address")
-	if err != nil {
-		return "", "", err
-	}
-	record.EipAllocationID = &id
-	record.PublicIP = &ip
-	record.EipAllocationPending = false
-	if err := record.Save(root); err != nil {
-		return "", "", err
-	}
-	return id, ip, nil
 }
 
 // Ec2ProvisionLookups caches immutable lookups for one interactive create.

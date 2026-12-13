@@ -153,6 +153,18 @@ func Ec2DefinitiveLaunchRejection(err error) bool {
 	return false
 }
 
+func ec2DefinitiveAddressAllocationRejection(err error) bool {
+	var failure *Ec2AwsFailure
+	if !errors.As(err, &failure) || failure.service != "ec2" || failure.Operation != "allocate-address" || failure.code == nil {
+		return false
+	}
+	switch *failure.code {
+	case "AddressLimitExceeded", "UnauthorizedOperation", "AuthFailure", "AccessDenied", "AccessDeniedException", "ExpiredToken", "ExpiredTokenException", "InvalidParameterValue", "InvalidParameterCombination", "MissingParameter", "OptInRequired", "InvalidTag.Malformed", "TagLimitExceeded":
+		return true
+	}
+	return false
+}
+
 // Ec2RefusalOf is what the search may skip after err, or false when err ends
 // it.
 func Ec2RefusalOf(err error, spot bool) (Ec2Refusal, bool) {
@@ -235,6 +247,9 @@ func (c *Ec2Cloud) Call(service string, operation []string, request any) (any, e
 	arguments = append(arguments, operation...)
 	arguments = append(arguments, "--cli-input-json", string(body))
 	command := core.NewCommandSpec("aws", arguments)
+	if service == "ec2" && len(operation) == 1 && operation[0] == "allocate-address" {
+		command.Env["AWS_MAX_ATTEMPTS"] = "1"
+	}
 	output, err := c.Executor.Execute(&command)
 	if err != nil {
 		return nil, fmt.Errorf("aws %s %s: %w", service, strings.Join(operation, " "), err)

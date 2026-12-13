@@ -2,6 +2,8 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,7 @@ type ec2AddressExecutor struct {
 	t               *testing.T
 	root, operation string
 	inventory       string
+	allocationError string
 	calls           []string
 }
 
@@ -27,10 +30,24 @@ func (e *ec2AddressExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput,
 		}
 	}
 	e.calls = append(e.calls, op)
+	if op == "allocate-address" && cmd.Env["AWS_MAX_ATTEMPTS"] != "1" {
+		e.t.Fatal("allocation can retry")
+	}
+	if op == "describe-addresses" {
+		if _, ok := cmd.Env["AWS_MAX_ATTEMPTS"]; ok {
+			e.t.Fatal("inventory retry overridden")
+		}
+	}
 	if op == "describe-addresses" {
 		return core.CommandOutput{Stdout: []byte(e.inventory)}, nil
 	}
 	if op == "allocate-address" {
+		if e.allocationError == "transport" {
+			return core.CommandOutput{}, fmt.Errorf("network failed")
+		}
+		if e.allocationError != "" {
+			return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (" + e.allocationError + ") when calling Test: denied")}, nil
+		}
 		body, err := os.ReadFile(filepath.Join(e.root, e.operation, "resources.json"))
 		if err != nil {
 			e.t.Fatal(err)
@@ -64,9 +81,16 @@ func TestEc2AddressAllocationReconcilesPendingAndSavedID(t *testing.T) {
 	}
 	id := "eipalloc-1"
 	record.EipAllocationID = &id
+	record.PublicIP = nil
 	executor.calls = nil
 	if _, _, err := Ec2AllocateAddressLocked(cloud, &record, root); err == nil || slices.Contains(executor.calls, "allocate-address") {
 		t.Fatalf("saved allocation replaced: %v %v", executor.calls, err)
+	}
+	ipSaved := "192.0.2.1"
+	record.PublicIP = &ipSaved
+	executor.calls = nil
+	if got, _, err := Ec2AllocateAddressLocked(cloud, &record, root); err != nil || got != id || slices.Contains(executor.calls, "allocate-address") {
+		t.Fatalf("saved identity: %s %v %v", got, executor.calls, err)
 	}
 	executor.inventory = `{"Addresses":[{"AllocationId":"eipalloc-other","PublicIp":"192.0.2.2"}]}`
 	if _, _, err := Ec2AllocateAddressLocked(cloud, &record, root); err == nil || *record.EipAllocationID != id {
@@ -76,5 +100,27 @@ func TestEc2AddressAllocationReconcilesPendingAndSavedID(t *testing.T) {
 	executor.calls = nil
 	if _, _, err := Ec2AllocateAddressLocked(cloud, &record, root); err != nil || slices.Contains(executor.calls, "allocate-address") || record.EipAllocationPending {
 		t.Fatalf("saved allocation not recovered: %v %v", executor.calls, err)
+	}
+}
+
+func TestEc2AddressAllocationFailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		code                      string
+		pending, postLaunch, auth bool
+	}{{"AddressLimitExceeded", false, true, false}, {"ExpiredToken", false, false, true}, {"InternalError", true, false, false}, {"transport", true, false, false}} {
+		t.Run(tc.code, func(t *testing.T) {
+			root := t.TempDir()
+			rec := Ec2Record{Operation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Target: "box", Region: "region", State: Ec2RecordStateActive}
+			if err := Ec2SaveAttempt(&rec, root); err != nil {
+				t.Fatal(err)
+			}
+			e := &ec2AddressExecutor{t: t, root: root, operation: rec.Operation, inventory: `{"Addresses":[]}`, allocationError: tc.code}
+			_, _, err := Ec2AllocateAddressLocked(NewEc2Cloud(nil, nil, e), &rec, root)
+			saved, _, loadErr := LoadEc2Record(root, rec.Operation)
+			_, auth := IsEc2AuthError(err)
+			if err == nil || loadErr != nil || saved.EipAllocationPending != tc.pending || errors.Is(err, ErrEc2ProvisionPostLaunch) != tc.postLaunch || auth != tc.auth {
+				t.Fatalf("record=%+v err=%v load=%v auth=%v", saved, err, loadErr, auth)
+			}
+		})
 	}
 }

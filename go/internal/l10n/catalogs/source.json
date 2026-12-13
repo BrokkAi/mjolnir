@@ -7642,7 +7642,6 @@
     },
     "Elastic IP allocation outcome is uncertain for operation %s; inspect AWS before cleanup": {
       "in": [
-        "internal/controller/ec2_address.go",
         "internal/controller/ec2_destroy.go"
       ]
     },

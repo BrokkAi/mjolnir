@@ -30,7 +30,7 @@ func (r *RuntimeState) resumeEc2ReplacementSessions(ctx context.Context, row cor
 		}
 		probe.Release()
 		outcome, resumeErr := resume(ctx, candidate, row.TargetName, row.ReplacementID, *row.CompletedNewOperation)
-		if errors.Is(resumeErr, context.Canceled) || errors.Is(resumeErr, core.ErrOperationCancelled) || ctx.Err() != nil {
+		if errors.Is(resumeErr, context.Canceled) || errors.Is(resumeErr, core.ErrOperationCancelled) || isUpgradeHandoffRefusal(resumeErr) || core.IsRuntimeShuttingDown(resumeErr) || ctx.Err() != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

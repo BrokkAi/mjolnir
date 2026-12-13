@@ -2,10 +2,13 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestEc2CleanupReplacedRecordRetainsTombstoneOnCloudFailure(t *testing.T) {
@@ -118,3 +121,87 @@ func TestEc2DestroyValidatesBeforeDisarming(t *testing.T) {
 	}
 }
 func ptrEc2Test(s string) *string { return &s }
+
+type replayAddressExecutor struct {
+	core.ProcessExecutor
+	t                            *testing.T
+	root, operation              string
+	released, failGroup, foreign bool
+	described                    int
+}
+
+func (e *replayAddressExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	args := strings.Join(cmd.Args, " ")
+	result := func(s string) (core.CommandOutput, error) { return core.CommandOutput{Stdout: []byte(s)}, nil }
+	switch {
+	case strings.Contains(args, "describe-instances"):
+		return result(`{"Reservations":[]}`)
+	case strings.Contains(args, "describe-addresses"):
+		if strings.Contains(args, "AllocationIds") {
+			if e.released {
+				return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (InvalidAllocationID.NotFound) when calling Test: gone")}, nil
+			}
+			if e.foreign {
+				return result(`{"Addresses":[{"AllocationId":"eipalloc-1","AssociationId":"assoc","InstanceId":"i-other"}]}`)
+			}
+			return result(`{"Addresses":[{"AllocationId":"eipalloc-1"}]}`)
+		}
+		e.described++
+		if e.described == 1 && !e.released {
+			return result(`{"Addresses":[{"AllocationId":"eipalloc-1"}]}`)
+		}
+		return result(`{"Addresses":[]}`)
+	case strings.Contains(args, "release-address"):
+		saved, ok, err := LoadEc2Record(e.root, e.operation)
+		if err != nil || !ok || saved.EipAllocationPending || saved.EipAllocationID == nil || *saved.EipAllocationID != "eipalloc-1" {
+			e.t.Fatalf("allocation not saved before release: %+v %v", saved, err)
+		}
+		e.released = true
+		return result(`{}`)
+	case strings.Contains(args, "describe-security-groups"):
+		if e.failGroup {
+			return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (AccessDenied) when calling Test: denied")}, nil
+		}
+		return result(`{"SecurityGroups":[]}`)
+	case strings.Contains(args, "describe-key-pairs"):
+		return result(`{"KeyPairs":[]}`)
+	}
+	return core.CommandOutput{}, fmt.Errorf("unexpected AWS command %s", args)
+}
+func TestEc2CleanupSavedAllocationReplayAndAssociation(t *testing.T) {
+	for _, foreign := range []bool{false, true} {
+		t.Run(fmt.Sprint(foreign), func(t *testing.T) {
+			root := t.TempDir()
+			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "region", State: Ec2RecordStateActive, ReplacementTombstone: true, EipAllocationPending: true}
+			if err := Ec2SaveAttempt(rec, root); err != nil {
+				t.Fatal(err)
+			}
+			cfg := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(cfg, []byte("version = 1\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			exec := &replayAddressExecutor{t: t, root: root, operation: rec.Operation, failGroup: true, foreign: foreign}
+			err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, NewEc2Cloud(nil, nil, exec), rec, true)
+			if err == nil {
+				t.Fatal("expected failure")
+			}
+			if foreign {
+				if exec.released || !strings.Contains(err.Error(), "unexpected instance") {
+					t.Fatalf("foreign EIP: %v released=%v", err, exec.released)
+				}
+				return
+			}
+			if !exec.released {
+				t.Fatalf("not released: %v", err)
+			}
+			saved, ok, err := LoadEc2Record(root, rec.Operation)
+			if err != nil || !ok || saved.EipAllocationPending || saved.EipAllocationID == nil {
+				t.Fatalf("record: %+v %v", saved, err)
+			}
+			exec.failGroup = false
+			if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, NewEc2Cloud(nil, nil, exec), saved, true); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
