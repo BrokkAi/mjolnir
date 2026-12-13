@@ -164,7 +164,7 @@ func PrepareWorkerFilesFor(ctx context.Context, config *core.Config, state *core
 		return StagedWorkerProfile{}, err
 	}
 	if launch != nil && !candidate {
-		if err := workerstaging.PrepareInstalledManagedHarness(executor, backend, workerRoot, launch); err != nil {
+		if err := workerstaging.PrepareInstalledManagedHarness(executor, backend, workerRoot, launch, stagedProfile.Settings); err != nil {
 			return StagedWorkerProfile{}, err
 		}
 	}

@@ -491,6 +491,14 @@ func ReadWorkerExitRecord(output []byte) (*WorkerExitRecord, error) {
 }
 
 func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
+	if err := admitWorkerStart(owner, executor, locator, workerRoot, github); err != nil {
+		return err
+	}
+	_, err := targets.ExecuteChecked(executor, StartWorkerCommand(locator, workerRoot))
+	return err
+}
+
+func admitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
 	root, err := core.WorkerRoot(locator, owner.SessionID())
 	if err != nil {
 		return err
@@ -538,8 +546,7 @@ func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locat
 			}
 		}
 	}
-	_, err = targets.ExecuteChecked(executor, StartWorkerCommand(locator, workerRoot))
-	return err
+	return nil
 }
 
 // StartWorkerDurably: every accepted boot is protected by the durable
@@ -547,13 +554,13 @@ func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locat
 // just automatic upgrades. ctx is the context the owner's restart records
 // are written under (Rust: worker_lifecycle's task-local).
 func StartWorkerDurably(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
-	return StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, locator, workerRoot, github, nil)
+	return StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, locator, workerRoot, github, nil, nil)
 }
 
 // StartWorkerDurablyWithAwsProfile is StartWorkerDurably that first binds
 // the staged AWS profile to the boot, when stagedAwsProfile is non-nil (it
 // may point at nil, which clears the pin).
-func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig, stagedAwsProfile **string) error {
+func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig, stagedAwsProfile **string, settings []byte) error {
 	if err := owner.VerifyTarget(target); err != nil {
 		return err
 	}
@@ -639,6 +646,47 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 			return err
 		}
 	}
+	if settings == nil {
+		return errors.New("worker launch settings are missing")
+	}
+	if err := verifyLaunchPlacement(ctx, owner, locator, workerRoot); err != nil {
+		return err
+	}
+	executable := workerRoot + "/hel"
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		executable = targets.WindowsWorkerBinary(workerRoot)
+	}
+	build, err := targets.ExecuteChecked(executor, launchFenceCommand(locator, executable, "build-id"))
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(build.Stdout)) != core.WorkerBuildID() {
+		return errors.New("installed worker build does not match the daemon")
+	}
+	record, err := ReadLaunchFence(executor, locator, workerRoot, executable)
+	if err != nil {
+		return err
+	}
+	if record.OperationID != owner.OperationID() || record.State != worker.LaunchPending {
+		result, publishErr := PublishLaunchFence(ctx, owner, executor, locator, workerRoot, executable, record, owner.OperationID(), core.WorkerBuildID(), settings)
+		if publishErr != nil {
+			// The target may have committed before the acknowledgement was lost.
+			record, err = ReadLaunchFence(executor, locator, workerRoot, executable)
+			if err != nil || record.OperationID != owner.OperationID() || record.State != worker.LaunchPending || record.BuildID != core.WorkerBuildID() {
+				return publishErr
+			}
+		} else if result != worker.LaunchPublished {
+			return fmt.Errorf("worker launch publication: %s", result)
+		} else {
+			record, err = ReadLaunchFence(executor, locator, workerRoot, executable)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if record.OperationID != owner.OperationID() || record.State != worker.LaunchPending || record.BuildID != core.WorkerBuildID() || record.BootInputs == "" {
+		return errors.New("published worker launch is no longer pending")
+	}
 	before := core.WorkerRestartMachineBeforeStartWorker()
 	if before.Kind != core.WorkerRestartMachineEffectKindAdvancePhase {
 		panic("worker launch returned an unrelated effect")
@@ -646,7 +694,20 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhase(before.Phase)); err != nil {
 		return err
 	}
-	return StartWorker(owner, executor, locator, workerRoot, github)
+	if err := admitWorkerStart(owner, executor, locator, workerRoot, github); err != nil {
+		return err
+	}
+	command := StartFencedWorkerCommand(locator, workerRoot, record.BootInputs, record.OperationID, record.Revision)
+	_, err = targets.ExecuteChecked(executor, command)
+	if err == nil {
+		return nil
+	}
+	current, readErr := ReadLaunchFence(executor, locator, workerRoot, executable)
+	if readErr != nil || current.State != worker.LaunchPending || current.OperationID != record.OperationID || current.Revision != record.Revision {
+		return err
+	}
+	_, err = targets.ExecuteChecked(executor, command)
+	return err
 }
 
 func StartWorkerCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {

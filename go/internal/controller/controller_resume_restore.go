@@ -718,7 +718,7 @@ func (c *Controller) startRestoredWorker(ctx context.Context, sessionID string, 
 		if session == nil || session.Target == nil {
 			return nil, errors.New("worker start has no durable target")
 		}
-		if err := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, session.Target, executor, backend, workerRoot, &c.Config.Github, &stagedAwsProfile); err != nil {
+		if err := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, session.Target, executor, backend, workerRoot, &c.Config.Github, &stagedAwsProfile, nil); err != nil {
 			return nil, err
 		}
 		return sessionruntime.ConnectStartedWorker(ctx, reconnect, sessionID, executor, backend, workerRoot)

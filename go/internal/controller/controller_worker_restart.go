@@ -1156,7 +1156,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 			}
 			var started error
 			if target != nil {
-				started = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github, restart.StagedAwsProfile)
+				started = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github, restart.StagedAwsProfile, nil)
 			} else {
 				started = workerstaging.StartWorker(owner, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github)
 			}

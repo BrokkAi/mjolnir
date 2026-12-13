@@ -303,7 +303,7 @@ func TestContainerRuntimePreparesBeforeStartupAndPreservesTheLiveWorkerOnUpgrade
 			t.Fatal(err)
 		}
 		var recorder commandRecorder
-		if err := PrepareInstalledManagedHarness(preparation(&recorder, false), &locator, root, &launch); err != nil {
+		if err := PrepareInstalledManagedHarness(preparation(&recorder, false), &locator, root, &launch, []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 		commands := recorder.all()

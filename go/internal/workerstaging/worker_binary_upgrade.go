@@ -21,7 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // ReplaceInstalledWorkerBinary replaces `{worker_root}/hel` with the worker
@@ -764,7 +763,7 @@ func upgradeSerdeJSONPretty(value any) ([]byte, error) {
 	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
 }
 
-func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, launch *core.WorkerLaunchConfig) error {
+func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, launch *core.WorkerLaunchConfig, settings []byte) error {
 	if !launch.RequiresHarnessPreparation() {
 		return nil
 	}
@@ -781,25 +780,13 @@ func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core
 	if err := targets.EnsureRoomFor(locator, []string{targets.HarnessCachePath(locator), launch.HarnessHome}, func() (uint64, error) { return 0, nil }, "install the managed harness"); err != nil {
 		return err
 	}
-	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{workerRoot + "/hel", "worker", "prepare-harness", "--config", workerRoot + "/launch.json"})
-	_, err := targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
-	return err
-}
-
-// PreparePublishedManagedHarness prepares from the immutable boot inputs, not
-// the daemon's proposed settings: a committed reload may have won publication.
-// Callers must reobserve the pending launch before dispatch after preparation.
-func PreparePublishedManagedHarness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, record worker.LaunchRecord) error {
-	if record.State != worker.LaunchPending || record.OperationID == "" || record.BootInputs == "" {
-		return errors.New("managed harness preparation requires a pending published launch")
-	}
-	var command core.CommandSpec
-	if windows, ok := targets.WindowsTargetOf(locator); ok {
-		command = windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"prepare-harness", "--config", record.BootInputs})
-	} else {
-		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{workerRoot + "/hel", "worker", "prepare-harness", "--config", record.BootInputs})
-	}
-	_, err := targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
+	// The input is private to this preparation and cannot be replaced by a reload.
+	script := "umask 077; config=$(mktemp " + core.PosixQuote(workerRoot+"/harness-config.XXXXXXXX") + ") || exit $?; " +
+		"cat > \"$config\" || exit $?; " + core.JoinRemoteCommand([]string{workerRoot + "/hel", "worker", "prepare-harness", "--config"}) +
+		" \"$config\" || exit $?; rm -f -- \"$config\""
+	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithSensitiveStdin(settings).
+		WithPurpose("prepare exact managed harness before worker startup")
+	_, err := targets.ExecuteChecked(executor, command)
 	return err
 }
 

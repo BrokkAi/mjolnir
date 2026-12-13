@@ -235,7 +235,7 @@ func (p *preparedWorkerPayload) prepareHarness(sessionID string, executor core.C
 	if p.launch != nil {
 		syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 		defer syncing.End()
-		if err := workerstaging.PrepareInstalledManagedHarness(&syncing, &p.backend, p.workerRoot, p.launch); err != nil {
+		if err := workerstaging.PrepareInstalledManagedHarness(&syncing, &p.backend, p.workerRoot, p.launch, p.settings); err != nil {
 			return err
 		}
 	}
@@ -1388,7 +1388,7 @@ func (c *Controller) connectAndStartWorker(ctx context.Context, sessionID string
 				if session.Target == nil {
 					return nil, errors.New("worker start has no durable target")
 				}
-				if err := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, session.Target, executor, backend, workerRoot, &c.Config.Github, &stagedAwsProfile); err != nil {
+				if err := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, session.Target, executor, backend, workerRoot, &c.Config.Github, &stagedAwsProfile, payload.settings); err != nil {
 					return nil, err
 				}
 				return sessionruntime.ConnectStartedWorkerStatus(ctx, reconnect, sessionID, executor, backend, workerRoot)

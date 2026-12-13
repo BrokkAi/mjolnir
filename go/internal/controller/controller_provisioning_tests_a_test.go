@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,8 +20,42 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+type launchFixtureExecutor struct {
+	*ctlTestExecutor
+	record worker.LaunchRecord
+	steps  []string
+}
+
+func (e *launchFixtureExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	args := command.Args
+	if slices.Contains(args, "build-id") {
+		e.steps = append(e.steps, "build")
+		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+	}
+	if slices.Contains(args, "read-launch") {
+		e.steps = append(e.steps, "read")
+		body, _ := json.Marshal(e.record)
+		return core.CommandOutput{Stdout: body}, nil
+	}
+	if command.Purpose == "start detached Mjolnir worker" {
+		e.steps = append(e.steps, "start")
+	}
+	return e.ctlTestExecutor.Execute(command)
+}
+func (e *launchFixtureExecutor) ExecuteWithStdin(command *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
+	e.steps = append(e.steps, "publish")
+	args := command.Args
+	for i, arg := range args {
+		if arg == "--operation-id" && i+1 < len(args) {
+			e.record = worker.LaunchRecord{Revision: 1, OperationID: args[i+1], State: worker.LaunchPending, BuildID: core.WorkerBuildID(), BootInputs: "/boot"}
+		}
+	}
+	return core.CommandOutput{Stdout: []byte("published")}, nil
+}
 
 // provAArgsContainPair is `args.windows(2).any(|pair| pair == [first, second])`.
 func provAArgsContainPair(args []string, first string, second string) bool {
@@ -565,12 +600,12 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 	target := controller.State.Sessions.Index(childID).Target
 	var mu sync.Mutex
 	var purposes []string
-	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+	executor := &launchFixtureExecutor{ctlTestExecutor: &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		mu.Lock()
 		purposes = append(purposes, command.Purpose)
 		mu.Unlock()
 		return core.CommandOutput{Status: 0}, nil
-	}}
+	}}}
 	recorded := func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -608,7 +643,7 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 		// launch on the child's real placement is refused before any
 		// command runs.
 		resetRecorded()
-		err = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &backend, workerRoot, &core.GithubConfig{}, nil)
+		err = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &backend, workerRoot, &core.GithubConfig{}, nil, []byte(`{}`))
 		if err == nil || !strings.Contains(err.Error(), "worker replacement has already launched") {
 			t.Fatalf("launch with attempt 1's intent left = %v, want the duplicate-launch refusal", err)
 		}
@@ -627,12 +662,15 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 		}
 		// Attempt 2 under the same permit must reach the launch command.
 		resetRecorded()
-		err = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &backend, workerRoot, &core.GithubConfig{}, nil)
+		err = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &backend, workerRoot, &core.GithubConfig{}, nil, []byte(`{}`))
 		if err != nil {
 			t.Fatalf("attempt 2 launch failed: %v (purposes=%q)", err, recorded())
 		}
 		if !slices.Contains(recorded(), "start detached Mjolnir worker") {
 			t.Fatalf("attempt 2 never issued the launch command: %q", recorded())
+		}
+		if want := []string{"build", "read", "publish", "read", "start"}; !slices.Equal(executor.steps, want) {
+			t.Fatalf("launch ordering = %q, want %q", executor.steps, want)
 		}
 		return nil
 	})
