@@ -57,9 +57,6 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 				if record.BuildID != buildID {
 					return "", errors.New("pending launch build changed")
 				}
-				if err := removeIncludedReload(o.root, record.IncludedReloadID); err != nil {
-					return "", err
-				}
 				return LaunchPublished, nil
 			case LaunchAccepted:
 				return LaunchAlreadyAccepted, nil
@@ -94,12 +91,6 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 			if err != nil {
 				return "", err
 			}
-		}
-		if pending != nil && pending.OperationID == record.IncludedReloadID {
-			if err := removeIncludedReload(o.root, record.IncludedReloadID); err != nil {
-				return "", err
-			}
-			pending = nil
 		}
 		if pending != nil {
 			if _, err := applyCommittedReloadIn(o.root, pending, retireAppliedCandidate, fencedReloadLayout, false); err != nil {
@@ -410,6 +401,9 @@ func withLaunchLock(root string, action func(*WorkerRootOwner) (LaunchResult, er
 		if err := cutoverLegacyLaunch(root); err != nil {
 			return "", err
 		}
+	}
+	if err := removeIncludedReload(root, record.IncludedReloadID); err != nil {
+		return "", err
 	}
 	return action(result.owner)
 }

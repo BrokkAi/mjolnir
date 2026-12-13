@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -684,5 +685,51 @@ func TestStandaloneCutoverRefusesAnOccupiedRoot(t *testing.T) {
 	}
 	if err := SettleStandaloneRoot(root); err == nil || !strings.Contains(err.Error(), "occupied") {
 		t.Fatalf("settle = %v", err)
+	}
+}
+
+// A crash after publishing the record can leave the included reload marker.
+func TestFinishCutoverSettlesIncludedReload(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("reload markers are POSIX only")
+	}
+	for _, included := range []bool{true, false} {
+		t.Run(fmt.Sprintf("included=%v", included), func(t *testing.T) {
+			root := t.TempDir()
+			candidates := filepath.Join(root, core.FencedReloadCandidatesDir)
+			if err := os.MkdirAll(filepath.Join(candidates, "candidate"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			pending := core.PendingInPlaceReload{OperationID: "reload", CandidateID: "candidate"}
+			body, err := json.Marshal(pending)
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(root, core.FencedPendingReloadFile)
+			if err := os.WriteFile(marker, body, 0600); err != nil {
+				t.Fatal(err)
+			}
+			id := "other"
+			if included {
+				id = "reload"
+			}
+			seedPendingLaunch(t, root, LaunchRecord{OperationID: "worker-owner-first", BuildID: "build", BootInputs: "boot", IncludedReloadID: id})
+			for i := 0; i < 2; i++ {
+				if result, err := FinishCutover(root); err != nil || result != LaunchPublished {
+					t.Fatalf("finish = %s, %v", result, err)
+				}
+			}
+			_, err = os.Stat(marker)
+			if included && !os.IsNotExist(err) || !included && err != nil {
+				t.Fatalf("marker stat: %v", err)
+			}
+			name := "candidate"
+			if included {
+				name = retiredCandidateName(name)
+			}
+			if _, err := os.Stat(filepath.Join(candidates, name)); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
