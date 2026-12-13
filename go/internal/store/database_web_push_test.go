@@ -47,10 +47,10 @@ func pushTestCompletion(ordinal uint64, message core.EntryMessage) core.Notifica
 	}
 }
 
-func pushTestTurnOnly(runtime *wiretypes.RuntimeProjection, ids ...string) {
-	runtime.Metadata.NotificationCards.Clear()
+func pushTestDecisions(runtime *wiretypes.RuntimeProjection, ids ...string) {
+	runtime.DecisionCards.Clear()
 	for _, id := range ids {
-		pushTestShow(runtime, id, []core.NotificationStackEntry{pushTestCompletion(1, core.EntryMessageNone{})})
+		runtime.DecisionCards.Insert(id, core.DecisionCard{DecisionID: id, SessionID: id, Headline: "Choose"})
 	}
 }
 
@@ -160,8 +160,8 @@ func pushTestSaveMaterialized(t *testing.T, path string, transcript *core.Materi
 	}
 }
 
-// Hard-won: integrated review of a1f2e5f67: push read an id-less entry's text from an earlier turn.
-func TestPushIDLessEntryReadsOnlyItsOwnTurn(t *testing.T) {
+// A completion without a message ID must read text only from its own turn.
+func TestAlertIDLessEntryReadsOnlyItsOwnTurn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "push-test.sqlite3")
 	db := pushTestOpen(t, path)
 	if err := pushSubscribeWith(db, pushTestSubscription()); err != nil {
@@ -187,25 +187,16 @@ func TestPushIDLessEntryReadsOnlyItsOwnTurn(t *testing.T) {
 		pushTestCompletion(5, core.EntryMessageNone{}),
 		pushTestCompletion(9, core.EntryMessageNone{}),
 	})
-	withText := pushTestClaim(t, db, &runtime, 0)
-	if len(withText) != 1 {
-		t.Fatalf("due = %d", len(withText))
+	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
+		t.Fatalf("Activity items admitted for phone delivery: %+v", due)
 	}
-	if body := pushTestNotice(t, &withText[0]).Body; body != "Earlier turn reply" {
-		t.Fatalf("body = %q", body)
-	}
-	pushTestResult(t, db, &withText[0], pushTestStatus(201), 0)
-
-	withoutText := pushTestClaim(t, db, &runtime, 0)
-	if len(withoutText) != 1 {
-		t.Fatalf("due = %d", len(withoutText))
-	}
-	if body := pushTestNotice(t, &withoutText[0]).Body; body != "Needs your input" {
-		t.Fatalf("body = %q", body)
+	_, events := pushTestAlerts(t, db, pushTestZero())
+	if len(events) != 2 || events[0].Text != "Earlier turn reply" || events[1].Text != "Needs your input" {
+		t.Fatalf("alerts = %+v", events)
 	}
 }
 
-func TestPushLocatorSettlesOnceAcrossWorkingRestartAndReclassification(t *testing.T) {
+func TestAlertLocatorSettlesOnceAcrossWorkingRestartAndReclassification(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "push-test.sqlite3")
 	db, err := open(path)
 	if err != nil {
@@ -231,28 +222,16 @@ func TestPushLocatorSettlesOnceAcrossWorkingRestartAndReclassification(t *testin
 	runtime.Transcripts.Insert("s", wiretypes.SessionTailOf(&transcript, &window, 10))
 	entry := pushTestCompletion(10, core.EntryMessageFound{Value: "agent:original"})
 	pushTestShow(&runtime, "s", []core.NotificationStackEntry{entry})
-	due := pushTestClaim(t, db, &runtime, 0)
-	if len(due) != 1 {
-		t.Fatalf("due = %d", len(due))
-	}
-	notice := pushTestNotice(t, &due[0])
-	if notice.Body != "Keep the old format?" {
-		t.Fatalf("body = %q", notice.Body)
+	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
+		t.Fatalf("a prose question admitted for phone delivery: %+v", due)
 	}
 	high, events := pushTestAlerts(t, db, pushTestZero())
-	if len(events) != 1 || events[0].Destination != "s" || events[0].Text != notice.Body || events[0].Sequence != high {
+	if len(events) != 1 || events[0].Destination != "s" || events[0].Text != "Keep the old format?" || events[0].Sequence != high {
 		t.Fatalf("alerts = %+v (high %d)", events, high)
 	}
-	if notice.Episode == nil || *notice.Episode != due[0].Identity {
-		t.Fatalf("episode = %v", notice.Episode)
-	}
-	if notice.ObservedRevision != 40 {
-		t.Fatalf("observed revision = %d", notice.ObservedRevision)
-	}
-	pushTestResult(t, db, &due[0], pushTestStatus(201), 0)
 
 	runtime.Metadata.SessionAttention.Insert("s", core.SessionAttentionWorking)
-	pushTestTurnOnly(&runtime)
+	runtime.Metadata.NotificationCards.Clear()
 	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
 		t.Fatalf("working admitted %d", len(due))
 	}
@@ -428,25 +407,12 @@ func TestPushOrdersOneDeviceTagAcrossRetryAndWorkerUnavailability(t *testing.T) 
 	if err := pushSubscribeWith(db, pushTestSubscription()); err != nil {
 		t.Fatal(err)
 	}
-	pushTestSaveSession(t, path, "s")
-	transcript := core.MaterializedSessionEmpty("s")
-	transcript.AppliedEventOrdinal = 20
-	transcript.AppliedEventDigest = fmt.Sprintf("%064x", 20)
-	pushTestAddMessage(&transcript, "agent:first", 2, "First reply")
-	pushTestAddMessage(&transcript, "agent:second", 9, "Second reply")
-	pushTestAddMessage(&transcript, "agent:newer", 19, "Too new for both cards")
-	pushTestSaveMaterialized(t, path, &transcript)
-	firstTurn, secondTurn := pushTestFinishedTurn(1, 3), pushTestFinishedTurn(8, 10)
-	pushTestSaveTurnHistory(t, db, "s", &firstTurn)
-	pushTestSaveTurnHistory(t, db, "s", &secondTurn)
 	runtime := pushTestRuntime(false)
 	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 { // Cutover.
 		t.Fatalf("cutover admitted %d", len(due))
 	}
-	pushTestShow(&runtime, "s", []core.NotificationStackEntry{
-		pushTestCompletion(3, core.EntryMessageNone{}),
-		pushTestCompletion(10, core.EntryMessageNone{}),
-	})
+	runtime.DecisionCards.Insert("d1", core.DecisionCard{DecisionID: "d1", SessionID: "s", Headline: "Decide"})
+	pushTestShow(&runtime, "s", nil)
 	card := runtime.Metadata.NotificationCards.GetMut("s")
 	holder := "child"
 	card.Holder = &holder
@@ -464,6 +430,7 @@ func TestPushOrdersOneDeviceTagAcrossRetryAndWorkerUnavailability(t *testing.T) 
 	aheadCards := *runtime.Metadata.NotificationCards
 	aheadCards.Clear()
 	ahead.Metadata.NotificationCards = &aheadCards
+	ahead.DecisionCards.Clear()
 	deferred, next, err := pushReconcileWith(db, &ahead, 0, false)
 	if err != nil {
 		t.Fatal(err)
@@ -475,35 +442,16 @@ func TestPushOrdersOneDeviceTagAcrossRetryAndWorkerUnavailability(t *testing.T) 
 		t.Fatalf("a delivery snapshot ahead of the observer waits for reconciliation, not an expired timer: %d", *next)
 	}
 	first := pushTestClaim(t, db, &runtime, 0)
-	if len(first) != 1 || first[0].Identity != `["completion","s",3]` {
+	if len(first) != 1 || first[0].Identity != `["form","child","form:1",1]` {
 		t.Fatalf("first = %+v", first)
-	}
-	if body := pushTestNotice(t, &first[0]).Body; body != "First reply" {
-		t.Fatalf("first body = %q", body)
 	}
 	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
 		t.Fatalf("an in-flight tag admitted %d", len(due))
 	}
 	pushTestResult(t, db, &first[0], pushTestStatus(429), 10)
-	runtime.Metadata.SessionAttention.Insert("child", core.SessionAttentionUnreachable)
-	retry := pushTestClaim(t, db, &runtime, 10)
-	if len(retry) == 0 || retry[0].Identity != first[0].Identity {
-		t.Fatalf("stack entry delivery is independent of the form holder: %+v", retry)
-	}
-	runtime.Metadata.SessionAttention.Remove("child")
 	if due := pushTestClaim(t, db, &runtime, 9); len(due) != 0 {
 		t.Fatalf("before the deadline admitted %d", len(due))
 	}
-	pushTestResult(t, db, &retry[0], pushTestStatus(201), 10)
-
-	second := pushTestClaim(t, db, &runtime, 10)
-	if len(second) != 1 || second[0].Identity != `["completion","s",10]` {
-		t.Fatalf("second = %+v", second)
-	}
-	if body := pushTestNotice(t, &second[0]).Body; body != "Second reply" {
-		t.Fatalf("second body = %q", body)
-	}
-	pushTestResult(t, db, &second[0], pushTestStatus(413), math.MaxInt64) // Permanently retires only this intent.
 	runtime.Metadata.SessionAttention.Insert("child", core.SessionAttentionUnreachable)
 	paused, next, err := pushReconcileWith(db, &runtime, 10, false)
 	if err != nil {
@@ -532,16 +480,68 @@ func TestPushOrdersOneDeviceTagAcrossRetryAndWorkerUnavailability(t *testing.T) 
 		t.Fatalf("form notice = %+v", notice)
 	}
 	moved, _ := runtime.Metadata.NotificationCards.Remove("s")
-	moved.Entries = nil
 	runtime.Metadata.NotificationCards.Insert("other", moved)
-	pushTestShow(&runtime, "s", []core.NotificationStackEntry{pushTestCompletion(20, core.EntryMessageNone{})})
 	if due := pushTestClaim(t, db, &runtime, 10); len(due) != 0 {
 		t.Fatalf("the moved form still holds its tag: %d", len(due))
 	}
 	pushTestResult(t, db, &form[0], pushTestStatus(201), 10)
 	afterForm := pushTestClaim(t, db, &runtime, 10)
-	if len(afterForm) != 1 || afterForm[0].Identity != `["completion","s",20]` {
+	if len(afterForm) != 1 || afterForm[0].Identity != "decision:d1" {
 		t.Fatalf("after form = %+v", afterForm)
+	}
+}
+
+func TestPushUpgradeLeavesActivityRetriesOutOfDecisionsDelivery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push.sqlite3")
+	db := pushTestOpen(t, path)
+	subscription := pushTestSubscription()
+	if err := pushSubscribeWith(db, subscription); err != nil {
+		t.Fatal(err)
+	}
+	runtime := pushTestRuntime(true)
+	pushTestClaim(t, db, &runtime, 0)
+	const proseIdentity = `["completion","s",3]`
+	schemaTestExec(t, db, `ALTER TABLE push_entries DROP COLUMN phone_eligible;
+		DELETE FROM schema_migrations WHERE version=199;
+		PRAGMA user_version=198;`)
+	_, err := db.Exec(`INSERT INTO push_entries(identity,session,completed_ordinal,visible,baseline,first_seen_at_ms)
+		VALUES(?1,'s',3,1,0,1000);
+		INSERT INTO push_entry_deliveries(endpoint,identity,retry_at) VALUES(?2,?1,10);`, proseIdentity, subscription.Endpoint)
+	schemaTestMust(t, err)
+	schemaTestMust(t, db.Close())
+	forgetVerifiedSchema(path)
+	db = pushTestOpen(t, path)
+	schemaTestMust(t, schemaTestState(t, db).ensureSupportedBy(oraclePoolRevision))
+
+	pushTestShow(&runtime, "s", []core.NotificationStackEntry{pushTestCompletion(3, core.EntryMessageNone{})})
+	runtime.Metadata.NotificationCards.GetMut("s").Form = &wiretypes.CardForm{
+		Source: wiretypes.CardFormSourceElicitation, RaisedAtMs: 2, RequestID: "question", Message: "Choose?",
+	}
+	pushTestShow(&runtime, "native", nil)
+	native := wiretypes.CardFormNative("agent", 1, "request", 2, "Native input")
+	runtime.Metadata.NotificationCards.GetMut("native").Form = &native
+	runtime.DecisionCards.Insert("d1", core.DecisionCard{DecisionID: "d1", SessionID: "decision-session", Headline: "Decide"})
+
+	due, next, err := pushReconcileWith(db, &runtime, 2, true)
+	schemaTestMust(t, err)
+	if len(due) != 2 || next != nil {
+		t.Fatalf("Decisions should send immediately, without scheduling an Activity retry: due=%+v next=%v", due, next)
+	}
+	expected := map[string]string{`["form","s","question",2]`: "Choose?", "decision:d1": "Decide"}
+	for _, delivery := range due {
+		notice := pushTestNotice(t, &delivery)
+		if body, ok := expected[delivery.Identity]; !ok || notice.Body != body || notice.ObservedRevision != runtime.Revision {
+			t.Fatalf("unexpected delivery: %+v", notice)
+		}
+		delete(expected, delivery.Identity)
+		pushTestResult(t, db, &delivery, pushTestStatus(201), 2)
+	}
+	if due := pushTestClaim(t, db, &runtime, 10); len(due) != 0 {
+		t.Fatalf("Activity retry admitted: %+v", due)
+	}
+	_, alerts := pushTestAlerts(t, db, pushTestZero())
+	if len(alerts) != 4 {
+		t.Fatalf("Decisions and Activity should both retain their terminal alerts: %+v", alerts)
 	}
 }
 
@@ -623,7 +623,7 @@ func TestPushCompatibleMigrationBaselinesFirstAuthoritativeMap(t *testing.T) {
 	}
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	runtime.Metadata.NotificationCards = &cards
-	pushTestTurnOnly(&runtime, "s")
+	pushTestDecisions(&runtime, "s")
 	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
 		t.Fatalf("the first authoritative map admitted %d", len(due))
 	}
@@ -638,13 +638,13 @@ func TestPushCompatibleMigrationBaselinesFirstAuthoritativeMap(t *testing.T) {
 		t.Fatal(err)
 	}
 	db = pushTestOpen(t, path)
-	pushTestTurnOnly(&runtime)
+	pushTestDecisions(&runtime)
 	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
 		t.Fatalf("an empty map admitted %d", len(due))
 	}
-	pushTestTurnOnly(&runtime, "s", "new")
+	pushTestDecisions(&runtime, "s", "new")
 	due := pushTestClaim(t, db, &runtime, 0)
-	if len(due) != 1 || due[0].Identity != `["completion","new",1]` {
+	if len(due) != 1 || due[0].Identity != "decision:new" {
 		t.Fatalf("due = %+v", due)
 	}
 	var accepted uint32
@@ -671,7 +671,7 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
 		t.Fatalf("cutover admitted %d", len(due))
 	}
-	pushTestTurnOnly(&runtime, "a", "b")
+	pushTestDecisions(&runtime, "a", "b")
 	due := pushTestClaim(t, db, &runtime, 0)
 	if len(due) != 2 {
 		t.Fatalf("due = %d", len(due))
@@ -696,13 +696,13 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 
 	// Backpressure carries across a routine browser refresh and applies to
 	// new intents too.
-	pushTestTurnOnly(&runtime, "c")
+	pushTestDecisions(&runtime, "c")
 	pending := pushTestClaim(t, db, &runtime, 0)[0]
 	pushTestResult(t, db, &pending, pushTestStatus(429), 100)
 	if err := pushSubscribeWith(db, subscription); err != nil {
 		t.Fatal(err)
 	}
-	pushTestTurnOnly(&runtime, "c", "d")
+	pushTestDecisions(&runtime, "c", "d")
 	if early := pushTestClaim(t, db, &runtime, 99); len(early) != 0 {
 		t.Fatalf("before Retry-After admitted %d", len(early))
 	}
@@ -722,7 +722,7 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 
 	// Expiry refresh preserves the flight, encryption replacement and ABA
 	// invalidate old results, and endpoint rotation recovers uncertainty.
-	pushTestTurnOnly(&runtime, "e")
+	pushTestDecisions(&runtime, "e")
 	old := pushTestClaim(t, db, &runtime, 100)[0]
 	refreshed := subscription
 	expiration := 123.0
@@ -751,7 +751,7 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 	pushTestResult(t, db, &old, pushTestStatus(201), 0)
 	pushTestResult(t, db, &aba, pushTestStatus(201), 0)
 
-	pushTestTurnOnly(&runtime, "e", "f")
+	pushTestDecisions(&runtime, "e", "f")
 	uncertain := pushTestClaim(t, db, &runtime, 100)[0]
 	rotated := subscription
 	rotated.Endpoint = "https://push.example.com/rotated"
@@ -791,7 +791,7 @@ func TestPushReadyReportsActiveAndSnapshotLag(t *testing.T) {
 	if !active || lagged {
 		t.Fatalf("subscribed present store reported active=%v lagged=%v", active, lagged)
 	}
-	if _, err := db.Exec("INSERT INTO push_entries(identity,session,visible,baseline,first_seen_at_ms) VALUES('decision:d1','s1',1,0,0)"); err != nil {
+	if _, err := db.Exec("INSERT INTO push_entries(identity,session,visible,baseline,first_seen_at_ms,phone_eligible) VALUES('decision:d1','s1',1,0,0,1)"); err != nil {
 		t.Fatal(err)
 	}
 	awayNoCards := wiretypes.RuntimeProjection{}

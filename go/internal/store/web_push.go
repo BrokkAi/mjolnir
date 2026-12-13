@@ -473,6 +473,7 @@ type PushEntry struct {
 	Session          string
 	CompletedOrdinal *uint64
 	Paused           bool
+	PhoneEligible    bool
 	Holder           string
 	Kind             core.NotificationKind
 	Text             *string
@@ -481,8 +482,8 @@ type PushEntry struct {
 	URL string
 }
 
-// CardEntries is every pushable card item by its identity; false when the
-// daemon publishes no notification cards.
+// CardEntries is every alertable card item by its identity, including those
+// eligible for phone delivery. False when the daemon publishes no cards.
 func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bool) {
 	cards := runtime.Metadata.NotificationCards
 	if cards == nil && runtime.DecisionCards.Len() == 0 {
@@ -509,7 +510,10 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 			continue
 		}
 		headline := card.Headline
-		entries["decision:"+card.DecisionID] = PushEntry{Session: card.SessionID, Holder: card.SessionID, Kind: core.NotificationKindNeedsInput, Text: &headline, URL: "/#notifications", Paused: card.Suspended || unavailable(card.SessionID)}
+		entries["decision:"+card.DecisionID] = PushEntry{
+			Session: card.SessionID, Holder: card.SessionID, Kind: core.NotificationKindNeedsInput,
+			Text: &headline, URL: "/#notifications", Paused: card.Suspended || unavailable(card.SessionID), PhoneEligible: true,
+		}
 	}
 	if cards == nil {
 		return entries, true
@@ -551,11 +555,12 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 			if identity, ok := card.ItemIdentity(session, len(card.Entries)); ok {
 				message := card.Form.Message
 				entries[identity] = PushEntry{
-					Session: session,
-					Paused:  unavailable(session) || unavailable(holder),
-					Holder:  holder,
-					Kind:    core.NotificationKindNeedsInput,
-					Text:    &message,
+					Session:       session,
+					Paused:        unavailable(session) || unavailable(holder),
+					PhoneEligible: card.DecisionForm() != nil,
+					Holder:        holder,
+					Kind:          core.NotificationKindNeedsInput,
+					Text:          &message,
 				}
 			}
 		}

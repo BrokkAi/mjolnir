@@ -695,7 +695,18 @@ func (c NotificationCard) MarshalJSON() ([]byte, error) {
 	if value.Entries == nil {
 		value.Entries = []core.NotificationStackEntry{}
 	}
-	return FeedMarshalJSON(value)
+	return FeedMarshalJSON(struct {
+		plain
+		HasDecisionForm bool `json:"has_decision_form,omitempty"`
+	}{value, c.DecisionForm() != nil})
+}
+
+// DecisionForm is the live form shown in Priority's Decisions tab.
+func (c *NotificationCard) DecisionForm() *CardForm {
+	if c != nil && c.Badge == core.NotificationKindNeedsInput && c.Form != nil && c.Form.RequiresElicitation() {
+		return c.Form
+	}
+	return nil
 }
 
 func (c *NotificationCard) UnmarshalJSON(data []byte) error {

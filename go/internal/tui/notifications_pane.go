@@ -327,8 +327,8 @@ func (d *DashboardState) pruneSkippedCards() {
 			return published == nil || published.GetShared(skipped.Value) == nil
 		case SkippedCardElicitation:
 			if published != nil {
-				live := published.GetShared(skipped.SessionID)
-				return live == nil || live.Form == nil || !live.Form.RequiresElicitation() || live.Form.RequestID != skipped.RequestID
+				form := published.GetShared(skipped.SessionID).DecisionForm()
+				return form == nil || form.RequestID != skipped.RequestID
 			}
 			reqID, ok := d.elicitationRequestID(skipped.SessionID, AttentionLevelWaiting, nil)
 			return !ok || reqID != skipped.RequestID
@@ -416,7 +416,7 @@ func (d *DashboardState) entryMatchesSkip(entry *NotificationEntry, skipped Skip
 // served attention when no published cards exist.
 func (d *DashboardState) elicitationRequestID(sessionID string, level AttentionLevel, published *wiretypes.NotificationCard) (string, bool) {
 	if published != nil {
-		if form := published.Form; form != nil && form.RequiresElicitation() {
+		if form := published.DecisionForm(); form != nil {
 			return form.RequestID, true
 		}
 		return "", false
@@ -444,12 +444,11 @@ func (d *DashboardState) hasPendingElicitations(sessionID string) bool {
 // waiting card whose form needs an elicitation, or, with no published card,
 // a waiting session with live pending requests to answer.
 func (d *DashboardState) candidateIsElicitation(candidate *priorityCandidate) bool {
+	if candidate.published != nil {
+		return candidate.published.DecisionForm() != nil
+	}
 	if candidate.level != AttentionLevelWaiting {
 		return false
-	}
-	if candidate.published != nil {
-		form := candidate.published.Form
-		return form != nil && form.RequiresElicitation()
 	}
 	if d.hasPendingElicitations(candidate.id) {
 		return true

@@ -233,6 +233,7 @@ export interface CardForm {
 export interface NotificationCard {
   since_ms?: number;
   badge: NotificationKind;
+  has_decision_form?: boolean;
   /** Oldest first. */
   entries: NotificationStackEntry[];
   dismissal: NotificationDismissal | null;
