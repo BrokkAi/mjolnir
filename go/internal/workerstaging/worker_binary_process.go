@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -649,15 +650,33 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 }
 
 func StartWorkerCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+	return startWorkerCommand(locator, workerRoot, workerRoot+"/launch.json", nil)
+}
+
+// StartFencedWorkerCommand carries the published identity to the detached worker.
+func StartFencedWorkerCommand(locator *core.TargetsTargetLocator, workerRoot, bootInputs, operationID string, revision uint64) core.CommandSpec {
+	return startWorkerCommand(locator, workerRoot, bootInputs, []string{"--launch-id", operationID, "--launch-revision", strconv.FormatUint(revision, 10)})
+}
+
+func startWorkerCommand(locator *core.TargetsTargetLocator, workerRoot, config string, identity []string) core.CommandSpec {
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
-		return windows.LaunchCommand(workerRoot)
+		if len(identity) == 0 {
+			return windows.LaunchCommand(workerRoot)
+		}
+		args := append([]string{"launch", "--root", workerRoot, "--config", config}, identity...)
+		if windows.Local() {
+			args = append(args, "--accept-enclosing-job")
+		}
+		command := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, args)
+		command.Detaches = windows.Local()
+		return command.WithPurpose("start detached Mjolnir worker").
+			WithStage(core.ProvisionStage{Kind: core.ProvisionStageStarting})
 	}
 	binary := workerRoot + "/hel"
-	config := workerRoot + "/launch.json"
 	// A launch attempt cannot touch the incumbent's diagnostics or socket.
 	// The worker installs worker.log only after claiming worker.lock.
 	attemptLog := "hel_launch_log=$(mktemp " + core.PosixQuote(workerRoot) + "/worker-launch.XXXXXXXX) || exit $?; "
-	worker := core.JoinRemoteCommand([]string{binary, "worker", "run", "--root", workerRoot, "--config", config})
+	worker := core.JoinRemoteCommand(append([]string{binary, "worker", "run", "--root", workerRoot, "--config", config}, identity...))
 	var command core.CommandSpec
 	if endpoint, ok := locator.ContainerEndpoint(); ok {
 		// Even a loader failure is retained in the attempt-specific log.

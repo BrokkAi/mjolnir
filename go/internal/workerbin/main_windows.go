@@ -55,6 +55,7 @@ func finishAcpSupervisor(err error) error {
 func workerLaunchLeaf(
 	leaf func(name, about string, hidden bool, declare func(flags *pflag.FlagSet), command func() workerCommand) *cobra.Command,
 	path func(flags *pflag.FlagSet, target *string, id, help string),
+	text func(flags *pflag.FlagSet, target *string, id, help string),
 	flag func(flags *pflag.FlagSet, target *bool, id, help string, hidden bool),
 	launch *workerCommandLaunch,
 ) *cobra.Command {
@@ -62,6 +63,8 @@ func workerLaunchLeaf(
 		func(flags *pflag.FlagSet) {
 			path(flags, &launch.root, "root", "")
 			path(flags, &launch.config, "config", "")
+			text(flags, &launch.launchID, "launch_id", "")
+			text(flags, &launch.launchRevision, "launch_revision", "")
 			flag(flags, &launch.acceptEnclosingJob, "accept-enclosing-job",
 				"Start the worker inside the enclosing job when the job does not allow breakaway", false)
 		}, func() workerCommand { return *launch })
@@ -78,7 +81,11 @@ func launchDetachedWorker(launch workerCommandLaunch) error {
 	if err != nil {
 		return err
 	}
-	command := exec.Command(executable, "worker", "run", "--root", launch.root, "--config", launch.config)
+	args := []string{"worker", "run", "--root", launch.root, "--config", launch.config}
+	if launch.launchID != "" {
+		args = append(args, "--launch-id", launch.launchID, "--launch-revision", launch.launchRevision)
+	}
+	command := exec.Command(executable, args...)
 	pid, stayedInJob, err := core.SpawnDetachedWorkerWindows(command, log, launch.acceptEnclosingJob)
 	if err != nil {
 		return err

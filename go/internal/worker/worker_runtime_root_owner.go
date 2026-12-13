@@ -72,6 +72,7 @@ type WorkerRootOwner struct {
 	attempt  string
 	file     *core.FileLock
 	exitGate ExitRecordGate
+	launchMu sync.Mutex
 }
 
 func newWorkerRootOwner(root string, file *core.FileLock) *WorkerRootOwner {

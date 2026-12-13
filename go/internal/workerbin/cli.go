@@ -547,6 +547,11 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			id: id, long: kebab(id), help: help, action: clapSet, required: true,
 		})
 	}
+	optionalString := func(flags *pflag.FlagSet, target *string, id, help string) {
+		addClapArg(flags, clapStringValue{target}, clapArgSpec{
+			id: id, long: kebab(id), help: help, action: clapSet,
+		})
+	}
 	optionalText := func(flags *pflag.FlagSet, target **string, id, help string) {
 		addClapArg(flags, clapOptionValue[string]{target, func(text string) (string, error) { return text, nil }}, clapArgSpec{
 			id: id, long: kebab(id), help: help, action: clapSet,
@@ -610,6 +615,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var windowsStore workerCommandWindowsStore
 	var writePrivate workerCommandWritePrivateFile
 	var publishLaunch workerCommandPublishLaunch
+	var readLaunch workerCommandReadLaunch
 	var revokeLaunch workerCommandRevokeLaunch
 	var ensureDirectory workerCommandEnsureDirectory
 	var clearProfile workerCommandClearWindowsProfile
@@ -702,11 +708,13 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("discover-config", "Discover profile model choices without submitting a prompt", false,
 			func(flags *pflag.FlagSet) { path(flags, &discoverConfig.spec, "spec", "") },
 			func() workerCommand { return discoverConfig }),
-		workerLaunchLeaf(leaf, path, flag, &launch),
+		workerLaunchLeaf(leaf, path, optionalString, flag, &launch),
 		leaf("run", "Own an ACP bridge and durable session event log", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &run.root, "root", "")
 				path(flags, &run.config, "config", "")
+				optionalString(flags, &run.launchID, "launch_id", "")
+				optionalString(flags, &run.launchRevision, "launch_revision", "")
 			}, func() workerCommand { return run }),
 		leaf("prepare-harness", "Prepare an exact managed harness without starting a session worker", false,
 			func(flags *pflag.FlagSet) { path(flags, &prepareHarness.config, "config", "") },
@@ -717,18 +725,22 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				repeated(flags, &clearProfile.clear, "clear", "clear", "", false)
 				repeated(flags, &clearProfile.protected, "protected", "protected", "", false)
 			}, func() workerCommand { return clearProfile }),
+		leaf("read-launch", "Read the current worker launch", true, func(flags *pflag.FlagSet) {
+			path(flags, &readLaunch.root, "root", "")
+		}, func() workerCommand { return readLaunch }),
 		leaf("publish-launch", "Publish a worker launch", true, func(flags *pflag.FlagSet) {
 			path(flags, &publishLaunch.root, "root", "")
 			text(flags, &publishLaunch.operationID, "operation_id", "")
 			text(flags, &publishLaunch.revision, "expected_revision", "")
 			text(flags, &publishLaunch.state, "expected_state", "")
-			text(flags, &publishLaunch.digest, "build_digest", "")
-			path(flags, &publishLaunch.inputs, "boot_inputs", "")
+			text(flags, &publishLaunch.buildID, "build_id", "")
+			text(flags, &publishLaunch.settingsDigest, "settings_digest", "")
 		}, func() workerCommand { return publishLaunch }),
 		leaf("revoke-launch", "Revoke a worker launch", true, func(flags *pflag.FlagSet) {
 			path(flags, &revokeLaunch.root, "root", "")
 			text(flags, &revokeLaunch.operationID, "operation_id", "")
 			text(flags, &revokeLaunch.revision, "expected_revision", "")
+			text(flags, &revokeLaunch.state, "expected_state", "")
 		}, func() workerCommand { return revokeLaunch }),
 		leaf("ensure-directory", "Create a target directory", true,
 			func(flags *pflag.FlagSet) {

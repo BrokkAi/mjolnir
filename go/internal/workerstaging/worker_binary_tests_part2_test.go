@@ -1445,3 +1445,33 @@ func TestPodmanWorkerStartAndUpgradeUseEachContainersRecordedIdentity(t *testing
 		}
 	}
 }
+
+func TestFencedWorkerStartCarriesIdentity(t *testing.T) {
+	for _, locator := range []core.TargetsTargetLocator{
+		{Kind: core.TargetsTargetLocatorLocalBare},
+		{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "container"},
+		{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}},
+	} {
+		command := StartFencedWorkerCommand(&locator, "root", "boot.json", "worker-owner-test", 17)
+		text := command.Program + " " + strings.Join(command.Args, " ")
+		for _, field := range []string{"boot.json", "--launch-id", "worker-owner-test", "--launch-revision", "17"} {
+			if !strings.Contains(text, field) {
+				t.Fatalf("%v launch missing %q: %s", locator.Kind, field, text)
+			}
+		}
+	}
+}
+
+func TestFenceCommandUsesPreparedExecutable(t *testing.T) {
+	for _, locator := range []core.TargetsTargetLocator{
+		{Kind: core.TargetsTargetLocatorLocalBare},
+		{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "container"},
+		{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}},
+	} {
+		command := launchFenceCommand(&locator, "prepared-worker", "revoke-launch", "--root", "root")
+		text := command.Program + " " + strings.Join(command.Args, " ")
+		if !strings.Contains(text, "prepared-worker") || !strings.Contains(text, "revoke-launch") {
+			t.Fatalf("%v command did not use the prepared worker: %s", locator.Kind, text)
+		}
+	}
+}

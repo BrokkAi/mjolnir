@@ -199,8 +199,10 @@ type workerCommandDiscoverConfig struct {
 
 // workerCommandRun owns an ACP bridge and durable session event log.
 type workerCommandRun struct {
-	root   string
-	config string
+	root           string
+	config         string
+	launchID       string
+	launchRevision string
 }
 
 // workerCommandPrepareHarness prepares an exact managed harness without
@@ -216,8 +218,11 @@ type workerCommandEnsureDirectory struct {
 	excludeIn     *string
 }
 
-type workerCommandPublishLaunch struct{ root, operationID, revision, state, digest, inputs string }
-type workerCommandRevokeLaunch struct{ root, operationID, revision string }
+type workerCommandPublishLaunch struct {
+	root, operationID, revision, state, buildID, settingsDigest string
+}
+type workerCommandRevokeLaunch struct{ root, operationID, revision, state string }
+type workerCommandReadLaunch struct{ root string }
 
 // workerCommandWritePrivateFile atomically installs private bytes from stdin.
 type workerCommandWritePrivateFile struct {
@@ -238,8 +243,10 @@ type workerCommandWindowsStore struct {
 
 // workerCommandLaunch launches a detached native worker (Windows only).
 type workerCommandLaunch struct {
-	root   string //nolint:unused // read in main_windows.go
-	config string //nolint:unused // read in main_windows.go
+	root           string //nolint:unused // read in main_windows.go
+	config         string //nolint:unused // read in main_windows.go
+	launchID       string //nolint:unused // read in main_windows.go
+	launchRevision string //nolint:unused // read in main_windows.go
 	// acceptEnclosingJob starts the worker inside the job that encloses the
 	// launcher when that job does not let a process leave it, instead of
 	// failing. A local launch passes it: the daemon that asked shares the job.
@@ -498,6 +505,7 @@ func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
 func (workerCommandPublishLaunch) isWorkerCommand()          {}
+func (workerCommandReadLaunch) isWorkerCommand()             {}
 func (workerCommandRevokeLaunch) isWorkerCommand()           {}
 func (workerCommandEnsureDirectory) isWorkerCommand()        {}
 func (workerCommandClearWindowsProfile) isWorkerCommand()    {}
@@ -941,12 +949,22 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return nil
 		}
 		return os.MkdirAll(command.path, 0700)
+	case workerCommandReadLaunch:
+		record, err := worker.ReadLaunchRecord(command.root)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(record)
 	case workerCommandPublishLaunch:
 		revision, err := strconv.ParseUint(command.revision, 10, 64)
 		if err != nil {
 			return err
 		}
-		result, err := worker.PublishLaunch(command.root, revision, worker.LaunchState(command.state), command.operationID, command.digest, command.inputs)
+		settings, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return err
+		}
+		result, err := worker.PublishSettingsLaunch(command.root, revision, worker.LaunchState(command.state), command.operationID, command.buildID, settings, command.settingsDigest)
 		if err != nil {
 			return err
 		}
@@ -957,7 +975,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return err
 		}
-		result, err := worker.RevokeLaunch(command.root, revision, command.operationID)
+		result, err := worker.RevokeLaunch(command.root, revision, worker.LaunchState(command.state), command.operationID)
 		if err != nil {
 			return err
 		}

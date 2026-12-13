@@ -1,6 +1,9 @@
 package worker
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,18 +11,264 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func launchTestSettings(name string) []byte {
+	body, err := json.Marshal(map[string]any{
+		"session_id": name, "harness": "codex", "bridge_command": "codex-acp",
+		"bridge_args": []string{}, "environment": map[string]string{}, "cwd": "/workspace",
+		"execution_policy": "configured_approvals",
+	})
+	if err != nil {
+		panic(err)
+	}
+	return body
+}
+
+func publishFixture(root string, revision uint64, state LaunchState, operationID, buildID string, input []byte) (LaunchResult, error) {
+	digest := sha256.Sum256(input)
+	return PublishSettingsLaunch(root, revision, state, operationID, buildID, input, hex.EncodeToString(digest[:]))
+}
+
+// seedPendingLaunch constructs a pre-existing record for reload crash tests.
+func seedPendingLaunch(t *testing.T, root string, record LaunchRecord) {
+	t.Helper()
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	record.State = LaunchPending
+	if err := owner.writeLaunchRecord(record); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublicationRejectsInvalidSettingsBeforeRootCreation(t *testing.T) {
+	for _, input := range [][]byte{nil, []byte(`{"session_id":"partial"}`)} {
+		root := filepath.Join(t.TempDir(), "root")
+		digest := sha256.Sum256(input)
+		if _, err := PublishSettingsLaunch(root, 0, "", "worker-owner-invalid", "build-a", input, hex.EncodeToString(digest[:])); err == nil {
+			t.Fatal("invalid settings were accepted")
+		}
+		if _, err := os.Stat(root); !os.IsNotExist(err) {
+			t.Fatalf("invalid publication touched root: %v", err)
+		}
+	}
+}
+
+func TestPendingLaunchMustBeRevokedBeforeSupersession(t *testing.T) {
+	root := t.TempDir()
+	first := launchTestSettings("first")
+	second := launchTestSettings("second")
+	result, err := publishFixture(root, 0, "", "worker-owner-first", "build-a", first)
+	if err != nil || result != LaunchPublished {
+		t.Fatalf("publish first = %s, %v", result, err)
+	}
+	result, err = publishFixture(root, 1, LaunchPending, "worker-owner-second", "build-b", second)
+	if err != nil || result != LaunchNeedsRevocation {
+		t.Fatalf("publish successor = %s, %v", result, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, core.FencedWorkerSettingsFile)); err != nil || string(data) != string(first) {
+		t.Fatalf("current settings changed: %q %v", data, err)
+	}
+	if result, err = RevokeLaunch(root, 1, LaunchPending, "worker-owner-first"); err != nil || result != LaunchDidRevoke {
+		t.Fatalf("revoke = %s, %v", result, err)
+	}
+	if result, err = publishFixture(root, 2, LaunchRevoked, "worker-owner-second", "build-b", second); err != nil || result != LaunchPublished {
+		t.Fatalf("publish revoked successor = %s, %v", result, err)
+	}
+}
+
+func TestConfiguredLaunchSnapshotsAndRetiresLegacySettings(t *testing.T) {
+	root := t.TempDir()
+	legacy := filepath.Join(root, "launch.json")
+	firstSettings := launchTestSettings("first")
+	secondSettings := launchTestSettings("second")
+	if err := os.WriteFile(legacy, firstSettings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := publishFixture(root, 0, "", "worker-owner-first", "build-a", firstSettings)
+	if err != nil || result != LaunchPublished {
+		t.Fatalf("publish = %s, %v", result, err)
+	}
+	first, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("legacy settings remain: %v", err)
+	}
+	settings := filepath.Join(root, core.FencedWorkerSettingsFile)
+	if err := os.WriteFile(settings, secondSettings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = publishFixture(root, first.Revision, first.State, first.OperationID, first.BuildID, secondSettings)
+	if err != nil || result != LaunchPublished {
+		t.Fatalf("reobserve = %s, %v", result, err)
+	}
+	if body, err := os.ReadFile(first.BootInputs); err != nil || string(body) != string(firstSettings) {
+		t.Fatalf("first snapshot = %q, %v", body, err)
+	}
+	result, err = RevokeLaunch(root, first.Revision, LaunchPending, first.OperationID)
+	if err != nil || result != LaunchDidRevoke {
+		t.Fatalf("revoke = %s, %v", result, err)
+	}
+	result, err = publishFixture(root, first.Revision+1, LaunchRevoked, "worker-owner-second", "build-b", secondSettings)
+	if err != nil || result != LaunchPublished {
+		t.Fatalf("publish successor = %s, %v", result, err)
+	}
+	second, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(second.BootInputs); err != nil || string(body) != string(secondSettings) {
+		t.Fatalf("second snapshot = %q, %v", body, err)
+	}
+}
+
+func TestConfiguredLaunchResumesAfterLegacySettingsMove(t *testing.T) {
+	root := t.TempDir()
+	settings := filepath.Join(root, core.FencedWorkerSettingsFile)
+	input := launchTestSettings("already-moved")
+	if err := os.WriteFile(settings, input, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := publishFixture(root, 0, "", "worker-owner-recovery", "build-a", input)
+	if err != nil || result != LaunchPublished {
+		t.Fatalf("publish = %s, %v", result, err)
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(record.BootInputs); err != nil || string(body) != string(input) {
+		t.Fatalf("snapshot = %q, %v", body, err)
+	}
+}
+
+func TestEmptyRevisionBarrierStillRunsCutover(t *testing.T) {
+	root := t.TempDir()
+	legacy := filepath.Join(root, "launch.json")
+	if err := os.WriteFile(legacy, launchTestSettings("legacy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := RevokeLaunch(root, 0, "", "")
+	if err != nil || result != LaunchDidRevoke {
+		t.Fatalf("empty revocation = %s, %v", result, err)
+	}
+	result, err = RevokeLaunch(root, 1, LaunchRevoked, "")
+	if err != nil || result != LaunchUnexpectedRevision {
+		t.Fatalf("wrong-state revocation = %s, %v", result, err)
+	}
+	result, err = publishFixture(root, 0, "", "worker-owner-delayed", "build-a", launchTestSettings("delayed"))
+	if err != nil || result != LaunchUnexpectedRevision {
+		t.Fatalf("delayed publication = %s, %v", result, err)
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		t.Fatalf("delayed publication changed legacy settings: %v", err)
+	}
+	result, err = publishFixture(root, 1, "", "worker-owner-first", "build-a", launchTestSettings("desired"))
+	if err != nil || result != LaunchPublished {
+		t.Fatalf("publish = %s, %v", result, err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("legacy path survived first publication: %v", err)
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil || record.Revision != 2 || record.OperationID != "worker-owner-first" {
+		t.Fatalf("record = %#v, %v", record, err)
+	}
+}
+
+func TestRevokingAcceptedLaunchAdvancesRevision(t *testing.T) {
+	root := t.TempDir()
+	seedPendingLaunch(t, root, LaunchRecord{OperationID: "worker-owner-first", BuildID: "build-a", BootInputs: "boot", IncludedReloadID: "reload-first"})
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := owner.AcceptLaunch(1, "worker-owner-first", "build-a", "boot")
+	owner.Release()
+	if err != nil || result != LaunchDidAccept {
+		t.Fatalf("accept = %s, %v", result, err)
+	}
+	result, err = RevokeLaunch(root, 2, LaunchAccepted, "worker-owner-first")
+	if err != nil || result != LaunchAlreadyAccepted {
+		t.Fatalf("revoke = %s, %v", result, err)
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil || record.Revision != 3 || record.State != LaunchAccepted || record.IncludedReloadID != "reload-first" {
+		t.Fatalf("record = %#v, %v", record, err)
+	}
+}
+
+func TestRevokingRevokedLaunchAdvancesRevision(t *testing.T) {
+	root := t.TempDir()
+	seedPendingLaunch(t, root, LaunchRecord{OperationID: "worker-owner-first", BuildID: "build-a", BootInputs: "boot", IncludedReloadID: "reload-first"})
+	if result, err := RevokeLaunch(root, 1, LaunchPending, "worker-owner-first"); err != nil || result != LaunchDidRevoke {
+		t.Fatalf("first revoke = %s, %v", result, err)
+	}
+	if result, err := RevokeLaunch(root, 2, LaunchRevoked, "worker-owner-first"); err != nil || result != LaunchAlreadyRevoked {
+		t.Fatalf("second revoke = %s, %v", result, err)
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil || record.Revision != 3 || record.State != LaunchRevoked || record.IncludedReloadID != "reload-first" {
+		t.Fatalf("record = %#v, %v", record, err)
+	}
+}
+
+func TestSettingsChangesSerializeRevisionAdvances(t *testing.T) {
+	root := t.TempDir()
+	seedPendingLaunch(t, root, LaunchRecord{OperationID: "worker-owner-first", BuildID: "build-a", BootInputs: "boot", IncludedReloadID: "reload-first"})
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	if result, err := owner.AcceptLaunch(1, "worker-owner-first", "build-a", "boot"); err != nil || result != LaunchDidAccept {
+		t.Fatalf("accept = %s, %v", result, err)
+	}
+	var group sync.WaitGroup
+	errors := make(chan error, 16)
+	for range 16 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			errors <- owner.AdvanceSettingsRevision()
+		}()
+	}
+	group.Wait()
+	close(errors)
+	for err := range errors {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil || record.Revision != 18 || record.State != LaunchAccepted || record.IncludedReloadID != "reload-first" {
+		t.Fatalf("record = %#v, %v", record, err)
+	}
+}
 
 func TestLaunchStateCAS(t *testing.T) {
 	root := t.TempDir()
+	input := launchTestSettings("fixture")
+	firstID, secondID := "worker-owner-a", "worker-owner-b"
 	check := func(got LaunchResult, err error, want LaunchResult) {
 		t.Helper()
 		if err != nil || got != want {
 			t.Fatalf("got %s %v, want %s", got, err, want)
 		}
 	}
-	r, e := PublishLaunch(root, 0, "", "a", "digest", "boot")
+	r, e := publishFixture(root, 0, "", firstID, "digest", input)
 	check(r, e, LaunchPublished)
+	record, e := ReadLaunchRecord(root)
+	if e != nil {
+		t.Fatal(e)
+	}
 	if e = os.WriteFile(filepath.Join(root, ".worker-launch-state.json.orphan.tmp"), []byte("{"), 0600); e != nil {
 		t.Fatal(e)
 	}
@@ -27,24 +276,24 @@ func TestLaunchStateCAS(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	r, e = owner.AcceptLaunch(1, "wrong", "digest", "boot")
+	r, e = owner.AcceptLaunch(1, "worker-owner-wrong", "digest", record.BootInputs)
 	check(r, e, LaunchUnexpectedRevision)
-	r, e = owner.AcceptLaunch(1, "a", "digest", "wrong")
+	r, e = owner.AcceptLaunch(1, firstID, "digest", "wrong")
 	check(r, e, LaunchUnexpectedRevision)
-	r, e = owner.AcceptLaunch(1, "a", "digest", "boot")
+	r, e = owner.AcceptLaunch(1, firstID, "digest", record.BootInputs)
 	check(r, e, LaunchDidAccept)
 	owner.Release()
-	r, e = PublishLaunch(root, 2, LaunchAccepted, "a", "digest", "boot")
+	r, e = publishFixture(root, 2, LaunchAccepted, firstID, "digest", input)
 	check(r, e, LaunchAlreadyAccepted)
-	r, e = PublishLaunch(root, 2, LaunchAccepted, "b", "digest", "boot")
+	r, e = publishFixture(root, 2, LaunchAccepted, secondID, "digest", input)
 	check(r, e, LaunchPublished)
-	r, e = PublishLaunch(root, 2, LaunchAccepted, "stale", "digest", "boot")
+	r, e = publishFixture(root, 2, LaunchAccepted, "worker-owner-stale", "digest", input)
 	check(r, e, LaunchUnexpectedRevision)
-	r, e = RevokeLaunch(root, 3, "b")
+	r, e = RevokeLaunch(root, 3, LaunchPending, secondID)
 	check(r, e, LaunchDidRevoke)
-	r, e = PublishLaunch(root, 2, LaunchAccepted, "c", "digest", "boot")
+	r, e = publishFixture(root, 2, LaunchAccepted, "worker-owner-c", "digest", input)
 	check(r, e, LaunchUnexpectedRevision)
-	r, e = PublishLaunch(root, 4, LaunchRevoked, "b", "digest", "boot")
+	r, e = publishFixture(root, 4, LaunchRevoked, secondID, "digest", input)
 	check(r, e, LaunchAlreadyRevoked)
 	rec, e := ReadLaunchRecord(root)
 	if e != nil || rec.State != LaunchRevoked || rec.Revision != 4 {
@@ -53,6 +302,7 @@ func TestLaunchStateCAS(t *testing.T) {
 }
 func TestLaunchStateConcurrent(t *testing.T) {
 	root := t.TempDir()
+	input := launchTestSettings("concurrent")
 	var wg sync.WaitGroup
 	results := make(chan LaunchResult, 32)
 	errs := make(chan error, 32)
@@ -60,7 +310,7 @@ func TestLaunchStateConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r, e := PublishLaunch(root, 0, "", fmt.Sprint(i), "d", "b")
+			r, e := publishFixture(root, 0, "", fmt.Sprintf("worker-owner-%d", i), "d", input)
 			results <- r
 			errs <- e
 		}()
@@ -94,7 +344,7 @@ func TestLaunchStateConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r, e := RevokeLaunch(root, rec.Revision, rec.OperationID)
+			r, e := RevokeLaunch(root, rec.Revision, rec.State, rec.OperationID)
 			results <- r
 			errs <- e
 		}()
@@ -151,7 +401,7 @@ func TestLaunchStateHeldProcess(t *testing.T) {
 	if _, err = fmt.Fscanln(stdout, &line); err != nil || line != "locked" {
 		t.Fatalf("child: %q %v", line, err)
 	}
-	r, err := PublishLaunch(root, 0, "", "a", "d", "b")
+	r, err := publishFixture(root, 0, "", "worker-owner-a", "d", launchTestSettings("fixture"))
 	if err != nil || r != LaunchOccupied {
 		t.Fatalf("occupied: %s %v", r, err)
 	}
@@ -184,7 +434,7 @@ func TestLaunchStateSharedProbe(t *testing.T) {
 		err    error
 	}, 1)
 	go func() {
-		result, err := PublishLaunch(root, 0, "", "id", "digest", "boot")
+		result, err := publishFixture(root, 0, "", "worker-owner-id", "digest", launchTestSettings("fixture"))
 		done <- struct {
 			result LaunchResult
 			err    error
@@ -214,7 +464,7 @@ func TestLaunchStateLegacySocket(t *testing.T) {
 		}
 		accepted <- err
 	}()
-	result, err := PublishLaunch(root, 0, "", "id", "digest", "boot")
+	result, err := publishFixture(root, 0, "", "worker-owner-id", "digest", launchTestSettings("fixture"))
 	if err != nil || result != LaunchOccupied {
 		t.Fatalf("legacy socket: %s %v", result, err)
 	}
@@ -230,7 +480,8 @@ func TestLaunchStateLegacySocket(t *testing.T) {
 // Readers of a replaceable record must not prevent its replacement on Windows.
 func TestLaunchStateConcurrentReader(t *testing.T) {
 	root := t.TempDir()
-	result, err := PublishLaunch(root, 0, "", "initial", "digest", "boot")
+	input := launchTestSettings("fixture")
+	result, err := publishFixture(root, 0, "", "worker-owner-initial", "digest", input)
 	if err != nil || result != LaunchPublished {
 		t.Fatalf("initial publish: %s %v", result, err)
 	}
@@ -269,15 +520,15 @@ func TestLaunchStateConcurrentReader(t *testing.T) {
 		}
 	}()
 	revision := uint64(1)
-	id := "initial"
+	id := "worker-owner-initial"
 	for i := range 100 {
-		result, err = RevokeLaunch(root, revision, id)
+		result, err = RevokeLaunch(root, revision, LaunchPending, id)
 		if err != nil || result != LaunchDidRevoke {
 			t.Fatalf("revoke %d: %s %v", i, result, err)
 		}
 		revision++
-		id = fmt.Sprint(i)
-		result, err = PublishLaunch(root, revision, LaunchRevoked, id, "digest", "boot")
+		id = fmt.Sprintf("worker-owner-%d", i)
+		result, err = publishFixture(root, revision, LaunchRevoked, id, "digest", input)
 		if err != nil || result != LaunchPublished {
 			t.Fatalf("publish %d: %s %v", i, result, err)
 		}

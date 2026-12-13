@@ -220,6 +220,31 @@ func loadWorkerRestartWith(conn Queryer, sessionID string) (*WorkerRestartIntent
 	return &intent, nil
 }
 
+// RecordWorkerRestartBuild binds the installed image to the current intent.
+func RecordWorkerRestartBuild(ctx context.Context, sessionID, operationID, buildID string) error {
+	if _, err := Require(ctx, sessionID); err != nil {
+		return err
+	}
+	if buildID == "" {
+		return errors.New("worker build ID is required")
+	}
+	_, err := submitDatabaseWrite("record_worker_restart_build", func(connection *Connection) (struct{}, error) {
+		result, err := connection.Exec(`UPDATE worker_restart_intents SET desired_build=?3
+             WHERE session_id=?1 AND operation_id=?2 AND (desired_build='' OR desired_build=?3)`,
+			sessionID, operationID, buildID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if changed, err := result.RowsAffected(); err != nil {
+			return struct{}{}, err
+		} else if changed != 1 {
+			return struct{}{}, errors.New("worker boot intent or build changed")
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
 // RecordWorkerRestartAwsProfile binds staged files to the existing boot
 // owner before sending the start command. profile nil records that the boot
 // clears the pin.

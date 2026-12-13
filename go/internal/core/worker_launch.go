@@ -1410,9 +1410,18 @@ func workerLaunchNonNilMap[K comparable, V any](values map[K]V) map[K]V {
 // in-place reload candidates.
 const ReloadCandidatesDir = "reload-candidates"
 
+// FencedReloadCandidatesDir is invisible to workers predating launch fences.
+const FencedReloadCandidatesDir = "fenced-reload-candidates"
+
 // PendingReloadFile is the write-ahead record of a committed in-place
 // reload.
 const PendingReloadFile = "pending-reload.json"
+
+// FencedPendingReloadFile is the fenced worker's committed reload marker.
+const FencedPendingReloadFile = "fenced-pending-reload.json"
+
+// FencedWorkerSettingsFile is the live configuration of a fenced worker.
+const FencedWorkerSettingsFile = "worker-settings.json"
 
 // ReloadCandidateManifestFile is the manifest inside a reload candidate.
 const ReloadCandidateManifestFile = "manifest.json"
