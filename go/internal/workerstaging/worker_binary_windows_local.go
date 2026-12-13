@@ -77,7 +77,11 @@ func installLocalWindowsWorkerBinary(executor core.CommandExecutor, locator *cor
 
 // localWindowsWorkerProbe observes ownership and records under one root lock.
 func localWindowsWorkerProbe(_ core.CommandExecutor, workerRoot string) (*WorkerProbe, error) {
-	return localWindowsWorkerProbeRecords(workerRoot, core.FencedWorkerStartupFile, core.FencedWorkerExitFile)
+	layout, err := core.LocalWorkerRootLayout(workerRoot)
+	if err != nil {
+		return nil, err
+	}
+	return localWindowsWorkerProbeRecords(workerRoot, layout.StartupEvidence, layout.ExitEvidence)
 }
 
 func localWindowsWorkerProbeRecords(workerRoot, startupFile, exitFile string) (*WorkerProbe, error) {

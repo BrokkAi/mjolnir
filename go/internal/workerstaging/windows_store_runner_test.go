@@ -226,6 +226,7 @@ func TestWindowsProbeUsesStartupPinDigest(t *testing.T) {
 	}
 	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}: {Availability: WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/forbidden", SHA256: expected}}}})
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	var commandLine string
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Purpose == "detect target platform" {
 			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
@@ -233,10 +234,29 @@ func TestWindowsProbeUsesStartupPinDigest(t *testing.T) {
 		if !strings.Contains(strings.Join(command.Args, " "), expected) {
 			t.Fatalf("wrong helper: %v", command.Args)
 		}
+		commandLine = strings.Join(command.Args, " ")
 		return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	}}
 	output, err := RunWindowsWorkerProbeForRecovery(executor, locator, "root", "exit")
 	if err != nil || string(output.Stdout) != "null" {
 		t.Fatalf("output=%+v err=%v", output, err)
+	}
+	layout := core.WorkerRootLayout{Settings: "chosen-settings", StartupEvidence: "chosen-start", ExitEvidence: "chosen-exit"}
+	for _, tc := range []struct {
+		mode  string
+		names []string
+	}{
+		{"settings", []string{"--settings-name", layout.Settings}},
+		{"exit", []string{"--exit-name", layout.ExitEvidence}},
+		{"probe", []string{"--startup-name", layout.StartupEvidence, "--exit-name", layout.ExitEvidence}},
+	} {
+		if _, err := RunWindowsWorkerProbeWithLayout(executor, locator, "root", tc.mode, layout, true); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range tc.names {
+			if !strings.Contains(commandLine, name) {
+				t.Fatalf("%s: %s", tc.mode, commandLine)
+			}
+		}
 	}
 }

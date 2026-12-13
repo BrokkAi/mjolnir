@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -1085,7 +1086,11 @@ func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocat
 		return localWindowsWorkerProbe(executor, workerRoot)
 	}
 	if WindowsHost(locator) != nil {
-		return windowsProbeEvidence(executor, locator, workerRoot)
+		layout, err := launchfence.ReadLayout(executor, locator, workerRoot)
+		if err != nil {
+			return nil, err
+		}
+		return windowsProbeEvidence(executor, locator, workerRoot, layout)
 	}
 	plan, err := targets.NewWorkerControlPlan("probe worker state",
 		[]targets.ControlCommand{workerProbeCommand(locator, workerRoot)}, locator, sessionID)
@@ -1108,7 +1113,7 @@ func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTarge
 		return localWindowsWorkerProbeRecords(workerRoot, layout.StartupFile, layout.ExitFile)
 	}
 	if WindowsHost(locator) != nil {
-		output, err := RunWindowsWorkerProbeOperation(executor, locator, workerRoot, layout.WindowsProbeMode)
+		output, err := RunWindowsWorkerProbeWithLayout(executor, locator, workerRoot, "probe", core.WorkerRootLayout{StartupEvidence: layout.StartupFile, ExitEvidence: layout.ExitFile}, false)
 		if err != nil {
 			return nil, err
 		}
@@ -1130,15 +1135,15 @@ func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTarge
 
 // DiagnoseWorkerEvidence selects evidence from the root and filters fenced records.
 func DiagnoseWorkerEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, sessionID string) (*WorkerProbe, error) {
-	_, fenced, err := ReadWorkerRootFence(executor, locator, root)
+	rootLayout, err := launchfence.ReadLayout(executor, locator, root)
 	if err != nil {
 		return nil, err
 	}
-	layout := WorkerEvidenceLayout(fenced)
+	layout := WorkerEvidenceLayout(rootLayout.RequireLaunchID)
 	if !layout.RequireLaunchID {
 		return ProbeLegacyWorker(executor, locator, sessionID, root, layout)
 	}
-	probe, err := DiagnoseWorkerReadOnly(executor, locator, root)
+	probe, err := diagnoseWorkerReadOnly(executor, locator, root, rootLayout)
 	if err != nil {
 		return nil, err
 	}
@@ -1156,12 +1161,20 @@ func DiagnoseWorkerEvidence(executor core.CommandExecutor, locator *core.Targets
 // it never installs and never waits on the worker store. When nothing in
 // the root serves the probe, the diagnosis says so as its finding.
 func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (*WorkerProbe, error) {
+	layout, err := launchfence.ReadLayout(executor, locator, workerRoot)
+	if err != nil {
+		return nil, err
+	}
+	return diagnoseWorkerReadOnly(executor, locator, workerRoot, layout)
+}
+
+func diagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, layout core.WorkerRootLayout) (*WorkerProbe, error) {
 
 	if localWindows(locator) {
 		return localWindowsWorkerProbe(executor, workerRoot)
 	}
 	if WindowsHost(locator) != nil {
-		return windowsProbeEvidence(executor, locator, workerRoot)
+		return windowsProbeEvidence(executor, locator, workerRoot, layout)
 	}
 	command := workerProbeCommand(locator, workerRoot).UnstagedCommand()
 	output, err := executor.Execute(&command)
@@ -1178,8 +1191,8 @@ func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.Targets
 }
 
 // windowsProbeEvidence returns one coherent ownership and record observation.
-func windowsProbeEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (*WorkerProbe, error) {
-	output, err := RunWindowsWorkerProbeOperation(executor, locator, root, "fenced-probe")
+func windowsProbeEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string, layout core.WorkerRootLayout) (*WorkerProbe, error) {
+	output, err := RunWindowsWorkerProbeWithLayout(executor, locator, root, "probe", layout, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1325,6 +1338,22 @@ func RunWindowsWorkerProbeOperation(executor core.CommandExecutor, locator *core
 // RunWindowsWorkerProbeForRecovery requests preparation only when the host helper is missing.
 func RunWindowsWorkerProbeForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string) (core.CommandOutput, error) {
 	return runWindowsWorkerProbe(executor, locator, root, mode, true)
+}
+
+// RunWindowsWorkerProbeWithLayout passes the selected names to the pinned worker.
+func RunWindowsWorkerProbeWithLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string, layout core.WorkerRootLayout, recovery bool) (core.CommandOutput, error) {
+	args := []string{"windows-probe", "--root", root, "--mode", mode}
+	switch mode {
+	case "settings":
+		args = append(args, "--settings-name", layout.Settings)
+	case "exit":
+		args = append(args, "--exit-name", layout.ExitEvidence)
+	case "probe":
+		args = append(args, "--startup-name", layout.StartupEvidence, "--exit-name", layout.ExitEvidence)
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unsupported named Windows probe mode %q", mode)
+	}
+	return runWindowsWorkerOperation(executor, locator, args, recovery)
 }
 
 func runWindowsWorkerProbe(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string, recovery bool) (core.CommandOutput, error) {

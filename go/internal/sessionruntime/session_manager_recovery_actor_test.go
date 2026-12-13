@@ -149,7 +149,7 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	restarted := filepath.Join(relayRoot, "worker-restarted")
 	workerRoot := filepath.Join(relayRoot, "worker")
 	smWriteFenceWorker(t, workerRoot, restarted)
-	if err := os.WriteFile(filepath.Join(workerRoot, "record"), []byte(`{"revision":1,"operation_id":"full-disk-launch","state":"accepted"}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(workerRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"full-disk-launch","state":"accepted"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Run this synthetic SSH target locally, mapping its worker root into the fixture.
