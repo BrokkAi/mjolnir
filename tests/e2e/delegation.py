@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Delegation without web access, then durable accounting, in a named instance."""
 
+import worker_launch
+
 import argparse
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1194,10 +1196,10 @@ def main():
             assert "Use close to close this child" in result["error"], result
             assert "retry" not in result["error"] and "Broken pipe" not in result["error"], result
 
-            startup = json.loads((worker_root / "worker-startup.json").read_text())
+            startup = json.loads((worker_root / worker_launch.layout(worker_root)["startup"]).read_text())
             assert startup["failure"]["step"] == "working-directory", startup
             assert "bind-socket" not in {step["step"] for step in startup["steps"]}, startup
-            exit_record = json.loads((worker_root / "worker-exit.json").read_text())
+            exit_record = json.loads((worker_root / worker_launch.layout(worker_root)["exit"]).read_text())
             failure = exit_record["harness_startup_failure"]
             assert failure["kind"] == "working_directory_unavailable", exit_record
             assert str(worktree) in failure["message"], exit_record
@@ -1209,7 +1211,7 @@ def main():
 
             result = tool(parent, "send_message", message, expect_error=True)
             assert str(worktree) in result["error"] and "Use close to close this child" in result["error"], result
-            assert startup == json.loads((worker_root / "worker-startup.json").read_text())
+            assert startup == json.loads((worker_root / worker_launch.layout(worker_root)["startup"]).read_text())
             assert tool(parent, "close_agent", {"child_session_id": child})["closed"]
             print(json.dumps({"instance": args.instance, "artifacts": str(lab.root),
                               "result": "passed"}), flush=True)

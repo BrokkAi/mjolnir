@@ -3,6 +3,8 @@
 (its ACP session/load or its preparation fails), and finish an interrupted
 Suspend without the harness that failed."""
 
+import worker_launch
+
 import argparse
 import json
 from pathlib import Path
@@ -109,12 +111,12 @@ def run(lab, args):
         original = record()
         assert original["native_session_id"], original
         root = Path(original["target"]["worker_root"])
-        launch = root / "launch.json"
+        launch = root / worker_launch.layout(root)["settings"]
         worker_cwd = Path(json.loads(launch.read_text())["cwd"])
         original_pid = int((root / "worker.pid").read_text())
 
-        exit_path = root / "worker-exit.json"
-        startup_path = root / "worker-startup.json"
+        exit_path = root / worker_launch.layout(root)["exit"]
+        startup_path = root / worker_launch.layout(root)["startup"]
 
         def fail_next_boot(label, while_opening=None):
             """Let the next boot fail to open its harness while the daemon is
@@ -130,7 +132,7 @@ def run(lab, args):
             release.unlink(missing_ok=True)
             with (lab.root / f"{label}.log").open("w") as log:
                 failed_worker = subprocess.Popen(
-                    [str(root / "hel"), "worker", "run", "--root", str(root), "--config", str(launch)],
+                    worker_launch.argv(root / "hel", root, launch, env=worker_env),
                     env=worker_env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                 )
             deadline = time.monotonic() + reliability_lab.TIMEOUT
@@ -254,8 +256,7 @@ def run(lab, args):
         unpreparable_launch.write_text(json.dumps(unpreparable))
         with (lab.root / "unpreparable-worker.log").open("w") as log:
             unprepared_worker = subprocess.Popen(
-                [str(root / "hel"), "worker", "run", "--root", str(root),
-                 "--config", str(unpreparable_launch)],
+                worker_launch.argv(root / "hel", root, unpreparable_launch, env=worker_env),
                 env=worker_env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
             )
         assert unprepared_worker.wait(timeout=reliability_lab.TIMEOUT) != 0

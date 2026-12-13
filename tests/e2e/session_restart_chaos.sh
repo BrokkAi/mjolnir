@@ -55,6 +55,10 @@ cleanup() {
         mkdir -p "$artifact_dir"
         while IFS= read -r -d '' evidence; do
             relative=${evidence#"$chaos_root/"}
+            case "$relative" in
+                worker/worker-fenced-startup.json) relative=worker/worker-startup.json ;;
+                worker/worker-fenced-exit.json) relative=worker/worker-exit.json ;;
+            esac
             mkdir -p "$artifact_dir/$(dirname -- "$relative")"
             cp -a "$evidence" "$artifact_dir/$relative"
         done < <(find "$chaos_root" -type f -print0)
@@ -176,7 +180,7 @@ require_pid() {
 # refusal only in its root, so its stdout alone cannot explain a missing bridge.
 report_worker_evidence() {
     tail -n 80 "$worker_log" >&2
-    cat "$worker_root/worker-startup.json" >&2 2>/dev/null || true
+    cat "$worker_root/$(python3 "$repo_root/tests/e2e/worker_launch.py" --layout startup "$hel_binary" "$worker_root" "$launch_config")" >&2 2>/dev/null || true
     tail -n 80 "$worker_root/worker.log" >&2 2>/dev/null || true
     tail -n 80 "$chaos_root/bridge.log" >&2 2>/dev/null || true
 }
@@ -217,7 +221,7 @@ supervisor_pid() {
 }
 
 start_worker() {
-    "$hel_binary" worker run --root "$worker_root" --config "$launch_config" >>"$worker_log" 2>&1 &
+    python3 "$repo_root/tests/e2e/worker_launch.py" "$hel_binary" "$worker_root" "$launch_config" >>"$worker_log" 2>&1 &
     worker_pid=$!
     require_pid "$worker_pid" worker
     for _ in $(seq 1 250); do

@@ -6,6 +6,8 @@ test hooks (`GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh`);
 pass its Linux worker (go/bin/mj-worker) and a local image.
 All daemon operations use --instance and private configuration/data directories.
 """
+import worker_launch
+
 import argparse
 import base64
 import hashlib
@@ -192,7 +194,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         record = self.record(parent)
         checkout = Path(record["managed_worktree"]["worktree_root"])
         root = Path(record["target"]["worker_root"])
-        native_home = Path(json.loads((root / "launch.json").read_text())["environment"]["CODEX_HOME"])
+        native_home = Path(json.loads((root / worker_launch.layout(root)["settings"]).read_text())["environment"]["CODEX_HOME"])
         self.save_recovery_point(parent)
         (checkout / "resume-worktree-sentinel").write_text("newer work")
         (native_home / "resume-native-sentinel").write_text("newer native state")
@@ -254,7 +256,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         self.wait(lambda: any(item["command_id"] == queued for item in self.worker_status(parent)["state"]["queued_prompts"]), "image queued before runtime loss")
         blob = self.data / "sessions" / parent / "attachments" / reference["sha256"]
         blob_bytes = blob.read_bytes()
-        native_home = Path(json.loads((root / "launch.json").read_text())["environment"]["CODEX_HOME"])
+        native_home = Path(json.loads((root / worker_launch.layout(root)["settings"]).read_text())["environment"]["CODEX_HOME"])
         (native_home / "resume-native-sentinel").write_text("retained native state without archive")
         self.cli("daemon", "stop")
         # Hard-won: 337bc5e: store-only recovery must pass real worker path validation.
@@ -390,7 +392,7 @@ print(reply["result"]["message"])
         script = r"""
 import json, pathlib, sys
 root = pathlib.Path("/var/lib/hel/workers") / sys.argv[1]
-home = pathlib.Path(json.loads((root / "launch.json").read_text())["environment"]["CODEX_HOME"])
+home = pathlib.Path(json.loads((root / sys.argv[3]).read_text())["environment"]["CODEX_HOME"])
 config = home / "config.toml"
 backup = home / "config.toml.resume-original"
 if sys.argv[2] == "restore":
@@ -399,8 +401,13 @@ else:
     config.rename(backup)
     config.write_text("[injected invalid TOML")
 """
-        self.podman("exec", self.container_from_database(parent), "/usr/bin/python3", "-c",
-                    script, parent, "restore" if restore else "break")
+        cid = self.container_from_database(parent)
+        root = "/var/lib/hel/workers/" + parent
+        def remote_run(argv, check=True):
+            return self.podman(*argv[1:])
+        settings = worker_launch.remote_name(remote_run, cid, root, "settings")
+        self.podman("exec", cid, "/usr/bin/python3", "-c",
+                    script, parent, "restore" if restore else "break", settings)
 
     # Hard-won: 94d7 resume: Resume of a failed session deleted a container its live sub-agents used and restored older work
     def prepare_resume_fixture(self):
