@@ -71,6 +71,11 @@ func ReadWorkerRootFence(executor core.CommandExecutor, locator *core.TargetsTar
 	return launchfence.ReadWorkerRoot(executor, locator, root)
 }
 
+// WorkerEvidenceLayout chooses evidence from the root's launch state.
+func WorkerEvidenceLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (worker.LaunchRecord, bool, error) {
+	return ReadWorkerRootFence(executor, locator, root)
+}
+
 // FenceDeadWorker prevents an observed-dead launch from starting after its
 // durable intent is settled. Occupied or changed state must be observed again.
 func FenceDeadWorker(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) error {

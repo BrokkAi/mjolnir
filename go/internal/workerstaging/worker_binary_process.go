@@ -450,20 +450,29 @@ func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot strin
 		// Remote Windows uses its coherent store probe instead.
 		return targets.WorkerExitRecordRead{}
 	}
-	command := workerExitRecordCommand(locator, workerRoot)
+	command := workerExitRecordCommand(locator, workerRoot, core.FencedWorkerExitFile)
 	return targets.WorkerExitRecordRead{Command: &command}
 }
 
 // workerExitRecordCommand prints the exit record of a POSIX root.
-func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, name string) core.CommandSpec {
 
-	path := workerRoot + "/" + core.FencedWorkerExitFile
+	path := workerRoot + "/" + name
 	missing := provePathAbsent(path, "null")
 	script := "path=" + core.PosixQuote(path) + "; " + findListedEntry + " " +
 		"if [ -e \"$path\" ]; then exec cat -- \"$path\"; fi; " +
 		missing + " exit 1"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 		WithPurpose("read the Mjolnir worker's exit record")
+}
+
+// LegacyWorkerExitRecordReadOf reads the exit record from an unfenced root.
+func LegacyWorkerExitRecordReadOf(locator *core.TargetsTargetLocator, root string) targets.WorkerExitRecordRead {
+	if windows, ok := targets.WindowsTargetOf(locator); ok && windows.Local() {
+		return targets.WorkerExitRecordRead{LocalRoot: root}
+	}
+	command := workerExitRecordCommand(locator, root, core.WorkerExitFile)
+	return targets.WorkerExitRecordRead{Command: &command}
 }
 
 // RecordedExitReason is the reason a worker recorded for its exit, and when
@@ -798,17 +807,9 @@ func WorkerProbeDiagnosis(executor core.CommandExecutor, locator *core.TargetsTa
 	if failure, ok := WorkerBinaryProbeFailure(executor, locator, workerRoot); ok {
 		err = fmt.Errorf("%s: %w", failure, err)
 	}
-	probe, probeErr := DiagnoseWorkerReadOnly(executor, locator, workerRoot)
+	probe, probeErr := DiagnoseWorkerEvidence(executor, locator, workerRoot, sessionID)
 	if probeErr != nil {
 		return fmt.Errorf("the worker could not be probed: %s: %w", probeErr, err)
-	}
-	if probe.Startup != nil || probe.Exit != nil {
-		id, identityErr := ExpectedWorkerLaunchID(executor, locator, workerRoot, sessionID)
-		if identityErr != nil {
-			probe.KeepLaunchEvidence("")
-		} else {
-			probe.KeepLaunchEvidence(id)
-		}
 	}
 	diagnostic := probe.String()
 	if probe.Exit != nil && probe.Exit.HarnessStartupFailure != nil {
@@ -1125,6 +1126,29 @@ func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTarge
 		return nil, err
 	}
 	return parseWorkerProbe(&output)
+}
+
+// DiagnoseWorkerEvidence selects evidence from the root and filters fenced records.
+func DiagnoseWorkerEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, sessionID string) (*WorkerProbe, error) {
+	_, fenced, err := WorkerEvidenceLayout(executor, locator, root)
+	if err != nil {
+		return nil, err
+	}
+	if !fenced {
+		return ProbeLegacyWorker(executor, locator, sessionID, root)
+	}
+	probe, err := DiagnoseWorkerReadOnly(executor, locator, root)
+	if err != nil {
+		return nil, err
+	}
+	if probe.Startup != nil || probe.Exit != nil {
+		id, err := ExpectedWorkerLaunchID(executor, locator, root, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		probe.KeepLaunchEvidence(id)
+	}
+	return probe, nil
 }
 
 // DiagnoseWorkerReadOnly is ProbeWorker for a diagnosis that only reports:

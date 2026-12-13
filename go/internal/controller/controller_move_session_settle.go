@@ -186,21 +186,25 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	record, found, err := workerstaging.ReadWorkerRootFence(executor, &backend, root)
+	record, fenced, err := workerstaging.WorkerEvidenceLayout(executor, &backend, root)
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	if !found || record.State != worker.LaunchAccepted {
+	if fenced && record.State != worker.LaunchAccepted {
 		return committedReloadFailure{}, false, nil
+	}
+	exitFile := core.WorkerExitFile
+	if fenced {
+		exitFile = core.FencedWorkerExitFile
 	}
 	exit, found, err := readWire[struct {
 		LaunchID              string                            `json:"launch_id"`
 		HarnessStartupFailure *core.WorkerHarnessStartupFailure `json:"harness_startup_failure"`
-	}](&backend, id, root, core.FencedWorkerExitFile, executor)
+	}](&backend, id, root, exitFile, executor)
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	if !found || exit.LaunchID != record.OperationID || exit.HarnessStartupFailure == nil {
+	if !found || (fenced && exit.LaunchID != record.OperationID) || exit.HarnessStartupFailure == nil {
 		return committedReloadFailure{}, false, nil
 	}
 	failure := exit.HarnessStartupFailure

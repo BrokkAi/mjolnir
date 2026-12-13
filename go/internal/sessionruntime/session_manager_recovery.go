@@ -93,15 +93,25 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	paths := core.SessionStoragePathsOf(plan.SourceTarget, id, workspace)
 	host := paths.Host
 
+	_, fenced, err := workerstaging.WorkerEvidenceLayout(executor, &plan.LaunchLocator, plan.LaunchRoot)
+	if err != nil {
+		return nil, fmt.Errorf("read worker evidence layout: %w", err)
+	}
 	var data []byte
-	var err error
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
-		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "fenced-exit")
+		mode := "exit"
+		if fenced {
+			mode = "fenced-exit"
+		}
+		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, mode)
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
 		}
 		data = output.Stdout
+	} else if !fenced {
+		reader := workerstaging.LegacyWorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot)
+		data, err = reader.Read(executor)
 	} else if exitRecord.LocalRoot != "" {
 		data, err = targets.LocalWorkerRecord(exitRecord.LocalRoot, core.FencedWorkerExitFile)
 	} else {
@@ -117,7 +127,13 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 			"host", host, "root", paths.WorkerRoot, "error", err.Error())
 		return nil, nil
 	}
-	if record == nil || sessionID == nil {
+	if record == nil {
+		return nil, nil
+	}
+	if !fenced {
+		return reportDeadWorkerStartupFailure(record, host, paths), nil
+	}
+	if sessionID == nil {
 		return nil, nil
 	}
 	expected, err := workerstaging.ExpectedWorkerLaunchID(executor, &plan.LaunchLocator, plan.LaunchRoot, *sessionID)
@@ -441,10 +457,9 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	if recovered == core.TargetRecoveryOutcomeMissing {
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing}, nil
 	}
-	legacyWaited := false
 	if sessionID != nil {
 		var ready bool
-		legacyWaited, ready, err = waitForLegacyRecoveryLaunch(ctx, &plan, *sessionID, executor)
+		_, ready, err = waitForLegacyRecoveryLaunch(ctx, &plan, *sessionID, executor)
 		if err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
@@ -523,12 +538,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		// Check that first: a harness that failed to open for lack of space
 		// waits and restarts once space returns, as any other no-space exit
 		// does. A marked failure on a target with space ends recovery.
-		var startupFailure *core.WorkerHarnessStartupFailure
-		if legacyWaited {
-			startupFailure, err = legacyDeadWorkerStartupFailure(&plan, *sessionID, executor)
-		} else {
-			startupFailure, err = deadWorkerStartupFailure(&plan, sessionID, executor)
-		}
+		startupFailure, err := deadWorkerStartupFailure(&plan, sessionID, executor)
 		if err != nil && plan.WindowsProbeLocator == nil {
 			return WorkerRecoveryOutcome{}, err
 		}

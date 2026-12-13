@@ -59,7 +59,7 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"launch_id":%q,"reason":%q,"harness_startup_failure":{"message":"failed to open"}}`, launchID, reason))}, nil
 		}
 		if strings.Contains(strings.Join(cmd.Args, " "), "read-launch") {
-			data, _ := json.Marshal(worker.LaunchRecord{State: worker.LaunchAccepted, OperationID: "new"})
+			data, _ := json.Marshal(worker.LaunchRecord{Revision: 1, State: worker.LaunchAccepted, OperationID: "new"})
 			return core.CommandOutput{Stdout: data}, nil
 		}
 		return core.CommandOutput{}, fmt.Errorf("unexpected command %s", cmd.Purpose)

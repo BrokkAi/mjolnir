@@ -581,7 +581,6 @@ type startingWorkerConnection[Relay any] struct {
 	sessionID  string
 	locator    *core.TargetsTargetLocator
 	workerRoot string
-	legacy     bool
 }
 
 func (c *startingWorkerConnection[Relay]) connectAttempt(ctx context.Context) (Relay, error) {
@@ -595,7 +594,11 @@ func (c *startingWorkerConnection[Relay]) inspect(ctx context.Context, cancelled
 	// its own node routing and no lifecycle stage, so only the daemon's
 	// per-command log line is lost.
 	executor := core.NewCancellableProcessExecutor(cancelled)
-	if c.legacy {
+	_, fenced, err := workerstaging.WorkerEvidenceLayout(executor, c.locator, c.workerRoot)
+	if err != nil {
+		return workerstaging.WorkerProbe{}, err
+	}
+	if !fenced {
 		probe, err := workerstaging.ProbeLegacyWorker(executor, c.locator, c.sessionID, c.workerRoot)
 		if err != nil {
 			return workerstaging.WorkerProbe{}, err
