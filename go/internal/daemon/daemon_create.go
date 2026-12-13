@@ -194,17 +194,6 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	}
 	if existing != nil {
 		session, found := r.SessionRecord(existing.ChildSessionID)
-		if found && session.State == core.SessionStateProvisioning {
-			if _, err := blocking(ctx, func() (struct{}, error) {
-				loaded, err := controller.ControllerLoad()
-				if err != nil {
-					return struct{}{}, err
-				}
-				return struct{}{}, loaded.RequireChildReportSession(existing.ChildSessionID)
-			}); err != nil {
-				return core.SubagentRecord{}, err
-			}
-		}
 		if err := r.finishSubagentRegistration(ctx, existing, !found || session.State == core.SessionStateProvisioning, false); err != nil {
 			return core.SubagentRecord{}, err
 		}
@@ -243,9 +232,6 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
 	template, err := config.EnsureTargetEnabled(targetID)
 	if err != nil {
-		return core.SubagentRecord{}, err
-	}
-	if err := core.RequireChildReportTarget(template.HostOS()); err != nil {
 		return core.SubagentRecord{}, err
 	}
 	var preparedDestination *core.TargetsTargetLocator
@@ -527,9 +513,6 @@ func (r *RuntimeState) StartSubagentSession(ctx context.Context, request session
 			if err != nil {
 				return preparedLocation{}, err
 			}
-			if err := core.RequireChildReportTarget(backend.HostOS()); err != nil {
-				return preparedLocation{}, err
-			}
 			windows, ok := targets.WindowsTargetOf(&backend)
 			if !ok || windows.Local() {
 				return preparedLocation{}, nil
@@ -592,9 +575,6 @@ func (r *RuntimeState) StartSubagentSession(ctx context.Context, request session
 				if preparedTarget != nil && !reflect.DeepEqual(child.Target, preparedTarget) {
 					return registration{}, errors.New("child placement changed after Windows helper preparation")
 				}
-				if err := loaded.RequireChildReportSession(existing.ChildSessionID); err != nil {
-					return registration{}, err
-				}
 			}
 			if needsProvisioning {
 				if err := controller.RecoverRegisteredSubagentStartup(existing, request.FastMode); err != nil {
@@ -612,11 +592,6 @@ func (r *RuntimeState) StartSubagentSession(ctx context.Context, request session
 		// The parent's report root is made before the child exists, so the
 		// child's first prompt can name its own directory under it. A
 		// request run again after a restart finds the same root.
-		if request.Kind == core.SubagentKindReviewer && request.ReportRoot != nil {
-			if err := loaded.RequireChildReportSession(request.ParentSessionID); err != nil {
-				return registration{}, err
-			}
-		}
 		executor := core.CancellableProcessExecutorWithTimeout(reportRootTimeout)
 		if request.Kind != core.SubagentKindReviewer {
 			root, err := loaded.PrepareSubagentReportRoot(request.ParentSessionID, &executor)

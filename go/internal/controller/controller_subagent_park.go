@@ -102,11 +102,6 @@ func explainProcessExhaustion(errorArg error, backend *core.TargetsTargetLocator
 // wake that a parked child must not receive later, and a live worker still
 // owns writes under its root, so this runs only after
 // `stop_worker_after_target_recovery` returned.
-func removeDaemonReturnNotice(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, workerRoot string) {
-	if err := targets.OperationsFor(backend, workerstaging.ControlWorker{}).RemoveWorkerRootFile(executor, workerRoot, core.DaemonReturnNoticeFile); err != nil {
-		slog.Warn("could not remove the parked sub-agent's daemon-return notice", "session_id", sessionID, "error", err)
-	}
-}
 
 // Stop a running sub-agent's worker while it is idle, and record it as
 // parked.
@@ -190,7 +185,6 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 						return ParkOutcomeNotRunning, fmt.Errorf("stop the failed sub-agent's worker: %w", err)
 					}
 				}
-				removeDaemonReturnNotice(executor, &backend, sessionID, workerRoot)
 			}
 			return ParkOutcomeParked, nil
 		case core.ParkDecisionTakeBarrier:
@@ -259,9 +253,6 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 		if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, workerRoot); err != nil {
 			return ParkOutcomeNotRunning, fmt.Errorf("stop the sub-agent's worker: %w", err)
 		}
-		// Only after the worker exited: a live worker owns this file, and
-		// an unparked child must not wake with a stale incident.
-		removeDaemonReturnNotice(executor, &backend, sessionID, workerRoot)
 		c.harvestParkedLogin(ctx, sessionID, session, &backend, executor)
 		record := *session
 		record.State = core.SessionStateParked
@@ -777,6 +768,9 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		case core.UnparkDecisionRefuseLiveBoot:
 			return struct{}{}, errors.New("parked sub-agent still has a live worker boot")
 		default:
+		}
+		if err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).RemoveWorkerRootFile(executor, workerRoot, core.DaemonReturnNoticeFile); err != nil {
+			return struct{}{}, fmt.Errorf("remove stale daemon-return notice: %w", err)
 		}
 		// Prepare using a local view of the chosen profile. The record
 		// still names the source if staging fails or is interrupted.

@@ -70,6 +70,8 @@ type wakeTarget struct {
 	container         *parkContainer
 	cancelled         atomic.Bool
 	deadBeforeStart   atomic.Bool
+	failNoticeRemoval bool
+	noticePath        string
 	failedBootJournal *failedBootJournal
 	purposes          async.Mutex[[]string]
 	admission         async.Mutex[*core.UpgradeWork]
@@ -177,6 +179,14 @@ func (w *wakeTarget) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time
 // Rust: `CommandExecutor::execute`.
 func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	w.recordPurpose(command.Purpose)
+	if command.Purpose == "remove a parked sub-agent's daemon-return notice" && w.failNoticeRemoval {
+		return core.CommandOutput{}, errors.New("notice removal failed")
+	}
+	if command.Purpose == "remove a parked sub-agent's daemon-return notice" && w.noticePath != "" {
+		if err := os.Remove(w.noticePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return core.CommandOutput{}, err
+		}
+	}
 	if slices.Contains(command.Args, "finish-cutover") {
 		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
 	}
@@ -535,14 +545,31 @@ func TestUnparkAcceptsNativeReadinessWhileDurableWorkIsRunning(t *testing.T) {
 		root := t.TempDir()
 		controller := wakingController(t, root, 0)
 		executor := newWakeTarget(t)
+		_, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+		requireNoError(t, err)
+		if currentParkPlacement(t) == parkInContainer {
+			workerRoot = executor.container.path(workerRoot)
+		}
+		requireNoError(t, os.MkdirAll(workerRoot, 0700))
+		executor.noticePath = filepath.Join(workerRoot, core.DaemonReturnNoticeFile)
+		requireNoError(t, os.WriteFile(executor.noticePath, []byte("stale"), 0600))
 		bounded, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		err := controller.UnparkSubagentWorker(bounded, &admission, core.LatchRelaySession, nil, executor, nil)
+		err = controller.UnparkSubagentWorker(bounded, &admission, core.LatchRelaySession, nil, executor, nil)
 		if bounded.Err() != nil {
 			t.Fatal("a running turn must not delay readiness")
 		}
 		requireNoError(t, err)
+		if _, err := os.Stat(executor.noticePath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stale notice remains: %v", err)
+		}
+		purposes := executor.recordedPurposes()
+		notice := slices.Index(purposes, "remove a parked sub-agent's daemon-return notice")
+		start := slices.Index(purposes, "start detached Mjolnir worker")
+		if notice < 0 || start <= notice {
+			t.Fatalf("notice must be removed before start: %v", purposes)
+		}
 		if !executor.gate.TryClose() {
 			t.Fatal("the unpark still holds daemon admission")
 		}
@@ -1367,6 +1394,27 @@ func TestFailedWakePublicationRollsBackItsBootIntent(t *testing.T) {
 		requireNoError(t, err)
 		if pending != nil {
 			t.Fatal("the failed wake left its boot intent")
+		}
+	})
+}
+
+func TestUnparkNoticeRemovalFailureStopsWake(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		controller := wakingController(t, t.TempDir(), 0)
+		executor := newWakeTarget(t)
+		executor.failNoticeRemoval = true
+		admission := store.SessionAdmission(core.LatchRelaySession)
+		defer admission.Release()
+		err := controller.UnparkSubagentWorker(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil)
+		if err == nil || !strings.Contains(err.Error(), "notice removal failed") {
+			t.Fatalf("wake error: %v", err)
+		}
+		if slices.Contains(executor.recordedPurposes(), "start detached Mjolnir worker") {
+			t.Fatal("worker started despite notice removal failure")
 		}
 	})
 }

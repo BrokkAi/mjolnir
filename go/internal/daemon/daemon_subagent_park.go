@@ -324,11 +324,6 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 		return err
 	}
 	if _, life, _, found := r.ChildParkSnapshot(childSessionID); found && life == core.ChildLifeParked {
-		if err := withOwner(r, func(owner *runtimeStateOwner) error {
-			return owner.controller().RequireChildReportSession(childSessionID)
-		}); err != nil {
-			return err
-		}
 		prepared, err := blocking(ctx, func() (*controller.PreparedWindowsWake, error) {
 			loaded, err := controller.ControllerLoad()
 			if err != nil {
@@ -347,9 +342,6 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 				executor := newDaemonStageReportingExecutor(control.executor().WithDeadline(unparkTimeout), state, sessionID)
 				loaded, err := blocking(ctx, controller.ControllerLoad)
 				if err != nil {
-					return nil, err
-				}
-				if err := loaded.RequireChildReportSession(sessionID); err != nil {
 					return nil, err
 				}
 				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor, prepared); err != nil {
