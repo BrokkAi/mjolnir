@@ -5,10 +5,13 @@
 package sessionruntime
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -120,6 +123,7 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 // without waiting out a backoff.
 //
 // Hard-won: 540c9202: The actor must wait for measured space before resuming worker recovery.
+// Hard-won: #2118: Keep recovery diagnostics when the full-disk view never arrives in CI.
 func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	const child = "MJ_TEST_FULL_DISK_RECOVERY_CHILD"
 	if !smIsChild(child) {
@@ -129,6 +133,7 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	}
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	smFailIfTheActorStalls(t, "full-disk relay actor never recovered")
 	const host = "precision-3260"
 	sourceTarget := core.TargetLocatorSshBare{Host: host, Workspace: "work/" + core.LeasedRelaySession}
@@ -154,12 +159,17 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	}
 	// Run this synthetic SSH target locally, mapping its worker root into the fixture.
 	sshDir := t.TempDir()
+	sshTrace := filepath.Join(sshDir, "trace")
 	remoteRoot := ".local/share/hel/workers/" + core.LeasedRelaySession
 	sshScript := fmt.Sprintf(`#!/bin/sh
  for arg do command="$arg"; done
  command=$(printf '%%s' "$command" | sed 's|%s|%s|g')
- exec sh -c "$command"
-`, remoteRoot, workerRoot)
+ printf 'command: %%s\n' "$command" >> %s
+ sh -c "$command"
+ status=$?
+ printf 'status: %%s\n' "$status" >> %s
+ exit "$status"
+`, remoteRoot, workerRoot, core.PosixQuote(sshTrace), core.PosixQuote(sshTrace))
 	if err := os.WriteFile(filepath.Join(sshDir, "ssh"), []byte(sshScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -201,11 +211,21 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	waiting, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	var detail string
+	started := time.Now()
+	var transitions []string
 	for detail == "" {
 		if err := actor.view.Changed(waiting); err != nil {
-			t.Fatalf("the session never said its disk was full: %v", err)
+			launch, launchErr := os.ReadFile(filepath.Join(workerRoot, core.WorkerLaunchStateFile))
+			trace, traceErr := os.ReadFile(sshTrace)
+			attemptLog, attemptErr := os.ReadFile(attempts)
+			_, restartErr := os.Stat(restarted)
+			var stacks bytes.Buffer
+			stackErr := pprof.Lookup("goroutine").WriteTo(&stacks, 2)
+			final := actor.view.Borrow()
+			t.Fatalf("the session never said its disk was full: %v\nviews: %s\nfinal view: %+v error=%+v\nlaunch: %s (%v)\nexit record: %s\nrestart marker: %v\nattempts: %s (%v)\nSSH trace: %s (%v)\ngoroutines (%v):\n%s", err, strings.Join(transitions, "\n"), final, final.Error, launch, launchErr, exitRecord, restartErr, attemptLog, attemptErr, trace, traceErr, stackErr, stacks.String())
 		}
 		view := actor.view.BorrowAndUpdate()
+		transitions = append(transitions, fmt.Sprintf("%s connected=%t error=%+v", time.Since(started), view.Connected, view.Error))
 		if view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindUnreachable && strings.HasPrefix(view.Error.Detail(), "disk full: ") {
 			detail = view.Error.Detail()
 		}
