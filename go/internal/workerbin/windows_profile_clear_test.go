@@ -78,3 +78,25 @@ func TestRemoveWorkerRootFileCommand(t *testing.T) {
 		t.Fatal("removed a directory")
 	}
 }
+
+func TestRemoveSubagentReportsCommand(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".mj", "agents")
+	for _, id := range []string{"aa", "bb"} {
+		if err := os.MkdirAll(filepath.Join(root, id), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parsed, err := parseCli([]string{"hel", "worker", "remove-subagent-reports", "--root", root, "--expected-root", root, "--child", "aa"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runCommand(context.Background(), parsed.command, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "aa")); !os.IsNotExist(err) {
+		t.Fatalf("removed child: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "bb")); err != nil {
+		t.Fatalf("sibling: %v", err)
+	}
+}
