@@ -110,7 +110,7 @@ func newPushFixture(t *testing.T) *pushFixture {
 	if err := config.Write(filepath.Join(fixture.root, core.FencedWorkerSettingsFile)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fixture.root, core.WorkerLaunchStateFile), []byte(`{}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(fixture.root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := worker.ConfigureGithubCLI(fixture.root, environment, nil, nil, false); err != nil {
