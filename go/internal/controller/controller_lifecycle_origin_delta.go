@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -283,18 +284,23 @@ func removeWireFiles(backend *core.TargetsTargetLocator, sessionID string, root 
 	return err
 }
 
-func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root string, executor core.CommandExecutor) (core.WorkerLaunchConfig, error) {
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
-		return core.WorkerLaunchConfigRead(core.Join(root, "launch.json"))
-	}
-	launch, present, err := readWire[core.WorkerLaunchConfig](backend, sessionID, root, "launch.json", executor)
+func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root string, executor core.CommandExecutor) (core.WorkerLaunchConfig, []byte, error) {
+	answers, err := readWireBatch(backend, sessionID, root, []string{worker.WorkerLaunchStateFile, core.FencedWorkerSettingsFile, "launch.json"}, "read current worker settings", executor)
 	if err != nil {
-		return core.WorkerLaunchConfig{}, err
+		return core.WorkerLaunchConfig{}, nil, err
+	}
+	name, index := "launch.json", 2
+	if answers[0] != nil {
+		name, index = core.FencedWorkerSettingsFile, 1
+	}
+	launch, present, err := decodeWire[core.WorkerLaunchConfig](root, name, answers[index])
+	if err != nil {
+		return core.WorkerLaunchConfig{}, nil, err
 	}
 	if !present {
-		return core.WorkerLaunchConfig{}, fmt.Errorf("read %s/launch.json: file not found", root)
+		return core.WorkerLaunchConfig{}, nil, fmt.Errorf("read %s/%s: file not found", root, name)
 	}
-	return launch, nil
+	return launch, *answers[index], nil
 }
 
 func workerIdentityIsAlive(backend *core.TargetsTargetLocator, sessionID string, root string, worker core.WorkerIdentity, executor core.CommandExecutor, allowUnsupported bool) (bool, error) {
@@ -1243,7 +1249,7 @@ func (o *originDeltaSuspend) liveWorkerMode(executor core.CommandExecutor) (core
 	case "dead\n":
 		return 0, false, nil
 	case "alive\n", "starting\n":
-		launch, err := readLaunchConfig(&o.backend, o.sessionID, o.root, executor)
+		launch, _, err := readLaunchConfig(&o.backend, o.sessionID, o.root, executor)
 		if err != nil {
 			return 0, false, err
 		}

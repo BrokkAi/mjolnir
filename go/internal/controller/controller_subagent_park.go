@@ -19,7 +19,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -546,19 +545,9 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		if err != nil {
 			return struct{}{}, err
 		}
-		command := core.LocatorCommand(core.SshTrafficClassControl, &backend, []string{"cat", workerRoot + "/launch.json"}).
-			WithPurpose("read parked Move worker launch config")
-		output, err := executor.Execute(&command)
+		launch, settings, err := readLaunchConfig(&backend, sessionID, workerRoot, executor)
 		if err != nil {
 			return struct{}{}, err
-		}
-		output, err = core.CheckedCommandOutput(&command, output)
-		if err != nil {
-			return struct{}{}, err
-		}
-		var launch core.WorkerLaunchConfig
-		if err := json.Unmarshal(output.Stdout, &launch); err != nil {
-			return struct{}{}, fmt.Errorf("read staged parked Move launch: %w", err)
 		}
 		var awsProfile *string
 		if value, ok := launch.Environment["AWS_PROFILE"]; ok {
@@ -586,7 +575,7 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			if err := store.RecordWorkerRestartAwsProfile(ctx, sessionID, owner.BootID(), awsProfile); err != nil {
 				return struct{}{}, err
 			}
-			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, output.Stdout); err != nil {
+			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, settings); err != nil {
 				return struct{}{}, explainProcessExhaustion(fmt.Errorf("%s: %w", restartFromParked.Start, err), &backend, sessionID)
 			}
 			activeOperationID = owner.BootID()
