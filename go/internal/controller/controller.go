@@ -899,8 +899,18 @@ func ControllerLoad() (Controller, error) {
 // suspend, resume or move, and their POSIX commands would only fail later.
 func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destination *string, operation string) error {
 	sourceIsWindows := false
-	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.TargetRuntime != nil {
-		sourceIsWindows = session.TargetRuntime.HostOS().IsWindows()
+	if session := c.State.Sessions.GetShared(sessionID); session != nil {
+		if session.Target != nil {
+			backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+			if err != nil {
+				return fmt.Errorf("resolve the session target before %s: %w", operation, err)
+			}
+			sourceIsWindows = backend.HostOS().IsWindows()
+		} else if session.TargetRuntime != nil {
+			sourceIsWindows = session.TargetRuntime.HostOS().IsWindows()
+		} else if template, ok := c.Config.Targets[session.TargetTemplateID]; ok {
+			sourceIsWindows = template.HostOS().IsWindows()
+		}
 	}
 	destinationIsWindows := false
 	if destination != nil {
