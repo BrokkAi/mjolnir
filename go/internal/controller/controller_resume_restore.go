@@ -194,6 +194,11 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 		QueuePolicy:           queuePolicy,
 	}
 
+	// Stop any worker still running in the root first, through the control
+	// path it understands: Windows refuses to replace an executable in use.
+	if err := stopWorkerBeforeRestore(&backend, sessionID, executor); err != nil {
+		return core.MaterializedSession{}, err
+	}
 	// Install the worker this restore will use before resetting the root, so
 	// even a legacy or interrupted root is cut over under its lock.
 	worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
@@ -364,16 +369,22 @@ func restoreTargetPath(backend *core.TargetsTargetLocator, path string) string {
 }
 
 // Stop the worker and reset its root under the launch lock.
-func resetWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, workerRoot string, reset workerRootReset, executor core.CommandExecutor) error {
+func stopWorkerBeforeRestore(backend *core.TargetsTargetLocator, sessionID string, executor core.CommandExecutor) error {
 	syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	defer syncing.End()
-	plan, err := targets.StopWorkerPlan(backend, sessionID, "stop worker before root reset")
+	plan, err := targets.StopWorkerPlan(backend, sessionID, "stop worker before restore")
 	if err != nil {
 		return err
 	}
-	if _, err := plan.Execute(&syncing, workerstaging.ControlWorker{}); err != nil {
-		return err
-	}
+	_, err = plan.Execute(&syncing, workerstaging.ControlWorker{})
+	return err
+}
+
+// resetWorkerRoot resets the root under its lock; the caller has stopped the
+// worker and installed the current build.
+func resetWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, workerRoot string, reset workerRootReset, executor core.CommandExecutor) error {
+	syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
+	defer syncing.End()
 	mode, profile := "fresh", ""
 	switch value := reset.(type) {
 	case workerRootResetFreshTarget:
