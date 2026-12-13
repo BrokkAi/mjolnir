@@ -5,6 +5,7 @@ package sessionruntime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 func TestRecoveryFencedExitEvidence(t *testing.T) {
@@ -47,6 +49,12 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 	reason := "crash"
 	executor := &ctExecutor{}
 	executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose == "probe installed worker binary" {
+			return core.CommandOutput{}, nil
+		}
+		if cmd.Purpose == "probe worker state" {
+			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"pids":[],"exit":{"launch_id":%q,"reason":"failed","harness_startup_failure":{"message":"failed to open"}}}`, launchID))}, nil
+		}
 		if cmd.Purpose == "exit evidence" {
 			return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"launch_id":%q,"reason":%q,"harness_startup_failure":{"message":"failed to open"}}`, launchID, reason))}, nil
 		}
@@ -67,6 +75,17 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 		}
 		if (failure != nil) != tc.want {
 			t.Fatalf("launch %q: failure = %v", tc.id, failure)
+		}
+	}
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{{"old", false}, {"new", true}} {
+		launchID = tc.id
+		diagnosed := workerstaging.WorkerProbeDiagnosis(executor, &plan.LaunchLocator, root, id, errors.New("handshake"))
+		var failure core.WorkerHarnessStartupFailure
+		if errors.As(diagnosed, &failure) != tc.want {
+			t.Fatalf("diagnosis for %q = %v", tc.id, diagnosed)
 		}
 	}
 	launchID, reason = "old", "no space left on device"
