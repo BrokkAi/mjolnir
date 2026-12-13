@@ -452,15 +452,6 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	if recovered == core.TargetRecoveryOutcomeMissing {
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing}, nil
 	}
-	if sessionID != nil {
-		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, executor)
-		if err != nil {
-			return WorkerRecoveryOutcome{}, err
-		}
-		if outcome != nil {
-			return *outcome, nil
-		}
-	}
 	// The probe plan stages the current worker, then runs it.
 	var outputs []core.CommandOutput
 	if plan.WindowsProbeLocator != nil {
@@ -485,6 +476,16 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		return WorkerRecoveryOutcome{}, errors.New("the liveness probe produced no output")
 	}
 	output := outputs[len(outputs)-1]
+	liveness := strings.TrimSpace(core.LossyUTF8(output.Stdout))
+	if sessionID != nil {
+		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, executor, liveness)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		if outcome != nil {
+			return *outcome, nil
+		}
+	}
 	// A replacement may still be replaying its journal after the daemon
 	// that launched it has exited. A lost handshake is not permission to kill
 	// that live process; only a liveness probe proving death permits restart.
@@ -496,7 +497,6 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		}
 		restartPending = intent != nil && reflect.DeepEqual(intent.Target, plan.SourceTarget)
 	}
-	liveness := strings.TrimSpace(core.LossyUTF8(output.Stdout))
 	switch core.WorkerRestartMachineRecoveryOf(liveness, restartPending, restartUnresponsive) {
 	case core.WorkerRestartMachineRecoveryStarting:
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
@@ -565,7 +565,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 
 // resumeRecoveryLaunch continues a dispatch whose acknowledgement was lost
 // with the daemon. The target record, not the new permit's ID, owns the boot.
-func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor) (*WorkerRecoveryOutcome, error) {
+func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, liveness string) (*WorkerRecoveryOutcome, error) {
 	intent, err := store.LoadWorkerRestart(sessionID)
 	if err != nil || intent == nil || !reflect.DeepEqual(intent.Target, plan.SourceTarget) {
 		return nil, err
@@ -597,8 +597,32 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	if record.OperationID == intent.OperationID {
 		switch record.State {
 		case worker.LaunchPending:
-			if record.BuildID != core.WorkerBuildID() || record.BootInputs == "" {
-				return nil, errors.New("pending recovery launch does not match the current worker build")
+			if liveness != "dead" {
+				if liveness == "alive" || liveness == "starting" {
+					return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+				}
+				return nil, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
+			}
+			build, err := workerstaging.InstalledWorkerBuildID(executor, &plan.LaunchLocator, executable)
+			if err != nil {
+				return nil, err
+			}
+			if build != record.BuildID || build != core.WorkerBuildID() {
+				result, err := workerstaging.RevokeLaunchFence(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, executable, record)
+				if err != nil {
+					return nil, err
+				}
+				switch result {
+				case worker.LaunchOccupied, worker.LaunchAlreadyAccepted:
+					return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+				case worker.LaunchDidRevoke, worker.LaunchAlreadyRevoked:
+					return nil, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+				default:
+					return nil, fmt.Errorf("worker launch revocation: %s", result)
+				}
+			}
+			if record.BootInputs == "" {
+				return nil, errors.New("pending recovery launch has no boot inputs")
 			}
 			command := workerstaging.StartFencedWorkerCommand(&plan.LaunchLocator, plan.LaunchRoot, record.BootInputs, record.OperationID, record.Revision)
 			if _, err := targets.ExecuteChecked(executor, command); err != nil {
@@ -606,7 +630,24 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 			}
 			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
 		case worker.LaunchAccepted:
-			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+			if liveness == "dead" {
+				result, err := workerstaging.RevokeLaunchFence(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, executable, record)
+				if err != nil {
+					return nil, err
+				}
+				switch result {
+				case worker.LaunchOccupied:
+					return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+				case worker.LaunchAlreadyAccepted:
+					return nil, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+				default:
+					return nil, fmt.Errorf("check accepted worker launch: %s", result)
+				}
+			}
+			if liveness == "alive" || liveness == "starting" {
+				return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+			}
+			return nil, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
 		case worker.LaunchRevoked:
 			return nil, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
 		}

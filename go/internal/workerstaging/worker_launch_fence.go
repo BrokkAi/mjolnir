@@ -42,6 +42,15 @@ func ReadLaunchFence(executor core.CommandExecutor, locator *core.TargetsTargetL
 	return record, nil
 }
 
+// InstalledWorkerBuildID reads the build identity of the executable used for launch.
+func InstalledWorkerBuildID(executor core.CommandExecutor, locator *core.TargetsTargetLocator, executable string) (string, error) {
+	output, err := targets.ExecuteChecked(executor, launchFenceCommand(locator, executable, "build-id"))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(output.Stdout)), nil
+}
+
 // RevokeLaunchFence fences a previously observed target launch revision.
 func RevokeLaunchFence(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, executable string, previous worker.LaunchRecord) (worker.LaunchResult, error) {
 	if err := verifyLaunchPlacement(ctx, owner, locator, root); err != nil {

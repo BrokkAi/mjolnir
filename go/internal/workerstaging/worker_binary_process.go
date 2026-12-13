@@ -659,11 +659,11 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if _, ok := targets.WindowsTargetOf(locator); ok {
 		executable = targets.WindowsWorkerBinary(workerRoot)
 	}
-	build, err := targets.ExecuteChecked(executor, launchFenceCommand(locator, executable, "build-id"))
+	build, err := InstalledWorkerBuildID(executor, locator, executable)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(build.Stdout)) != core.WorkerBuildID() {
+	if build != core.WorkerBuildID() {
 		return errors.New("installed worker build does not match the daemon")
 	}
 	record, err := ReadLaunchFence(executor, locator, workerRoot, executable)
