@@ -127,6 +127,8 @@ type ownedRecoveryExecutor struct {
 func (e *ownedRecoveryExecutor) Execute(c *core.CommandSpec) (core.CommandOutput, error) {
 	args := strings.Join(c.Args, " ")
 	switch {
+	case strings.Contains(args, "finish-cutover"):
+		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
 	case c.Purpose == "inspect worker launch state":
 		if e.f.record.State == "" {
 			return core.CommandOutput{Status: 1}, nil

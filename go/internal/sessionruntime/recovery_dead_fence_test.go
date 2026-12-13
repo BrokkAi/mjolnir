@@ -263,6 +263,9 @@ func TestRecoveryMissingInstalledWorkerRevokesBeforePromoteAndStart(t *testing.T
 	executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 		args := strings.Join(cmd.Args, " ")
 		switch {
+		case strings.Contains(args, "finish-cutover"):
+			executor.commands = append(executor.commands, "settle")
+			return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
 		case strings.Contains(args, "read-launch"):
 			if cmd.Program == filepath.Join(root, "hel") {
 				if _, err := os.Stat(cmd.Program); os.IsNotExist(err) {
@@ -305,7 +308,7 @@ func TestRecoveryMissingInstalledWorkerRevokesBeforePromoteAndStart(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(executor.commands, ","); got != "missing,read,revoke,promote,build-id,read,publish-launch,read,start" {
+	if got := strings.Join(executor.commands, ","); got != "missing,read,revoke,promote,build-id,read,publish-launch,read,settle,read,start" {
 		t.Fatalf("commands = %s", got)
 	}
 }

@@ -718,15 +718,15 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 		return err
 	}
 	command := StartFencedWorkerCommand(locator, workerRoot, record.BootInputs, record.OperationID, record.Revision)
-	if err := settle(); err != nil {
-		return err
-	}
 	_, err = targets.ExecuteChecked(executor, command)
 	if err == nil {
 		return nil
 	}
 	current, readErr := ReadLaunchFence(executor, locator, workerRoot, executable)
 	if readErr != nil || current.State != worker.LaunchPending || current.OperationID != record.OperationID || current.Revision != record.Revision {
+		return err
+	}
+	if err := settle(); err != nil {
 		return err
 	}
 	_, err = targets.ExecuteChecked(executor, command)

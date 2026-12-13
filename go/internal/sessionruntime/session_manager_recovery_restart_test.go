@@ -36,6 +36,9 @@ func newFencedRestartExecutor(live bool) *fencedRestartExecutor {
 	e := &fencedRestartExecutor{live: live}
 	e.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
 		switch {
+		case strings.Contains(strings.Join(c.Args, " "), "finish-cutover"):
+			e.commands = append(e.commands, "settle")
+			return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
 		case c.Program == "probe":
 			e.commands = append(e.commands, "probe")
 			if e.live {
@@ -187,7 +190,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	if outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
 		t.Fatalf("outcome = %+v", outcome)
 	}
-	if got, want := executor.commands, []string{"probe", "read-launch", "revoke-launch", "read-launch", "revoke-launch", "build-id", "read-launch", "publish-launch", "read-launch", "start"}; !reflect.DeepEqual(got, want) {
+	if got, want := executor.commands, []string{"probe", "read-launch", "revoke-launch", "read-launch", "revoke-launch", "build-id", "read-launch", "publish-launch", "read-launch", "settle", "read-launch", "start"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("commands = %v, want %v", got, want)
 	}
 	stale := intent

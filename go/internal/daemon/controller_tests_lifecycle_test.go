@@ -110,6 +110,9 @@ func (p *pausedRecoveryExecutor) ExecuteCleanupWithTimeout(command *core.Command
 
 func (p *pausedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	args := strings.Join(command.Args, " ")
+	if strings.Contains(args, "finish-cutover") {
+		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
+	}
 	if command.Purpose == "inspect worker launch state" {
 		return core.CommandOutput{Status: 1}, nil
 	}
