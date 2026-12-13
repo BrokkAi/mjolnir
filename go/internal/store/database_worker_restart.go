@@ -222,13 +222,17 @@ func loadWorkerRestartWith(conn Queryer, sessionID string) (*WorkerRestartIntent
 
 // RecordWorkerRestartBuild binds the installed image to the current intent.
 func RecordWorkerRestartBuild(ctx context.Context, sessionID, operationID, buildID string) error {
-	if _, err := Require(ctx, sessionID); err != nil {
+	owner, err := Require(ctx, sessionID)
+	if err != nil {
 		return err
+	}
+	if owner.OperationID() != operationID {
+		return errors.New("worker boot ownership changed")
 	}
 	if buildID == "" {
 		return errors.New("worker build ID is required")
 	}
-	_, err := submitDatabaseWrite("record_worker_restart_build", func(connection *Connection) (struct{}, error) {
+	_, err = submitDatabaseWrite("record_worker_restart_build", func(connection *Connection) (struct{}, error) {
 		result, err := connection.Exec(`UPDATE worker_restart_intents SET desired_build=?3
              WHERE session_id=?1 AND operation_id=?2 AND (desired_build='' OR desired_build=?3)`,
 			sessionID, operationID, buildID)

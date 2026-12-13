@@ -43,6 +43,14 @@ func TestWorkerRestartBuildRequiresCurrentIntent(t *testing.T) {
 	if err := BeginWorkerRestart(ctx, record.ID, &intent); err != nil {
 		t.Fatal(err)
 	}
+	other, err := WorkerPermitAcquire(context.Background(), record.ID, attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Release()
+	if err := RecordWorkerRestartBuild(other.ScopeBlocking(context.Background()), record.ID, intent.OperationID, "old"); err == nil {
+		t.Fatal("a different permit claimed the current intent")
+	}
 	if err := RecordWorkerRestartBuild(ctx, record.ID, "stale", "old"); err == nil {
 		t.Fatal("stale intent changed the build")
 	}
