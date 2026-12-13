@@ -60,6 +60,7 @@ func TestAcceptedStopObservationFailureStaysClosingUntilRecovery(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
+	enableFencedWorkerFixture(t)
 	clone := quiescedCloneWithAnUnpushedCommit(t)
 	root := filepath.Join(clone.directory, core.LatchRelaySession)
 	marker := filepath.Join(root, "started")
