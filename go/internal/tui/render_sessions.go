@@ -1532,30 +1532,40 @@ func sessionsMinimumHeight(priorityRows int, hasSyncLine bool, hasSessions bool)
 	return 2 + sessionActionsHeight + combinedFlag(hasSyncLine) + priorityRows + minListRows
 }
 
-// priorityHeaderLayout decides how many Priority rows and trailing blank
-// spacing rows fit in a Sessions pane of outer height areaHeight. Minimized
-// and stacked panes omit the optional blank spacer, matching how they collapse
-// the two-line Priority preview to one row. In a full pane, the blank spacer
-// yields before the second Priority row and before core list content (a
-// session's heading, title, and status, or the wrapped empty-state guidance).
-func priorityHeaderLayout(areaHeight, priorityRows int, minimized, hasSyncLine, hasSessions bool, emptyLines int) (drawnRows, spacing int) {
+// priorityHeaderLayout drops the spacer below the band first, then the
+// shaded top padding, then the decision preview, before taking space from
+// the list.
+// Minimized and stacked panes have neither padding nor preview.
+func priorityHeaderLayout(areaHeight, priorityRows int, minimized, hasSyncLine, hasSessions bool, emptyLines int) (drawnRows, spacing int, padded bool) {
 	if priorityRows == 0 {
-		return 0, 0
-	}
-	if priorityRows > priorityRowHeight && areaHeight < sessionsMinimumHeight(priorityRows, hasSyncLine, hasSessions) {
-		priorityRows = priorityRowHeight
+		return 0, 0, false
 	}
 	if minimized {
-		return priorityRows, 0
+		return priorityRows, 0, false
 	}
+	// Whitespace (the spacer below the band, then the padding above its
+	// text) shows only with room for a whole first session entry: heading,
+	// title and status, or the whole empty-state guidance.
 	minListRows := max(emptyLines, 1)
 	if hasSessions {
 		minListRows = 3
 	}
-	if areaHeight >= 2+sessionActionsHeight+combinedFlag(hasSyncLine)+priorityRows+priorityRowSpacing+minListRows {
-		return priorityRows, priorityRowSpacing
+	roomy := areaHeight - 2 - sessionActionsHeight - combinedFlag(hasSyncLine) - minListRows
+	spacing = priorityRowSpacing
+	if priorityRows+spacing > roomy {
+		spacing = 0
 	}
-	return priorityRows, 0
+	padded = true
+	if priorityRows > roomy {
+		priorityRows--
+		padded = false
+	}
+	// The decision preview is content: it yields only when the list could
+	// not show a heading and one clickable session title beside it.
+	if priorityRows > priorityRowHeight && areaHeight < sessionsMinimumHeight(priorityRows, hasSyncLine, hasSessions) {
+		priorityRows--
+	}
+	return priorityRows, spacing, padded
 }
 
 // renderSessions draws the Sessions pane from the frame's layout of it, and
@@ -1580,7 +1590,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if len(layout.shapes) == 0 && content.Dx() > 0 {
 		emptyLines = max(sessionsEmptyStateParagraph(dashboard, clear).LineCount(content.Dx()), 1)
 	}
-	priorityRows, priorityGap := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), minimized, hasSyncLine, len(layout.shapes) > 0, emptyLines)
+	priorityRows, priorityGap, priorityPadded := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), minimized, hasSyncLine, len(layout.shapes) > 0, emptyLines)
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
 	headerHeight += priorityRows + priorityGap
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))
@@ -1675,7 +1685,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	rowY := rowsArea.Min.Y
 	var rendered SessionRowsRendered
 	if priorityRows > 0 {
-		rendered.priorityRowArea = renderPriorityRow(frame, priorityArea, dashboard)
+		rendered.priorityRowArea = renderPriorityRow(frame, priorityArea, dashboard, priorityPadded)
 	}
 	for i := range drawn {
 		row := &drawn[i]
@@ -1713,7 +1723,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 // and returns its hitbox. It is not a session: it names the view the main
 // area shows. While cards wait it takes a second row that says which are
 // newest, and the whole of both rows is the hitbox.
-func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState) *uv.Rectangle {
+func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, padded bool) *uv.Rectangle {
 	if area.Dx() == 0 || area.Dy() == 0 {
 		return nil
 	}
@@ -1721,18 +1731,29 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		drawActivityHeaderBand(frame, uv.Rect(area.Min.X, y, area.Dx(), 1))
 	}
 	bandStyle := activityHeaderBandStyle()
+	textY := area.Min.Y
+	if padded {
+		textY++
+	}
+	if textY >= area.Max.Y {
+		return &area
+	}
+	if dashboard.ViewingPriority() {
+		caretStyle := chat.Selection(false).Patch(bandStyle)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(chat.ThemeGlyphs().Selected)).WithStyle(caretStyle), uv.Rect(area.Min.X, textY, min(2, area.Dx()), 1))
+	}
 	nameStyle := bandStyle
 	if dashboard.ViewingPriority() {
 		nameStyle = nameStyle.Bold()
 	}
 	name := l10n.T("Priority")
-	x := area.Min.X
+	x := min(area.Min.X+2, area.Max.X)
 	draw := func(value string, style chat.Style) {
 		width := min(cellWidth(value), area.Max.X-x)
 		if width <= 0 {
 			return
 		}
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(value, width, TruncatePlain))).WithStyle(style), uv.Rect(x, area.Min.Y, width, 1))
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(value, width, TruncatePlain))).WithStyle(style), uv.Rect(x, textY, width, 1))
 		x += width
 	}
 	draw(name, nameStyle)
@@ -1767,7 +1788,7 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	}
 	// Shorter forms first, then the updates count goes, so a waiting
 	// decision stays visible as long as its count fits at all.
-	fits := func(index int) bool { return cellWidth(name)+needed(index) <= area.Dx() }
+	fits := func(index int) bool { return cellWidth(name)+needed(index) <= max(area.Dx()-2, 0) }
 	if !fits(0) {
 		form = 1
 	}
@@ -1786,13 +1807,13 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 			}
 			start := x
 			draw(part.forms[form], part.style)
-			dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(part.tab)}, chat.ControlKindButton{}, uv.Rect(start, area.Min.Y, x-start, 1), true)
+			dashboard.surfaceForm.Register(SurfaceControlPriority{Kind: priorityControlSidebarTab, Index: int(part.tab)}, chat.ControlKindButton{}, uv.Rect(start, textY, x-start, 1), true)
 		}
 	}
-	if area.Dy() >= 2 && decisions > 0 {
+	if textY+1 < area.Max.Y && decisions > 0 {
 		if title, recencyMs, ok := dashboard.newestDecisionPreview(); ok {
 			text := decisionAge(dashboard.now().UnixMilli(), recencyMs) + "  " + strings.Join(strings.Fields(core.SanitizeTerminalLine(title)), " ")
-			frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(text, area.Dx(), TruncatePlain))).WithStyle(bandStyle), uv.Rect(area.Min.X, area.Min.Y+1, area.Dx(), 1))
+			frame.RenderWidget(chat.NewParagraph(chat.RawText(truncateToCells(text, max(area.Dx()-2, 0), TruncatePlain))).WithStyle(bandStyle), uv.Rect(min(area.Min.X+2, area.Max.X), textY+1, max(area.Dx()-2, 0), 1))
 		}
 	}
 	return &area
