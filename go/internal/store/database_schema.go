@@ -5973,6 +5973,45 @@ PRAGMA user_version=%[1]d;`, sessionFailureWordsRevision))
 		}
 	}
 
+	// Compatible: older builds never read or write these additive tables.
+	// An older daemon delivers pooled finishes singly, preserving the answers.
+	if version < oraclePoolRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS oracle_pool_rounds (
+    owner_session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    delivered_event_key TEXT,
+    PRIMARY KEY (owner_session_id, request_id)
+);
+CREATE TABLE IF NOT EXISTS oracle_pool_members (
+    owner_session_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    choice_json TEXT NOT NULL,
+    dispatch_key TEXT NOT NULL UNIQUE,
+    child_session_id TEXT,
+    outcome_json TEXT,
+    PRIMARY KEY (owner_session_id, request_id, ordinal),
+    FOREIGN KEY (owner_session_id, request_id) REFERENCES oracle_pool_rounds(owner_session_id, request_id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS oracle_pool_rounds_open ON oracle_pool_rounds(owner_session_id) WHERE delivered_event_key IS NULL;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, oraclePoolRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

@@ -987,6 +987,17 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 		if stateChanged || (old != nil && (old.Archived != record.Archived || old.LastProfile != record.LastProfile || !committedRecordEqual(old.LastError, record.LastError))) {
 			wakes.mailboxTargets = append(wakes.mailboxTargets, id)
 		}
+		// A child state transition can atomically settle a pooled oracle
+		// and enqueue the combined answer to its parent.
+		if stateChanged {
+			relation := state.Subagents.GetShared(id)
+			if relation == nil {
+				relation = previous.State.Subagents.GetShared(id)
+			}
+			if relation != nil {
+				wakes.mailboxTargets = append(wakes.mailboxTargets, relation.ParentSessionID)
+			}
+		}
 		if stateChanged && ((record != nil && (record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected || record.State == core.SessionStateProvisioning || record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked)) ||
 			state.Subagents.GetShared(id) != nil || previous.State.Subagents.GetShared(id) != nil) {
 			wakes.questions = true

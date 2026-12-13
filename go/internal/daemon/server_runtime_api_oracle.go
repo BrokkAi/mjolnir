@@ -35,6 +35,28 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 		return nil, errors.New("only workspace owners may ask the oracle")
 	}
 	question := "Question:\n" + message
+	primary, found := a.exports.SessionRecord(primaryID)
+	if !found {
+		return nil, errors.New("primary session disappeared")
+	}
+	config := a.exports.SubagentConfig()
+	type roundLookup struct{ found bool }
+	lookup, err := apiBlocking(ctx, "check existing oracle pool round", func() (roundLookup, error) {
+		_, found, err := store.LoadOraclePoolRound(primaryID, request.RequestID)
+		if err != nil {
+			return roundLookup{}, err
+		}
+		return roundLookup{found}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if lookup.found || (config.PoolsOracles() && (prepared == nil || prepared.Spawn == nil)) {
+		if !lookup.found && len(primary.EffectiveOracle(&config)) == 0 {
+			return nil, errors.New("The oracle is not configured for this session.")
+		}
+		return a.askOraclePool(ctx, primaryID, primary.LastProfile, request, question, slices.Clone(primary.EffectiveOracle(&config)))
+	}
 	// A replay of a start that already chose its model starts it again
 	// unchanged, as `spawn` does.
 	var selected store.PreparedSpawn
@@ -156,8 +178,19 @@ func (a *ApiBackend) liveOracle(ctx context.Context, primaryID string) (string, 
 	if err != nil {
 		return "", false, err
 	}
+	poolChildren, err := apiBlocking(ctx, "list pooled oracles", func() ([]store.OraclePoolChild, error) { return store.OraclePoolChildren(primaryID) })
+	if err != nil {
+		return "", false, err
+	}
+	poolKeys := make(map[string]struct{}, len(poolChildren))
+	for _, child := range poolChildren {
+		poolKeys[child.Relation.RequestKey] = struct{}{}
+	}
 	for index := len(oracles) - 1; index >= 0; index-- {
 		child := oracles[index]
+		if _, pooled := poolKeys[child.RequestKey]; pooled {
+			continue
+		}
 		if child.Kind != core.SubagentKindOracle {
 			continue
 		}

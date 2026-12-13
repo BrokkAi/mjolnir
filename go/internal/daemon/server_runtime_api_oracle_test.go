@@ -99,3 +99,46 @@ func TestAnOracleReportNamesAskOracleForTheRestAndNeverSendMessage(t *testing.T)
 		t.Fatalf("failed = %#v", failed)
 	}
 }
+
+func TestConcurrentPoolOracleRegistrationsAdmitBothMembers(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	base, err := store.LoadSubagent("child-1")
+	if err != nil || base == nil {
+		t.Fatalf("base = %#v, %v", base, err)
+	}
+	round, _, err := store.OpenOraclePoolRound("parent-1", "pool-question", []core.SubagentChoice{{Model: "one"}, {Model: "two"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{}, 2)
+	start := make(chan struct{})
+	results := make([]error, 2)
+	var done sync.WaitGroup
+	for i := range 2 {
+		done.Go(func() {
+			relation := core.DeepClone(*base)
+			relation.Kind = core.SubagentKindOracle
+			relation.ChildSessionID = fmt.Sprintf("pool-oracle-%d", i+1)
+			relation.RequestKey = round.Members[i].DispatchKey
+			session := apiParentRecord(relation.ChildSessionID, "helper")
+			ready <- struct{}{}
+			<-start
+			results[i] = store.SaveSubagentSession(&session, &relation)
+		})
+	}
+	<-ready
+	<-ready
+	close(start)
+	done.Wait()
+	for _, err := range results {
+		if err != nil {
+			t.Fatalf("pool registration results = %v", results)
+		}
+	}
+	if balance, err := store.HasBalanceOracle("parent-1"); err != nil || balance {
+		t.Fatalf("pool registrations mistaken for a balance oracle: %v, %v", balance, err)
+	}
+}

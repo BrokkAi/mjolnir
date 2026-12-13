@@ -79,17 +79,17 @@ type WorkspaceDurable struct {
 // WorkspaceDurableOf is the workspace parentSessionID belongs to, as state
 // records it. EnvironmentUpgrading is not in State; the registration write
 // reads it from its own transaction and sets it.
-func WorkspaceDurableOf(state *StateState, parentSessionID string, liveWorkerCap int) WorkspaceDurable {
+func WorkspaceDurableOf(state *StateState, parentSessionID string, liveWorkerCap int, poolKeys map[string]struct{}) WorkspaceDurable {
 	ownerID, ok := state.EnvironmentOwnerID(parentSessionID)
 	if !ok {
 		ownerID = parentSessionID
 	}
-	return WorkspaceDurableOfOwner(state, ownerID, parentSessionID, liveWorkerCap)
+	return WorkspaceDurableOfOwner(state, ownerID, parentSessionID, liveWorkerCap, poolKeys)
 }
 
 // WorkspaceDurableOfOwner is the same, for an explicit workspace owner.
 // Suspend-blocker repair names the session it repairs as the owner.
-func WorkspaceDurableOfOwner(state *StateState, ownerID, parentSessionID string, liveWorkerCap int) WorkspaceDurable {
+func WorkspaceDurableOfOwner(state *StateState, ownerID, parentSessionID string, liveWorkerCap int, poolKeys map[string]struct{}) WorkspaceDurable {
 	parent := state.Sessions.GetShared(parentSessionID)
 	ids := state.BorrowedMembers(ownerID)
 	ids = append(ids, state.DirectOwnedChildIDs(ownerID)...)
@@ -119,6 +119,9 @@ func WorkspaceDurableOfOwner(state *StateState, ownerID, parentSessionID string,
 	oracleLive := false
 	for relation := range state.Subagents.Values() {
 		if relation.ParentSessionID != parentSessionID || relation.Kind != SubagentKindOracle {
+			continue
+		}
+		if _, pool := poolKeys[relation.RequestKey]; pool {
 			continue
 		}
 		if session := state.Sessions.GetShared(relation.ChildSessionID); session != nil && session.State.CanReceiveChildWork() {
@@ -246,7 +249,8 @@ func AdmitParentSnapshot(parentState SessionState, parentHasTarget bool) BorrowR
 
 // Registrant is what a new child is, for the checks that depend on it.
 type Registrant struct {
-	Kind SubagentKind
+	OraclePool bool
+	Kind       SubagentKind
 	// Borrows: the child will run in the parent's environment (not its own).
 	Borrows bool
 }
@@ -269,7 +273,7 @@ func AdmitRegistration(durable *WorkspaceDurable, gate RegistrationGate, registr
 	if registrant.Borrows && durable.EnvironmentUpgrading {
 		return BorrowRefusalContainerUpgrading{}
 	}
-	if registrant.Kind == SubagentKindOracle && durable.OracleLive {
+	if registrant.Kind == SubagentKindOracle && !registrant.OraclePool && durable.OracleLive {
 		return BorrowRefusalOracleAlreadyLive{}
 	}
 	return nil

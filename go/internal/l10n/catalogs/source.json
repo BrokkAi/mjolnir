@@ -9384,9 +9384,19 @@
         "internal/tui/resume.go"
       ]
     },
+    "Load balance": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Load balance across usable profiles for this model and optional effort": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Load balance: each session asks one oracle, picked by remaining quota. Pool all oracles: each question goes to every configured oracle model, and the answers come back together, labelled Oracle 1 to N.": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Load balancing may consume credits": {
@@ -11399,6 +11409,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Oracle mode": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Oracle model for this session, independent of delegation": {
       "in": [
         "internal/cli/api_commands.go"
@@ -11725,6 +11740,11 @@
     "Podman uses :O copy-on-write overlays; read-only skips the overlay.": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Pool all oracles": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Possible values:": {

@@ -822,9 +822,13 @@ func (a *ApiBackend) deliverSubagentInputWithDeadline(ctx context.Context, child
 
 	eventKey := core.ParentMessageEventKey(request.RequestID)
 	// Retries keep the first durable route even after config or worker changes.
-	mailboxRouteExists, err := apiBlocking(ctx, "check existing parent-message route", func() (bool, error) {
-		return store.MailboxEventExists(eventKey)
-	})
+	if peerAccepted.Mailbox {
+		if _, err := a.enqueueParentMessage(ctx, child, message, request, eventKey, nil); err != nil {
+			return nil, err
+		}
+		return subagentInputDeliveryMailbox{}, nil
+	}
+	mailboxRouteExists, priorOrdinal, priorAccepted, err := parentInputAcceptance(ctx, child, request.RequestID)
 	if err != nil {
 		return nil, err
 	}
@@ -836,12 +840,6 @@ func (a *ApiBackend) deliverSubagentInputWithDeadline(ctx context.Context, child
 	}
 
 	commandID := core.GeneratedPromptSubagentInputID(request.RequestID)
-	// A prior accepted turn fixes the route before checking the current
-	// worker protocol.
-	priorOrdinal, priorAccepted, err := promptAcceptance(ctx, child, commandID)
-	if err != nil {
-		return nil, err
-	}
 	if ordinal, accepted := acceptedTurn(priorOrdinal, priorAccepted); accepted {
 		return subagentInputDeliveryTurn{ordinal: ordinal}, nil
 	}
@@ -1274,6 +1272,18 @@ func sessionMessageTitle(event *core.MailboxEvent) (string, error) {
 		return body.From.Title, nil
 	}
 	return "", errors.New("session message is missing its sender")
+}
+
+// parentInputAcceptance owns the durable route evidence used by retries and pool recovery.
+func parentInputAcceptance(ctx context.Context, child, requestID string) (bool, uint64, bool, error) {
+	mailbox, err := apiBlocking(ctx, "check existing parent-message route", func() (bool, error) {
+		return store.MailboxEventExists(core.ParentMessageEventKey(requestID))
+	})
+	if err != nil || mailbox {
+		return mailbox, 0, false, err
+	}
+	ordinal, accepted, err := promptAcceptance(ctx, child, core.GeneratedPromptSubagentInputID(requestID))
+	return false, ordinal, accepted, err
 }
 
 func promptAcceptance(ctx context.Context, child string, command string) (uint64, bool, error) {

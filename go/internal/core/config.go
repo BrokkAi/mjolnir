@@ -730,6 +730,16 @@ func defaultSubagentLimit() int { return 8 }
 
 func isDefaultSubagentLimit(value int) bool { return value == defaultSubagentLimit() }
 
+// SubagentOracleMode selects how oracle choices answer questions.
+type SubagentOracleMode string
+
+const (
+	OracleModeBalance SubagentOracleMode = "balance"
+	OracleModePool    SubagentOracleMode = "pool"
+)
+
+func (s SubagentConfig) PoolsOracles() bool { return s.OracleMode == OracleModePool }
+
 // SubagentConfig is the global policy for Mjolnir-managed child agents.
 // Sessions choose Native or Mjolnir; task model and effort choices are
 // global lists of equal-peer `(model, effort)` pairs.
@@ -744,8 +754,9 @@ type SubagentConfig struct {
 	Subtle          []SubagentChoice `json:"subtle,omitempty" toml:"subtle,omitempty"`
 	// Oracle is the read-only advisor behind `ask_oracle`. Optional, and
 	// independent of the other categories.
-	Oracle        []SubagentChoice `json:"oracle,omitempty" toml:"oracle,omitempty"`
-	MaxConcurrent int              `json:"max_concurrent" toml:"max_concurrent"`
+	Oracle        []SubagentChoice   `json:"oracle,omitempty" toml:"oracle,omitempty"`
+	MaxConcurrent int                `json:"max_concurrent" toml:"max_concurrent"`
+	OracleMode    SubagentOracleMode `json:"oracle_mode" toml:"oracle_mode"`
 }
 
 func (s SubagentConfig) MarshalJSON() ([]byte, error) {
@@ -754,6 +765,7 @@ func (s SubagentConfig) MarshalJSON() ([]byte, error) {
 	object.fieldUnless(len(s.Straightforward) == 0, "straightforward", s.Straightforward)
 	object.fieldUnless(len(s.Subtle) == 0, "subtle", s.Subtle)
 	object.fieldUnless(len(s.Oracle) == 0, "oracle", s.Oracle)
+	object.fieldUnless(s.OracleMode == "" || s.OracleMode == OracleModeBalance, "oracle_mode", s.OracleMode)
 	object.fieldUnless(isDefaultSubagentLimit(s.MaxConcurrent), "max_concurrent", s.MaxConcurrent)
 	return object.finish()
 }
@@ -772,6 +784,12 @@ func (s *SubagentConfig) UnmarshalJSON(data []byte) error {
 	config.Straightforward = input.Straightforward.choices
 	config.Subtle = input.Subtle.choices
 	config.Oracle = input.Oracle.choices
+	if input.OracleMode != nil {
+		if *input.OracleMode != OracleModeBalance && *input.OracleMode != OracleModePool {
+			return fmt.Errorf("[subagents] oracle_mode: %w", serdeUnknownVariant(string(*input.OracleMode), "balance", "pool"))
+		}
+		config.OracleMode = *input.OracleMode
+	}
 	if input.MaxConcurrent != nil {
 		config.MaxConcurrent = *input.MaxConcurrent
 	}
@@ -804,11 +822,12 @@ var retiredKeys = [][]string{
 // subagentConfigInput is serde's SubagentConfigInput, the shape
 // SubagentConfig is read through (`#[serde(from = ...)]`).
 type subagentConfigInput struct {
-	Primary         oneOrManyChoices `json:"primary"`
-	Straightforward oneOrManyChoices `json:"straightforward"`
-	Subtle          oneOrManyChoices `json:"subtle"`
-	Oracle          oneOrManyChoices `json:"oracle"`
-	MaxConcurrent   *int             `json:"max_concurrent"`
+	Primary         oneOrManyChoices    `json:"primary"`
+	Straightforward oneOrManyChoices    `json:"straightforward"`
+	Subtle          oneOrManyChoices    `json:"subtle"`
+	Oracle          oneOrManyChoices    `json:"oracle"`
+	MaxConcurrent   *int                `json:"max_concurrent"`
+	OracleMode      *SubagentOracleMode `json:"oracle_mode"`
 	// The rest are accepted only so that old files still load.
 	Enabled             *bool            `json:"enabled"`
 	EligibleProfiles    *map[string]bool `json:"eligible_profiles"`
@@ -912,7 +931,7 @@ func (s *SubagentChoice) UnmarshalJSON(data []byte) error {
 
 // DefaultSubagentConfig is SubagentConfig's Default.
 func DefaultSubagentConfig() SubagentConfig {
-	return SubagentConfig{MaxConcurrent: defaultSubagentLimit()}
+	return SubagentConfig{MaxConcurrent: defaultSubagentLimit(), OracleMode: OracleModeBalance}
 }
 
 // PrimaryChoices is the choices configured for top-level primary
@@ -969,7 +988,7 @@ func (s SubagentConfig) OracleConfigured() bool { return anyChoiceNamesAModel(s.
 func (s SubagentConfig) IsConfigured() bool { return anyChoiceNamesAModel(s.Straightforward) }
 
 func (s SubagentConfig) isDefault() bool {
-	return s.MaxConcurrent == defaultSubagentLimit() && len(s.Primary) == 0 &&
+	return (s.OracleMode == "" || s.OracleMode == OracleModeBalance) && s.MaxConcurrent == defaultSubagentLimit() && len(s.Primary) == 0 &&
 		len(s.Straightforward) == 0 && len(s.Subtle) == 0 && len(s.Oracle) == 0
 }
 
@@ -987,6 +1006,9 @@ func (s SubagentConfig) Validate() error {
 		if err := validateSubagentCategory(category.task, category.choices); err != nil {
 			return err
 		}
+	}
+	if s.OracleMode != "" && s.OracleMode != OracleModeBalance && s.OracleMode != OracleModePool {
+		return fmt.Errorf("[subagents] oracle_mode: %w", serdeUnknownVariant(string(s.OracleMode), "balance", "pool"))
 	}
 	if len(s.Subtle) > 0 && len(s.Straightforward) == 0 {
 		return errors.New("[subagents.subtle] requires [subagents.straightforward]; configure straightforward alone or both")
@@ -3998,12 +4020,13 @@ func serdeJSON(value any) ([]byte, error) {
 // RoleAssignmentSnapshot is the global role choices retained for the usage
 // timeline.
 type RoleAssignmentSnapshot struct {
-	Primary         []SubagentChoice `json:"primary"`
-	Subtle          []SubagentChoice `json:"subtle"`
-	Straightforward []SubagentChoice `json:"straightforward"`
-	Oracle          []SubagentChoice `json:"oracle"`
-	Reviewers       []SubagentChoice `json:"reviewers"`
-	BriefWriter     *SubagentChoice  `json:"brief_writer"`
+	Primary         []SubagentChoice   `json:"primary"`
+	Subtle          []SubagentChoice   `json:"subtle"`
+	Straightforward []SubagentChoice   `json:"straightforward"`
+	Oracle          []SubagentChoice   `json:"oracle"`
+	OracleMode      SubagentOracleMode `json:"oracle_mode,omitempty"`
+	Reviewers       []SubagentChoice   `json:"reviewers"`
+	BriefWriter     *SubagentChoice    `json:"brief_writer"`
 }
 
 // MarshalJSON writes the snapshot as serde does: every list, empty or not.
@@ -4044,6 +4067,7 @@ func RoleAssignmentSnapshotFromConfig(config *Config) RoleAssignmentSnapshot {
 		Subtle:          clone(config.Subagents.Subtle),
 		Straightforward: clone(config.Subagents.Straightforward),
 		Oracle:          clone(config.Subagents.Oracle),
+		OracleMode:      config.Subagents.OracleMode,
 		Reviewers:       reviewers,
 		BriefWriter:     briefWriter,
 	}
@@ -4056,6 +4080,7 @@ func (s RoleAssignmentSnapshot) Equal(other RoleAssignmentSnapshot) bool {
 		roleChoicesEqual(s.Subtle, other.Subtle) &&
 		roleChoicesEqual(s.Straightforward, other.Straightforward) &&
 		roleChoicesEqual(s.Oracle, other.Oracle) &&
+		(s.OracleMode == OracleModePool) == (other.OracleMode == OracleModePool) &&
 		roleChoicesEqual(s.Reviewers, other.Reviewers) &&
 		roleChoicesEqual(roleChoiceSlice(s.BriefWriter), roleChoiceSlice(other.BriefWriter))
 }
@@ -4139,6 +4164,15 @@ func DiffRoleAssignments(old, new *RoleAssignmentSnapshot) (string, bool) {
 		if change, ok := diff(entry.label, entry.old, entry.new); ok {
 			changes = append(changes, change)
 		}
+	}
+	if (old.OracleMode == OracleModePool) != (new.OracleMode == OracleModePool) {
+		mode := func(m SubagentOracleMode) string {
+			if m == OracleModePool {
+				return "pool"
+			}
+			return "balance"
+		}
+		changes = append(changes, fmt.Sprintf("Oracle mode: %s → %s", mode(old.OracleMode), mode(new.OracleMode)))
 	}
 	if len(changes) == 0 {
 		return "", false

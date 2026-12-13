@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -17,9 +18,13 @@ import (
 
 type oracleTestExports struct {
 	*parkingTestExports
-	muOracle    sync.Mutex
-	requests    []sessiontypes.RegisterSubagentRequest
-	winnerFirst atomic.Bool
+	muOracle     sync.Mutex
+	spawnMu      sync.Mutex
+	spawnBarrier func()
+	failModel    string
+	requests     []sessiontypes.RegisterSubagentRequest
+	winnerFirst  atomic.Bool
+	config       *core.SubagentConfig
 }
 
 func newOracleTestExports() *oracleTestExports {
@@ -45,6 +50,14 @@ func (e *oracleTestExports) SpawnSubagent(ctx context.Context, request sessionty
 			return core.SubagentRecord{}, err
 		}
 	}
+	if e.spawnBarrier != nil {
+		e.spawnBarrier()
+	}
+	if request.Model != nil && *request.Model == e.failModel {
+		return core.SubagentRecord{}, errors.New("injected oracle start failure")
+	}
+	e.spawnMu.Lock()
+	defer e.spawnMu.Unlock()
 	e.muOracle.Lock()
 	id := fmt.Sprintf("oracle-%d", len(e.requests)+1)
 	e.muOracle.Unlock()
@@ -119,7 +132,12 @@ func oracleTestChildren(t *testing.T, parent string) []core.SubagentRecord {
 	}
 	return oracles
 }
-func (e *oracleTestExports) SubagentConfig() core.SubagentConfig { return core.DefaultSubagentConfig() }
+func (e *oracleTestExports) SubagentConfig() core.SubagentConfig {
+	if e.config != nil {
+		return *e.config
+	}
+	return core.DefaultSubagentConfig()
+}
 func (e *oracleTestExports) QuotaTelemetry() accounts.QuotaTelemetrySnapshot {
 	return accounts.QuotaTelemetrySnapshot{}
 }

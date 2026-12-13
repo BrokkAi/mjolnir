@@ -520,7 +520,7 @@ func TestMailboxDeliveryStartupMaintenanceDoesNotRepeatWhenIdle(t *testing.T) {
 	state := testRuntimeStateLoadingTheStore(t)
 	stop, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- mailboxDeliveryRun(t.Context(), state, state.sessionManager, stop) }()
+	go func() { done <- mailboxDeliveryRun(t.Context(), state, state.sessionManager, stop, nil) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {

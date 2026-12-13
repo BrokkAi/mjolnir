@@ -679,7 +679,7 @@ func (c *Controller) EnsureSubagentSlotAvailable(parentSessionID string, startin
 }
 
 func ensureSubagentSlotAvailable(state *core.StateState, parentSessionID string, starting *string, maximum int) error {
-	durable := core.WorkspaceDurableOf(state, parentSessionID, maximum)
+	durable := core.WorkspaceDurableOf(state, parentSessionID, maximum, nil)
 	refusal := core.SlotAvailable(&durable, core.SubagentKindWorker, starting)
 	if refusal == nil {
 		return nil
