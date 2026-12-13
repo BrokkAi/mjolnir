@@ -201,6 +201,25 @@ func removeIncludedReload(root, included string) error {
 	return core.SyncDirectory(root)
 }
 
+// FinishCutover completes an interrupted migration while holding the worker lock.
+func FinishCutover(root string) (LaunchResult, error) {
+	return withLaunchLock(root, func(owner *WorkerRootOwner) (LaunchResult, error) {
+		if err := owner.finishRootReset(); err != nil {
+			return "", err
+		}
+		record, err := ReadLaunchRecord(owner.root)
+		if err != nil {
+			return "", err
+		}
+		if record.State == LaunchCutover {
+			if err := cutoverLegacyLaunch(owner.root); err != nil {
+				return "", err
+			}
+		}
+		return LaunchPublished, nil
+	})
+}
+
 // cutoverLegacyLaunch leaves the old marker until its candidate is no longer
 // available to an old worker and the old settings have been removed.
 func cutoverLegacyLaunch(root string) error {

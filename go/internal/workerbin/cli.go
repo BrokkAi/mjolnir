@@ -616,6 +616,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var writePrivate workerCommandWritePrivateFile
 	var publishLaunch workerCommandPublishLaunch
 	var readLaunch workerCommandReadLaunch
+	var finishCutover workerCommandFinishCutover
 	var resetRoot workerCommandResetRoot
 	var revokeLaunch workerCommandRevokeLaunch
 	var ensureDirectory workerCommandEnsureDirectory
@@ -732,6 +733,9 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("read-launch", "Read the current worker launch", true, func(flags *pflag.FlagSet) {
 			path(flags, &readLaunch.root, "root", "")
 		}, func() workerCommand { return readLaunch }),
+		leaf("finish-cutover", "Finish worker root cutover", true, func(flags *pflag.FlagSet) {
+			path(flags, &finishCutover.root, "root", "")
+		}, func() workerCommand { return finishCutover }),
 		leaf("reset-root", "Reset worker state under its root lock", true, func(flags *pflag.FlagSet) {
 			path(flags, &resetRoot.root, "root", "")
 			text(flags, &resetRoot.mode, "mode", "")

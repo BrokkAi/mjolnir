@@ -606,3 +606,29 @@ func TestCutoverStateResumesPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestFinishCutoverIsRepeatable(t *testing.T) {
+	root := t.TempDir()
+	settings := launchTestSettings("legacy")
+	if err := os.WriteFile(filepath.Join(root, "launch.json"), settings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.writeLaunchRecord(LaunchRecord{State: LaunchCutover}); err != nil {
+		t.Fatal(err)
+	}
+	owner.Release()
+	for i := 0; i < 2; i++ {
+		result, err := FinishCutover(root)
+		if err != nil || result != LaunchPublished {
+			t.Fatalf("finish = %s, %v", result, err)
+		}
+		got, err := os.ReadFile(filepath.Join(root, core.FencedWorkerSettingsFile))
+		if err != nil || string(got) != string(settings) {
+			t.Fatalf("settings = %s, %v", got, err)
+		}
+	}
+}
