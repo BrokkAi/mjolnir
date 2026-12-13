@@ -707,6 +707,12 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 			if missing, err := workspaceMissing(executor, plan); err != nil || missing != nil {
 				return missing, err
 			}
+			if err := owner.VerifyTarget(plan.SourceTarget); err != nil {
+				return nil, err
+			}
+			if err := workerstaging.VerifyLaunchPlacement(ctx, owner, &plan.LaunchLocator, plan.LaunchRoot); err != nil {
+				return nil, err
+			}
 			// AwaitingReadiness is durable before admission, so every pending
 			// redispatch must repeat admission, including credential installation.
 			config, admissionErr := core.ConfigLoad()

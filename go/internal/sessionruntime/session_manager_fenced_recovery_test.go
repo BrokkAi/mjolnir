@@ -68,7 +68,9 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 		refuse              bool
 		interruptedReset    bool
 		full                bool
+		badPlacement        bool
 	}{
+		{name: "placement changed", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), badPlacement: true, wantIntent: true},
 		{name: "full disk waits", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), full: true, wantKind: kindPtr(WorkerRecoveryOutcomeKindStorageFull), wantIntent: true},
 		{name: "pending redispatch", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
 		{name: "interrupted reset", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), interruptedReset: true},
@@ -169,7 +171,17 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				}
 			}
 			run(func(ctx context.Context) error {
-				outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live, nil)
+				selectedPlan := plan
+				if tc.badPlacement {
+					selectedPlan.LaunchLocator.WorkerRoot = filepath.Join(root, "other")
+				}
+				outcome, err := resumeRecoveryLaunch(ctx, &selectedPlan, id, executor, tc.live, nil)
+				if tc.badPlacement {
+					if err == nil {
+						return fmt.Errorf("expected placement refusal")
+					}
+					return nil
+				}
 				if tc.refuse {
 					if err == nil {
 						return fmt.Errorf("expected admission refusal")

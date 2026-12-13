@@ -647,7 +647,7 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if settings == nil {
 		return errors.New("worker launch settings are missing")
 	}
-	if err := verifyLaunchPlacement(ctx, owner, locator, workerRoot); err != nil {
+	if err := VerifyLaunchPlacement(ctx, owner, locator, workerRoot); err != nil {
 		return err
 	}
 	executable := workerRoot + "/hel"

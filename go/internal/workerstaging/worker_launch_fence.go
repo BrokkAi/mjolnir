@@ -58,7 +58,7 @@ func InstalledWorkerBuildID(executor core.CommandExecutor, locator *core.Targets
 
 // RevokeLaunchFence fences a previously observed target launch revision.
 func RevokeLaunchFence(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, executable string, previous worker.LaunchRecord) (worker.LaunchResult, error) {
-	if err := verifyLaunchPlacement(ctx, owner, locator, root); err != nil {
+	if err := VerifyLaunchPlacement(ctx, owner, locator, root); err != nil {
 		return "", err
 	}
 	output, err := targets.ExecuteChecked(executor, launchfence.Command(locator, executable, "revoke-launch", "--root", root,
@@ -268,7 +268,7 @@ func PublishLaunchFence(ctx context.Context, owner *store.WorkerPermit, executor
 	// The target stores only the current ID. Its revision rejects delayed
 	// requests; the session owner must also refuse a fresh request for an
 	// intent that has already been retired or replaced.
-	if err := verifyLaunchPlacement(ctx, owner, locator, root); err != nil {
+	if err := VerifyLaunchPlacement(ctx, owner, locator, root); err != nil {
 		return "", err
 	}
 	if err := store.RecordWorkerRestartBuild(ctx, owner.SessionID(), operationID, buildID); err != nil {
@@ -298,7 +298,8 @@ func PublishLaunchFence(ctx context.Context, owner *store.WorkerPermit, executor
 	}
 }
 
-func verifyLaunchPlacement(ctx context.Context, owner *store.WorkerPermit, locator *core.TargetsTargetLocator, root string) error {
+// VerifyLaunchPlacement checks that the permit still covers the selected worker root.
+func VerifyLaunchPlacement(ctx context.Context, owner *store.WorkerPermit, locator *core.TargetsTargetLocator, root string) error {
 	current, err := store.Require(ctx, owner.SessionID())
 	if err != nil {
 		return err
