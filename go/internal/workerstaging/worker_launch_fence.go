@@ -119,14 +119,18 @@ func ReadInstalledLaunchFence(executor core.CommandExecutor, locator *core.Targe
 	return record, true, nil
 }
 
+// ReadWorkerRootFence selects the root layout from the installed worker's
+// launch record; an older or absent installed worker is a legacy root.
+func ReadWorkerRootFence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (worker.LaunchRecord, bool, error) {
+	record, supported, err := ReadInstalledLaunchFence(executor, locator, root)
+	return record, supported && record.Revision != 0, err
+}
+
 // FenceDeadWorker prevents an observed-dead launch from starting after its
 // durable intent is settled. Occupied or changed state must be observed again.
 func FenceDeadWorker(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) error {
-	record, supported, err := ReadInstalledLaunchFence(executor, locator, root)
-	if err != nil || !supported {
-		return err
-	}
-	if record.State == "" && record.Revision == 0 {
+	record, fenced, err := ReadWorkerRootFence(executor, locator, root)
+	if err != nil || !fenced {
 		return nil
 	}
 	executable := root + "/hel"

@@ -36,3 +36,28 @@ func TestInstalledFenceDetectsOldWorkerAndMissingExecutable(t *testing.T) {
 		t.Fatal("unrelated failure treated as legacy")
 	}
 }
+
+func TestWorkerRootFenceUsesInstalledRecord(t *testing.T) {
+	root := t.TempDir()
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	for _, tc := range []struct {
+		script string
+		fenced bool
+	}{
+		{"exit 2", false},
+		{"printf '%s' '{\"revision\":0,\"state\":\"\"}'", false},
+		{"printf '%s' '{\"revision\":1,\"state\":\"cutover\"}'", true},
+	} {
+		script := "#!/bin/sh\n" + tc.script + "\n"
+		if tc.script == "exit 2" {
+			script = "#!/bin/sh\necho 'unrecognized subcommand' >&2\nexit 2\n"
+		}
+		if err := os.WriteFile(filepath.Join(root, "hel"), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		_, fenced, err := ReadWorkerRootFence(core.ProcessExecutor{}, locator, root)
+		if err != nil || fenced != tc.fenced {
+			t.Fatalf("%s: fenced=%t err=%v", tc.script, fenced, err)
+		}
+	}
+}

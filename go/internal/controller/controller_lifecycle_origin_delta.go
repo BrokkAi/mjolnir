@@ -21,7 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -285,22 +284,24 @@ func removeWireFiles(backend *core.TargetsTargetLocator, sessionID string, root 
 }
 
 func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root string, executor core.CommandExecutor) (core.WorkerLaunchConfig, []byte, error) {
+	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, backend, root)
+	if err != nil {
+		return core.WorkerLaunchConfig{}, nil, err
+	}
+	name := core.CurrentWorkerSettingsName(fenced)
 	if windows, ok := targets.WindowsTargetOf(backend); ok && !windows.Local() {
 		output, err := workerstaging.RunWindowsWorkerProbeOperation(executor, backend, root, "settings")
 		if err != nil {
 			return core.WorkerLaunchConfig{}, nil, err
 		}
-		launch, _, err := decodeWire[core.WorkerLaunchConfig](root, "current worker settings", &output.Stdout)
+		launch, _, err := decodeWire[core.WorkerLaunchConfig](root, name, &output.Stdout)
 		return launch, output.Stdout, err
 	}
-	answers, err := readWireBatch(backend, sessionID, root, []string{worker.WorkerLaunchStateFile, core.FencedWorkerSettingsFile, "launch.json"}, "read current worker settings", executor)
+	answers, err := readWireBatch(backend, sessionID, root, []string{name}, "read current worker settings", executor)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, nil, err
 	}
-	name, index := core.CurrentWorkerSettingsName(answers[0] != nil), 2
-	if answers[0] != nil {
-		index = 1
-	}
+	index := 0
 	launch, present, err := decodeWire[core.WorkerLaunchConfig](root, name, answers[index])
 	if err != nil {
 		return core.WorkerLaunchConfig{}, nil, err

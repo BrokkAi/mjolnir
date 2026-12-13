@@ -114,7 +114,7 @@ func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, f
 
 // pendingMoveReload selects the layout owned by the root's launch state.
 func pendingMoveReload(backend *core.TargetsTargetLocator, id, root string, executor core.CommandExecutor) (core.PendingInPlaceReload, bool, string, string, error) {
-	_, fenced, err := readWire[worker.LaunchRecord](backend, id, root, worker.WorkerLaunchStateFile, executor)
+	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, backend, root)
 	if err != nil {
 		return core.PendingInPlaceReload{}, false, "", "", err
 	}
@@ -186,7 +186,7 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	record, found, err := readWire[worker.LaunchRecord](&backend, id, root, worker.WorkerLaunchStateFile, executor)
+	record, found, err := workerstaging.ReadWorkerRootFence(executor, &backend, root)
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}

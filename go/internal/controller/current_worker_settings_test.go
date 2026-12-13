@@ -14,6 +14,8 @@ import (
 
 func TestReadLaunchConfigSelectsRootState(t *testing.T) {
 	root := t.TempDir()
+	enableFencedWorkerFixture(t)
+	core.InstallFakeWorker(root, "hel", "#!/bin/sh\nexit 0\n")
 	legacy := []byte(`{"session_id":"legacy","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":"/workspace","execution_policy":"configured_approvals"}`)
 	fenced := []byte(`{"session_id":"fenced","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":"/workspace","execution_policy":"configured_approvals"}`)
 	// Compare returned bytes: callers must publish precisely the settings read.
@@ -28,7 +30,7 @@ func TestReadLaunchConfigSelectsRootState(t *testing.T) {
 		want   string
 	}{{false, string(legacy)}, {true, string(fenced)}} {
 		if tc.fenced {
-			if err := os.WriteFile(filepath.Join(root, worker.WorkerLaunchStateFile), []byte(`{}`), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(root, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -58,6 +60,13 @@ func TestRemoteWindowsReadLaunchConfigUsesNativeProbe(t *testing.T) {
 				return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 			}
 			line := strings.Join(command.Args, " ")
+			if strings.Contains(line, "read-launch") {
+				record := `{"revision":0}`
+				if id == "fenced" {
+					record = `{"revision":1,"state":"cutover"}`
+				}
+				return core.CommandOutput{Stdout: []byte(record), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+			}
 			if !strings.Contains(line, digest) || !strings.Contains(line, "windows-probe") || !strings.Contains(line, "settings") {
 				t.Fatalf("unexpected Windows command: %s", line)
 			}

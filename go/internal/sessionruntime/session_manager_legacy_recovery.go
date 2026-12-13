@@ -34,11 +34,11 @@ func waitForLegacyRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerR
 	untimed := core.NewWithoutDeadline(executor)
 	defer untimed.End()
 	executor = untimed
-	record, _, err := workerstaging.ReadInstalledLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
+	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
 	if err != nil {
 		return false, false, err
 	}
-	if record.Revision != 0 || record.State != "" {
+	if fenced {
 		return false, false, nil
 	}
 	commandPlan, err := targets.ReconnectPlan(&plan.LaunchLocator, id)

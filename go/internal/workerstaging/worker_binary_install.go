@@ -1426,12 +1426,12 @@ func InstallReloadCandidate(executor core.CommandExecutor, locator *core.Targets
 	if err := core.ValidateCandidateID(candidateID); err != nil {
 		return err
 	}
-	record, supported, err := ReadInstalledLaunchFence(executor, locator, workerRoot)
+	_, fenced, err := ReadWorkerRootFence(executor, locator, workerRoot)
 	if err != nil {
 		return err
 	}
 	dir, settings := core.ReloadCandidatesDir, "launch.json"
-	if supported && record.Revision != 0 {
+	if fenced {
 		dir, settings = core.FencedReloadCandidatesDir, core.FencedWorkerSettingsFile
 	}
 	root := workerRoot + "/" + dir + "/" + candidateID
