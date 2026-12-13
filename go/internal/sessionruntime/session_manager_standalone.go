@@ -265,7 +265,11 @@ func reportWorkerCrashes(ctx context.Context, client *RelayClient, sessionID str
 			attempts := make([]string, 0, len(found.Reports))
 			samples := make(map[string]string, len(found.Reports))
 			for _, report := range found.Reports {
-				if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", telemetry.StartDecision()); ok {
+				decision := telemetry.StartDecision()
+				if decision.Unavailable {
+					continue
+				}
+				if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", decision); ok {
 					if err := telemetry.WriteActive(event, destination); err != nil {
 						continue
 					}

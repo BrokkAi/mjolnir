@@ -227,6 +227,17 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		panic("admitted launch decision")
 	}
 	fence.Drop()
+	databaseWriter, err := guard.StartDatabaseWriter()
+	if err != nil {
+		return err
+	}
+	// An interrupted config ID rename may rewrite config.toml. Complete it
+	// under startup admission before taking the single configuration snapshot.
+	startupWork, recoveryErr := core.UpgradeStartupRecovery()
+	if recoveryErr == nil {
+		defer startupWork.Release()
+		_, recoveryErr = controller.ControllerRecoverConfigIDRename()
+	}
 	// Telemetry never stops the daemon from starting: a step that fails
 	// lowers the decision (no upload, then no collection) and says so.
 	cfg, configErr := core.ConfigLoad()
@@ -255,7 +266,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		opened, err := telemetry.OpenSpool(layout.Root(), decision.Consent)
 		if err != nil {
 			slog.Warn("could not open the telemetry spool; not collecting", "error", err)
-			decision = telemetry.Decision{Reason: "spool not opened"}
+			decision = telemetry.Decision{Unavailable: true, Reason: "spool not opened"}
 			decision.Destination = telemetry.DestinationFor(decision.Capture())
 		} else {
 			spool = opened
@@ -314,13 +325,9 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	// Preserve the predecessor's identity until its crash has been reported.
 	reportUncleanPreviousDaemon(previousLaunch, logFile)
 	maintainDaemonLaunchSidecar(sidecar, launchID, logFile)
-	databaseWriter, err := guard.StartDatabaseWriter()
-	if err != nil {
-		return err
-	}
 	logStartupPhase("open the store", opening)
 	var epilogueStarted atomic.Bool
-	outcome := async.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogueStarted, owner, cancellation, launchID)}
+	outcome := async.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogueStarted, owner, cancellation, launchID, cfg, configErr, recoveryErr, startupWork)}
 	cancelToken(cancellation)
 	if !epilogueStarted.Load() {
 		// Initialization failed before the runtime-owned epilogue existed.
@@ -410,7 +417,13 @@ type startupOwnership struct {
 	moveCloses     map[string]struct{}
 }
 
-func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPID *uint32, cancellation context.Context, launchID *string) error {
+func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPID *uint32, cancellation context.Context, launchID *string, config core.Config, configErr, recoveryErr error, startupWork *core.UpgradeWork) error {
+	if configErr != nil {
+		return configErr
+	}
+	if recoveryErr != nil {
+		return recoveryErr
+	}
 	uploads := core.CurrentDataLayout().UploadsDir()
 	if _, err := os.Stat(uploads); err == nil {
 		if err := os.RemoveAll(uploads); err != nil {
@@ -429,10 +442,6 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// Before this daemon can start a checkpoint, so every checkpoint file older
 	// than this belongs to a checkpoint that no longer runs.
 	started := time.Now()
-	startupWork, err := core.UpgradeStartupRecovery()
-	if err != nil {
-		return err
-	}
 	defer startupWork.Release()
 	// Freeze worker sources before any session can be created or upgraded.
 	// Copying binaries belongs on a blocking task, never the runtime event loop.
@@ -446,13 +455,6 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		core.SshSessionsRemoveStaleMasterLocks()
 		return struct{}{}, nil
 	}); err != nil {
-		return err
-	}
-	if _, err := controller.ControllerRecoverConfigIDRename(); err != nil {
-		return err
-	}
-	config, err := core.ConfigLoad()
-	if err != nil {
 		return err
 	}
 	// Records written before secret references were stored as references hold
@@ -473,10 +475,11 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		retiredIDs map[string]struct{}
 	}
 	loadedState, err := blockingTask(ctx, "prepare persisted daemon sessions", func() (loadedSessions, error) {
-		loaded, err := controller.ControllerLoad()
+		state, err := store.LoadState()
 		if err != nil {
 			return loadedSessions{}, err
 		}
+		loaded := controller.Controller{Config: config, State: state}
 		if err := loaded.PreparePersistedSessions(); err != nil {
 			return loadedSessions{}, err
 		}
@@ -1146,14 +1149,16 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		unowned := UnownedInterruptedLifecycles(&loaded, owned)
 		slog.Info("daemon startup: interrupted lifecycles to mark failed", "sessions", len(unowned))
 		if len(unowned) > 0 {
+			reconciliationConfig := core.DeepClone(loaded.Config)
 			upgradeWork := startupWork.Clone()
 			reconciliation = core.Spawn(func() struct{} {
 				defer upgradeWork.Release()
 				reconciled, joinErr := core.SpawnBlocking(func() async.Result[int] {
-					loadedAgain, err := controller.ControllerLoad()
+					persisted, err := store.LoadState()
 					if err != nil {
 						return async.Result[int]{Err: err}
 					}
+					loadedAgain := controller.Controller{Config: reconciliationConfig, State: persisted}
 					count := 0
 					for _, entry := range unowned {
 						sessionID, cause := entry.V0, entry.V1

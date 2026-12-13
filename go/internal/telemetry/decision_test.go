@@ -33,7 +33,7 @@ func TestDecide(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := Decide(core.TelemetryConfig{Enabled: tc.enabled}, tc.configErr, func(k string) string { return tc.env[k] }, tc.dev, tc.instance, tc.dsn)
-			if d.Collect != tc.collect || d.Upload != tc.upload || d.Destination != DestinationFor(d.Capture()) || d.Reason == "" {
+			if d.Unavailable != (tc.configErr != nil) || d.Collect != tc.collect || d.Upload != tc.upload || d.Destination != DestinationFor(d.Capture()) || d.Reason == "" {
 				t.Fatalf("decision: %+v", d)
 			}
 		})

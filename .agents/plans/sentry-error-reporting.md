@@ -128,7 +128,7 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
   Rationale: logs already hold the same kind of data and follow that policy; Windows follows the Linux policy and differs only in steps.
   Date/Author: 2026-12-11, planning session.
 
-- Decision: accepted gaps, documented for users: crashes before a daemon owns the store, or before a worker owns its root and has read its launch configuration; a crash in the last moments of a daemon's exit after it released the store; SIGKILL, power loss and other deaths without a Go trace; worker crashes in a worker root that no later worker runs from (for example, the target is gone or the session is destroyed); ERROR events still in the in-memory queue when the daemon stops or dies, including the error that ends a daemon run, which is logged after the spool's writer has stopped and stays in the local log only (a flush at exit was tried in Milestone 3 review and removed: the replacement daemon waits for the old process, so a disk write there could delay a stop or an upgrade).
+- Decision: accepted gaps, documented for users: crashes before a daemon has owned the store, finished any interrupted config rename and read its configuration at start (its crash header needs the telemetry decision, so the crash file is created after that), or before a worker owns its root and has read its launch configuration; a crash in the last moments of a daemon's exit after it released the store; SIGKILL, power loss and other deaths without a Go trace; worker crashes in a worker root that no later worker runs from (for example, the target is gone or the session is destroyed); ERROR events still in the in-memory queue when the daemon stops or dies, including the error that ends a daemon run, which is logged after the spool's writer has stopped and stays in the local log only (a flush at exit was tried in Milestone 3 review and removed: the replacement daemon waits for the old process, so a disk write there could delay a stop or an upgrade).
   Rationale: closing these needs machinery out of proportion to their frequency.
   Date/Author: 2026-12-11, after the oracle reviews.
 
@@ -198,6 +198,10 @@ You can see it working at the end of Milestone 3: on a test instance with teleme
 
 - Decision: the spool warns about a failed write once per destination and cause (the error's kind, not its text, which names each event's file) until a write to that destination publishes again.
   Rationale: on a full disk every daemon ERROR added a second, identical warning.
+  Date/Author: 2026-12-13, Milestone 3 review.
+
+- Decision: a start whose configuration cannot be read or whose spool cannot be opened marks the decision Unavailable, and crash ingestion then keeps crashes (the daemon's file stays, a worker's report is not acknowledged) exactly as after a failed write; only a deliberate off (the setting, DO_NOT_TRACK, CI) retires a crash without an event. The daemon reads its configuration once at start, after any interrupted config rename is finished, and both the telemetry decision and the runtime use that one snapshot.
+  Rationale: review round 7 found that an operational failure was treated as an opt-out, losing crashes, and that two reads of config.toml at start could disagree after a settings save between them.
   Date/Author: 2026-12-13, Milestone 3 review.
 
 - Decision: the daemon prunes `.crash.handled` files to `client.RetainedLogs`, the count the shared log pruner keeps, exported for this; the daemon's crash file is named from the launch key it reads from its own log file name.

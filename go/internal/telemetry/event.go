@@ -91,9 +91,11 @@ func DestinationFor(capture string) string {
 // generation, empty unless Upload. Reason says why, for the daemon's log.
 type Decision struct {
 	Collect, Upload bool
-	Destination     string
-	Reason          string
-	Consent         string
+	// Unavailable means collection could not be decided or started; retain crashes.
+	Unavailable bool
+	Destination string
+	Reason      string
+	Consent     string
 }
 
 // Capture is the capture level the decision allows.

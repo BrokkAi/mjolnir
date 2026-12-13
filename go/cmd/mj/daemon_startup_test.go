@@ -496,6 +496,14 @@ func TestDaemonUnreadableConfigPreservesTelemetryConsent(t *testing.T) {
 	if err := os.WriteFile(pending, []byte("pending"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	logsDir := filepath.Join(storage.path(), "data", "logs")
+	if err := os.MkdirAll(logsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	crash := filepath.Join(logsDir, "mj-daemon-20261211T000000Z-123.crash")
+	if err := os.WriteFile(crash, []byte("mj-crash {}\npanic: x\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	result := runCaptured(t, upgradeCommand(t, storage, "daemon-run"))
 	if result.Status.Success() {
 		t.Fatal("daemon accepted unreadable config")
@@ -514,10 +522,50 @@ func TestDaemonUnreadableConfigPreservesTelemetryConsent(t *testing.T) {
 	if !strings.Contains(string(diagnostic), "telemetry decided") || !strings.Contains(string(diagnostic), "configuration error") {
 		t.Fatalf("telemetry decision missing: %s", diagnostic)
 	}
+	if _, err := os.Stat(crash); err != nil {
+		t.Fatalf("crash not retained: %v", err)
+	}
 	if data, err := os.ReadFile(filepath.Join(root, "consent")); err != nil || string(data) != consent {
 		t.Fatalf("consent changed: %q %v", data, err)
 	}
 	if data, err := os.ReadFile(pending); err != nil || string(data) != "pending" {
 		t.Fatalf("pending changed: %q %v", data, err)
+	}
+}
+
+func TestDaemonRecoversConfigRenameBeforeStartupSnapshot(t *testing.T) {
+	storage := upgradeStorage(t)
+	data := filepath.Join(storage.path(), "data")
+	if err := os.MkdirAll(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(storage.path(), "config", "config.toml")
+	config := core.DefaultConfig()
+	config.Phone.Enabled = false
+	config.Profiles["old"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(storage.path(), "profile"))
+	if err := config.SaveTo(configPath); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(data, "config-rename.json")
+	if err := os.WriteFile(journal, []byte(`{"kind":"profile","old_id":"old","new_id":"new"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	startHostDaemon(t, storage)
+	recovered, err := core.ConfigLoadFrom(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := recovered.Profiles["new"]; !ok {
+		t.Fatal("rename was not recovered")
+	}
+	if _, ok := recovered.Profiles["old"]; ok {
+		t.Fatal("old profile remains")
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("rename journal remains: %v", err)
+	}
+	stopped := runCaptured(t, upgradeCommand(t, storage, "daemon", "stop"))
+	if !stopped.Status.Success() {
+		t.Fatal(stopped.Stderr)
 	}
 }

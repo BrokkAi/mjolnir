@@ -149,3 +149,60 @@ func TestDaemonTelemetryCrashCollection(t *testing.T) {
 	}
 	stop()
 }
+
+func TestDaemonCrashWaitsForUnavailableSpool(t *testing.T) {
+	t.Setenv("CI", "false")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MJ_TELEMETRY_DSN", "")
+	storage := upgradeStorage(t)
+	data := filepath.Join(storage.path(), "data")
+	logs := filepath.Join(data, "logs")
+	if err := os.MkdirAll(logs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(storage.path(), "config", "config.toml")
+	if err := os.WriteFile(config, []byte("version = 1\n[phone]\nenabled = false\n[telemetry]\nenabled = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(data, "telemetry")
+	if err := os.WriteFile(root, []byte("unavailable"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	name := "mj-daemon-20261211T000000Z-456"
+	crash := filepath.Join(logs, name+".crash")
+	sample := `mj-crash {"schema":1,"process":"daemon","version":"1.2.3","revision":"abcdef1234567","channel":"development","os":"linux","arch":"amd64","launch":"` + name + `","capture":"local","consent":""}` + "\npanic: runtime error: invalid memory address or nil pointer dereference\n"
+	if err := os.WriteFile(crash, []byte(sample), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first := startHostDaemon(t, storage)
+	content := waitForCrashLog(t, daemonDiagnosticLog(t, data, first.Pid), "the daemon is serving")
+	if !strings.Contains(string(content), "spool not opened") || strings.Contains(string(content), "previous daemon crashed") || !exists(crash) {
+		t.Fatalf("crash not retained: %s", content)
+	}
+	result := runCaptured(t, upgradeCommand(t, storage, "daemon", "stop"))
+	if !result.Status.Success() {
+		t.Fatal(result.Stderr)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	second := startHostDaemon(t, storage)
+	content = waitForCrashLog(t, daemonDiagnosticLog(t, data, second.Pid), "previous daemon crashed")
+	events, err := filepath.Glob(filepath.Join(root, "local", "*.json"))
+	if err != nil || len(events) != 1 || !exists(crash+".handled") {
+		t.Fatalf("crash not collected: %v %v %s", events, err, content)
+	}
+	result = runCaptured(t, upgradeCommand(t, storage, "daemon", "stop"))
+	if !result.Status.Success() {
+		t.Fatal(result.Stderr)
+	}
+	third := startHostDaemon(t, storage)
+	content = waitForCrashLog(t, daemonDiagnosticLog(t, data, third.Pid), "the daemon is serving")
+	if strings.Contains(string(content), "previous daemon crashed") {
+		t.Fatalf("crash logged twice: %s", content)
+	}
+	result = runCaptured(t, upgradeCommand(t, storage, "daemon", "stop"))
+	if !result.Status.Success() {
+		t.Fatal(result.Stderr)
+	}
+}

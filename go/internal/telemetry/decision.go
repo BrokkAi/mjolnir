@@ -21,6 +21,7 @@ func Decide(cfg core.TelemetryConfig, configErr error, getenv func(string) strin
 	d := Decision{}
 	switch {
 	case configErr != nil:
+		d.Unavailable = true
 		d.Reason = "configuration error"
 	case !cfg.Enabled:
 		d.Reason = "disabled in configuration"

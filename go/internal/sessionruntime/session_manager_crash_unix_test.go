@@ -213,6 +213,36 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if err != nil || len(events) != 1 {
 		t.Fatalf("retry events %v: %v", events, err)
 	}
+	// An unavailable collection decision also retains a report for later.
+	unavailableID := newID()
+	header.Launch = unavailableID
+	raw, err = json.Marshal(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path(unavailableID), append(append([]byte("mj-crash "), raw...), []byte("\npanic: x\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	telemetry.SetStartDecision(telemetry.Decision{Unavailable: true})
+	telemetry.SetActiveSpool(nil, "")
+	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path(unavailableID)); err != nil {
+		t.Fatalf("unavailable collection acknowledged crash: %v", err)
+	}
+	telemetry.SetStartDecision(telemetry.Decision{Collect: true, Destination: telemetry.DestinationLocal})
+	telemetry.SetActiveSpool(spool, telemetry.DestinationLocal)
+	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path(unavailableID)); !os.IsNotExist(err) {
+		t.Fatalf("unavailable retry not acknowledged: %v", err)
+	}
+	events, err = os.ReadDir(local)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("unavailable retry events %v: %v", events, err)
+	}
 	telemetry.SetStartDecision(telemetry.Decision{})
 	telemetry.SetActiveSpool(nil, "")
 

@@ -69,7 +69,11 @@ func setupDaemonCrashCapture(logs string, logFile *string) {
 				}
 				continue
 			}
-			if event, destination, ok := telemetry.CrashEvent(sample, "daemon", telemetry.StartDecision()); ok {
+			decision := telemetry.StartDecision()
+			if decision.Unavailable {
+				continue
+			}
+			if event, destination, ok := telemetry.CrashEvent(sample, "daemon", decision); ok {
 				if err := telemetry.WriteActive(event, destination); err != nil {
 					continue
 				}
