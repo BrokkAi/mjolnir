@@ -168,8 +168,8 @@ func TestEmptyRevisionBarrierStillRunsCutover(t *testing.T) {
 	if err != nil || result != LaunchUnexpectedRevision {
 		t.Fatalf("delayed publication = %s, %v", result, err)
 	}
-	if _, err := os.Stat(legacy); err != nil {
-		t.Fatalf("delayed publication changed legacy settings: %v", err)
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("revocation did not finish cutover: %v", err)
 	}
 	result, err = publishFixture(root, 1, LaunchCutover, "worker-owner-first", "build-a", launchTestSettings("desired"))
 	if err != nil || result != LaunchPublished {

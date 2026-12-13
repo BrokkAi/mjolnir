@@ -294,3 +294,156 @@ func TestInterruptedResetAdvancesRevisionOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestControlOperationsSettleInterruptedReset(t *testing.T) {
+	for _, written := range []bool{false, true} {
+		for _, op := range []string{"revoke", "publish", "finish", "reset"} {
+			t.Run(fmt.Sprintf("%t/%s", written, op), func(t *testing.T) {
+				root := t.TempDir()
+				if r, err := publishFixture(root, 0, "", "worker-owner-first", "build", launchTestSettings("first")); err != nil || r != LaunchPublished {
+					t.Fatalf("publish: %s %v", r, err)
+				}
+				before, err := ReadLaunchRecord(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				owner, err := WorkerRootOwnerAcquire(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				marker, err := json.Marshal(RootReset{Mode: "fresh", ExpectedRevision: before.Revision, ExpectedState: before.State, ResetRevision: before.Revision + 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, resetRecordFile), marker, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if written {
+					before.State = LaunchRevoked
+					if err := owner.writeLaunchRecord(before); err != nil {
+						t.Fatal(err)
+					}
+					before.State = LaunchPending
+				}
+				owner.Release()
+				var r LaunchResult
+				switch op {
+				case "revoke":
+					r, err = RevokeLaunch(root, before.Revision, before.State, before.OperationID)
+				case "publish":
+					r, err = publishFixture(root, before.Revision, before.State, "worker-owner-second", "build", launchTestSettings("second"))
+				case "finish":
+					r, err = FinishCutover(root)
+				case "reset":
+					r, err = ResetRoot(root, RootReset{Mode: "fresh", ExpectedRevision: before.Revision, ExpectedState: before.State})
+				}
+				want := LaunchUnexpectedRevision
+				if op == "finish" {
+					want = LaunchPublished
+				}
+				if err != nil || r != want {
+					t.Fatalf("%s: %s %v", op, r, err)
+				}
+				after, err := ReadLaunchRecord(root)
+				if err != nil || after.Revision != before.Revision+1 || after.State != LaunchRevoked {
+					t.Fatalf("settled: %+v %v", after, err)
+				}
+				if _, err := os.Stat(filepath.Join(root, resetRecordFile)); !os.IsNotExist(err) {
+					t.Fatalf("marker: %v", err)
+				}
+				r, err = ResetRoot(root, RootReset{Mode: "fresh", ExpectedRevision: after.Revision, ExpectedState: after.State})
+				if err != nil || r != LaunchDidRevoke {
+					t.Fatalf("restore: %s %v", r, err)
+				}
+				after, err = ReadLaunchRecord(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err = publishFixture(root, after.Revision, after.State, "worker-owner-second", "build", launchTestSettings("second"))
+				if err != nil || r != LaunchPublished {
+					t.Fatalf("later launch: %s %v", r, err)
+				}
+			})
+		}
+	}
+}
+
+func TestAcceptanceRefusesResetWithoutChanges(t *testing.T) {
+	root := t.TempDir()
+	if r, err := publishFixture(root, 0, "", "worker-owner-first", "build", launchTestSettings("first")); err != nil || r != LaunchPublished {
+		t.Fatalf("publish: %s %v", r, err)
+	}
+	before, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := []byte("interrupted reset")
+	if err := os.WriteFile(filepath.Join(root, resetRecordFile), marker, 0600); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	r, err := owner.AcceptLaunch(before.Revision, before.OperationID, before.BuildID, before.BootInputs)
+	if err != nil || r != LaunchUnexpectedRevision {
+		t.Fatalf("accept: %s %v", r, err)
+	}
+	after, err := ReadLaunchRecord(root)
+	if err != nil || after != before {
+		t.Fatalf("record changed: %+v %v", after, err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, resetRecordFile))
+	if err != nil || !bytes.Equal(got, marker) {
+		t.Fatalf("marker changed: %q %v", got, err)
+	}
+}
+
+func TestControlOperationsSettleInterruptedCutover(t *testing.T) {
+	for _, op := range []string{"revoke", "publish", "finish", "reset"} {
+		t.Run(op, func(t *testing.T) {
+			root := t.TempDir()
+			legacy := filepath.Join(root, "launch.json")
+			if err := os.WriteFile(legacy, launchTestSettings("legacy"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			owner, err := WorkerRootOwnerAcquire(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := owner.writeLaunchRecord(LaunchRecord{State: LaunchCutover}); err != nil {
+				t.Fatal(err)
+			}
+			owner.Release()
+			before, err := ReadLaunchRecord(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r LaunchResult
+			switch op {
+			case "revoke":
+				r, err = RevokeLaunch(root, before.Revision, before.State, before.OperationID)
+			case "publish":
+				r, err = publishFixture(root, before.Revision, before.State, "worker-owner-first", "build", launchTestSettings("new"))
+			case "finish":
+				r, err = FinishCutover(root)
+			case "reset":
+				r, err = ResetRoot(root, RootReset{Mode: "fresh", ExpectedRevision: before.Revision, ExpectedState: before.State})
+			}
+			want := LaunchDidRevoke
+			if op == "publish" || op == "finish" {
+				want = LaunchPublished
+			}
+			if err != nil || r != want {
+				t.Fatalf("%s: %s %v", op, r, err)
+			}
+			if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+				t.Fatalf("legacy remains: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, core.FencedWorkerSettingsFile)); err != nil {
+				t.Fatalf("settings: %v", err)
+			}
+		})
+	}
+}

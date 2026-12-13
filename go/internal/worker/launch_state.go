@@ -44,9 +44,6 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 		return "", fmt.Errorf("decode worker settings: %w", err)
 	}
 	return withLaunchLock(root, func(o *WorkerRootOwner) (LaunchResult, error) {
-		if err := o.finishRootReset(); err != nil {
-			return "", err
-		}
 		record, err := ReadLaunchRecord(o.root)
 		if err != nil {
 			return "", err
@@ -203,19 +200,7 @@ func removeIncludedReload(root, included string) error {
 
 // FinishCutover completes an interrupted migration while holding the worker lock.
 func FinishCutover(root string) (LaunchResult, error) {
-	return withLaunchLock(root, func(owner *WorkerRootOwner) (LaunchResult, error) {
-		if err := owner.finishRootReset(); err != nil {
-			return "", err
-		}
-		record, err := ReadLaunchRecord(owner.root)
-		if err != nil {
-			return "", err
-		}
-		if record.State == LaunchCutover {
-			if err := cutoverLegacyLaunch(owner.root); err != nil {
-				return "", err
-			}
-		}
+	return withLaunchLock(root, func(_ *WorkerRootOwner) (LaunchResult, error) {
 		return LaunchPublished, nil
 	})
 }
@@ -407,6 +392,18 @@ func withLaunchLock(root string, action func(*WorkerRootOwner) (LaunchResult, er
 		return LaunchOccupied, nil
 	}
 	defer result.owner.Release()
+	if err := result.owner.finishRootReset(); err != nil {
+		return "", err
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil {
+		return "", err
+	}
+	if record.State == LaunchCutover {
+		if err := cutoverLegacyLaunch(root); err != nil {
+			return "", err
+		}
+	}
 	return action(result.owner)
 }
 
@@ -438,6 +435,11 @@ func RevokeLaunch(root string, expectedRevision uint64, expectedState LaunchStat
 		if err := o.writeLaunchRecord(record); err != nil {
 			return "", err
 		}
+		if record.State == LaunchCutover {
+			if err := cutoverLegacyLaunch(o.root); err != nil {
+				return "", err
+			}
+		}
 		return result, nil
 	})
 }
@@ -447,7 +449,9 @@ func (o *WorkerRootOwner) AcceptLaunch(expectedRevision uint64, operationID, bui
 	if o.file == nil {
 		return "", errors.New("worker root lock not held")
 	}
-	if err := o.finishRootReset(); err != nil {
+	if _, err := os.Lstat(filepath.Join(o.root, resetRecordFile)); err == nil {
+		return LaunchUnexpectedRevision, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
 	record, err := ReadLaunchRecord(o.root)
@@ -459,9 +463,6 @@ func (o *WorkerRootOwner) AcceptLaunch(expectedRevision uint64, operationID, bui
 	}
 	record.State = LaunchAccepted
 	if err := o.writeLaunchRecord(record); err != nil {
-		return "", err
-	}
-	if err := removeIncludedReload(o.root, record.IncludedReloadID); err != nil {
 		return "", err
 	}
 	return LaunchDidAccept, nil

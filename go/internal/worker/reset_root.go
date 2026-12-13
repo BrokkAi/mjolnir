@@ -29,9 +29,6 @@ func ResetRoot(root string, reset RootReset) (LaunchResult, error) {
 		return "", errors.New("unknown worker root reset mode")
 	}
 	return withLaunchLock(root, func(owner *WorkerRootOwner) (LaunchResult, error) {
-		if err := owner.finishRootReset(); err != nil {
-			return "", err
-		}
 		record, err := ReadLaunchRecord(owner.root)
 		if err != nil {
 			return "", err
@@ -74,8 +71,7 @@ func ResetRoot(root string, reset RootReset) (LaunchResult, error) {
 	})
 }
 
-// finishRootReset runs before publication as well as during reset, so a crash
-// cannot expose a partly cleared root to a later launch.
+// finishRootReset completes a durable reset while holding the root lock.
 func (o *WorkerRootOwner) finishRootReset() error {
 	path := filepath.Join(o.root, resetRecordFile)
 	data, err := os.ReadFile(path)
@@ -168,5 +164,8 @@ func (o *WorkerRootOwner) finishRootReset() error {
 	default:
 		return errors.New("unknown worker root reset mode")
 	}
-	return os.Remove(path)
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return core.SyncDirectory(o.root)
 }
