@@ -697,7 +697,30 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if err := AdmitWorkerStart(owner, executor, locator, workerRoot, github); err != nil {
 		return err
 	}
+	settle := func() error {
+		result, err := SettleLaunchFence(executor, locator, workerRoot, executable)
+		if err != nil {
+			return err
+		}
+		if result == worker.LaunchOccupied {
+			return ErrWorkerLaunchOccupied
+		}
+		current, err := ReadLaunchFence(executor, locator, workerRoot, executable)
+		if err != nil {
+			return err
+		}
+		if current.State != worker.LaunchPending || current.OperationID != record.OperationID || current.Revision != record.Revision {
+			return errors.New("published worker launch is no longer pending")
+		}
+		return nil
+	}
+	if err := settle(); err != nil {
+		return err
+	}
 	command := StartFencedWorkerCommand(locator, workerRoot, record.BootInputs, record.OperationID, record.Revision)
+	if err := settle(); err != nil {
+		return err
+	}
 	_, err = targets.ExecuteChecked(executor, command)
 	if err == nil {
 		return nil

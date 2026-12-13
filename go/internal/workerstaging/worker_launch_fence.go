@@ -34,6 +34,19 @@ func ReadLaunchFence(executor core.CommandExecutor, locator *core.TargetsTargetL
 	return record, nil
 }
 
+// SettleLaunchFence finishes interrupted control operations before a dispatch.
+func SettleLaunchFence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, executable string) (worker.LaunchResult, error) {
+	output, err := targets.ExecuteChecked(executor, launchfence.Command(locator, executable, "finish-cutover", "--root", root))
+	if err != nil {
+		return "", err
+	}
+	result := worker.LaunchResult(strings.TrimSpace(string(output.Stdout)))
+	if result != worker.LaunchPublished && result != worker.LaunchOccupied {
+		return "", fmt.Errorf("settle worker launch: %s", result)
+	}
+	return result, nil
+}
+
 // InstalledWorkerBuildID reads the build identity of the executable used for launch.
 func InstalledWorkerBuildID(executor core.CommandExecutor, locator *core.TargetsTargetLocator, executable string) (string, error) {
 	output, err := targets.ExecuteChecked(executor, launchfence.Command(locator, executable, "build-id"))

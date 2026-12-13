@@ -655,6 +655,19 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 		return nil, err
 	}
 	defer swap.Release()
+	if record.State == worker.LaunchPending && record.OperationID == intent.OperationID && (liveness == "dead" || liveness == "starting") {
+		result, err := workerstaging.SettleLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
+		if err != nil {
+			return nil, err
+		}
+		if result == worker.LaunchOccupied {
+			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+		}
+		record, err = workerstaging.ReadLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if record.OperationID == intent.OperationID {
 		switch record.State {
 		case worker.LaunchPending:

@@ -64,8 +64,10 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 		wantKind            *WorkerRecoveryOutcomeKind
 		wantIntent          bool
 		refuse              bool
+		interruptedReset    bool
 	}{
 		{name: "pending redispatch", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
+		{name: "interrupted reset", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), interruptedReset: true},
 		{name: "pending starting redispatch", state: worker.LaunchPending, live: "starting", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
 		{name: "admission refuses", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), revoke: string(worker.LaunchDidRevoke), refuse: true},
 		{name: "pending occupied", state: worker.LaunchPending, live: "alive", build: core.WorkerBuildID(), wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
@@ -107,12 +109,28 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				}
 			}
 			writeRecord()
+			if tc.interruptedReset {
+				marker, err := json.Marshal(worker.RootReset{Mode: "fresh", ExpectedRevision: record.Revision, ExpectedState: record.State, ResetRevision: record.Revision + 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, "worker-reset.json"), marker, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			starts := 0
 			installed := false
 			executor := &ctExecutor{}
 			executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 				args := strings.Join(cmd.Args, " ")
 				switch {
+				case strings.Contains(args, "finish-cutover"):
+					result, err := worker.FinishCutover(root)
+					if err != nil {
+						return core.CommandOutput{}, err
+					}
+					record, err = worker.ReadLaunchRecord(root)
+					return core.CommandOutput{Stdout: []byte(result)}, err
 				case strings.Contains(args, "read-launch"):
 					body, _ := json.Marshal(record)
 					return core.CommandOutput{Stdout: body}, nil
