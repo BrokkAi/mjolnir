@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,7 +33,7 @@ func (e *imdsFixtureExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput
 	}
 	select {
 	case status := <-e.responses:
-		return core.CommandOutput{Status: status, Stdout: []byte(`{"action":"terminate"}`)}, nil
+		return core.CommandOutput{Status: status, Stdout: []byte(`{"action":"terminate"}`), Stderr: []byte("fixture transport failure")}, nil
 	case <-e.ctx.Done():
 		return core.CommandOutput{}, e.ctx.Err()
 	}
@@ -95,10 +96,53 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 	receiveCall()
 	retryStarted := time.Now()
 	responses <- 76
+	select {
+	case notice := <-notices:
+		if !strings.Contains(notice, "monitoring failed for spot") || !strings.Contains(notice, "exit 76: fixture transport failure") {
+			t.Fatalf("failure notice %s", notice)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing failure notice")
+	}
 	receiveCall()
 	if time.Since(retryStarted) < s.cfg.imdsRetryDelay {
 		t.Fatal("IMDS retry ignored its delay")
 	}
+	responses <- 76
+	receiveCall()
+	select {
+	case notice := <-notices:
+		t.Fatalf("duplicate failure: %s", notice)
+	default:
+	}
+	responses <- 75
+	select {
+	case notice := <-notices:
+		if !strings.Contains(notice, "monitoring resumed for spot") {
+			t.Fatalf("recovery notice %s", notice)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing recovery notice")
+	}
+	receiveCall()
+	configBytes, err := os.ReadFile(core.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	responses <- 75
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-calls:
+		t.Fatal("probed while config was corrupt")
+	default:
+	}
+	if err := os.WriteFile(core.ConfigPath(), configBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	receiveCall()
 	responses <- 0
 	for range 2 {
 		select {
@@ -254,7 +298,7 @@ func TestEc2ImdsWatcherEligibilityAndStop(t *testing.T) {
 	if err := rec.Save(root); err != nil {
 		t.Fatal(err)
 	}
-	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: op, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: strings.Repeat("f", 32), Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
 	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
 		t.Fatalf("claim %v", err)
 	}
@@ -274,5 +318,83 @@ func TestEc2ImdsWatcherEligibilityAndStop(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("stop did not cancel SSH watcher")
+	}
+}
+
+func TestEc2ImdsFallbackRetriesAfterDisconnectUntilClaimOrSuppression(t *testing.T) {
+	for _, stopReason := range []string{"suppressed", "claimed"} {
+		t.Run(stopReason, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			installIsolatedWriter(t)
+			t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+			root := core.Ec2RecordsDir()
+			op := strings.Repeat("a", 32)
+			id := "i-1"
+			key := filepath.Join(root, op, "id_ed25519")
+			ssh := core.SshConnection{Host: "example", IdentityFile: &key}
+			cfg := core.DefaultConfig()
+			cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+			cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+			if err := cfg.Save(); err != nil {
+				t.Fatal(err)
+			}
+			rec := controller.Ec2Record{Operation: op, Target: "spot", Region: "region", Account: "123", InstanceID: &id, State: controller.Ec2RecordStateActive, Spot: true, AutoReplace: true, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman"}}
+			if err := rec.Save(root); err != nil {
+				t.Fatal(err)
+			}
+			session := runtimeTestSession("session", core.DefaultWorkspaceID, core.SessionStateRunning)
+			session.Target = core.TargetLocatorSshBare{Host: "example", Workspace: "/work/session"}
+			rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+			rt.Connection = core.TargetConnectionSsh{SSH: ssh}
+			session.TargetRuntime = &rt
+			if err := store.SaveSession(&session); err != nil {
+				t.Fatal(err)
+			}
+			r := testRuntimeState(t)
+			calls := make(chan string, 2)
+			responses := make(chan int, 2)
+			wakes := make(chan bool, 10)
+			s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{imdsRetryDelay: 5 * time.Millisecond, imdsFlushInterval: 15 * time.Millisecond, imdsFallbackWakeDelay: 10 * time.Millisecond, imdsExecutorFactory: func(ctx context.Context) core.CommandExecutor {
+				return &imdsFixtureExecutor{ctx: ctx, calls: calls, responses: responses}
+			}, triggerLiveSync: func(context.Context, string, string) bool { return true }, notify: func(string) {}})
+			s.wakes.stop()
+			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+			defer s.stop()
+			s.ensureImdsWatcher("spot", op)
+			select {
+			case <-calls:
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing IMDS probe")
+			}
+			responses <- 0
+			pollDaemonTest(t, 3*time.Second, "interruption noticed", func() bool { return s.isInterruptionNoticed(op) })
+			session.State = core.SessionStateDisconnected
+			if err := store.SaveSession(&session); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				select {
+				case hint := <-wakes:
+					if !hint {
+						t.Fatal("fallback wake lacked hint")
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("fallback stopped after disconnect")
+				}
+			}
+			if stopReason == "suppressed" {
+				s.mu.Lock()
+				s.suppressed[op] = struct{}{}
+				s.mu.Unlock()
+			} else {
+				row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: op, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+				if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+					t.Fatalf("claim %v", err)
+				}
+			}
+			pollDaemonTest(t, 3*time.Second, "fallback watcher stop", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.imdsWatchers["spot"] == nil })
+		})
 	}
 }
