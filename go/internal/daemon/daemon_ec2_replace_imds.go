@@ -54,7 +54,7 @@ func (s *ec2ReplacementService) ensureImdsWatcher(name, operation string) {
 		current.recheck = true
 		return
 	}
-	ctx, cancel := ec2DrainContext(s.ctx)
+	ctx, cancel := context.WithCancel(s.ctx)
 	watcher := &ec2ImdsWatcher{operation: operation, cancel: cancel}
 	s.imdsWatchers[key] = watcher
 	s.wg.Add(1)

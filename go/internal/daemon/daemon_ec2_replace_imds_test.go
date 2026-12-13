@@ -235,12 +235,19 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 		t.Fatal("new operation bypassed debounce")
 	case <-time.After(30 * time.Millisecond):
 	}
+	// A lapsed upgrade drain must leave the read-only IMDS watcher running;
+	// actual daemon shutdown cancels it through the service context.
 	core.UpgradeGate().BeginDraining()
-	pollDaemonTest(t, 3*time.Second, "IMDS watcher drain", func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: op2}] == nil
-	})
+	core.UpgradeGate().ExpireDrainForTest()
+	responses <- 75
+	receiveCall()
+	s.stop()
+	s.mu.Lock()
+	remaining := s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: op2}]
+	s.mu.Unlock()
+	if remaining != nil {
+		t.Fatal("watcher remained after service stop")
+	}
 	select {
 	case extra := <-notices:
 		t.Fatalf("duplicate notice: %s", extra)
