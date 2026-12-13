@@ -266,6 +266,15 @@ func (c *parkContainer) answer(command *core.CommandSpec) (core.CommandOutput, b
 		return done(data, err)
 	}
 	for i, arg := range args {
+		if arg == "finish-cutover" {
+			for j := i + 1; j+1 < len(args); j++ {
+				if args[j] == "--root" {
+					result, err := worker.FinishCutover(c.path(args[j+1]))
+					return done([]byte(result), err)
+				}
+			}
+			return done(nil, errors.New("finish-cutover missing root"))
+		}
 		if arg == "read-launch" {
 			for j := i + 1; j+1 < len(args); j++ {
 				if args[j] == "--root" {

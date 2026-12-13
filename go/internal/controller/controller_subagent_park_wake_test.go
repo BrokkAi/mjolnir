@@ -177,6 +177,9 @@ func (w *wakeTarget) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time
 // Rust: `CommandExecutor::execute`.
 func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	w.recordPurpose(command.Purpose)
+	if slices.Contains(command.Args, "finish-cutover") {
+		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
+	}
 	if command.Purpose == "inspect worker launch state" {
 		fenced := false
 		w.launch.With(func(record *worker.LaunchRecord) { fenced = record.State != "" })
