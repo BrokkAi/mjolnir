@@ -92,6 +92,10 @@ To see it working, run the native interleaving tests in `Validation and Acceptan
   Rationale: closing the remaining windows in one pass instead of one per round; each rule uses the existing revision and ID mechanism.
   Date/Author: 2026-12-12, parent, on advice of the oracle.
 
+- Decision: launch-state commands (read, revoke, reset) never stage or upload a worker; they run with the root's installed worker. A root whose installed worker is absent or predates the fence (it does not know the subcommand: old CLI usage status, command not found, or a missing executable) is a legacy root and keeps today's behaviour until its first publication performs the cutover. Known limit, accepted as part of the owner's one-time cutover: on a legacy root a reset or a dead settlement cannot advance the revision, so a first publication delayed from an abandoned daemon operation (revision 0 expected) could still land after it. The next legitimate publication then finds an unexpected pending ID and revokes it by revision; a worker could run that stale launch only if a delayed dispatch also arrives first. The window exists only until a root's first fenced publication.
+  Rationale: the implementing child showed that running these commands with a staged control worker could upload under the session permit, which the plan forbids; no downgrade means a root with launch state always has an installed worker that supports the commands.
+  Date/Author: 2026-12-13, parent, after the implementing child's finding.
+
 - Decision: the daemon-to-worker control contract (`stop`, `liveness`, `holder`) stays frozen. `liveness` still reports dead when the lock is free; decisions that act on "dead" learn about a pending launch from the launch record, not from a changed `liveness`.
   Rationale: `AGENTS.md`; stopping an older worker must never need the daemon's new build. The compatibility tests in `go/internal/worker/worker_control_contract_windows_test.go` and `go/internal/workerstaging/worker_binary_tests_unix_test.go` keep guarding it.
   Date/Author: 2026-12-12, parent.
