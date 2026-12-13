@@ -120,6 +120,9 @@ func (ControlWorker) ResolveWindowsControlFailure(executor core.CommandExecutor,
 
 func (ControlWorker) RunWindowsStoreOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
 	output, err := RunWindowsWorkerOperationForRecovery(executor, locator, args)
+	if errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		return output, fmt.Errorf("%w: %w", targets.ErrWindowsHelperUnavailable, err)
+	}
 	return output, err
 }
 

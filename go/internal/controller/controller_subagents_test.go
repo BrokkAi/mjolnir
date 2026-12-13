@@ -3,10 +3,8 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -139,24 +137,11 @@ func requireDirectory(t *testing.T, path string) {
 
 func runPrepareScript(t *testing.T, directory string, excludeIn *string) string {
 	t.Helper()
-	argv := prepareReportDirArgv(directory, excludeIn)
-	// The script runs on the session's POSIX target; here a POSIX shell on
-	// this machine plays it.
-	if argv[0] == "sh" {
-		shell, err := core.POSIXShell()
-		requireNoError(t, err)
-		argv[0] = shell
-	}
-	command := exec.Command(argv[0], argv[1:]...)
-	var stdout, stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	if err := command.Run(); err != nil {
-		t.Fatalf("%v\n%s", err, stderr.String())
-	}
-	printed, err := core.POSIXShellPathOnHost(strings.TrimRight(stdout.String(), " \t\n\r"))
+	const id = "0123456789abcdef0123456789abcdef"
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(t.TempDir(), id)}
+	result, err := targets.OperationsFor(&locator, workerstaging.ControlWorker{}).EnsurePrivateDirectory(core.ProcessExecutor{}, id, directory, excludeIn)
 	requireNoError(t, err)
-	return printed
+	return result
 }
 
 // A bare project's report root is inside the project, so the script

@@ -109,6 +109,14 @@ To see it working, run the live scenario in `Validation and Acceptance` in an is
   Rationale: review finding on Milestone 1a's report removal; map of reclamation paths by the implementer (`report-reclamation-paths.md` in its report directory, not checked in).
   Date/Author: 2026-12-13, parent.
 
+- Decision: Windows report removal opens the project or workspace once as an `os.Root`, walks `.mj` then `agents` (or `.mj-agents`) through the open handles, checks each step through its parent handle against the folder actually opened (`os.SameFile`), and deletes only through those handles. Steps 1 and 3 (report-folder creation and notice removal) are pushed first, on their own, so the wake's notice removal can build on them. The POSIX script keeps its window between its symlink checks and its `cd` until #2119.
+  Rationale: owner decision at Milestone 1a's review check-in (round 3). A check by path followed by an open by path let a swap redirect an irreversible delete, and an agent whose harness may only write in its workspace could use that to cause a delete outside it, because the helper runs with the account's full rights. The walk uses only the Go standard library.
+  Date/Author: 2026-12-13, owner.
+
+- Decision: for #2117, phone/web destroy takes the same path as CLI destroy: it prepares the Windows cleanup helper first and then takes its destroy admission, instead of taking that admission when the phone action is accepted and skipping preparation. A destroy refused while a handoff drains reports the refusal, and the user retries after the upgrade. Orphan destroy prepares its candidate's recorded Windows targets before it takes the foreground and the worker permit.
+  Rationale: preparation can upload and must not run under the destroy admission that a daemon handoff waits for; one path instead of two removes the unimplemented "prepared after the hold ends" recovery.
+  Date/Author: 2026-12-13, parent.
+
 - Decision: the launch fence (#1981) gates only the lifting of the #2051 refusal (Milestone 1b), not the owner work (Milestone 1a).
   Rationale: a failed wake uses the exit record to mark a child Error or return it to Parked (`controller_subagent_park.go`, the failed-wake handling after `StartWorkerDurably`), so that evidence must belong to this launch before Windows wakes are allowed. The report and cleanup steps do not read launch evidence and can be built and reviewed behind the refusal while the fence is in progress. This keeps the owner's order for what users see.
   Date/Author: 2026-12-12, parent, on advice of the oracle.

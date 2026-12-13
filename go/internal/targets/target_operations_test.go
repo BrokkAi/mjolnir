@@ -1,0 +1,92 @@
+package targets
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+type recordingOperationsExecutor struct {
+	core.ProcessExecutor
+	command core.CommandSpec
+}
+
+func (e *recordingOperationsExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.command = *command
+	return e.ProcessExecutor.Execute(command)
+}
+func (e *recordingOperationsExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.command = *command
+	return e.ProcessExecutor.ExecuteCleanup(command)
+}
+
+func TestOperationsPOSIXDirectoryAndNotice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX target fixture")
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	root := filepath.Join(t.TempDir(), id)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	executor := &recordingOperationsExecutor{}
+	ops := OperationsFor(locator, nil)
+	directory := filepath.Join(root, "report with spaces")
+	resolved, err := ops.EnsurePrivateDirectory(executor, id, directory, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedDirectory, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != expectedDirectory {
+		t.Fatalf("directory %q: %v", resolved, err)
+	}
+	expected, err := core.CommandOnLocator(core.SshTrafficClassControl, locator, id, []string{"sh", "-c", prepareReportDirScript, "sh", directory, "", core.ProjectReportRootDir}, "create the sub-agent report directory")
+	if err != nil || !reflect.DeepEqual(executor.command, expected) {
+		t.Fatalf("directory command = %#v, want %#v, err %v", executor.command, expected, err)
+	}
+	name := core.DaemonReturnNoticeFile
+	file := filepath.Join(root, name)
+	if err := os.WriteFile(file, []byte("notice"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.RemoveWorkerRootFile(executor, root, name); err != nil {
+		t.Fatal(err)
+	}
+	expected = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", "rm -f -- " + core.PosixQuote(root+"/"+name)}).WithPurpose("remove a parked sub-agent's daemon-return notice")
+	if !reflect.DeepEqual(executor.command, expected) {
+		t.Fatalf("notice command = %#v, want %#v", executor.command, expected)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("notice remains: %v", err)
+	}
+	if err := ops.RemoveWorkerRootFile(executor, root, name); err != nil {
+		t.Fatalf("missing notice: %v", err)
+	}
+	for _, invalid := range []string{"", ".", "..", "a/b", `a\b`, "notice.", "notice ", "notice:stream"} {
+		if err := ops.RemoveWorkerRootFile(executor, root, invalid); err == nil {
+			t.Fatalf("accepted %q", invalid)
+		}
+	}
+}
+
+func TestOperationsWindowsNoticeUsesPinnedStore(t *testing.T) {
+	locator := windowsLocator()
+	fixture := &windowsCleanupFixture{}
+	ops := OperationsFor(locator, fixture)
+	root := `C:\worker root`
+	if err := ops.RemoveWorkerRootFile(&testExecutor{}, root, core.DaemonReturnNoticeFile); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"remove-worker-root-file", "--root", root, "--name", core.DaemonReturnNoticeFile}
+	if !reflect.DeepEqual(fixture.args, want) {
+		t.Fatalf("args = %#v, want %#v", fixture.args, want)
+	}
+}

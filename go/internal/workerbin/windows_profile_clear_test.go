@@ -52,3 +52,29 @@ func TestEnsureDirectoryAcceptsReportOptions(t *testing.T) {
 		t.Fatalf("report directory: %v", err)
 	}
 }
+
+func TestRemoveWorkerRootFileCommand(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "notice")
+	if err := os.WriteFile(file, []byte("notice"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseCli([]string{"hel", "worker", "remove-worker-root-file", "--root", root, "--name", "notice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := runCommand(context.Background(), parsed.command, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("notice remains: %v", err)
+	}
+	if err := os.Mkdir(file, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCommand(context.Background(), parsed.command, nil); err == nil {
+		t.Fatal("removed a directory")
+	}
+}

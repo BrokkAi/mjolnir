@@ -303,6 +303,8 @@ type workerCommandWindowsCleanup struct {
 	paths []string
 }
 
+type workerCommandRemoveWorkerRootFile struct{ root, name string }
+
 type workerCommandRemoveRawLaunchRecord struct{ checkout, sessionID string }
 
 // workerCommandRestoreCheckpoint restores a verified archive into a freshly cloned target.
@@ -525,6 +527,7 @@ func (workerCommandCaptureCheckpoint) isWorkerCommand()      {}
 func (workerCommandPackCheckpoint) isWorkerCommand()         {}
 func (workerCommandRestoreCheckpoint) isWorkerCommand()      {}
 func (workerCommandWindowsCleanup) isWorkerCommand()         {}
+func (workerCommandRemoveWorkerRootFile) isWorkerCommand()   {}
 func (workerCommandRemoveRawLaunchRecord) isWorkerCommand()  {}
 func (workerCommandDiscardQueuedPrompts) isWorkerCommand()   {}
 func (workerCommandInstallResource) isWorkerCommand()        {}
@@ -975,6 +978,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return worker.PrepareManagedHarness(ctx, launch)
 	case workerCommandClearWindowsProfile:
 		return core.ClearWindowsProfile(command.home, command.clear, command.protected)
+	case workerCommandRemoveWorkerRootFile:
+		return core.RemoveWorkerRootFile(command.root, command.name)
 	case workerCommandEnsureDirectory:
 		if command.printAbsolute || command.excludeIn != nil {
 			absolute, err := core.PrepareSubagentReportDirectory(command.path, command.excludeIn)

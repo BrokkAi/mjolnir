@@ -100,18 +100,9 @@ func explainProcessExhaustion(errorArg error, backend *core.TargetsTargetLocator
 // wake that a parked child must not receive later, and a live worker still
 // owns writes under its root, so this runs only after
 // `stop_worker_after_target_recovery` returned.
-func removeDaemonReturnNotice(executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) {
-	path := fmt.Sprintf("%s/%s", strings.TrimRight(workerRoot, "/"), core.DaemonReturnNoticeFile)
-	script := fmt.Sprintf("rm -f -- %s", core.PosixQuote(path))
-	command := core.LocatorCommand(core.SshTrafficClassControl, backend, []string{"sh", "-c", script}).
-		WithPurpose("remove a parked sub-agent's daemon-return notice")
-	output, err := executor.ExecuteCleanup(&command)
-	switch {
-	case err != nil:
-		slog.Debug("could not remove the parked sub-agent's daemon-return notice", "error", err.Error())
-	case output.Status != 0:
-		slog.Debug("could not remove the parked sub-agent's daemon-return notice",
-			"status", output.Status, "stderr", core.LossyUTF8(output.Stderr))
+func removeDaemonReturnNotice(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, workerRoot string) {
+	if err := targets.OperationsFor(backend, workerstaging.ControlWorker{}).RemoveWorkerRootFile(executor, workerRoot, core.DaemonReturnNoticeFile); err != nil {
+		slog.Warn("could not remove the parked sub-agent's daemon-return notice", "session_id", sessionID, "error", err)
 	}
 }
 
@@ -197,7 +188,7 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 						return ParkOutcomeNotRunning, fmt.Errorf("stop the failed sub-agent's worker: %w", err)
 					}
 				}
-				removeDaemonReturnNotice(executor, &backend, workerRoot)
+				removeDaemonReturnNotice(executor, &backend, sessionID, workerRoot)
 			}
 			return ParkOutcomeParked, nil
 		case core.ParkDecisionTakeBarrier:
@@ -268,7 +259,7 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 		}
 		// Only after the worker exited: a live worker owns this file, and
 		// an unparked child must not wake with a stale incident.
-		removeDaemonReturnNotice(executor, &backend, workerRoot)
+		removeDaemonReturnNotice(executor, &backend, sessionID, workerRoot)
 		c.harvestParkedLogin(ctx, sessionID, session, &backend, executor)
 		record := *session
 		record.State = core.SessionStateParked
