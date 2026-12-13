@@ -128,6 +128,11 @@ type uploadChannel struct {
 	space     chan struct{}
 	abortedCh chan struct{}
 	abortOnce sync.Once
+	// free holds the buffers the reader has drained, for the producer to
+	// fill again, so an upload reuses a fixed set of buffers instead of
+	// allocating one per chunk. At most uploadChannelCapacity are queued,
+	// one is being drained and one filled.
+	free chan []byte
 }
 
 func newUploadChannel() *uploadChannel {
@@ -135,6 +140,7 @@ func newUploadChannel() *uploadChannel {
 		chunks:    make([][]byte, 0, uploadChannelCapacity),
 		space:     make(chan struct{}, uploadChannelCapacity),
 		abortedCh: make(chan struct{}),
+		free:      make(chan []byte, uploadChannelCapacity+2),
 	}
 	channel.readable = sync.NewCond(&channel.mu)
 	return channel
@@ -148,6 +154,25 @@ func (c *uploadChannel) abort() {
 	c.readable.Broadcast()
 	c.mu.Unlock()
 	c.abortOnce.Do(func() { close(c.abortedCh) })
+}
+
+// buffer is an uploadChunkBytes buffer to fill: a drained one when there is
+// one, a new one otherwise.
+func (c *uploadChannel) buffer() []byte {
+	select {
+	case buffer := <-c.free:
+		return buffer
+	default:
+		return make([]byte, uploadChunkBytes)
+	}
+}
+
+// recycle hands a drained buffer back for the producer to fill again.
+func (c *uploadChannel) recycle(buffer []byte) {
+	select {
+	case c.free <- buffer[:cap(buffer)]:
+	default:
+	}
 }
 
 // uploadProducer is the producing end: it pushes chunks and finishes with EOF
@@ -234,7 +259,10 @@ func (uploadBodyError) Is(target error) bool { return target == io.ErrClosedPipe
 
 // uploadChannelReader is the consuming end, a blocking io.Reader.
 type uploadChannelReader struct {
-	channel  *uploadChannel
+	channel *uploadChannel
+	// buffer is the chunk being drained and current its unread rest; the
+	// buffer goes back to the channel once current is empty.
+	buffer   []byte
 	current  []byte
 	finished bool
 }
@@ -278,9 +306,10 @@ func (r *uploadChannelReader) Read(p []byte) (int, error) {
 				c.mu.Unlock()
 				<-c.space
 				if len(chunk) > 0 {
-					r.current = chunk
+					r.buffer, r.current = chunk, chunk
 					break
 				}
+				c.recycle(chunk)
 				c.mu.Lock()
 				continue
 			}
@@ -294,6 +323,10 @@ func (r *uploadChannelReader) Read(p []byte) (int, error) {
 	}
 	count := copy(p, r.current)
 	r.current = r.current[count:]
+	if len(r.current) == 0 {
+		c.recycle(r.buffer)
+		r.buffer = nil
+	}
 	return count, nil
 }
 
@@ -365,7 +398,7 @@ func pumpUpload(ctx context.Context, body io.Reader, producer *uploadProducer) {
 		return
 	}
 	for {
-		chunk := make([]byte, uploadChunkBytes)
+		chunk := producer.channel.buffer()
 		count, err := body.Read(chunk)
 		if count > 0 && !producer.push(ctx, chunk[:count]) {
 			return
