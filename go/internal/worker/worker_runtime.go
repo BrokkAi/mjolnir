@@ -35,6 +35,31 @@ func supportsToolCache() bool {
 	return runtime.GOOS != "windows"
 }
 
+// evidenceLaunchID is set once by worker run before startup preparation.
+var evidenceLaunchID string
+
+func SetEvidenceLaunchID(id string) { evidenceLaunchID = id }
+
+// SetFencedLaunch selects the layout proved by an accepted launch.
+func SetFencedLaunch(id string) {
+	workerRootLayout = core.WorkerRootLayouts(true)
+	evidenceLaunchID = id
+}
+
+var workerRootLayout = core.WorkerRootLayouts(false)
+
+// SetWorkerRootLayout selects the layout from the root's persisted state.
+func SetWorkerRootLayout(root string) error {
+	layout, err := core.LocalWorkerRootLayout(root)
+	if err != nil {
+		return err
+	}
+	workerRootLayout = layout
+	return nil
+}
+func startupEvidenceFile() string { return workerRootLayout.StartupEvidence }
+func exitEvidenceFile() string    { return workerRootLayout.ExitEvidence }
+
 // RecordStartupStep records which startup step this worker is on, in
 // `worker-startup.json` in the worker root.
 //
@@ -52,7 +77,7 @@ func RecordStartupStep(root string, step string) {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return
 	}
-	path := filepath.Join(root, core.WorkerStartupFile)
+	path := filepath.Join(root, startupEvidenceFile())
 	at := time.Now().UTC().Format(startupRecordTimeFormat)
 	var steps []any
 	if body, err := os.ReadFile(path); err == nil {
@@ -92,6 +117,9 @@ func RecordStartupStep(root string, step string) {
 		{Key: "version", Value: core.PackageVersion},
 		{Key: "steps", Value: steps},
 	}
+	if evidenceLaunchID != "" {
+		record.Set("launch_id", evidenceLaunchID)
+	}
 	body, err := workerRuntimeMarshalPretty(record)
 	if err != nil {
 		core.DiagnosticStderr("Mjolnir: could not serialize startup step %s: %v", step, err)
@@ -121,7 +149,7 @@ func RecordStartupFailure(root string, step string, errorText string) {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return
 	}
-	path := filepath.Join(root, core.WorkerStartupFile)
+	path := filepath.Join(root, startupEvidenceFile())
 	record := jsonvalue.Object{}
 	if body, err := os.ReadFile(path); err == nil {
 		if value, err := jsonvalue.Parse(body); err == nil {
@@ -144,6 +172,9 @@ func RecordStartupFailure(root string, step string, errorText string) {
 		{Key: "error", Value: boundedError},
 		{Key: "at", Value: time.Now().UTC().Format(startupRecordTimeFormat)},
 	})
+	if evidenceLaunchID != "" {
+		record.Set("launch_id", evidenceLaunchID)
+	}
 	body, err := workerRuntimeMarshalPretty(record)
 	if err != nil {
 		core.DiagnosticStderr("Mjolnir: could not serialize startup failure at %s: %v", step, err)

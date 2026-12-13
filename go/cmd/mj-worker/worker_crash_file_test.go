@@ -78,7 +78,7 @@ func TestWorkerCrashFilesFollowTheAttemptAcrossTheLoginReexec(t *testing.T) {
 	}
 	_ = reexecuted.Wait()
 
-	ready := exec.Command(workerExecutable, "--login-environment-ready", "worker", "run", "--root", root, "--config", filepath.Join(scratch, "launch.json"))
+	ready := exec.Command(workerExecutable, append([]string{"--login-environment-ready"}, publishTestLaunch(t, root, filepath.Join(scratch, "launch.json"))...)...)
 	ready.Env = append(os.Environ(), "MJ_INSTANCE=qa-worker-stop")
 	if err := core.SpawnChild(ready); err != nil {
 		t.Fatalf("start worker: %v", err)

@@ -210,7 +210,7 @@ func startRealWorker(t *testing.T, root, scratch string, telemetrySettings ...ma
 		"cwd":                scratch,
 		"execution_policy":   "configured_approvals",
 	})
-	command := exec.Command(workerExecutable, "worker", "run", "--root", root, "--config", config)
+	command := exec.Command(workerExecutable, publishTestLaunch(t, root, config)...)
 	command.Env = append(os.Environ(), "MJ_INSTANCE=qa-worker-stop")
 	if err := core.SpawnChild(command); err != nil {
 		t.Fatalf("start worker: %v", err)

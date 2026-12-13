@@ -124,7 +124,7 @@ func TestLocalWindowsMissingExecutableDestroy(t *testing.T) {
 				}
 			}
 			if held {
-				probe, err := localWindowsWorkerProbe(core.ProcessExecutor{}, root)
+				probe, err := ProbeWorker(core.ProcessExecutor{}, locator, id, root)
 				if err != nil || probe.Holder != "held" || !probe.Alive() || len(probe.Pids) != 0 {
 					t.Fatalf("probe=%+v err=%v", probe, err)
 				}
@@ -310,7 +310,7 @@ func TestLocalWindowsRefreshUsesInProcessFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if launch.LocalPath != filepath.Join(root, "launch.json") || !strings.Contains(string(launch.LocalBody), "selected-store") || len(launch.Replace.Commands) != 0 {
+	if !strings.Contains(string(launch.Settings), "selected-store") {
 		t.Fatalf("local launch plan: %+v", launch)
 	}
 	refresh, err := WorkerBinaryRefreshPlan(locator, "test-session")

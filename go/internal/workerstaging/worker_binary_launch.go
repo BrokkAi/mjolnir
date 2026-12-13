@@ -34,6 +34,8 @@ type WorkerFilePreparationKind int
 // WorkerFilePreparation). OperationID, ExpectedStoreID, CandidateID and
 // WorkerProtocol are set only for WorkerFilePreparationStageCandidate.
 type WorkerFilePreparation struct {
+	// BinaryInstalled means this operation already installed its current worker.
+	BinaryInstalled bool
 	Kind            WorkerFilePreparationKind
 	OperationID     string
 	ExpectedStoreID string

@@ -41,12 +41,6 @@ func TestAWindowsWorkerIsStartedControlledAndReachedByRunningHelExeDirectly(t *t
 	if want := `.local\share\hel\workers\` + windowsWorkerSession; root != want {
 		t.Fatalf("root = %q, want %q", root, want)
 	}
-	// The configuration is passed explicitly: `worker launch` has no default.
-	launch := WindowsWorkerLaunchCommand(locator.SSH, root)
-	want := fmt.Sprintf(`cd /d "%%USERPROFILE%%" && ".local\share\hel\workers\%[1]s\hel.exe" "worker" "launch" "--root" ".local\share\hel\workers\%[1]s" "--config" ".local\share\hel\workers\%[1]s\launch.json"`, windowsWorkerSession)
-	if got := remoteLine(&launch); got != want {
-		t.Fatalf("launch line = %q, want %q", got, want)
-	}
 	control := func(script ControlScript) core.CommandSpec {
 		return script.IntoLocatorCommand(core.SshTrafficClassControl, locator, "control").UnstagedCommand()
 	}
@@ -93,14 +87,7 @@ func TestAWindowsWorkerIsStartedControlledAndReachedByRunningHelExeDirectly(t *t
 	if controlLane.SSHSession.Class != core.SshTrafficClassControl || bulkLane.SSHSession.Class != core.SshTrafficClassBulk {
 		t.Fatalf("%v %v", controlLane.SSHSession.Class, bulkLane.SSHSession.Class)
 	}
-	// What has no Windows form says so before it builds anything.
-	_, clearErr := ClearRelayStatePlan(locator, windowsWorkerSession)
-	_, resetErr := InPlaceWorkerResetPlan(locator, windowsWorkerSession, "profile")
-	for _, refused := range []error{clearErr, resetErr} {
-		if refused == nil || !strings.HasSuffix(refused.Error(), "is not yet supported on Windows targets") {
-			t.Fatalf("%v", refused)
-		}
-	}
+
 }
 
 type stoppedWindowsWorker struct {
@@ -120,7 +107,6 @@ func TestDirectCommandsWithProfileRelativePathsChangeIntoTheProfileDirectory(t *
 	root := `.local\share\hel\workers\` + windowsWorkerSession
 	home := `cd /d "%USERPROFILE%" && `
 	for _, command := range []core.CommandSpec{
-		WindowsWorkerLaunchCommand(ssh, root),
 		WindowsWorkerControlCommand(ssh, root, "liveness", false),
 		WindowsWorkerProxyCommand(core.SshTrafficClassBulk, ssh, root),
 	} {

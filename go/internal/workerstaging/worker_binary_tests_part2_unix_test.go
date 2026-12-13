@@ -438,7 +438,7 @@ func TestSSHContainerInstallCarriesWorkerFilesOnTheInstallScriptStdin(t *testing
 	}
 	if err := InstallWorkerFiles(executor, &fixture.Locator, session, root, root+"/profile",
 		WorkerInstallHost{Path: fixture.WorkerBinary}, fixture.LaunchConfig, fixture.Ownership,
-		fixture.ProfileStage, nil, nil); err != nil {
+		fixture.ProfileStage, nil, nil, core.WorkerRootLayouts(false)); err != nil {
 		t.Fatal(err)
 	}
 	commands := executor.recorder.take()
@@ -493,7 +493,7 @@ func TestSSHContainerInstallCarriesWorkerFilesOnTheInstallScriptStdin(t *testing
 		files = append(files, archived{header.Name, header.Mode, string(body)})
 	}
 	want := []archived{
-		{"launch.json", 0o600, readFixture(t, fixture.LaunchConfig)},
+		{"settings.json", 0o600, readFixture(t, fixture.LaunchConfig)},
 		{"ownership.json", 0o600, readFixture(t, fixture.Ownership)},
 		{"peer.json", 0o600, readFixture(t, filepath.Join(filepath.Dir(fixture.Ownership), "peer.json"))},
 	}
@@ -508,7 +508,7 @@ func TestSSHContainerInstallCarriesWorkerFilesOnTheInstallScriptStdin(t *testing
 	if err := os.Mkdir(shim, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	writeFixture(t, filepath.Join(shim, "podman"), []byte("#!/bin/sh\nif [ \"$1\" = cp ]; then case \"$2\" in */launch.json|*/ownership.json|*/peer.json)\n"+
+	writeFixture(t, filepath.Join(shim, "podman"), []byte("#!/bin/sh\nif [ \"$1\" = cp ]; then case \"$2\" in */settings.json|*/ownership.json|*/peer.json)\n"+
 		"cp -- \"$2\" \"$HOME/seen-${2##*/}\"; ls -l \"$2\" | cut -c1-10 > \"$HOME/mode-${2##*/}\";; esac; fi\n"))
 	if err := os.Chmod(filepath.Join(shim, "podman"), 0o755); err != nil {
 		t.Fatal(err)
@@ -526,7 +526,7 @@ func TestSSHContainerInstallCarriesWorkerFilesOnTheInstallScriptStdin(t *testing
 		t.Fatalf("status %d: %s", output.Status, output.Stderr)
 	}
 	for _, file := range []struct{ name, original string }{
-		{"launch.json", fixture.LaunchConfig},
+		{"settings.json", fixture.LaunchConfig},
 		{"ownership.json", fixture.Ownership},
 		{"peer.json", filepath.Join(filepath.Dir(fixture.Ownership), "peer.json")},
 	} {

@@ -167,7 +167,7 @@ func TestReloadAndMemoryRequestsShareTheReplicaPermit(t *testing.T) {
 	}
 	nextMemory := memory
 	reload := core.SpawnBlocking(func() error {
-		return applyReloadWithProjectMemory(context.Background(), endpoint, root, pending, &nextMemory)
+		return applyReloadWithProjectMemory(context.Background(), endpoint, root, pending, &nextMemory, nil)
 	})
 	<-endpoint.reloadIoRequested
 	requestEndpoint := endpoint
@@ -579,5 +579,73 @@ func TestReloadCommitReadyAfterBootSettlesTheDurableHold(t *testing.T) {
 	}
 	if hold.ReloadPhase == nil || hold.ReloadPhase.Phase != core.InPlaceReloadPhaseStarted {
 		t.Fatalf("phase = %#v", hold.ReloadPhase)
+	}
+}
+
+func TestFencedLiveReloadAdvancesRevisionAndIncludesReload(t *testing.T) {
+	skipOnWindows(t, windowsLacksInPlaceReload)
+	root := t.TempDir()
+	_, launch, store := stagedReloadSetup(t, root)
+	stagedReloadStage(t, root, launch, store)
+	if err := os.Rename(filepath.Join(root, "launch.json"), filepath.Join(root, core.FencedWorkerSettingsFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, core.ReloadCandidatesDir), filepath.Join(root, core.FencedReloadCandidatesDir)); err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(root, core.FencedReloadCandidatesDir, "candidate")
+	if err := os.Rename(filepath.Join(candidate, "launch.json"), filepath.Join(candidate, core.FencedWorkerSettingsFile)); err != nil {
+		t.Fatal(err)
+	}
+	seedPendingLaunch(t, root, LaunchRecord{OperationID: "worker-owner-live", BuildID: "build", BootInputs: "inputs"})
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	if result, err := owner.AcceptLaunch(1, "worker-owner-live", "build", "inputs"); err != nil || result != LaunchDidAccept {
+		t.Fatalf("accept: %s %v", result, err)
+	}
+	if err := SetWorkerRootLayout(root); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { workerRootLayout = core.WorkerRootLayouts(false) }()
+	SetEvidenceLaunchID("worker-owner-live")
+	defer SetEvidenceLaunchID("")
+	before, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.AdvanceSettingsRevision(); err != nil {
+		t.Fatal(err)
+	}
+	pending := core.PendingInPlaceReload{OperationID: "move", ExpectedStoreID: store, CandidateID: "candidate"}
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyReloadWithProjectMemory(context.Background(), newProjectMemoryEndpoint(nil), root, pending, nil, owner); err != nil {
+		t.Fatal(err)
+	}
+	after, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Revision <= before.Revision || after.IncludedReloadID != "move" {
+		t.Fatalf("record: before=%+v after=%+v", before, after)
+	}
+	if _, err := os.Stat(filepath.Join(root, core.FencedPendingReloadFile)); !os.IsNotExist(err) {
+		t.Fatalf("marker remains: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "launch.json")); !os.IsNotExist(err) {
+		t.Fatalf("legacy settings recreated: %v", err)
+	}
+	settings, err := os.ReadFile(filepath.Join(root, core.FencedWorkerSettingsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.Release()
+	result, err := publishFixture(root, before.Revision, LaunchAccepted, "worker-owner-next", "build", settings)
+	if err != nil || result != LaunchUnexpectedRevision {
+		t.Fatalf("stale publication: %s %v", result, err)
 	}
 }

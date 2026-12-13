@@ -760,14 +760,18 @@ func (c *Controller) ReconcileCancelledInPlaceMove(ctx context.Context, admissio
 				return nil, errors.New("reconnect plan is empty")
 			}
 			reconnect := plan.Commands[0]
-			_, pending, err := readWire[core.PendingInPlaceReload](&backend, id, workerRoot, core.PendingReloadFile, executor)
+			layout, err := workerstaging.SettledWorkerRootLayout(executor, &backend, workerRoot, "")
+			if err != nil {
+				return nil, err
+			}
+			_, pending, err := pendingMoveReload(&backend, id, workerRoot, layout, executor)
 			if err != nil {
 				return nil, err
 			}
 			if pending {
-				return nil, fmt.Errorf("cannot reopen dead Move worker in checkpoint-only mode while %s is pending roll-forward", core.PendingReloadFile)
+				return nil, errors.New("cannot reopen dead Move worker in checkpoint-only mode while a reload is pending roll-forward")
 			}
-			recordedLaunch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, workerRoot, "launch.json", executor)
+			recordedLaunch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, workerRoot, layout.Settings, executor)
 			if err != nil {
 				return nil, err
 			}

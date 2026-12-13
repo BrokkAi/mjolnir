@@ -1257,7 +1257,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					}
 					// This bootstrap makes receive-move-stream available. The
 					// final staging pass owns the profile published at cutover.
-					if _, _, err := c.prepareWorkerFiles(
+					if _, err := c.prepareWorkerFiles(
 						ctx,
 						sessionID,
 						&localDestLocator,

@@ -55,6 +55,7 @@ func finishAcpSupervisor(err error) error {
 func workerLaunchLeaf(
 	leaf func(name, about string, hidden bool, declare func(flags *pflag.FlagSet), command func() workerCommand) *cobra.Command,
 	path func(flags *pflag.FlagSet, target *string, id, help string),
+	text func(flags *pflag.FlagSet, target *string, id, help string),
 	flag func(flags *pflag.FlagSet, target *bool, id, help string, hidden bool),
 	launch *workerCommandLaunch,
 ) *cobra.Command {
@@ -62,6 +63,8 @@ func workerLaunchLeaf(
 		func(flags *pflag.FlagSet) {
 			path(flags, &launch.root, "root", "")
 			path(flags, &launch.config, "config", "")
+			text(flags, &launch.launchID, "launch_id", "")
+			text(flags, &launch.launchRevision, "launch_revision", "")
 			flag(flags, &launch.acceptEnclosingJob, "accept-enclosing-job",
 				"Start the worker inside the enclosing job when the job does not allow breakaway", false)
 		}, func() workerCommand { return *launch })
@@ -69,16 +72,19 @@ func workerLaunchLeaf(
 
 // launchDetachedWorker starts `worker run` detached and prints its pid.
 func launchDetachedWorker(launch workerCommandLaunch) error {
-	sessionID, err := core.NewSessionID()
-	if err != nil {
-		return err
+	if !worker.ValidLaunchID(launch.launchID) {
+		return fmt.Errorf("valid launch ID is required")
 	}
-	log := filepath.Join(launch.root, fmt.Sprintf("worker-launch-%s.log", sessionID))
+	log := filepath.Join(launch.root, core.WorkerLaunchLogName(launch.launchID))
 	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	command := exec.Command(executable, "worker", "run", "--root", launch.root, "--config", launch.config)
+	args := []string{"worker", "run", "--root", launch.root, "--config", launch.config}
+	if launch.launchID != "" {
+		args = append(args, "--launch-id", launch.launchID, "--launch-revision", launch.launchRevision)
+	}
+	command := exec.Command(executable, args...)
 	pid, stayedInJob, err := core.SpawnDetachedWorkerWindows(command, log, launch.acceptEnclosingJob)
 	if err != nil {
 		return err
@@ -93,12 +99,16 @@ func launchDetachedWorker(launch workerCommandLaunch) error {
 // acquireRootOwner takes ownership of a worker run's root. Windows has no
 // login re-exec, so no descriptor to adopt.
 func acquireRootOwner(root string, _ *int32, _ bool) (*worker.WorkerRootOwner, error) {
-	owner, err := worker.WorkerRootOwnerAcquire(root)
+	owner, err := worker.WorkerRootOwnerAcquirePublished(root)
 	if err != nil {
 		return nil, err
 	}
-	owner.ClearStartupRecords()
 	return owner, nil
+}
+
+func prepareRootOwner(owner *worker.WorkerRootOwner, _ bool) error {
+	owner.ClearStartupRecords()
+	return nil
 }
 
 // bootstrapLoginEnvironmentReexec is unreachable: bootstrapLoginEnvironment

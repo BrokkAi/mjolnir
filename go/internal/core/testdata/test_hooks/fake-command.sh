@@ -20,6 +20,24 @@ esac
 # that ask the lock (`worker stop|liveness|holder`) find no worker running.
 if [ "${1:-}" = worker ]; then
     case "${2:-}" in
+    read-launch)
+        if [ -n "${MJ_TEST_FENCE_READ_WORKER:-}" ]; then
+            MJ_TEST_FENCE_COMMAND=1 exec "$MJ_TEST_FENCE_READ_WORKER" -test.run=^TestFencedWorkerFixture$ -- "$@"
+        fi
+        if [ -n "${MJ_TEST_FENCE_WORKER:-}" ]; then
+            MJ_TEST_FENCE_COMMAND=1 exec "$MJ_TEST_FENCE_WORKER" -test.run=^TestFencedWorkerFixture$ -- "$@"
+        fi
+        ;;
+    publish-launch | revoke-launch | reset-root | finish-cutover)
+        if [ -n "${MJ_TEST_FENCE_WORKER:-}" ]; then
+            MJ_TEST_FENCE_COMMAND=1 exec "$MJ_TEST_FENCE_WORKER" -test.run=^TestFencedWorkerFixture$ -- "$@"
+        fi
+        ;;
+    run)
+        if [ -n "${MJ_TEST_FENCE_WORKER:-}" ]; then
+            MJ_TEST_FENCE_COMMAND=1 "$MJ_TEST_FENCE_WORKER" -test.run=^TestFencedWorkerFixture$ -- "$@"
+        fi
+        ;;
     build-id)
         # The stamped copy (fake-worker.sh) carries its build on a comment line.
         # An unstamped fake answers from its own script.

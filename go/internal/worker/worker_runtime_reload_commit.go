@@ -42,13 +42,33 @@ func reloadRelative(path string) (string, error) {
 // validateReloadCandidate checks that candidateID names a staged candidate
 // of this operation and store, laid out as a reload expects, before
 // anything live is touched.
+type reloadLayout struct {
+	candidates string
+	pending    string
+	settings   string
+	abandoned  string
+}
+
+func reloadLayoutFor(layout core.WorkerRootLayout) reloadLayout {
+	return reloadLayout{layout.ReloadCandidates, layout.PendingReload, layout.Settings, layout.AbandonedCandidates}
+}
+
+var legacyReloadLayout = reloadLayoutFor(core.WorkerRootLayouts(false))
+var fencedReloadLayout = reloadLayoutFor(core.WorkerRootLayouts(true))
+
+func runtimeReloadLayout() reloadLayout { return reloadLayoutFor(workerRootLayout) }
+
 func validateReloadCandidate(root, candidateID, operationID, expectedStoreID string) (core.ReloadCandidateManifest, error) {
+	return validateReloadCandidateIn(root, candidateID, operationID, expectedStoreID, runtimeReloadLayout())
+}
+
+func validateReloadCandidateIn(root, candidateID, operationID, expectedStoreID string, layout reloadLayout) (core.ReloadCandidateManifest, error) {
 	var manifest core.ReloadCandidateManifest
 	if err := core.ValidateCandidateID(candidateID); err != nil {
 		return manifest, err
 	}
-	candidate := filepath.Join(root, core.ReloadCandidatesDir, candidateID)
-	if err := core.RejectSymlinks(root, filepath.Join(core.ReloadCandidatesDir, candidateID), false); err != nil {
+	candidate := filepath.Join(root, layout.candidates, candidateID)
+	if err := core.RejectSymlinks(root, filepath.Join(layout.candidates, candidateID), false); err != nil {
 		return manifest, err
 	}
 	info, err := os.Lstat(candidate)
@@ -74,7 +94,7 @@ func validateReloadCandidate(root, candidateID, operationID, expectedStoreID str
 	if manifest.CandidateID != candidateID || manifest.OperationID != operationID || manifest.ExpectedStoreID != expectedStoreID {
 		return manifest, errors.New("reload candidate identity mismatch")
 	}
-	for _, name := range []string{"launch.json", "ownership.json"} {
+	for _, name := range []string{layout.settings, "ownership.json"} {
 		info, err := os.Lstat(filepath.Join(candidate, name))
 		if err != nil {
 			return manifest, err
@@ -213,10 +233,10 @@ func commitPendingReload(root string, pending *core.PendingInPlaceReload) error 
 			return err
 		}
 	}
-	if err := syncReloadTree(filepath.Join(root, core.ReloadCandidatesDir, pending.CandidateID)); err != nil {
+	if err := syncReloadTree(filepath.Join(root, runtimeReloadLayout().candidates, pending.CandidateID)); err != nil {
 		return err
 	}
-	if err := core.SyncDirectory(filepath.Join(root, core.ReloadCandidatesDir)); err != nil {
+	if err := core.SyncDirectory(filepath.Join(root, runtimeReloadLayout().candidates)); err != nil {
 		return err
 	}
 	if name := pending.GitSetupName; name != nil {
@@ -236,7 +256,7 @@ func commitPendingReload(root string, pending *core.PendingInPlaceReload) error 
 	if err := captureRetiredLogin(root, pending); err != nil {
 		return err
 	}
-	return atomicPrivateWrite(filepath.Join(root, core.PendingReloadFile), data)
+	return atomicPrivateWrite(filepath.Join(root, runtimeReloadLayout().pending), data)
 }
 
 // syncPendingReloadDir makes the write-ahead record's rename durable.
@@ -341,7 +361,7 @@ func copyReloadFile(source, target string, mode fs.FileMode) error {
 // part-way rolls the same reload forward again; the write-ahead record goes
 // before the candidate.
 func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core.ReloadCandidateManifest, error) {
-	return applyCommittedReloadWith(root, pending, retireAppliedCandidate)
+	return applyCommittedReloadIn(root, pending, retireAppliedCandidate, runtimeReloadLayout(), true)
 }
 
 // applyCommittedReloadWith applies an already-committed reload, then retires
@@ -354,7 +374,11 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 // GC deletes the retired tree once the replacement bridge is running. A
 // failed rename is logged and left for the next worker start to sweep.
 func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, retireCandidate func(candidate, retired string) error) (core.ReloadCandidateManifest, error) {
-	manifest, err := validateReloadCandidate(root, pending.CandidateID, pending.OperationID, pending.ExpectedStoreID)
+	return applyCommittedReloadIn(root, pending, retireCandidate, legacyReloadLayout, true)
+}
+
+func applyCommittedReloadIn(root string, pending *core.PendingInPlaceReload, retireCandidate func(candidate, retired string) error, layout reloadLayout, finish bool) (core.ReloadCandidateManifest, error) {
+	manifest, err := validateReloadCandidateIn(root, pending.CandidateID, pending.OperationID, pending.ExpectedStoreID, layout)
 	if err != nil {
 		return manifest, err
 	}
@@ -362,7 +386,7 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 	if err != nil {
 		return manifest, err
 	}
-	candidate := filepath.Join(root, core.ReloadCandidatesDir, pending.CandidateID)
+	candidate := filepath.Join(root, layout.candidates, pending.CandidateID)
 	home := manifest.TargetProfileHome
 	if !filepath.IsAbs(home) {
 		startup, err := os.Getwd()
@@ -435,7 +459,7 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 		return manifest, err
 	}
 	if runtime.GOOS != "windows" {
-		launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, "launch.json"))
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, layout.settings))
 		if err != nil {
 			return manifest, err
 		}
@@ -478,11 +502,11 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 		}
 	}
 	if retired != nil {
-		if err := reconcileRetiredLogin(candidate, home, retired, &manifest); err != nil {
+		if err := reconcileRetiredLoginIn(candidate, home, retired, &manifest, layout.settings); err != nil {
 			return manifest, err
 		}
 	}
-	for _, name := range []string{"ownership.json", "launch.json"} {
+	for _, name := range []string{"ownership.json", layout.settings} {
 		data, err := os.ReadFile(filepath.Join(candidate, name))
 		if err != nil {
 			return manifest, err
@@ -522,7 +546,10 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 	if err := core.SyncDirectory(root); err != nil {
 		return manifest, err
 	}
-	if err := os.Remove(filepath.Join(root, core.PendingReloadFile)); err != nil {
+	if !finish {
+		return manifest, nil
+	}
+	if err := os.Remove(filepath.Join(root, layout.pending)); err != nil {
 		return manifest, err
 	}
 	if err := core.SyncDirectory(root); err != nil {
@@ -534,7 +561,7 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 	// the candidate namespace; the worker's GC deletes it after the
 	// replacement bridge opens, and the next worker start sweeps whatever a
 	// crash leaves.
-	retiredPath := filepath.Join(root, core.ReloadCandidatesDir, retiredCandidateName(pending.CandidateID))
+	retiredPath := filepath.Join(root, layout.candidates, retiredCandidateName(pending.CandidateID))
 	if err := retireCandidate(candidate, retiredPath); err != nil {
 		slog.Warn("could not retire the applied reload candidate; the next worker start will sweep it",
 			"candidate", candidate, "retired", retiredPath, "error", err.Error())
@@ -565,7 +592,7 @@ func sweepRetiredCandidate(root, candidateID string) {
 		slog.Warn("refusing to sweep an invalid retired reload candidate id", "candidate_id", candidateID, "error", err.Error())
 		return
 	}
-	candidates := filepath.Join(root, core.ReloadCandidatesDir)
+	candidates := filepath.Join(root, runtimeReloadLayout().candidates)
 	directory, err := core.OpenDirNoFollow(candidates)
 	if err != nil {
 		slog.Warn("could not open the reload candidates directory for retired cleanup", "path", candidates, "error", err.Error())
@@ -614,27 +641,51 @@ func reloadIsDir(path string) bool {
 // committed, and sweeps any candidate no reload committed. It returns the
 // operation it rolled forward, or nil when none was pending.
 func RollForwardPendingReloadIfAny(root string) (*string, error) {
+	return rollForwardPendingReloadIn(root, legacyReloadLayout)
+}
+
+func rollForwardPendingReloadIn(root string, layout reloadLayout) (*string, error) {
 	var operation *string
-	data, err := os.ReadFile(filepath.Join(root, core.PendingReloadFile))
+	data, err := os.ReadFile(filepath.Join(root, layout.pending))
 	switch {
 	case err == nil:
 		var pending core.PendingInPlaceReload
 		if err := json.Unmarshal(data, &pending); err != nil {
 			return nil, err
 		}
-		if _, err := applyCommittedReload(root, &pending); err != nil {
+		if _, err := applyCommittedReloadIn(root, &pending, retireAppliedCandidate, layout, true); err != nil {
 			return nil, err
 		}
 		operation = &pending.OperationID
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
 	}
-	retireAbandonedCandidates(root)
-	spawnAbandonedCandidateCleanup(root)
+	retireAbandonedCandidatesIn(root, layout)
+	spawnAbandonedCandidateCleanupIn(root, layout)
 	return operation, nil
 }
 
-const abandonedCandidatesDir = "abandoned-reload-candidates"
+// CleanFencedReloadCandidates retires uncommitted candidates after launch
+// acceptance. Publication, not startup, applies a committed reload.
+func CleanFencedReloadCandidates(root string) error {
+	layout := reloadLayoutFor(core.WorkerRootLayouts(true))
+	var keep string
+	data, err := os.ReadFile(filepath.Join(root, layout.pending))
+	if err == nil {
+		var pending core.PendingInPlaceReload
+		if err := json.Unmarshal(data, &pending); err != nil {
+			return err
+		}
+		keep = pending.CandidateID
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	retireCandidatesExcept(root, layout, keep)
+	spawnAbandonedCandidateCleanupIn(root, layout)
+	return nil
+}
+
+var abandonedCandidatesDir = legacyReloadLayout.abandoned
 
 // retireAbandonedCandidates moves every leftover candidate out of the live
 // staging namespace before the worker serves reload requests. The renames
@@ -642,7 +693,15 @@ const abandonedCandidatesDir = "abandoned-reload-candidates"
 // after this snapshot stays live and is never touched by the abandoned
 // cleanup.
 func retireAbandonedCandidates(root string) {
-	live := filepath.Join(root, core.ReloadCandidatesDir)
+	retireAbandonedCandidatesIn(root, legacyReloadLayout)
+}
+
+func retireAbandonedCandidatesIn(root string, layout reloadLayout) {
+	retireCandidatesExcept(root, layout, "")
+}
+
+func retireCandidatesExcept(root string, layout reloadLayout, keep string) {
+	live := filepath.Join(root, layout.candidates)
 	info, err := os.Lstat(live)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -655,7 +714,7 @@ func retireAbandonedCandidates(root string) {
 		slog.Warn("reload candidates root is not a directory; leaving abandoned candidates in place", "path", live)
 		return
 	}
-	abandoned := filepath.Join(root, abandonedCandidatesDir)
+	abandoned := filepath.Join(root, layout.abandoned)
 	info, err = os.Lstat(abandoned)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -688,6 +747,9 @@ func retireAbandonedCandidates(root string) {
 	// wrapping_add does.
 	var sequence uint64
 	for _, entry := range entries {
+		if keep != "" && entry.Name() == keep {
+			continue
+		}
 		path := filepath.Join(live, entry.Name())
 		for {
 			destination := filepath.Join(abandoned, fmt.Sprintf("abandoned-%d-%d-%d", os.Getpid(), nonce, sequence))
@@ -718,7 +780,11 @@ func retireAbandonedCandidates(root string) {
 // goroutine is not joined either, and the next start retries anything it
 // loses.
 func spawnAbandonedCandidateCleanup(root string) {
-	abandoned := filepath.Join(root, abandonedCandidatesDir)
+	spawnAbandonedCandidateCleanupIn(root, legacyReloadLayout)
+}
+
+func spawnAbandonedCandidateCleanupIn(root string, layout reloadLayout) {
+	abandoned := filepath.Join(root, layout.abandoned)
 	go sweepAbandonedCandidatesWith(abandoned, removeAbandonedEntry)
 }
 
@@ -842,7 +908,7 @@ func captureRetiredLogin(root string, pending *core.PendingInPlaceReload) error 
 		if err := json.Unmarshal(ownershipData, &ownership); err != nil {
 			return err
 		}
-		launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, runtimeReloadLayout().settings))
 		if err != nil {
 			return err
 		}
@@ -930,7 +996,7 @@ func readRetiredLogins(root string) ([]core.RetiredLoginSnapshot, error) {
 // retiredLoginsDeferred reports whether a reload WAL defers retired-login
 // reads and acknowledgements until replay.
 func retiredLoginsDeferred(root string) (bool, error) {
-	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); err == nil {
+	if _, err := os.Lstat(filepath.Join(root, runtimeReloadLayout().pending)); err == nil {
 		return true, nil
 	} else if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -943,7 +1009,7 @@ func retiredLoginsDeferred(root string) (bool, error) {
 // order, as many as fit maxRawBytes (at least one), and whether more remain.
 func readRetiredLoginsPage(root string, after *string, maxRawBytes int) ([]core.RetiredLoginSnapshot, bool, error) {
 	logins := []core.RetiredLoginSnapshot{}
-	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); err == nil {
+	if _, err := os.Lstat(filepath.Join(root, runtimeReloadLayout().pending)); err == nil {
 		return logins, false, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, false, err
@@ -1019,7 +1085,7 @@ func readRetiredLoginsPage(root string, after *string, maxRawBytes int) ([]core.
 // adopted. (Rust compiles it for Unix and tests.)
 func ackRetiredLogin(root, id, expectedFingerprint string) error {
 	walPending := true
-	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(root, runtimeReloadLayout().pending)); errors.Is(err, fs.ErrNotExist) {
 		walPending = false
 	} else if err != nil {
 		return err
@@ -1070,6 +1136,10 @@ func ackRetiredLogin(root, id, expectedFingerprint string) error {
 }
 
 func reconcileRetiredLogin(candidate, home string, record *retiredLoginRecord, manifest *core.ReloadCandidateManifest) error {
+	return reconcileRetiredLoginIn(candidate, home, record, manifest, legacyReloadLayout.settings)
+}
+
+func reconcileRetiredLoginIn(candidate, home string, record *retiredLoginRecord, manifest *core.ReloadCandidateManifest, settings string) error {
 	sharesProfileLogin := manifest.SharedLogin != nil
 	login := record.Login
 	// A shared login is kept whatever the identity, so the candidate's
@@ -1084,7 +1154,7 @@ func reconcileRetiredLogin(candidate, home string, record *retiredLoginRecord, m
 		if err := json.Unmarshal(data, &ownership); err != nil {
 			return err
 		}
-		launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, "launch.json"))
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, settings))
 		if err != nil {
 			return err
 		}

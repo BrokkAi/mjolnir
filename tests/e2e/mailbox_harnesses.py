@@ -5,6 +5,8 @@ No credentials or paid calls. Runs real workers with isolated named-instance
 directories; only the external model's responses are recorded fixtures.
 """
 
+import worker_launch
+
 import argparse
 import http.server
 import json
@@ -165,11 +167,10 @@ def run(args, harness):
             "type": "prompt", "data": {"prompt": [{"type": "text", "text": "Run the recorded tool."}]},
         }}],
     }
-    launch_path = worker_root / "launch.json"
+    launch_path = root / "launch.json"
     launch_path.write_text(json.dumps(launch))
     log = (root / "worker.log").open("w")
-    worker = subprocess.Popen([str(args.worker.resolve()), "worker", "run", "--root",
-                               str(worker_root), "--config", str(launch_path)],
+    worker = subprocess.Popen(worker_launch.argv(args.worker.resolve(), worker_root, launch_path, env=env),
                               env=env, stdout=log, stderr=log, start_new_session=True)
     def first_call():
         assert worker.poll() is None, f"worker exited; see {worker_root / 'worker.log'}"

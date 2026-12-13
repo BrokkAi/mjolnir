@@ -5,6 +5,8 @@ Build mj with the test hooks for the interruption cases and the worker
 without them, from the same checkout: `GOFLAGS=-tags=mjtesthooks
 go/scripts/build.sh` builds both (go/bin/mj and go/bin/mj-worker).
 """
+import worker_launch
+
 import argparse
 import hashlib
 import json
@@ -386,12 +388,11 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
                 )
                 open_fault.touch()
                 result = subprocess.run(
-                    [str(root / "hel"), "worker", "run", "--root", str(root),
-                     "--config", str(root / "launch.json")],
+                    worker_launch.argv(root / "hel", root, root / worker_launch.layout(root)["settings"], env=env),
                     env=env, capture_output=True, text=True, timeout=WAIT,
                 )
                 assert result.returncode != 0, result
-                exit_record = json.loads((root / "worker-exit.json").read_bytes())
+                exit_record = json.loads((root / worker_launch.layout(root)["exit"]).read_bytes())
                 assert "injected Suspend fixture load failure" in exit_record["harness_startup_failure"]["message"], exit_record
                 open_fault.unlink()
                 run("workspaces", "list", "--json")
@@ -471,7 +472,7 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
                 assert hashlib.sha256(archive.read_bytes()).hexdigest() == checkpoint["sha256"]
                 capture_pid = worker_pid()
                 assert capture_pid != old_worker
-                assert json.loads((root / "launch.json").read_text())["run_mode"] == "checkpoint_only"
+                assert json.loads((root / worker_launch.layout(root)["settings"]).read_text())["run_mode"] == "checkpoint_only"
                 relay = relay_control.inspect_relay(root, args.worker.resolve(), "summary")
                 assert relay["execution"] in {"closing", "closed"}, relay["execution"]
                 if dead_capture:

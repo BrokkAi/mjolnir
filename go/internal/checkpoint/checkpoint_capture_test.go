@@ -6,6 +6,7 @@ package checkpoint
 import (
 	"encoding/json"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -55,6 +56,22 @@ func TestCaptureAcceptsLegacyAndScopedSuspendAndRejectsMismatchedScope(t *testin
 			t.Fatalf("%s: a mismatched scope was accepted", field)
 		}
 	}
+}
+
+func TestCaptureCheckpointFromFencedRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in")
+	}
+	t.Parallel()
+	spec, _ := checkpointFixture(t, t.TempDir())
+	checkpointWriteFile(t, filepath.Join(spec.RelayRoot, "launch.json"), []byte(`{invalid`))
+	checkpointWriteFile(t, filepath.Join(spec.RelayRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`))
+	core.InstallFakeWorker(spec.RelayRoot, "hel", "#!/bin/sh\nprintf '%s' '{\"revision\":1,\"state\":\"cutover\"}'\n")
+	settings, err := json.Marshal(map[string]any{"harness_home": spec.HarnessHome})
+	checkpointNoError(t, err)
+	checkpointWriteFile(t, filepath.Join(spec.RelayRoot, core.FencedWorkerSettingsFile), settings)
+	capture := captureSpecFromExport(&spec, filepath.Join(spec.RelayRoot, "fenced-stage"))
+	checkpointMust(CaptureCheckpoint(&capture, SystemGit{}))(t)
 }
 
 func TestLegacyCloneRefusesDirtySubmoduleInExternalWorktree(t *testing.T) {

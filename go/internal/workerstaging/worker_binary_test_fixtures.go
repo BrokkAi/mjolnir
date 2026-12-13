@@ -54,7 +54,7 @@ func NewPodmanInstallFixture() *PodmanInstallFixture {
 	fixtureMust(err)
 	workerBinary := filepath.Join(root, "hel")
 	fixtureMust(os.WriteFile(workerBinary, StampedWorker([]byte("worker-binary-bytes")), 0o666))
-	launchConfig := filepath.Join(root, "launch.json")
+	launchConfig := filepath.Join(root, "settings.json")
 	fixtureMust(os.WriteFile(launchConfig, []byte("{}"), 0o666))
 	ownership := filepath.Join(root, "ownership.json")
 	fixtureMust(os.WriteFile(ownership, []byte("{}"), 0o666))

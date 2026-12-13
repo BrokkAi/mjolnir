@@ -1092,7 +1092,7 @@ type StagedWorkerProfile struct {
 // InstallWorkerFiles verifies the worker build, installs the staged launch
 // configuration, ownership marker and profile, then the worker binary as
 // `hel`.
-func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, profileHome string, worker WorkerInstall, launchConfig string, ownership string, profileStage string, sharedLogin *SharedLogin, sharedPaths []string) error {
+func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, profileHome string, worker WorkerInstall, launchConfig string, ownership string, profileStage string, sharedLogin *SharedLogin, sharedPaths []string, layout core.WorkerRootLayout) error {
 	if binary, ok := worker.HostBinary(); ok {
 		if err := core.VerifyWorkerBuild(binary); err != nil {
 			return err
@@ -1111,7 +1111,7 @@ func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTarg
 		Profile:     profileStage,
 		SharedLogin: sharedLogin,
 		SharedPaths: sharedPaths,
-	}); err != nil {
+	}, layout); err != nil {
 		return err
 	}
 	if WindowsHost(locator) != nil {
@@ -1122,7 +1122,11 @@ func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTarg
 
 // InstallWorkerProfileFiles installs the staged launch configuration,
 // ownership marker and profile on the session's target.
-func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, profileHome string, staged StagedWorkerProfile) error {
+func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, profileHome string, staged StagedWorkerProfile, layout core.WorkerRootLayout) error {
+	return installWorkerProfileFiles(executor, locator, sessionID, workerRoot, profileHome, staged, layout.Settings)
+}
+
+func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, profileHome string, staged StagedWorkerProfile, settingsName string) error {
 	launchConfig, ownership, profileStage := staged.Launch, staged.Ownership, staged.Profile
 	peer := filepath.Join(filepath.Dir(ownership), core.WorkerPeerFile)
 	switch locator.Kind {
@@ -1145,12 +1149,12 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 			}
 		}
 		if localWindows(locator) {
-			return installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer)
+			return installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer, settingsName)
 		}
 		for _, command := range []core.CommandSpec{
 			core.NewCommandSpec("mkdir", []string{"-p", workerRoot}).
 				WithPurpose("create local bare worker directory"),
-			core.NewCommandSpec("cp", []string{launchConfig, workerRoot + "/launch.json"}).
+			core.NewCommandSpec("cp", []string{launchConfig, workerRoot + "/" + settingsName}).
 				WithPurpose("install local worker launch configuration"),
 			core.NewCommandSpec("cp", []string{ownership, workerRoot + "/ownership.json"}).
 				WithPurpose("install local worker ownership marker"),
@@ -1166,16 +1170,16 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		if err := UnlinkHostBareProfileHome(executor, locator, sessionID, profileHome); err != nil {
 			return err
 		}
-		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
+		return installWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths, settingsName)
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
 		if ssh := WindowsHost(locator); ssh != nil {
 			controlRoot, err := core.WorkerRoot(locator, sessionID)
 			if err != nil {
 				return err
 			}
-			return installWorkerOverWindowsSSH(executor, ssh, workerRoot, controlRoot, profileHome, launchConfig, ownership, profileStage)
+			return installWorkerOverWindowsSSHNamed(executor, ssh, workerRoot, controlRoot, profileHome, launchConfig, ownership, profileStage, settingsName)
 		}
-		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
+		return installWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths, settingsName)
 	default:
 	}
 	endpoint, ok := locator.ContainerEndpoint()
@@ -1200,7 +1204,7 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		}
 	}
 
-	launchInstalled := workerRoot + "/launch.json"
+	launchInstalled := workerRoot + "/" + settingsName
 	ownershipInstalled := workerRoot + "/ownership.json"
 	peerInstalled := workerRoot + "/peer.json"
 	copyInto := func(source, destination string) core.CommandSpec {
@@ -1230,7 +1234,7 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 	commands := []core.CommandSpec{
 		containerExec("mkdir", "-p", workerRoot, profileHome).
 			WithPurpose("create target worker directories"),
-		copyInto(stagedFile(launchConfig, "launch.json"), launchInstalled).
+		copyInto(stagedFile(launchConfig, "settings.json"), launchInstalled).
 			WithPurpose("upload worker launch configuration"),
 		copyInto(stagedFile(ownership, "ownership.json"), ownershipInstalled).
 			WithPurpose("upload worker ownership marker"),
@@ -1248,7 +1252,7 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		// command of their own and stay out of argv. The first step unpacks
 		// them into the staging the profile upload created.
 		workerFiles, err := workerFilesArchive([]workerFile{
-			{"launch.json", launchConfig},
+			{"settings.json", launchConfig},
 			{"ownership.json", ownership},
 			{"peer.json", peer},
 		})
@@ -1415,22 +1419,26 @@ func ProfileClearSpec(harness core.HarnessKind) (paths []string, protectedPaths 
 }
 
 // InstallReloadCandidate stages a reload candidate under
-// `<worker_root>/reload-candidates/<candidate_id>`, through the same transfer
+// the live worker's candidate layout, through the same transfer
 // paths as a worker's own files, with no login links in the private overlay,
 // then uploads its manifest. Live files are not touched.
 func InstallReloadCandidate(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, candidateID string, manifest string, staged StagedWorkerProfile) error {
 	if err := core.ValidateCandidateID(candidateID); err != nil {
 		return err
 	}
-	root := workerRoot + "/" + core.ReloadCandidatesDir + "/" + candidateID
+	layout, err := SettledWorkerRootLayout(executor, locator, workerRoot, "")
+	if err != nil {
+		return err
+	}
+	root := workerRoot + "/" + layout.ReloadCandidates + "/" + candidateID
 	// Reuse the exact transfer paths, with no login links in the private overlay.
-	if err := InstallWorkerProfileFiles(executor, locator, sessionID, root, root+"/profile", StagedWorkerProfile{
+	if err := installWorkerProfileFiles(executor, locator, sessionID, root, root+"/profile", StagedWorkerProfile{
 		Launch:      staged.Launch,
 		Ownership:   staged.Ownership,
 		Profile:     staged.Profile,
 		SharedLogin: nil,
 		SharedPaths: staged.SharedPaths,
-	}); err != nil {
+	}, layout.Settings); err != nil {
 		return err
 	}
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
@@ -1475,8 +1483,12 @@ func RemoveReloadCandidate(executor core.CommandExecutor, locator *core.TargetsT
 	if err := core.ValidateCandidateID(candidateID); err != nil {
 		return err
 	}
-	path := workerRoot + "/" + core.ReloadCandidatesDir + "/" + candidateID
-	_, err := targets.ExecuteChecked(executor, core.LocatorCommand(core.SshTrafficClassControl, locator,
+	layout, err := SettledWorkerRootLayout(executor, locator, workerRoot, "")
+	if err != nil {
+		return err
+	}
+	path := workerRoot + "/" + layout.ReloadCandidates + "/" + candidateID
+	_, err = targets.ExecuteChecked(executor, core.LocatorCommand(core.SshTrafficClassControl, locator,
 		[]string{"rm", "-rf", "--", path}).WithPurpose("remove reload candidate"))
 	return err
 }
@@ -1502,17 +1514,14 @@ func UploadWorkerFile(executor core.CommandExecutor, ssh *core.SshTarget, source
 	return err
 }
 
-// InstallWorkerOverSSH installs the session-private SSH metadata; binary
-// installation is shared with creation, upgrades and recovery in
-// InstallWorkerBinary.
-func InstallWorkerOverSSH(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot string, profileHome string, launchConfig string, ownership string, profileStage string, sharedPaths []string) error {
+func installWorkerOverSSH(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot, profileHome, launchConfig, ownership, profileStage string, sharedPaths []string, settingsName string) error {
 	if _, err := targets.ExecuteChecked(executor,
 		core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"mkdir", "-p", workerRoot, profileHome}).
 			WithPurpose("create SSH worker directories")); err != nil {
 		return err
 	}
 	for _, file := range []struct{ source, remote string }{
-		{launchConfig, workerRoot + "/launch.json"},
+		{launchConfig, workerRoot + "/" + settingsName},
 		{ownership, workerRoot + "/ownership.json"},
 		{filepath.Join(filepath.Dir(ownership), core.WorkerPeerFile), workerRoot + "/peer.json"},
 	} {

@@ -87,7 +87,9 @@ type WorkerRecoveryPlan struct {
 	LivenessProbe targets.WorkerControlPlan
 
 	// ExitRecord reads the previous exit record; remote Windows uses its probe.
-	ExitRecord          *targets.WorkerExitRecordRead
+	ExitRecord *targets.WorkerExitRecordRead
+	// ReadExitFromRoot builds the reader after selecting the root layout.
+	ReadExitFromRoot    bool
 	WindowsProbeLocator *core.TargetsTargetLocator
 	WindowsProbeRoot    string
 
@@ -99,6 +101,9 @@ type WorkerRecoveryPlan struct {
 	// paired. Configuration bytes travel through redacted stdin only when
 	// their digest is stale.
 	LaunchRefresh *WorkerLaunchRefreshPlan
+	// LaunchLocator and LaunchRoot identify the target fence for recovery.
+	LaunchLocator core.TargetsTargetLocator
+	LaunchRoot    string
 	Restart       targets.WorkerControlPlan
 }
 
@@ -146,11 +151,7 @@ type DeferredWorkerBinaryRefresh struct {
 }
 
 type WorkerLaunchRefreshPlan struct {
-	LocalPath       string
-	LocalBody       []byte
-	ExpectedSHA256  string
-	InstalledDigest core.CommandSpec
-	Replace         core.CommandPlan
+	Settings []byte
 }
 
 // HarnessPreparationFailure is a harness that could not be prepared for a

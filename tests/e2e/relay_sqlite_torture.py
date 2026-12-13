@@ -4,6 +4,8 @@
 All worker roots, homes and sockets are created in temporary directories.
 """
 
+import worker_launch
+
 import argparse
 import json
 import os
@@ -177,7 +179,7 @@ class Worker:
 
     def start(self, preexec_fn=None):
         self.process = subprocess.Popen(
-            [str(self.binary), '--login-environment-ready', 'worker', 'run', '--root', str(self.root), '--config', str(self.config)],
+            worker_launch.argv(self.binary, self.root, self.config, env=self.env, login_environment_ready=True),
             stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log, env=self.env,
             start_new_session=True, preexec_fn=preexec_fn)
         deadline = time.monotonic() + 30
@@ -290,8 +292,8 @@ def format_diagnostics(base, root, max_bytes=4096):
     for label, path in (
         ('worker-output.log', base / 'worker-output.log'),
         ('worker.log', root / 'worker.log'),
-        ('worker-startup.json', root / 'worker-startup.json'),
-        ('worker-exit.json', root / 'worker-exit.json'),
+        ('worker-startup.json', root / worker_launch.layout(root)['startup']),
+        ('worker-exit.json', root / worker_launch.layout(root)['exit']),
     ):
         if path.is_file():
             data = path.read_bytes()
@@ -861,13 +863,13 @@ def main():
                     destination = args.evidence / case
                     destination.mkdir(parents=True, exist_ok=True)
                     for source in (base / 'worker-output.log', base / 'bridge-pids.jsonl',
-                                   worker.root / 'worker.log', worker.root / 'worker-startup.json',
-                                   worker.root / 'worker-exit.json',
+                                   worker.root / 'worker.log', worker.root / worker_launch.layout(worker.root)['startup'],
+                                   worker.root / worker_launch.layout(worker.root)['exit'],
                                    worker.root / 'mailbox-hook-timing.jsonl',
                                    worker.root / 'mailbox-hook-timing.jsonl.1', base / 'bridge-prompts.jsonl',
                                    base / 'bridge-steers.jsonl'):
                         if source.is_file():
-                            shutil.copy2(source, destination / source.name)
+                            shutil.copy2(source, destination / ({worker_launch.layout(worker.root)["startup"]: "worker-startup.json", worker_launch.layout(worker.root)["exit"]: "worker-exit.json"}.get(source.name, source.name)))
                     if failed:
                         print(f'relay-torture: preserved failure evidence for {case} in {destination}',
                               file=sys.stderr, flush=True)

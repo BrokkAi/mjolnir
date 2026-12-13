@@ -8,12 +8,98 @@ package sessionruntime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
+
+type fencedRestartExecutor struct {
+	ctExecutor
+	live     bool
+	commands []string
+	record   worker.LaunchRecord
+}
+
+func newFencedRestartExecutor(live bool) *fencedRestartExecutor {
+	e := &fencedRestartExecutor{live: live}
+	e.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+		switch {
+		case strings.Contains(strings.Join(c.Args, " "), "finish-cutover"):
+			e.commands = append(e.commands, "settle")
+			return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
+		case c.Program == "probe":
+			e.commands = append(e.commands, "probe")
+			if e.live {
+				return core.CommandOutput{Stdout: []byte("alive")}, nil
+			}
+			return core.CommandOutput{Stdout: []byte("dead")}, nil
+		case strings.Contains(strings.Join(c.Args, " "), "read-launch"):
+			e.commands = append(e.commands, "read-launch")
+			b, _ := json.Marshal(e.record)
+			return core.CommandOutput{Stdout: b}, nil
+		case strings.Contains(strings.Join(c.Args, " "), "build-id"):
+			e.commands = append(e.commands, "build-id")
+			return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+		case strings.Contains(strings.Join(c.Args, " "), "revoke-launch"):
+			e.commands = append(e.commands, "revoke-launch")
+			return core.CommandOutput{Stdout: []byte(worker.LaunchAlreadyAccepted)}, nil
+		case c.Purpose == "start detached Mjolnir worker":
+			if !strings.Contains(strings.Join(c.Args, " "), e.record.OperationID) || !strings.Contains(strings.Join(c.Args, " "), "--launch-revision") {
+				return core.CommandOutput{}, fmt.Errorf("missing launch identity: %v", c.Args)
+			}
+			e.commands = append(e.commands, "start")
+			return core.CommandOutput{}, nil
+		default:
+			return core.CommandOutput{}, fmt.Errorf("unexpected command: %s %v", c.Program, c.Args)
+		}
+	}
+	return e
+}
+func (e *fencedRestartExecutor) ExecuteWithStdin(c *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	b, err := io.ReadAll(input)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	if string(b) != "{}" {
+		return core.CommandOutput{}, fmt.Errorf("unexpected settings %q", b)
+	}
+	digest := sha256.Sum256(b)
+	foundDigest := false
+	for i, arg := range c.Args {
+		if arg == "--settings-digest" && i+1 < len(c.Args) && c.Args[i+1] == hex.EncodeToString(digest[:]) {
+			foundDigest = true
+		}
+	}
+	if !foundDigest {
+		return core.CommandOutput{}, fmt.Errorf("missing settings digest: %v", c.Args)
+	}
+	e.commands = append(e.commands, "publish-launch")
+	for i, arg := range c.Args {
+		if arg == "--operation-id" && i+1 < len(c.Args) {
+			e.record.OperationID = c.Args[i+1]
+		}
+	}
+	if e.record.OperationID == "" {
+		return core.CommandOutput{}, fmt.Errorf("missing operation: %v", c.Args)
+	}
+	e.record.Revision = 1
+	e.record.State = worker.LaunchPending
+	e.record.BuildID = core.WorkerBuildID()
+	e.record.BootInputs = "/boot"
+	return core.CommandOutput{Stdout: []byte("published")}, nil
+}
 
 func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t *testing.T) {
 	if !isolatedProjectionChild(t, "MJ_DURABLE_RESTART_TEST_CHILD") {
@@ -32,7 +118,12 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 		t.Fatal("the leased relay session is not registered")
 	}
 	record := *stored
-	record.Target = smRecoverySourceTarget()
+	root := filepath.Join(t.TempDir(), core.LeasedRelaySession)
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := core.TargetLocatorLocalBare{WorkerRoot: root}
+	record.Target = target
 	record.State = core.SessionStateRunning
 	prior := "prior-native"
 	record.NativeSessionID = &prior
@@ -40,11 +131,18 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 		t.Fatal(err)
 	}
 	plan := probeAndRestartPlan()
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"replacement","state":"accepted"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan.SourceTarget = target
+	plan.LaunchRoot = root
+	plan.LaunchLocator = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	plan.LaunchRefresh = &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte("{}")}
 	id := record.ID
 	intent := store.WorkerRestartIntent{
 		OperationID:  "replacement",
-		Target:       smRecoverySourceTarget(),
-		DesiredBuild: "new-build",
+		Target:       target,
+		DesiredBuild: core.WorkerBuildID(),
 	}
 	runBlocking := func(work func(ctx context.Context) error) error {
 		_, err := store.WorkerTestRunBlocking(ctx, id, "test intent", core.ProcessExecutor{}, func(ctx context.Context) (struct{}, error) {
@@ -66,7 +164,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 				return store.AdvanceWorkerRestart(ctx, id, intent.OperationID, *phase)
 			})
 		}
-		executor := newRecordingProbeExecutor(true)
+		executor := newFencedRestartExecutor(true)
 		outcome, err := RecoverWorkerControlled(ctx, plan, true, &id, executor)
 		if err != nil {
 			t.Fatal(err)
@@ -74,7 +172,8 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 		if outcome.Kind != WorkerRecoveryOutcomeKindStarting {
 			t.Fatalf("outcome = %+v", outcome)
 		}
-		if got, want := executor.commands(), []string{"probe"}; !reflect.DeepEqual(got, want) {
+		wantCommands := []string{"probe"}
+		if got, want := executor.commands, wantCommands; !reflect.DeepEqual(got, want) {
 			t.Fatalf("commands = %v, want %v", got, want)
 		}
 	}
@@ -83,7 +182,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	if got, err := store.LoadWorkerRestart(id); err != nil || !reflect.DeepEqual(got, &intent) {
 		t.Fatalf("restart intent = %+v, %v; want %+v", got, err, intent)
 	}
-	executor := newRecordingProbeExecutor(false)
+	executor := newFencedRestartExecutor(false)
 	outcome, err := RecoverWorkerControlled(ctx, plan, true, &id, executor)
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +190,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	if outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
 		t.Fatalf("outcome = %+v", outcome)
 	}
-	if got, want := executor.commands(), []string{"probe", "restart"}; !reflect.DeepEqual(got, want) {
+	if got, want := executor.commands, []string{"probe", "read-launch", "revoke-launch", "read-launch", "revoke-launch", "build-id", "read-launch", "publish-launch", "read-launch", "settle", "read-launch", "start"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("commands = %v, want %v", got, want)
 	}
 	stale := intent
@@ -119,6 +218,8 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	}
 	// A first hello without native readiness cannot complete the handoff.
 	snapshot := *smViewAtOrdinal(0).Snapshot
+	build := core.WorkerBuildID()
+	snapshot.WorkerBuild = &build
 	observer, err := store.WorkerTestObservation(ctx, id)
 	if err != nil || observer == nil {
 		t.Fatalf("no observer: %v, %v", observer, err)

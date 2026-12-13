@@ -237,6 +237,7 @@ exit 0
 		quote(restoreSpec),
 		restoreCommand,
 	)
+	enableFencedWorkerFixture(t)
 	// Only the behaviour goes in: the resume installs `MJ_WORKER_BINARY`, the
 	// checked-in dispatcher, as `hel`, and that reads `hel.script` beside it.
 	// A `hel` link planted here would make that install write through it into
@@ -416,10 +417,15 @@ exit 0
 	if _, err := os.Stat(filepath.Join(workerRoot, "restore-spec.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the restore spec was uploaded to the worker root: %v", err)
 	}
-	launchBytes, err := os.ReadFile(filepath.Join(workerRoot, "launch.json"))
+	launchBytes, err := os.ReadFile(filepath.Join(workerRoot, core.FencedWorkerSettingsFile))
 	requireNoError(t, err)
 	var launch core.WorkerLaunchConfig
 	requireNoError(t, json.Unmarshal(launchBytes, &launch))
+	destinationMemory, err := checkpoint.DestinationMemoryFromSettings(launchBytes)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(restoredSpec.DestinationMemory, destinationMemory) {
+		t.Fatal("restore memory paths differ from the published launch")
+	}
 	if launch.Cwd != checkout {
 		t.Fatalf("launch cwd = %q, want %q", launch.Cwd, checkout)
 	}

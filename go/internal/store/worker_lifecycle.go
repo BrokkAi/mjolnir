@@ -16,6 +16,9 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -45,6 +48,9 @@ type workerAdmission struct {
 	sessionID   string
 	operationID string
 	handles     atomic.Int64
+	bootMu      sync.Mutex
+	bootNumber  uint64
+	published   bool
 }
 
 // Clone is another handle on the same permit.
@@ -211,11 +217,38 @@ func (p *WorkerPermit) BeginRestart(ctx context.Context, target core.TargetLocat
 	if err := p.VerifyTarget(target); err != nil {
 		return err
 	}
-	return BeginWorkerRestart(ctx, p.SessionID(), &WorkerRestartIntent{
-		OperationID:  p.OperationID(),
-		Target:       target,
-		DesiredBuild: desiredBuild,
+	return p.beginBoot(func(id string) error {
+		return BeginWorkerRestart(ctx, p.SessionID(), &WorkerRestartIntent{OperationID: id, Target: target, DesiredBuild: desiredBuild})
 	})
+}
+
+// BeginUnpark allocates a boot ID together with the parked-to-running transition.
+func (p *WorkerPermit) BeginUnpark(ctx context.Context, target core.TargetLocator, destination *core.SessionRecord, stagedAwsProfile **string) error {
+	if err := p.VerifyTarget(target); err != nil {
+		return err
+	}
+	return p.beginBoot(func(id string) error {
+		return BeginSubagentUnpark(ctx, p.SessionID(), &WorkerRestartIntent{OperationID: id, Target: target}, destination, stagedAwsProfile)
+	})
+}
+
+func (p *WorkerPermit) beginBoot(begin func(string) error) error {
+	a := p.admission
+	a.bootMu.Lock()
+	defer a.bootMu.Unlock()
+	number := a.bootNumber
+	if a.published {
+		if number == 0 {
+			number = 1
+		}
+		number++
+	}
+	id := a.bootID(number)
+	if err := begin(id); err != nil {
+		return err
+	}
+	a.bootNumber, a.published = number, false
+	return nil
 }
 
 // SettleDeadRestart releases a pending boot. Only a death proved on the
@@ -243,6 +276,54 @@ func (p *WorkerPermit) SessionID() string {
 
 func (p *WorkerPermit) OperationID() string {
 	return p.admission.operationID
+}
+
+func (a *workerAdmission) bootID(number uint64) string {
+	if number < 2 {
+		return a.operationID
+	}
+	return fmt.Sprintf("%s.%d", a.operationID, number)
+}
+
+// BootID is the current boot owned by this permit, shared by all its clones.
+func (p *WorkerPermit) BootID() string {
+	a := p.admission
+	a.bootMu.Lock()
+	defer a.bootMu.Unlock()
+	return a.bootID(a.bootNumber)
+}
+
+// FinishRestart retires the current boot's restart intent, if it still exists.
+func (p *WorkerPermit) FinishRestart(ctx context.Context) error {
+	return FinishWorkerRestart(ctx, p.SessionID(), p.BootID())
+}
+
+// OwnsBoot reports only IDs actually allocated by this permit.
+func (p *WorkerPermit) OwnsBoot(id string) bool {
+	a := p.admission
+	a.bootMu.Lock()
+	defer a.bootMu.Unlock()
+	if id == a.operationID {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(id, a.operationID+".")
+	if !ok {
+		return false
+	}
+	n, err := strconv.ParseUint(suffix, 10, 64)
+	return err == nil && n >= 2 && n <= a.bootNumber && strconv.FormatUint(n, 10) == suffix
+}
+
+// MarkBootPublished reserves the ID before dispatch, including a lost reply.
+func (p *WorkerPermit) MarkBootPublished(id string) error {
+	a := p.admission
+	a.bootMu.Lock()
+	defer a.bootMu.Unlock()
+	if id != a.bootID(a.bootNumber) {
+		return errors.New("worker boot ownership changed")
+	}
+	a.published = true
+	return nil
 }
 
 // WorkerPermitAcquire derives a permit from admission (Rust's

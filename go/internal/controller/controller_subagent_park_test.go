@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 const (
@@ -241,6 +242,64 @@ func (c *parkContainer) answer(command *core.CommandSpec) (core.CommandOutput, b
 		return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, true
 	}
 	args := command.Args
+	if command.Purpose == "inspect worker launch state" || command.Purpose == "read worker launch state" {
+		if len(args) < 2 {
+			return done(nil, errors.New("missing launch state path"))
+		}
+		var root string
+		if command.Purpose == "inspect worker launch state" {
+			root = args[len(args)-2]
+		} else {
+			root = filepath.Dir(args[len(args)-1])
+		}
+		data, err := os.ReadFile(c.path(filepath.Join(root, core.WorkerLaunchStateFile)))
+		if errors.Is(err, fs.ErrNotExist) && command.Purpose == "inspect worker launch state" {
+			info, rootErr := os.Stat(c.path(root))
+			if rootErr != nil || !info.IsDir() {
+				return core.CommandOutput{Status: 2}, true
+			}
+			return core.CommandOutput{Status: 1}, true
+		}
+		if command.Purpose == "inspect worker launch state" && err == nil {
+			return done(nil, nil)
+		}
+		return done(data, err)
+	}
+	for i, arg := range args {
+		if arg == "finish-cutover" {
+			for j := i + 1; j+1 < len(args); j++ {
+				if args[j] == "--root" {
+					result, err := worker.FinishCutover(c.path(args[j+1]))
+					return done([]byte(result), err)
+				}
+			}
+			return done(nil, errors.New("finish-cutover missing root"))
+		}
+		if arg == "read-launch" {
+			for j := i + 1; j+1 < len(args); j++ {
+				if args[j] == "--root" {
+					record, err := worker.ReadLaunchRecord(c.path(args[j+1]))
+					if err != nil {
+						return done(nil, err)
+					}
+					data, err := json.Marshal(record)
+					return done(data, err)
+				}
+			}
+			return done(nil, errors.New("read-launch missing root"))
+		}
+	}
+	if _, rest, ok := strings.Cut(strings.Join(args, " "), "mj-read-suspend-records"); ok {
+		fields := strings.Fields(rest)
+		root := strings.Trim(fields[0], "'")
+		return batchedSuspendProbeAnswer(command, func(name string) ([]byte, bool) {
+			data, err := os.ReadFile(c.path(filepath.Join(root, name)))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				c.t.Errorf("read container fixture %s: %v", name, err)
+			}
+			return data, err == nil
+		}, func() bool { return false }, "")
+	}
 	last := args[len(args)-1]
 	if args[0] == "cp" && len(args) == 3 {
 		_, destination, found := strings.Cut(args[2], ":")

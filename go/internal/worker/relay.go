@@ -227,6 +227,7 @@ type PendingNativeResume struct {
 // without the relay listing its mutations. A Read is not counted, so waits
 // never wake one another.
 type RelayCell struct {
+	rootOwner *WorkerRootOwner
 	// writer owns the relay; nothing else holds it.
 	writer *relayWriter
 	// root and sessionID are the relay's identity, fixed when it opens, so a

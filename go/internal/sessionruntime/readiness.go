@@ -594,9 +594,28 @@ func (c *startingWorkerConnection[Relay]) inspect(ctx context.Context, cancelled
 	// its own node routing and no lifecycle stage, so only the daemon's
 	// per-command log line is lost.
 	executor := core.NewCancellableProcessExecutor(cancelled)
+	_, fenced, err := workerstaging.ReadWorkerRootFence(executor, c.locator, c.workerRoot)
+	if err != nil {
+		return workerstaging.WorkerProbe{}, err
+	}
+	layout := workerstaging.WorkerEvidenceLayout(fenced)
+	if !layout.RequireLaunchID {
+		probe, err := workerstaging.ProbeLegacyWorker(executor, c.locator, c.sessionID, c.workerRoot, layout)
+		if err != nil {
+			return workerstaging.WorkerProbe{}, err
+		}
+		return *probe, nil
+	}
 	probe, err := workerstaging.ProbeWorker(executor, c.locator, c.sessionID, c.workerRoot)
 	if err != nil {
 		return workerstaging.WorkerProbe{}, err
+	}
+	if probe.Startup != nil || probe.Exit != nil {
+		id, err := workerstaging.ExpectedWorkerLaunchID(executor, c.locator, c.workerRoot, c.sessionID)
+		if err != nil {
+			return workerstaging.WorkerProbe{}, err
+		}
+		probe.KeepLaunchEvidence(id)
 	}
 	return *probe, nil
 }
@@ -684,10 +703,9 @@ type startupVerdict struct {
 }
 
 func verdict(probe *workerstaging.WorkerProbe) startupVerdict {
-	// A free Windows root can still contain a previous launch's records,
-	// or a newly detached process that has not taken its lock yet.
-	// Until this launch is identified those records cannot end the wait.
-	if probe.Holder != "" {
+	// Legacy Windows evidence cannot identify the detached launch before it
+	// acquires the root. Retain it for diagnostics, but never end the wait.
+	if probe.Holder != "" && !probe.IdentifiesLaunch() {
 		return startupVerdict{}
 	}
 	// A worker that wrote its exit record, or whose process is gone, will never
@@ -978,16 +996,14 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 			nextProbe = now.Add(workerStartupProbeInterval)
 			if inspected.err == nil {
 				found := inspected.found
-				if found.Holder != "" {
-					launchUnidentified = true
-				}
+				launchUnidentified = !found.IdentifiesLaunch()
 				probeError = nil
 				if found.EvidenceError != "" {
 					probeError = fmt.Errorf("worker records unavailable: %s", found.EvidenceError)
 				}
 				began := probeBegan
 				lastProbeBegan = &began
-				if found.Holder == "" {
+				if found.IdentifiesLaunch() {
 					accepting = accepting || found.Accepting()
 					reachedSocket = reachedSocket || found.ReachedSocket()
 				}

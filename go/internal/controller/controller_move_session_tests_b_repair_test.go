@@ -150,6 +150,7 @@ func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing
 	operation.CancellationRequested = false
 	// The destination harness committed on disk before the worker died.
 	stagedWriteCommittedLaunch(t, fixture.WorkerRoot, operation.OperationID)
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), 0o666))
 	requireNoError(t, store.SaveMoveOperation(&operation))
 	requireNoError(t, store.RecordPendingRetiredLogin(core.LatchRelaySession, &core.PendingRetiredLogin{
 		OperationID:     operation.OperationID,
@@ -164,7 +165,7 @@ func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing
 	stagedInstallSeededRelayScript(t, fixture.WorkerRoot, relayRoot)
 
 	// First daemon: repair persists the commit, stages the destination,
-	// replaces launch.json, then dies before connecting to the relay.
+	// publishes new settings, then dies before connecting to the relay.
 	ctx := context.Background()
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	defer admission.Release()
@@ -173,7 +174,8 @@ func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing
 	defer owner.Release()
 	failedExecutor := stagedMoveExecutor()
 	failedExecutor.FailPurpose = ctlStr("start detached Mjolnir worker")
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, failedExecutor)
+	fencedExecutor := newFenceFixtureExecutor(t, failedExecutor)
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor)
 	if err == nil {
 		t.Fatal("repair with a failing worker start succeeded")
 	}
@@ -193,9 +195,9 @@ func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing
 	if expected, found := interrupted.InPlaceState.ExpectedStoreIDOf(); !found || expected != "store-that-was-replaced" {
 		t.Fatalf("expected store id = %q (found %v)", expected, found)
 	}
-	// Worker replacement overwrote the committed launch receipt.
-	replaced, err := core.WorkerLaunchConfigRead(filepath.Join(fixture.WorkerRoot, "launch.json"))
-	requireNoError(t, err)
+	// The new boot snapshot no longer carries the committed reload receipt.
+	var replaced core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(fencedExecutor.settings, &replaced))
 	if replaced.AcceptedReloadOperationID != nil {
 		t.Fatalf("accepted reload operation = %q", *replaced.AcceptedReloadOperationID)
 	}
@@ -310,7 +312,7 @@ func TestRepairReleasesAnOrphanedHoldWithoutAMoveRow(t *testing.T) {
 }
 
 // Rust: `staged_in_place_tests::committed_destination_repair_case`.
-func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool) {
+func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, interrupted ...bool) {
 	t.Helper()
 	installIsolatedWriter(t)
 	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
@@ -339,7 +341,21 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool) {
 	}
 	operation.InPlaceState.FenceDispatch(storeID)
 	// The destination harness committed on disk before the worker died.
+	legacyPath := filepath.Join(fixture.WorkerRoot, "launch.json")
+	source := tbReadFile(t, legacyPath)
 	stagedWriteCommittedLaunch(t, fixture.WorkerRoot, operation.OperationID)
+	if len(interrupted) != 0 && interrupted[0] {
+		candidate := filepath.Join(fixture.WorkerRoot, core.ReloadCandidatesDir, "candidate")
+		requireNoError(t, os.MkdirAll(candidate, 0700))
+		requireNoError(t, os.WriteFile(filepath.Join(candidate, "launch.json"), tbReadFile(t, legacyPath), 0600))
+		requireNoError(t, os.WriteFile(legacyPath, source, 0600))
+		marker, err := json.Marshal(core.PendingInPlaceReload{OperationID: operation.OperationID, CandidateID: "candidate"})
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.PendingReloadFile), marker, 0600))
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600))
+	} else {
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, legacyPath), 0o666))
+	}
 	requireNoError(t, store.SaveMoveOperation(&operation))
 	tbSeedSessionError(t, &fixture, ctlStr("worker died after the reload committed"))
 	stagedInstallSeededRelayScript(t, fixture.WorkerRoot, relayRoot)
@@ -349,8 +365,11 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool) {
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, stagedMoveExecutor())
-	requireNoError(t, err)
+	fencedExecutor := newFenceFixtureExecutor(t, stagedMoveExecutor())
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor)
+	if err != nil {
+		t.Fatalf("repair: %v; persisted profile: %s", err, tbLoadSession(t).LastProfile)
+	}
 	repaired := tbLoadSession(t)
 	if repaired.State != core.SessionStateRunning {
 		t.Fatalf("state = %v, last error %v", repaired.State, repaired.LastError)
@@ -365,7 +384,7 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool) {
 		t.Fatalf("settings.json profile = %v", staged["profile"])
 	}
 	var launch core.WorkerLaunchConfig
-	requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), &launch))
+	requireNoError(t, json.Unmarshal(fencedExecutor.settings, &launch))
 	// The restarted launch uses the staged profile that the destination
 	// staging just filled; the settings check above proves its owner.
 	if launch.HarnessHome != filepath.Join(fixture.WorkerRoot, "profile") {
@@ -389,5 +408,12 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool) {
 	}
 	if !stagedSubagentAdmissionOpen(t, relayRoot) {
 		t.Fatal("sub-agent admission is closed")
+	}
+}
+
+func TestRepairFindsCommittedLegacyMoveDuringCutover(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairCase(t, false, true)
 	}
 }

@@ -6,6 +6,7 @@ package workerstaging
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -757,7 +759,8 @@ func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
 	}
 	const session = "0123456789abcdef0123456789abcdef"
 	root := filepath.Join(t.TempDir(), "Application Support", "0123456789abcdef0123456789abcdef")
-	writeFixture(t, filepath.Join(root, core.WorkerStartupFile), []byte(`{
+	writeFixture(t, filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{}`))
+	writeFixture(t, filepath.Join(root, core.FencedWorkerStartupFile), []byte(`{
   "step": "harness-resolve",
   "pid": 999999999,
   "steps": [
@@ -765,7 +768,7 @@ func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
     { "step": "harness-resolve", "at": "2026-09-30T03:20:44.173Z" }
   ]
 }`))
-	writeFixture(t, filepath.Join(root, core.WorkerExitFile), []byte("{\n  \"reason\": \"panic\",\n  \"refusal\": null\n}"))
+	writeFixture(t, filepath.Join(root, core.FencedWorkerExitFile), []byte("{\n  \"reason\": \"panic\",\n  \"refusal\": null\n}"))
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 
 	probe, err := ProbeWorker(core.ProcessExecutor{}, &locator, session, root)
@@ -795,7 +798,10 @@ func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
 func TestAProbeThatPrintsSomethingElseIsAnError(t *testing.T) {
 	const session = "0123456789abcdef0123456789abcdef"
 	garbage := func() *workerTestExecutor {
-		return &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Purpose == "inspect worker launch state" {
+				return core.CommandOutput{Status: 1}, nil
+			}
 			return commandOutputOf(0, "{\"startup\":{\"step\":\"start\"}--- worker.log", ""), nil
 		}}
 	}
@@ -885,7 +891,10 @@ func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.
 		// Rust's permit is a statement temporary, released once
 		// start_worker returns; the next start takes a fresh one.
 		permit := workerPermitFor(t, id, "test start")
-		err = StartWorker(permit, executor, &locator, root, &github)
+		err = AdmitWorkerStart(permit, executor, &locator, root, &github)
+		if err == nil {
+			_, err = targets.ExecuteChecked(executor, StartFencedWorkerCommand(&locator, root, "boot.json", "test-id", 1))
+		}
 		permit.Release()
 		if err != nil {
 			t.Fatal(err)
@@ -895,7 +904,7 @@ func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.
 		if commands[0].Purpose != "install configured session GitHub token" {
 			t.Fatal(commands[0].Purpose)
 		}
-		if !slices.ContainsFunc(commands[1].Args, func(arg string) bool { return strings.Contains(arg, "worker-launch.XXXXXXXX") }) {
+		if !slices.ContainsFunc(commands[1].Args, func(arg string) bool { return strings.Contains(arg, "worker-launch-test-id.log") }) {
 			t.Fatalf("%q", commands[1].Args)
 		}
 		if strings.Contains(fmt.Sprintf("%#v", commands), "github_pat_at_start") {
@@ -904,7 +913,7 @@ func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.
 		var script string
 		for _, command := range commands {
 			for _, argument := range command.Args {
-				if script == "" && strings.Contains(argument, "worker-launch.XXXXXXXX") {
+				if script == "" && strings.Contains(argument, "worker-launch-test-id.log") {
 					script = argument
 				}
 			}
@@ -930,7 +939,7 @@ func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.
 			t.Fatal(err)
 		}
 		permit = workerPermitFor(t, session.ID, "credential-free start")
-		err = StartWorker(permit, executor, &locator, root, &github)
+		err = AdmitWorkerStart(permit, executor, &locator, root, &github)
 		permit.Release()
 		if err != nil {
 			t.Fatal(err)
@@ -1149,7 +1158,7 @@ func installOnSSHHost(t *testing.T, executor *sshHostExecutor, fixture *PodmanIn
 		t.Fatal(err)
 	}
 	if err := InstallWorkerFiles(executor, locator, session, root, root+"/profile", WorkerInstallHost{Path: fixture.WorkerBinary},
-		fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil); err != nil {
+		fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil, core.WorkerRootLayouts(false)); err != nil {
 		t.Fatal(err)
 	}
 	return renderedCommands(executor.recorder.take())
@@ -1331,7 +1340,7 @@ func TestDockerUploadsAndReplacementsAreUsableByTheNonRootWorker(t *testing.T) {
 			return err
 		}
 		if err := InstallWorkerFiles(process, &locator, session, root, profile, WorkerInstallHost{Path: fixture.WorkerBinary},
-			fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil); err != nil {
+			fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil, core.WorkerRootLayouts(false)); err != nil {
 			return err
 		}
 		owner, err := store.WorkerTestPermit(context.Background(), session, "test binary replacement")
@@ -1414,7 +1423,7 @@ func TestPodmanWorkerStartAndUpgradeUseEachContainersRecordedIdentity(t *testing
 		{"local", core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: localName}},
 		{"ssh", core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshPodman, SSH: ssh, ContainerID: localName}},
 	} {
-		start := StartWorkerCommand(&entry.locator, "/var/lib/hel/workers/session")
+		start := StartFencedWorkerCommand(&entry.locator, "/var/lib/hel/workers/session", "boot.json", "test-id", 1)
 		startText := start.Program + " " + strings.Join(start.Args, " ")
 		if strings.Contains(startText, "--user") {
 			t.Fatalf("%s worker start must inherit the configured container user: %s", entry.kind, startText)
@@ -1443,5 +1452,51 @@ func TestPodmanWorkerStartAndUpgradeUseEachContainersRecordedIdentity(t *testing
 				t.Fatalf("%s worker promotion must inherit the configured user: %s", entry.kind, command)
 			}
 		}
+	}
+}
+
+func TestFencedWorkerStartCarriesIdentity(t *testing.T) {
+	for _, locator := range []core.TargetsTargetLocator{
+		{Kind: core.TargetsTargetLocatorLocalBare},
+		{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "container"},
+		{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}},
+	} {
+		command := StartFencedWorkerCommand(&locator, "root", "boot.json", "worker-owner-test", 17)
+		text := command.Program + " " + strings.Join(command.Args, " ")
+		for _, field := range []string{"boot.json", "--launch-id", "worker-owner-test", "--launch-revision", "17"} {
+			if !strings.Contains(text, field) {
+				t.Fatalf("%v launch missing %q: %s", locator.Kind, field, text)
+			}
+		}
+	}
+}
+
+func TestFenceCommandUsesPreparedExecutable(t *testing.T) {
+	for _, locator := range []core.TargetsTargetLocator{
+		{Kind: core.TargetsTargetLocatorLocalBare},
+		{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "container"},
+		{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}},
+	} {
+		command := launchfence.Command(&locator, "prepared-worker", "revoke-launch", "--root", "root")
+		text := command.Program + " " + strings.Join(command.Args, " ")
+		if !strings.Contains(text, "prepared-worker") || !strings.Contains(text, "revoke-launch") {
+			t.Fatalf("%v command did not use the prepared worker: %s", locator.Kind, text)
+		}
+	}
+}
+
+func TestLaunchRefreshPlanRetainsExactSettingsBytes(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(t.TempDir(), "test-session")}
+	launch := &core.WorkerLaunchConfig{SessionID: "test-session", BridgeCommand: "fixture"}
+	plan, err := WorkerLaunchRefreshPlan(locator, "test-session", launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Settings) == 0 {
+		t.Fatal("missing publication settings")
+	}
+	want, err := EncodeWorkerLaunchSettings(launch)
+	if err != nil || !bytes.Equal(plan.Settings, want) {
+		t.Fatalf("settings differ: %v", err)
 	}
 }

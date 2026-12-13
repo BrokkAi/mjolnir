@@ -9,7 +9,10 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -72,6 +75,8 @@ type wakeTarget struct {
 	admission         async.Mutex[*core.UpgradeWork]
 	gate              *core.Gate
 	observing         *async.Notify
+	launch            async.Mutex[worker.LaunchRecord]
+	settings          async.Mutex[[]byte]
 }
 
 func newWakeTarget(t *testing.T) *wakeTarget {
@@ -108,6 +113,57 @@ func (w *wakeTarget) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, 
 	return w.ExecuteWithStdin(command, input)
 }
 
+// ExecuteWithStdin models publication of a fenced launch, including its settings.
+func (w *wakeTarget) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if !slices.Contains(command.Args, "publish-launch") {
+		return core.CommandOutput{}, errors.New("unexpected streamed command")
+	}
+	data, err := io.ReadAll(input)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	arg := func(name string) string {
+		i := slices.Index(command.Args, name)
+		if i < 0 || i+1 >= len(command.Args) {
+			return ""
+		}
+		return command.Args[i+1]
+	}
+	digest := sha256.Sum256(data)
+	var settings core.WorkerLaunchConfig
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return core.CommandOutput{}, err
+	}
+	if hex.EncodeToString(digest[:]) != arg("--settings-digest") {
+		return core.CommandOutput{}, errors.New("settings digest mismatch")
+	}
+	var result worker.LaunchResult
+	w.launch.With(func(r *worker.LaunchRecord) {
+		if strconv.FormatUint(r.Revision, 10) != arg("--expected-revision") || string(r.State) != arg("--expected-state") {
+			result = worker.LaunchUnexpectedRevision
+			return
+		}
+		*r = worker.LaunchRecord{Revision: r.Revision + 1, State: worker.LaunchPending, OperationID: arg("--operation-id"), BuildID: arg("--build-id"), BootInputs: "/fixture/boot.json"}
+		result = worker.LaunchPublished
+	})
+	if result == worker.LaunchPublished {
+		w.settings.With(func(current *[]byte) { *current = data })
+		root := arg("--root")
+		if w.container != nil {
+			root = w.container.path(root)
+		}
+		var record []byte
+		w.launch.With(func(r *worker.LaunchRecord) { record, _ = json.Marshal(r) })
+		if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), record, 0600); err != nil {
+			return core.CommandOutput{}, err
+		}
+		if err := os.WriteFile(filepath.Join(root, core.FencedWorkerSettingsFile), data, 0600); err != nil {
+			return core.CommandOutput{}, err
+		}
+	}
+	return core.CommandOutput{Stdout: []byte(result)}, nil
+}
+
 // Rust: the trait default of `CommandExecutor::execute_cleanup`.
 func (w *wakeTarget) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
 	return w.Execute(command)
@@ -121,6 +177,53 @@ func (w *wakeTarget) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time
 // Rust: `CommandExecutor::execute`.
 func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	w.recordPurpose(command.Purpose)
+	if slices.Contains(command.Args, "finish-cutover") {
+		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
+	}
+	if command.Purpose == "inspect worker launch state" {
+		fenced := false
+		w.launch.With(func(record *worker.LaunchRecord) { fenced = record.State != "" })
+		if !fenced {
+			return core.CommandOutput{Status: 1}, nil
+		}
+		return core.CommandOutput{}, nil
+	}
+	if slices.Contains(command.Args, "build-id") {
+		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+	}
+	if slices.Contains(command.Args, "read-launch") {
+		var data []byte
+		w.launch.With(func(r *worker.LaunchRecord) { data, _ = json.Marshal(r) })
+		return core.CommandOutput{Stdout: data}, nil
+	}
+	if slices.Contains(command.Args, "revoke-launch") {
+		var result worker.LaunchResult
+		w.launch.With(func(record *worker.LaunchRecord) {
+			arg := func(name string) string {
+				i := slices.Index(command.Args, name)
+				if i < 0 || i+1 >= len(command.Args) {
+					return ""
+				}
+				return command.Args[i+1]
+			}
+			if strconv.FormatUint(record.Revision, 10) != arg("--expected-revision") || string(record.State) != arg("--expected-state") || record.OperationID != arg("--operation-id") {
+				result = worker.LaunchUnexpectedRevision
+				return
+			}
+			switch record.State {
+			case worker.LaunchPending:
+				record.State = worker.LaunchRevoked
+				result = worker.LaunchDidRevoke
+			case worker.LaunchAccepted:
+				result = worker.LaunchAlreadyAccepted
+			default:
+				result = worker.LaunchAlreadyRevoked
+			}
+			record.Revision++
+		})
+		return core.CommandOutput{Stdout: []byte(result)}, nil
+	}
+
 	if w.container != nil {
 		if output, answered := w.container.answer(command); answered {
 			return output, nil
@@ -134,6 +237,14 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 		}
 	}
 	if command.Purpose == "start detached Mjolnir worker" {
+		w.launch.With(func(r *worker.LaunchRecord) {
+			args := strings.Join(command.Args, " ")
+			for _, value := range []string{"--launch-id", r.OperationID, "--launch-revision", strconv.FormatUint(r.Revision, 10), r.BootInputs} {
+				if value == "" || !strings.Contains(args, value) {
+					w.t.Errorf("fenced start missing %q: %s", value, args)
+				}
+			}
+		})
 		if journal := w.failedBootJournal; journal != nil {
 			snapshot := core.NewRelaySnapshot(core.LatchRelaySession)
 			if journal.marker == failedBootMarkerPresent || journal.marker == failedBootMarkerStarted {
@@ -486,6 +597,13 @@ const (
 
 // Rust: `Option::as_deref` against `then_some`: both absent, or both the
 // same text.
+func optionalString(value *string) string {
+	if value == nil {
+		return "<nil>"
+	}
+	return *value
+}
+
 func sameOptionalText(got *string, want *string) bool {
 	if got == nil || want == nil {
 		return got == nil && want == nil
@@ -658,6 +776,9 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		}
 		launch.ParkedMove = &parkedMove
 		requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
+		settings, err := os.ReadFile(filepath.Join(workerRoot, "launch.json"))
+		requireNoError(t, err)
+		executor.settings.With(func(data *[]byte) { *data = settings })
 		owner, err := store.WorkerTestPermit(ctx, core.LatchRelaySession, "interrupted parked Move boot")
 		requireNoError(t, err)
 		if owner == nil {
@@ -686,9 +807,11 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	if pendingBoot {
 		outcome, err := controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
-		requireNoError(t, err)
+		if err != nil {
+			t.Fatalf("recovery: %v, purposes: %v", err, executor.recordedPurposes())
+		}
 		if outcome.Outcome != "completed" {
-			t.Fatalf("%+v", outcome)
+			t.Fatalf("%+v, error: %v", outcome, optionalString(outcome.Error))
 		}
 		pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
 		requireNoError(t, err)
@@ -751,7 +874,8 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 			t.Fatalf("yielded %d, held %d, started %d", yielded, held, started)
 		}
 	}
-	launch, err := core.WorkerLaunchConfigRead(filepath.Join(workerRoot, "launch.json"))
+	var launch core.WorkerLaunchConfig
+	executor.settings.With(func(data *[]byte) { err = json.Unmarshal(*data, &launch) })
 	requireNoError(t, err)
 	if crossHarness && launch.Environment["ANTHROPIC_API_KEY"] != "test-only-key" {
 		t.Fatalf("ANTHROPIC_API_KEY = %q", launch.Environment["ANTHROPIC_API_KEY"])
@@ -1148,7 +1272,11 @@ func TestSlowUnparkReleasesHandoffAndItsNextActorPreservesTheLiveBoot(t *testing
 		}
 		target := LatchRelayTarget(root, nil, ReleaseSupportSupported, false)
 		livenessProbe := core.NewCommandSpec("printf", []string{"alive\n"}).WithPurpose("probe Mjolnir worker daemon liveness")
+		backend, workerRoot, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+		requireNoError(t, err)
 		plan := sessiontypes.WorkerRecoveryPlan{
+			LaunchLocator: backend,
+			LaunchRoot:    workerRoot,
 			SourceTarget:  sourceTarget,
 			Target:        nil,
 			Workspace:     nil,

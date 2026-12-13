@@ -7,6 +7,8 @@ are copied into private profiles; source profiles are never modified. All CLI
 calls use --instance mise-d and private configuration/data directories.
 """
 
+import worker_launch
+
 import argparse
 import json
 import os
@@ -166,7 +168,7 @@ destination = "fixture"
                 image = run(["podman", "inspect", "--format", "{{.ImageName}}", cid]).strip()
                 assert image == "ghcr.io/brokkai/mjolnir/session-base:latest", image
                 worker_root = f"/var/lib/hel/workers/{session}"
-                startup = run(["podman", "exec", cid, "cat", worker_root + "/worker-startup.json"])
+                startup = worker_launch.remote_read(run, cid, worker_root, "startup")
                 assert "Install project tools" in startup, startup
                 assert "acp-session-open" in startup, startup
                 (args.artifacts / f"{kind}-startup.json").write_text(startup)
@@ -182,8 +184,12 @@ destination = "fixture"
                 cid = cid or container(session)
                 if cid:
                     containers.add(cid)
+                    worker_root = f"/var/lib/hel/workers/{session}"
                     for filename in ["project-tools.log", "worker-startup.json", "acp-supervisor.log", "worker.log"]:
-                        value = run(["podman", "exec", cid, "cat", f"/var/lib/hel/workers/{session}/{filename}"], check=False)
+                        if filename == "worker-startup.json":
+                            value = worker_launch.remote_read(run, cid, worker_root, "startup", check=False)
+                        else:
+                            value = run(["podman", "exec", cid, "cat", f"{worker_root}/{filename}"], check=False)
                         (args.artifacts / f"{kind}-{filename}").write_text(value)
                 cli("destroy", "--session", session, check=False)
             (args.artifacts / "results.json").write_text(json.dumps(results, indent=2))

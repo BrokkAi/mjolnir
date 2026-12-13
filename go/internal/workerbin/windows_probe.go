@@ -20,6 +20,28 @@ type windowsProbeRecords struct {
 }
 
 func runWindowsProbe(command workerCommandWindowsProbe) error {
+	if command.mode == "settings" || command.mode == "settings-legacy" || command.mode == "settings-fenced" {
+		if err := worker.SettleStandaloneRoot(command.root); err != nil {
+			return err
+		}
+		var path string
+		var err error
+		if command.settingsName != "" {
+			path = filepath.Join(command.root, command.settingsName)
+		} else if command.mode == "settings" {
+			path, err = core.CurrentLocalWorkerSettingsPath(command.root)
+		} else {
+			path = filepath.Join(command.root, core.CurrentWorkerSettingsName(command.mode == "settings-fenced"))
+		}
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return writeStdout(data)
+	}
 	read := func(name string) (json.RawMessage, error) {
 		data, err := os.ReadFile(filepath.Join(command.root, name))
 		if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
@@ -33,8 +55,12 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		}
 		return data, nil
 	}
-	if command.mode == "exit" {
-		data, err := os.ReadFile(filepath.Join(command.root, core.WorkerExitFile))
+	if command.mode == "exit" || command.mode == "fenced-exit" {
+		name := core.WorkerRootLayouts(command.mode == "fenced-exit").ExitEvidence
+		if command.exitName != "" {
+			name = command.exitName
+		}
+		data, err := os.ReadFile(filepath.Join(command.root, name))
 		if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
 			data, err = []byte("null"), nil
 		}
@@ -60,19 +86,27 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		}
 		return writeStdout([]byte("missing\n"))
 	}
-	if command.mode != "probe" {
+	if command.mode != "probe" && command.mode != "fenced-probe" {
 		return fmt.Errorf("unknown probe mode %q", command.mode)
 	}
 	type result struct {
 		records windowsProbeRecords
 		err     error
 	}
+	layout := core.WorkerRootLayouts(command.mode == "fenced-probe")
+	startupName, exitName := layout.StartupEvidence, layout.ExitEvidence
+	if command.startupName != "" {
+		startupName = command.startupName
+	}
+	if command.exitName != "" {
+		exitName = command.exitName
+	}
 	observed, err := worker.WorkerRootOwnerProbeUnlocked(command.root, func() result {
-		startup, err := read(core.WorkerStartupFile)
+		startup, err := read(startupName)
 		if err != nil {
 			return result{err: err}
 		}
-		exit, err := read(core.WorkerExitFile)
+		exit, err := read(exitName)
 		if err != nil {
 			return result{err: err}
 		}

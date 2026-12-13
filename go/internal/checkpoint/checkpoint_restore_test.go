@@ -1659,3 +1659,26 @@ func TestAnArchiveCarriesASystemLinesWordsUnderItsOwnSchema(t *testing.T) {
 		t.Fatalf("a schema 18 archive with a system line's words read as %v", err)
 	}
 }
+
+func TestDestinationMemorySpecExcludesLaunchSecrets(t *testing.T) {
+	settings := []byte(`{"environment":{"TOKEN":"secret-env"},"mcp_servers":{"server":{"token":"secret-mcp"}},"project_memory":{"root":"/home/user/memory","baseline_root":"/home/user/base","history_socket":"secret-socket"}}`)
+	memory, err := DestinationMemoryFromSettings(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := CheckpointRestoreSpec{DestinationMemory: memory, QueuePolicy: QueueRestorePolicyRestore}
+	for _, value := range []any{spec, CheckoutRecoverySpec{Restore: spec}} {
+		body, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{"environment", "mcp_servers", "secret-env", "secret-mcp", "secret-socket"} {
+			if bytes.Contains(body, []byte(forbidden)) {
+				t.Fatalf("spec contains %q: %s", forbidden, body)
+			}
+		}
+		if !bytes.Contains(body, []byte("/home/user/memory")) {
+			t.Fatalf("missing destination memory: %s", body)
+		}
+	}
+}

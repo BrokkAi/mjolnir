@@ -189,11 +189,13 @@ func TestAFailedFinalSyncReturnsTheSessionToRunningAndReleasesItsBarrier(t *test
 		requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
 		proxy := LatchRelayProxyCommand(filepath.Join(data, "relay"))
 		core.InstallFakeWorker(workerRoot, "hel", fmt.Sprintf(
-			"case \"$1 $2\" in\n'worker liveness') echo alive;;\n'worker stop') exit 0;;\n'worker proxy') if grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"checkpoint_only\"' '%s/launch.json'; then export MJ_TEST_LATCH_CHECKPOINT_ONLY=1; else unset MJ_TEST_LATCH_CHECKPOINT_ONLY; fi; %s;;\n*) exit 1;;\nesac\n",
+			"case \"$1 $2\" in\n'worker liveness') echo alive;;\n'worker stop') exit 0;;\n'worker proxy') if grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"checkpoint_only\"' '%s/worker-settings.json'; then export MJ_TEST_LATCH_CHECKPOINT_ONLY=1; else unset MJ_TEST_LATCH_CHECKPOINT_ONLY; fi; %s;;\n*) exit 1;;\nesac\n",
 			workerRoot, proxy,
 		))
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		_, err = controller.SuspendSessionManagedControlled(ctx, &admission, core.LatchRelaySession, core.ProcessExecutor{}, &channels.Control,
+		executor := newFenceFixtureExecutor(t, core.ProcessExecutor{})
+		executor.publishFiles = true
+		_, err = controller.SuspendSessionManagedControlled(ctx, &admission, core.LatchRelaySession, executor, &channels.Control,
 			&core.SuspendConsent{}, nil, SuspendSettlementSuspend)
 		if err == nil || !strings.Contains(err.Error(), "injected final sync provider failure") {
 			t.Fatalf("the suspend did not report the provider failure: %v", err)

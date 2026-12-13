@@ -27,6 +27,45 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
+// WorkerLaunchStateFile records the fenced launch layout of a worker root.
+const WorkerLaunchStateFile = "worker-launch-state.json"
+
+// WorkerRootLayout names the files whose ownership changes at launch cutover.
+type WorkerRootLayout struct {
+	Settings, PendingReload, ReloadCandidates, AbandonedCandidates string
+	StartupEvidence, ExitEvidence                                  string
+	RequireLaunchID                                                bool
+}
+
+// WorkerRootLayouts returns the legacy or fenced layout for record presence.
+func WorkerRootLayouts(fenced bool) WorkerRootLayout {
+	if fenced {
+		return WorkerRootLayout{FencedWorkerSettingsFile, FencedPendingReloadFile, FencedReloadCandidatesDir, "fenced-abandoned-reload-candidates", FencedWorkerStartupFile, FencedWorkerExitFile, true}
+	}
+	return WorkerRootLayout{"launch.json", PendingReloadFile, ReloadCandidatesDir, "abandoned-reload-candidates", WorkerStartupFile, WorkerExitFile, false}
+}
+
+// CurrentWorkerSettingsName selects the settings layout from the launch record.
+func CurrentWorkerSettingsName(fenced bool) string { return WorkerRootLayouts(fenced).Settings }
+
+// LocalWorkerRootLayout reads the persisted cutover marker on this machine.
+func LocalWorkerRootLayout(root string) (WorkerRootLayout, error) {
+	_, err := os.Stat(filepath.Join(root, WorkerLaunchStateFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return WorkerRootLayout{}, err
+	}
+	return WorkerRootLayouts(err == nil), nil
+}
+
+// CurrentLocalWorkerSettingsPath selects settings on the machine hosting the root.
+func CurrentLocalWorkerSettingsPath(root string) (string, error) {
+	layout, err := LocalWorkerRootLayout(root)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, layout.Settings), nil
+}
+
 // InstalledHarnessHome is the harness home an installed launch configuration
 // names; ok is false when there is no installed configuration.
 //
@@ -1171,7 +1210,7 @@ func WorkerLaunchConfigRead(path string) (WorkerLaunchConfig, error) {
 	if err != nil {
 		wrapped := fmt.Errorf("parse worker launch config %s with worker build %s: %w", path, WorkerBuildID(), err)
 		if strings.Contains(err.Error(), "unknown field") {
-			return WorkerLaunchConfig{}, fmt.Errorf("the worker may be older than the daemon that wrote launch.json; install the worker built with the running mj: %w", wrapped)
+			return WorkerLaunchConfig{}, fmt.Errorf("the worker may be older than the daemon that wrote the settings; install the worker built with the running mj: %w", wrapped)
 		}
 		return WorkerLaunchConfig{}, wrapped
 	}
@@ -1415,9 +1454,18 @@ func workerLaunchNonNilMap[K comparable, V any](values map[K]V) map[K]V {
 // in-place reload candidates.
 const ReloadCandidatesDir = "reload-candidates"
 
+// FencedReloadCandidatesDir is invisible to workers predating launch fences.
+const FencedReloadCandidatesDir = "fenced-reload-candidates"
+
 // PendingReloadFile is the write-ahead record of a committed in-place
 // reload.
 const PendingReloadFile = "pending-reload.json"
+
+// FencedPendingReloadFile is the fenced worker's committed reload marker.
+const FencedPendingReloadFile = "fenced-pending-reload.json"
+
+// FencedWorkerSettingsFile is the live configuration of a fenced worker.
+const FencedWorkerSettingsFile = "worker-settings.json"
 
 // ReloadCandidateManifestFile is the manifest inside a reload candidate.
 const ReloadCandidateManifestFile = "manifest.json"

@@ -323,6 +323,19 @@ func (f *sshBareTargetWireFake) ExecuteWithoutDeadline(command *core.CommandSpec
 		*recorded = append(*recorded, lifecycleDWireCommand{program: command.Program, args: slices.Clone(command.Args)})
 	})
 	joined := strings.Join(command.Args, " ")
+	if command.Purpose == "inspect worker launch state" {
+		if f.files.has(core.WorkerLaunchStateFile) {
+			return core.CommandOutput{}, nil
+		}
+		return core.CommandOutput{Status: 1}, nil
+	}
+	if command.Purpose == "read worker launch state" {
+		data, found := f.files.get(core.WorkerLaunchStateFile)
+		if !found {
+			data = []byte(`{"revision":0}`)
+		}
+		return core.CommandOutput{Stdout: data}, nil
+	}
 	if f.failedStopObservation != nil && *f.failedStopObservation == command.Purpose &&
 		(!f.loseStopReply || f.files.has(core.WorkerSuspendRequest)) {
 		return core.CommandOutput{}, fmt.Errorf("SSH failed during %s", command.Purpose)

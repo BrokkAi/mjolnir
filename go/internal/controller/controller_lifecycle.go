@@ -3009,7 +3009,7 @@ func (c *Controller) diagnoseSuspensionWorker(ctx context.Context, sessionID str
 	} else {
 		// A diagnosis reports; it never installs or waits on the store.
 		bounded := core.NewBoundedProcessExecutor(5 * time.Second)
-		probe, err = workerstaging.DiagnoseWorkerReadOnly(&bounded, &backend, workerRoot)
+		probe, err = workerstaging.DiagnoseWorkerEvidence(&bounded, &backend, workerRoot, sessionID)
 	}
 	if err != nil {
 		slog.Warn("suspension failure worker diagnostic was unavailable; worker state remains unknown",

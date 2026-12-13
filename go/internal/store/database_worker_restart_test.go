@@ -13,6 +13,62 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+func TestWorkerRestartBuildRequiresCurrentIntent(t *testing.T) {
+	const child = "MJ_TEST_RESTART_BUILD"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::worker_restart::tests", "TestWorkerRestartBuildRequiresCurrentIntent")).
+			Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("build-session", "project")
+	record.State = core.SessionStateRunning
+	if err := SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	gate := core.NewRecoveryGate()
+	attempt, refusal := gate.TryStart(record.ID, core.BackgroundWorkWorkerReplacement)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	defer attempt.Release()
+	permit, err := WorkerPermitAcquire(context.Background(), record.ID, attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer permit.Release()
+	ctx := permit.ScopeBlocking(context.Background())
+	intent := WorkerRestartIntent{OperationID: permit.OperationID(), Target: record.Target}
+	if err := BeginWorkerRestart(ctx, record.ID, &intent); err != nil {
+		t.Fatal(err)
+	}
+	other, err := WorkerPermitAcquire(context.Background(), record.ID, attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Release()
+	if err := RecordWorkerRestartBuild(other.ScopeBlocking(context.Background()), record.ID, intent.OperationID, "old"); err == nil {
+		t.Fatal("a different permit claimed the current intent")
+	}
+	if err := RecordWorkerRestartBuild(ctx, record.ID, "stale", "old"); err == nil {
+		t.Fatal("stale intent changed the build")
+	}
+	if err := RecordWorkerRestartBuild(ctx, record.ID, intent.OperationID, "build-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordWorkerRestartBuild(ctx, record.ID, intent.OperationID, "build-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordWorkerRestartBuild(ctx, record.ID, intent.OperationID, "build-b"); err == nil {
+		t.Fatal("changed build on an existing intent")
+	}
+	stored, err := LoadWorkerRestart(record.ID)
+	if err != nil || stored == nil || stored.DesiredBuild != "build-a" {
+		t.Fatalf("intent = %#v, %v", stored, err)
+	}
+}
+
 func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T) {
 	const child = "MJ_ISOLATED_ENVIRONMENT_PEER_GATES"
 	if _, ok := os.LookupEnv(child); !ok {

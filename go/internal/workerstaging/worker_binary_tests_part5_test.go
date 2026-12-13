@@ -1436,6 +1436,15 @@ func checkLocalReloadCandidateFiles(t *testing.T) {
 	if got := readFixture(t, filepath.Join(root, "launch.json")); got != "live" {
 		t.Fatal(got)
 	}
+	writeFixture(t, filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1}`))
+	if err := InstallReloadCandidate(core.ProcessExecutor{}, &locator, "test-session", root, "fenced", manifest, StagedWorkerProfile{
+		Launch: launch, Ownership: launch, Profile: stage,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFixture(t, filepath.Join(root, core.FencedReloadCandidatesDir, "fenced", core.FencedWorkerSettingsFile)); got != "candidate" {
+		t.Fatalf("fenced settings: %q", got)
+	}
 }
 
 func TestStageSecondaryProfileUsesLayeredCanonicalSkills(t *testing.T) {

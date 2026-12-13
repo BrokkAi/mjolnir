@@ -4,21 +4,20 @@ package sessionruntime
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -80,7 +79,7 @@ type WorkerRecoveryOutcome struct {
 func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (*core.WorkerHarnessStartupFailure, error) {
 
 	exitRecord := plan.ExitRecord
-	if exitRecord == nil && plan.WindowsProbeLocator == nil {
+	if exitRecord == nil && !plan.ReadExitFromRoot && plan.WindowsProbeLocator == nil {
 
 		return nil, nil
 	}
@@ -95,15 +94,25 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	paths := core.SessionStoragePathsOf(plan.SourceTarget, id, workspace)
 	host := paths.Host
 
+	locator, root := &plan.LaunchLocator, plan.LaunchRoot
+	if plan.WindowsProbeLocator != nil {
+		locator, root = plan.WindowsProbeLocator, plan.WindowsProbeRoot
+	}
+	rootLayout, err := workerstaging.SettledWorkerRootLayout(executor, locator, root, "")
+	if err != nil {
+		return nil, fmt.Errorf("read worker evidence layout: %w", err)
+	}
+	layout := workerstaging.WorkerEvidenceLayout(rootLayout.RequireLaunchID)
 	var data []byte
-	var err error
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
-		output, err = workerstaging.RunWindowsWorkerProbeForRecovery(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit")
-		if err == nil && output.Status != 0 {
-			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
-		}
+		output, err = workerstaging.RunWindowsWorkerProbeWithLayout(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit", rootLayout, true)
 		data = output.Stdout
+	} else if plan.ReadExitFromRoot {
+		reader := workerstaging.WorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot, rootLayout)
+		data, err = reader.Read(executor)
+	} else if exitRecord.LocalRoot != "" {
+		data, err = targets.LocalWorkerRecord(exitRecord.LocalRoot, layout.ExitFile)
 	} else {
 		data, err = exitRecord.Read(executor)
 	}
@@ -120,6 +129,23 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	if record == nil {
 		return nil, nil
 	}
+	if !layout.RequireLaunchID {
+		return reportDeadWorkerStartupFailure(record, host, paths), nil
+	}
+	if sessionID == nil {
+		return nil, nil
+	}
+	expected, err := workerstaging.ExpectedWorkerLaunchID(executor, locator, root, *sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("identify the dead worker's launch: %w", err)
+	}
+	if expected == "" || record.LaunchID != expected {
+		return nil, nil
+	}
+	return reportDeadWorkerStartupFailure(record, host, paths), nil
+}
+
+func reportDeadWorkerStartupFailure(record *workerstaging.WorkerExitRecord, host string, paths core.SessionStoragePaths) *core.WorkerHarnessStartupFailure {
 	if core.ReportsNoSpace(record.Reason) {
 		// The record does not say which filesystem refused the write: the
 		// journal is in the worker root, but the harness also writes the
@@ -133,7 +159,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	}
 	// A harness that failed to open for lack of space must not end recovery:
 	// the storage owner restarts it once space returns.
-	return record.HarnessFailedToOpen(), nil
+	return record.HarnessFailedToOpen()
 }
 
 func planWorkspace(plan *sessiontypes.WorkerRecoveryPlan) (string, bool) {
@@ -195,31 +221,12 @@ func RefreshWorkerBinaryIfStale(executor core.CommandExecutor, refresh sessionty
 	return fmt.Errorf("unknown worker binary refresh %T", refresh)
 }
 
-func RefreshWorkerLaunchIfStale(executor core.CommandExecutor, plan *sessiontypes.WorkerLaunchRefreshPlan) error {
-	if plan == nil {
-		return nil
-	}
-	if plan.LocalPath != "" {
-		data, err := os.ReadFile(plan.LocalPath)
-		if err == nil {
-			digest := sha256.Sum256(data)
-			if hex.EncodeToString(digest[:]) == plan.ExpectedSHA256 {
-				return nil
-			}
-		}
-	} else if targets.InstalledDigestMatches(executor, &plan.InstalledDigest, plan.ExpectedSHA256) {
-		return nil
-	}
-	if err := workerstaging.ApplyWorkerLaunchReplacement(executor, plan); err != nil {
-		return fmt.Errorf("replace stale relay worker launch config: %w", err)
-	}
-	return nil
-}
-
 // allowRecoveryWithoutSession is Rust's `cfg!(test)` in
 // recover_worker_admitted: only this package's own tests recover a worker
 // that has no session.
 var allowRecoveryWithoutSession bool
+
+var errRecoveryWorkerNeedsPreparation = errors.New("recovery worker needs preparation")
 
 type windowsRecoveryBinaryState uint8
 
@@ -280,6 +287,20 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				stop := context.AfterFunc(ctx, func() { attempt.Cancellation().Store(true) })
 				defer stop()
 				executor = wrap(core.NewCancellableProcessExecutor(attempt.Cancellation()))
+			}
+			if windowsLocator == nil {
+				if refresh, ok := plan.BinaryRefresh.(sessiontypes.WorkerBinaryRefreshDeferred); ok {
+					var err error
+					staged, err = workerstaging.PrepareRecoveryWorkerBinary(executor, &refresh.Refresh)
+					if err == nil {
+						state = windowsRecoveryBinaryCurrent
+						if staged != nil {
+							state = windowsRecoveryBinaryPinned
+						}
+					}
+					return WorkerRecoveryOutcome{}, false, err
+				}
+				return WorkerRecoveryOutcome{}, false, nil
 			}
 			source, err := workerstaging.WindowsRecoveryWorkerSource(windowsLocator, executor)
 			if err == nil && !localWindows {
@@ -345,7 +366,7 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 					}
 					attempt = started
 				}
-				work := context.WithoutCancel(ctx)
+				work := context.WithValue(context.WithoutCancel(ctx), legacyRecoveryContextKey{}, ctx)
 				cancelled := new(atomic.Bool)
 				var admission *core.SessionAdmission
 				if attempt != nil {
@@ -359,7 +380,8 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 				result, err := recoverWorkerWithAdmission(work, plan, restartUnresponsive, sessionID, admission, wrap(executor), state, staged)
 				return result, err
 			}()
-			if !errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || windowsLocator == nil || retriedPreparation {
+			var needsInstall *launchfence.WorkerInstallRequired
+			if !(errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || errors.Is(err, errRecoveryWorkerNeedsPreparation) || errors.As(err, &needsInstall)) || retriedPreparation {
 				return outcome, err
 			}
 			if preparationError != nil {
@@ -367,18 +389,16 @@ func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan 
 			}
 			cancelled := new(atomic.Bool)
 			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
-			full, blocked, prepareErr := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)), false)
+			full, blocked, prepareErr := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)), needsInstall != nil)
 			stop()
 			if err := ctx.Err(); err != nil {
 				return WorkerRecoveryOutcome{}, err
 			}
 			if blocked {
-				if full.Kind == WorkerRecoveryOutcomeKindAdmissionRefused {
-					return full, nil
-				}
+				return full, nil
 			}
 			if prepareErr != nil {
-				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery worker: %w", prepareErr)
+				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare recovery worker: %w", prepareErr)
 			}
 			retriedPreparation = true
 		}
@@ -451,6 +471,16 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	if recovered == core.TargetRecoveryOutcomeMissing {
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing}, nil
 	}
+	if sessionID != nil {
+		var ready bool
+		_, ready, err = waitForLegacyRecoveryLaunch(ctx, &plan, *sessionID, executor)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		if ready {
+			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+		}
+	}
 	// The probe plan stages the current worker, then runs it.
 	var outputs []core.CommandOutput
 	if plan.WindowsProbeLocator != nil {
@@ -475,6 +505,16 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		return WorkerRecoveryOutcome{}, errors.New("the liveness probe produced no output")
 	}
 	output := outputs[len(outputs)-1]
+	liveness := strings.TrimSpace(core.LossyUTF8(output.Stdout))
+	if sessionID != nil {
+		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, executor, liveness, staged)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		if outcome != nil {
+			return *outcome, nil
+		}
+	}
 	// A replacement may still be replaying its journal after the daemon
 	// that launched it has exited. A lost handshake is not permission to kill
 	// that live process; only a liveness probe proving death permits restart.
@@ -486,7 +526,6 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		}
 		restartPending = intent != nil && reflect.DeepEqual(intent.Target, plan.SourceTarget)
 	}
-	liveness := strings.TrimSpace(core.LossyUTF8(output.Stdout))
 	switch core.WorkerRestartMachineRecoveryOf(liveness, restartPending, restartUnresponsive) {
 	case core.WorkerRestartMachineRecoveryStarting:
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
@@ -502,6 +541,9 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			return *missing, nil
 		}
 		if err := restartOwnedWorkerWithPrepared(ctx, &plan, sessionID, executor, false, state, staged); err != nil {
+			if errors.Is(err, workerstaging.ErrWorkerLaunchOccupied) {
+				return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+			}
 			return WorkerRecoveryOutcome{}, err
 		}
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedUnresponsive}, nil
@@ -522,7 +564,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		}
 		if startupFailure != nil {
 			if sessionID != nil && observedState != nil {
-				outcome, err := settleStartupFailure(ctx, &plan, *sessionID, startupFailure, *observedState, observedRevision)
+				outcome, err := settleStartupFailure(ctx, &plan, *sessionID, executor, startupFailure, *observedState, observedRevision)
 				if err != nil {
 					return WorkerRecoveryOutcome{}, err
 				}
@@ -538,6 +580,9 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			return *missing, nil
 		}
 		if err := restartOwnedWorkerWithPrepared(ctx, &plan, sessionID, executor, true, state, staged); err != nil {
+			if errors.Is(err, workerstaging.ErrWorkerLaunchOccupied) {
+				return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+			}
 			return WorkerRecoveryOutcome{}, err
 		}
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead}, nil
@@ -545,6 +590,191 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
 	}
 	panic(fmt.Sprintf("unclassified worker restart recovery %d", core.WorkerRestartMachineRecoveryOf(liveness, restartPending, restartUnresponsive)))
+}
+
+// resumeRecoveryLaunch continues a dispatch whose acknowledgement was lost
+// with the daemon. The target record, not the new permit's ID, owns the boot.
+func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, liveness string, staged *workerstaging.PreparedWorkerBinary) (*WorkerRecoveryOutcome, error) {
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil || intent == nil || !reflect.DeepEqual(intent.Target, plan.SourceTarget) {
+		return nil, err
+	}
+	phase, err := store.WorkerRestartPhaseOf(sessionID)
+	if err != nil || phase == nil || *phase != store.WorkerRestartPhaseAwaitingReadiness {
+		return nil, err
+	}
+	owner, err := store.Require(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	executable := plan.LaunchRoot + "/hel"
+	if _, ok := targets.WindowsTargetOf(&plan.LaunchLocator); ok {
+		executable = targets.WindowsWorkerBinary(plan.LaunchRoot)
+	}
+	record, fenced, err := workerstaging.ReadWorkerRootFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
+	var needsInstall *launchfence.WorkerInstallRequired
+	preparedControl := false
+	if errors.As(err, &needsInstall) && staged != nil {
+		executable, err = staged.Executable()
+		if err == nil {
+			preparedControl = true
+			record, fenced, err = workerstaging.ReadWorkerRootFenceWithPrepared(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !fenced || record.State == worker.LaunchCutover {
+		return nil, nil // No published launch: the recovery path publishes it.
+	}
+	if !preparedControl && (liveness == "dead" || liveness == "starting") {
+		_, capable, err := workerstaging.ReadInstalledLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot)
+		if err != nil {
+			return nil, err
+		}
+		if !capable {
+			if staged == nil {
+				return nil, &launchfence.WorkerInstallRequired{Root: plan.LaunchRoot}
+			}
+			executable, err = staged.Executable()
+			if err != nil {
+				return nil, err
+			}
+			preparedControl = true
+			record, err = workerstaging.ReadLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	swap, err := core.UpgradeActivityUnlessDraining("worker recovery swap")
+	if err != nil {
+		return nil, err
+	}
+	defer swap.Release()
+	if record.State == worker.LaunchPending && record.OperationID == intent.OperationID && (liveness == "dead" || liveness == "starting") {
+		result, err := workerstaging.SettleLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
+		if err != nil {
+			return nil, err
+		}
+		if result == worker.LaunchOccupied {
+			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+		}
+		record, err = workerstaging.ReadLaunchFence(executor, &plan.LaunchLocator, plan.LaunchRoot, executable)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if record.OperationID == intent.OperationID {
+		switch record.State {
+		case worker.LaunchPending:
+			if liveness != "dead" && liveness != "starting" {
+				if liveness == "alive" {
+					return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+				}
+				return nil, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
+			}
+			build := ""
+			if !preparedControl {
+				build, err = workerstaging.InstalledWorkerBuildID(executor, &plan.LaunchLocator, executable)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if build != record.BuildID || build != core.WorkerBuildID() {
+				result, err := workerstaging.RevokeLaunchFence(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, executable, record)
+				if err != nil {
+					return nil, err
+				}
+				switch result {
+				case worker.LaunchOccupied, worker.LaunchAlreadyAccepted:
+					return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+				case worker.LaunchDidRevoke, worker.LaunchAlreadyRevoked:
+					return nil, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+				default:
+					return nil, fmt.Errorf("worker launch revocation: %s", result)
+				}
+			}
+			if record.BootInputs == "" {
+				return nil, errors.New("pending recovery launch has no boot inputs")
+			}
+			if full, forbidden := storageForbidsRestart(plan, &sessionID); forbidden {
+				return &full, nil
+			}
+			if missing, err := workspaceMissing(executor, plan); err != nil || missing != nil {
+				return missing, err
+			}
+			if err := owner.VerifyTarget(plan.SourceTarget); err != nil {
+				return nil, err
+			}
+			if err := workerstaging.VerifyLaunchPlacement(ctx, owner, &plan.LaunchLocator, plan.LaunchRoot); err != nil {
+				return nil, err
+			}
+			// AwaitingReadiness is durable before admission, so every pending
+			// redispatch must repeat admission, including credential installation.
+			config, admissionErr := core.ConfigLoad()
+			if admissionErr == nil {
+				admissionErr = workerstaging.AdmitWorkerStart(owner, executor, &plan.LaunchLocator, plan.LaunchRoot, &config.Github)
+			}
+			if admissionErr != nil {
+				result, err := workerstaging.RevokeLaunchFence(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, executable, record)
+				if err != nil {
+					return nil, errors.Join(admissionErr, err)
+				}
+				switch result {
+				case worker.LaunchOccupied, worker.LaunchAlreadyAccepted:
+					return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+				case worker.LaunchDidRevoke, worker.LaunchAlreadyRevoked:
+					return nil, errors.Join(admissionErr, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID))
+				default:
+					return nil, errors.Join(admissionErr, fmt.Errorf("worker launch revocation: %s", result))
+				}
+			}
+			command := workerstaging.StartFencedWorkerCommand(&plan.LaunchLocator, plan.LaunchRoot, record.BootInputs, record.OperationID, record.Revision)
+			if _, err := targets.ExecuteChecked(executor, command); err != nil {
+				return nil, err
+			}
+			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+		case worker.LaunchAccepted:
+			if liveness == "dead" {
+				result, err := workerstaging.RevokeLaunchFence(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, executable, record)
+				if err != nil {
+					return nil, err
+				}
+				switch result {
+				case worker.LaunchOccupied:
+					return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+				case worker.LaunchAlreadyAccepted:
+					return nil, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+				default:
+					return nil, fmt.Errorf("check accepted worker launch: %s", result)
+				}
+			}
+			if liveness == "alive" || liveness == "starting" {
+				return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+			}
+			return nil, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
+		case worker.LaunchRevoked:
+			return nil, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+		case worker.LaunchCutover:
+			return nil, errors.New("cutover has a launch identity")
+		}
+	}
+	if record.State == worker.LaunchPending {
+		result, err := workerstaging.RevokeLaunchFence(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, executable, record)
+		if err != nil {
+			return nil, err
+		}
+		switch result {
+		case worker.LaunchOccupied, worker.LaunchAlreadyAccepted:
+			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+		case worker.LaunchDidRevoke, worker.LaunchAlreadyRevoked:
+			return nil, store.FinishWorkerRestart(ctx, sessionID, intent.OperationID)
+		default:
+			return nil, fmt.Errorf("worker launch revocation: %s", result)
+		}
+	}
+	return nil, fmt.Errorf("worker launch %s does not match recovery intent %s", record.OperationID, intent.OperationID)
 }
 
 // workspaceMissing is the WorkspaceMissing outcome when the plan's workspace
@@ -575,7 +805,7 @@ func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRe
 // settleStartupFailure fails the session whose worker died before configuring
 // its harness. It returns the outcome that ends recovery when the record no
 // longer fails (Suppressed), and nil once the failure is recorded.
-func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, failure *core.WorkerHarnessStartupFailure, state core.SessionState, revision string) (*WorkerRecoveryOutcome, error) {
+func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, failure *core.WorkerHarnessStartupFailure, state core.SessionState, revision string) (*WorkerRecoveryOutcome, error) {
 	settling, err := core.UpgradeActivityUnlessDraining("worker startup failure settlement")
 	if err != nil {
 		return nil, err
@@ -583,6 +813,9 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	defer settling.Release()
 	owner, err := store.Require(ctx, sessionID)
 	if err != nil {
+		return nil, err
+	}
+	if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot); err != nil {
 		return nil, err
 	}
 	if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
@@ -628,6 +861,9 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 		}
 		return targets.WindowsTargetOf(&deferred.Locator)
 	}()
+	if deferred != nil && !windowsTarget && state == windowsRecoveryBinaryNotPrepared {
+		return errRecoveryWorkerNeedsPreparation
+	}
 	if deferred != nil && windowsTarget {
 		switch state {
 		case windowsRecoveryBinaryNotPrepared:
@@ -641,15 +877,6 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 		default:
 			return errors.New("invalid Windows recovery preparation state")
 		}
-	} else if deferred != nil {
-		prepared, err := workerstaging.PrepareRecoveryWorkerBinary(executor, deferred)
-		if err != nil {
-			return err
-		}
-		staged = prepared
-		if staged != nil {
-			defer staged.Close()
-		}
 	}
 	swap, err := core.UpgradeActivityUnlessDraining("worker recovery swap")
 	if err != nil {
@@ -658,6 +885,17 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 	defer swap.Release()
 	if owner != nil {
 		if provedDead {
+			prepared := ""
+			if staged != nil {
+				prepared, err = staged.Executable()
+				if err != nil {
+					return err
+				}
+			}
+			err := workerstaging.FenceDeadWorkerWithPrepared(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, prepared)
+			if err != nil {
+				return err
+			}
 			if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
 				return err
 			}
@@ -665,7 +903,7 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 		if err := owner.BeginRestart(ctx, plan.SourceTarget, ""); err != nil {
 			return err
 		}
-		if err := store.AdvanceWorkerRestart(ctx, owner.SessionID(), owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
+		if err := store.AdvanceWorkerRestart(ctx, owner.SessionID(), owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
 			return err
 		}
 	}
@@ -681,48 +919,21 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 			return err
 		}
 	}
-	if err := RefreshWorkerLaunchIfStale(executor, plan.LaunchRefresh); err != nil {
+	if owner == nil || plan.LaunchRefresh == nil || plan.LaunchRefresh.Settings == nil {
+		return errors.New("worker recovery requires an owner and launch settings")
+	}
+	config, err := core.ConfigLoad()
+	if err != nil {
 		return err
 	}
-	if sessionID != nil {
-		id := *sessionID
-		config, err := core.ConfigLoad()
-		if err != nil {
-			return err
-		}
-		if config.Github.SessionTokenPath != nil {
-			session, err := store.ReadDurableSessionRecord(id)
-			if err != nil {
-				return err
-			}
-			if session == nil {
-				return errors.New("session disappeared before installing its GitHub token")
-			}
-			if !session.NoGithubCredentials {
-				backend, err := targets.BackendLocator(plan.SourceTarget, session, &config)
-				if err != nil {
-					return err
-				}
-				root, err := core.WorkerRoot(&backend, id)
-				if err != nil {
-					return err
-				}
-				if err := workerstaging.InstallConfiguredSessionGithubToken(&config.Github, executor, &backend, root); err != nil {
-					return err
-				}
-			}
+	err = workerstaging.StartWorkerDurably(ctx, owner, plan.SourceTarget, executor, &plan.LaunchLocator, plan.LaunchRoot, &config.Github, plan.LaunchRefresh.Settings)
+	if errors.Is(err, workerstaging.ErrWorkerLaunchOccupied) {
+		// Publication did not create this intent's launch. Release it so the
+		// incumbent can reconnect and go through the normal idle swap.
+		if settleErr := owner.FinishRestart(ctx); settleErr != nil {
+			return settleErr
 		}
 	}
-	if owner != nil {
-		effect := core.WorkerRestartMachineBeforeStartWorker()
-		if effect.Kind != core.WorkerRestartMachineEffectKindAdvancePhase {
-			panic("worker launch returned an unrelated effect")
-		}
-		if err := store.AdvanceWorkerRestart(ctx, owner.SessionID(), owner.OperationID(), effect.Phase); err != nil {
-			return err
-		}
-	}
-	_, err = plan.Restart.Execute(executor, workerstaging.ControlWorker{})
 	return err
 }
 
@@ -739,4 +950,9 @@ func RecoverWorkerControlled(ctx context.Context, plan sessiontypes.WorkerRecove
 		admission = &held
 	}
 	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, sessionID, admission, executor, windowsRecoveryBinaryNotPrepared, nil)
+}
+
+// RecoverWorkerControlledPrepared runs the production preparation loop with a test executor.
+func RecoverWorkerControlledPrepared(ctx context.Context, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, executor core.CommandExecutor) (WorkerRecoveryOutcome, error) {
+	return recoverWorkerForSession(ctx, store.WorkerTestGate(), plan, restartUnresponsive, sessionID, func(core.CancellableProcessExecutor) core.CommandExecutor { return executor })
 }

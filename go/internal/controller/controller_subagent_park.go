@@ -19,7 +19,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -546,19 +545,9 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		if err != nil {
 			return struct{}{}, err
 		}
-		command := core.LocatorCommand(core.SshTrafficClassControl, &backend, []string{"cat", workerRoot + "/launch.json"}).
-			WithPurpose("read parked Move worker launch config")
-		output, err := executor.Execute(&command)
+		launch, settings, err := readLaunchConfig(&backend, sessionID, workerRoot, executor)
 		if err != nil {
 			return struct{}{}, err
-		}
-		output, err = core.CheckedCommandOutput(&command, output)
-		if err != nil {
-			return struct{}{}, err
-		}
-		var launch core.WorkerLaunchConfig
-		if err := json.Unmarshal(output.Stdout, &launch); err != nil {
-			return struct{}{}, fmt.Errorf("read staged parked Move launch: %w", err)
 		}
 		var awsProfile *string
 		if value, ok := launch.Environment["AWS_PROFILE"]; ok {
@@ -566,6 +555,9 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		}
 		activeOperationID := intent.OperationID
 		if workerProvedDead(liveness) {
+			if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &backend, workerRoot); err != nil {
+				return struct{}{}, err
+			}
 			current := c.State.Sessions.GetShared(sessionID)
 			if current == nil || current.Target == nil {
 				return struct{}{}, errors.New("parked Move target disappeared")
@@ -577,16 +569,16 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			if err := owner.BeginRestart(ctx, target, ""); err != nil {
 				return struct{}{}, err
 			}
-			if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
+			if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
 				return struct{}{}, err
 			}
-			if err := store.RecordWorkerRestartAwsProfile(ctx, sessionID, owner.OperationID(), awsProfile); err != nil {
+			if err := store.RecordWorkerRestartAwsProfile(ctx, sessionID, owner.BootID(), awsProfile); err != nil {
 				return struct{}{}, err
 			}
-			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github); err != nil {
+			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, settings); err != nil {
 				return struct{}{}, explainProcessExhaustion(fmt.Errorf("%s: %w", restartFromParked.Start, err), &backend, sessionID)
 			}
-			activeOperationID = owner.OperationID()
+			activeOperationID = owner.BootID()
 		}
 		if err := executor.BeginResumableWork(); err != nil {
 			return struct{}{}, err
@@ -718,6 +710,9 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 			if session.Target == nil {
 				return struct{}{}, errors.New("parked child has no target")
 			}
+			if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &backend, workerRoot); err != nil {
+				return struct{}{}, err
+			}
 			if err := owner.SettleDeadRestart(ctx, session.Target); err != nil {
 				return struct{}{}, err
 			}
@@ -751,7 +746,7 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		if err := workerstaging.RefreshInstalledWorkerBinary(executor, &backend, sessionID); err != nil {
 			return struct{}{}, fmt.Errorf("%s: %w", restartFromParked.Replace, err)
 		}
-		if err := staging.installLaunchConfig(ctx, sessionID, &backend, &launch, executor); err != nil {
+		if err := staging.prepareLaunchConfig(ctx, sessionID, &backend, &launch, executor); err != nil {
 			return struct{}{}, err
 		}
 		// Keep container startup concurrency bounded through native readiness,
@@ -778,15 +773,15 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 			destination = moveDestination.V0
 		}
 		stagedAws := staged.AwsProfile
-		if err := store.BeginSubagentUnpark(ctx, sessionID, &store.WorkerRestartIntent{
-			OperationID:  owner.OperationID(),
-			Target:       target,
-			DesiredBuild: "",
-		}, destination, &stagedAws); err != nil {
+		if err := owner.BeginUnpark(ctx, target, destination, &stagedAws); err != nil {
+			return struct{}{}, err
+		}
+		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+		if err != nil {
 			return struct{}{}, err
 		}
 		observed, observeErr := func() (sessionruntime.StandaloneSession, error) {
-			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github); err != nil {
+			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, settings); err != nil {
 				return sessionruntime.StandaloneSession{}, explainProcessExhaustion(fmt.Errorf("%s: %w", restartFromParked.Start, err), &backend, sessionID)
 			}
 			// The active record and boot intent are durable. Handoff may cancel
@@ -811,7 +806,7 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		}
 		// Rust keeps the observing connection until the closure ends.
 		defer observed.Close()
-		if err := store.ActivateWorkerRestart(ctx, sessionID, owner.OperationID()); err != nil {
+		if err := store.ActivateWorkerRestart(ctx, sessionID, owner.BootID()); err != nil {
 			return struct{}{}, err
 		}
 		active, err := store.LoadSessionRecord(sessionID)
@@ -894,52 +889,66 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		}
 	}
 
-	exit, exitErr := func() (*workerstaging.WorkerExitRecord, error) {
-		var data []byte
-		var err error
-		if workerstaging.WindowsHost(backend) != nil {
-			if !dead {
-				return nil, nil
+	// A wake can only use the evidence written by its own launch.
+	layout, layoutErr := workerstaging.SettledWorkerRootLayout(executor, backend, workerRoot, "")
+	if layoutErr != nil {
+		return fmt.Errorf("read the worker launch fence for evidence: %w", layoutErr)
+	}
+	var exit workerstaging.WorkerExitRecord
+	var found bool
+	var exitErr error
+	if windows, ok := targets.WindowsTargetOf(backend); ok && !dead {
+		// Windows probes do not inspect records while the root is held.
+	} else if ok && !windows.Local() {
+		var output core.CommandOutput
+		output, exitErr = workerstaging.RunWindowsWorkerProbeWithLayout(executor, backend, workerRoot, "exit", layout, false)
+		if exitErr == nil {
+			var record *workerstaging.WorkerExitRecord
+			record, exitErr = workerstaging.ReadWorkerExitRecord(output.Stdout)
+			if record != nil {
+				exit, found = *record, true
 			}
-			var output core.CommandOutput
-			output, err = workerstaging.RunWindowsWorkerProbeOperation(executor, backend, workerRoot, "exit")
-			if err == nil && output.Status != 0 {
-				err = fmt.Errorf("read Windows worker exit: %s", output.Stderr)
-			}
-			data = output.Stdout
+		}
+	} else {
+		exit, found, exitErr = readWire[workerstaging.WorkerExitRecord](backend, sessionID, workerRoot, layout.ExitEvidence, executor)
+	}
+	var matchingExit *workerstaging.WorkerExitRecord
+	if found && exitErr == nil {
+		if !layout.RequireLaunchID {
+			matchingExit = &exit
 		} else {
-			record := workerstaging.WorkerExitRecordReadOf(backend, workerRoot)
-			data, err = record.Read(executor)
+			var launchID string
+			launchID, exitErr = workerstaging.ExpectedWorkerLaunchID(executor, backend, workerRoot, sessionID)
+			if exitErr == nil && wakeExitMatchesLaunch(&exit, launchID) {
+				matchingExit = &exit
+			}
 		}
-		if err != nil {
-			return nil, err
-		}
-		record, err := workerstaging.ReadWorkerExitRecord(data)
-		if err != nil {
-			slog.Warn("failed wake left an unreadable exit record; continuing without its exit diagnostic", "session_id", sessionID, "error", err.Error())
-			return nil, nil
-		}
-		return record, nil
+	}
 
-	}()
 	var missingDirectory *core.WorkerHarnessStartupFailure
 	switch {
 	case exitErr != nil:
 		slog.Warn("could not read the failed wake's worker exit record", "session_id", sessionID, "error", exitErr.Error())
-	case exit != nil:
-		failure := exit.HarnessStartupFailure
+	case matchingExit != nil:
+		failure := matchingExit.HarnessStartupFailure
 		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {
 			missingDirectory = failure
 		}
 	}
 	switch core.ChildParkWakeFailureOf(liveness, missingDirectory != nil) {
 	case core.ChildParkWakeFailureMarkError:
-		if err := store.FailSubagentUnpark(ctx, sessionID, owner.OperationID(),
+		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
+			return err
+		}
+		if err := store.FailSubagentUnpark(ctx, sessionID, owner.BootID(),
 			store.SubagentUnparkFailureWorkingDirectoryUnavailable{Value: missingDirectory.Message}); err != nil {
 			return err
 		}
 		return fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, *missingDirectory)
 	case core.ChildParkWakeFailureRollbackToParked:
+		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
+			return err
+		}
 		detail := observeErr.Error()
 		var evidence *core.WakeFailure
 		if staged.Login != nil && core.TextReportsAuthFailure(detail) {
@@ -953,7 +962,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		if moveDestination != nil {
 			rollback = previousSession
 		}
-		if err := store.FailSubagentUnparkWithRollback(ctx, sessionID, owner.OperationID(),
+		if err := store.FailSubagentUnparkWithRollback(ctx, sessionID, owner.BootID(),
 			store.SubagentUnparkFailureRetryable{Detail: detail, Evidence: evidence}, rollback); err != nil {
 			return err
 		}
@@ -961,4 +970,9 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	case core.ChildParkWakeFailureLeaveForActor:
 	}
 	return observeErr
+}
+
+// wakeExitMatchesLaunch excludes evidence from earlier wake attempts.
+func wakeExitMatchesLaunch(exit *workerstaging.WorkerExitRecord, launchID string) bool {
+	return launchID != "" && exit.LaunchID == launchID
 }

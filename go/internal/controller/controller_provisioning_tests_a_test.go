@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,8 +20,53 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+type launchFixtureExecutor struct {
+	*ctlTestExecutor
+	record worker.LaunchRecord
+	steps  []string
+}
+
+func (e *launchFixtureExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	args := command.Args
+	if slices.Contains(args, "finish-cutover") {
+		e.steps = append(e.steps, "settle")
+		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
+	}
+	if slices.Contains(args, "build-id") {
+		e.steps = append(e.steps, "build")
+		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+	}
+	if slices.Contains(args, "read-launch") {
+		e.steps = append(e.steps, "read")
+		body, _ := json.Marshal(e.record)
+		return core.CommandOutput{Stdout: body}, nil
+	}
+	if command.Purpose == "start detached Mjolnir worker" {
+		e.steps = append(e.steps, "start")
+	}
+	return e.ctlTestExecutor.Execute(command)
+}
+func (e *launchFixtureExecutor) ExecuteWithStdin(command *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
+	args := command.Args
+	if !slices.Contains(args, "publish-launch") {
+		return e.ctlTestExecutor.Execute(command)
+	}
+	e.steps = append(e.steps, "publish")
+	for i, arg := range args {
+		if arg == "--operation-id" && i+1 < len(args) {
+			e.record = worker.LaunchRecord{Revision: 1, OperationID: args[i+1], State: worker.LaunchPending, BuildID: core.WorkerBuildID(), BootInputs: "/boot"}
+		}
+	}
+	return core.CommandOutput{Stdout: []byte("published")}, nil
+}
+
+func (e *launchFixtureExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, input)
+}
 
 // provAArgsContainPair is `args.windows(2).any(|pair| pair == [first, second])`.
 func provAArgsContainPair(args []string, first string, second string) bool {
@@ -561,16 +607,18 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller, childID := startupCleanupFixture(t, false)
+	controller, childID := startupCleanupFixtureOn(t, false, func(id string) core.TargetLocator {
+		return core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(core.CurrentDataLayout().Root(), id)}
+	}, core.LatchRelaySession)
 	target := controller.State.Sessions.Index(childID).Target
 	var mu sync.Mutex
 	var purposes []string
-	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+	executor := &launchFixtureExecutor{ctlTestExecutor: &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		mu.Lock()
 		purposes = append(purposes, command.Purpose)
 		mu.Unlock()
 		return core.CommandOutput{Status: 0}, nil
-	}}
+	}}}
 	recorded := func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -595,6 +643,9 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 		if err := owner.BeginRestart(ctx, target, ""); err != nil {
 			return err
 		}
+		if err := owner.MarkBootPublished(owner.BootID()); err != nil {
+			return err
+		}
 		if err := store.AdvanceWorkerRestart(ctx, childID, owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
 			return err
 		}
@@ -608,7 +659,7 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 		// launch on the child's real placement is refused before any
 		// command runs.
 		resetRecorded()
-		err = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &backend, workerRoot, &core.GithubConfig{}, nil)
+		err = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &backend, workerRoot, &core.GithubConfig{}, nil, []byte(`{}`))
 		if err == nil || !strings.Contains(err.Error(), "worker replacement has already launched") {
 			t.Fatalf("launch with attempt 1's intent left = %v, want the duplicate-launch refusal", err)
 		}
@@ -625,14 +676,53 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 		if intent != nil {
 			t.Fatal("retry cleanup left attempt 1's restart intent behind")
 		}
-		// Attempt 2 under the same permit must reach the launch command.
 		resetRecorded()
-		err = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &backend, workerRoot, &core.GithubConfig{}, nil)
+		if err := os.MkdirAll(workerRoot, 0700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(workerRoot, "hel"), nil, 0700); err != nil {
+			return err
+		}
+		stagedInstallLatchRelayProxy(t, workerRoot, t.TempDir())
+		err = controller.RunCreate(ctx, childID, executor, false, false, func() error { return nil }, func() bool { return false })
 		if err != nil {
-			t.Fatalf("attempt 2 launch failed: %v (purposes=%q)", err, recorded())
+			t.Fatalf("retry create: %v (purposes=%q)", err, recorded())
 		}
 		if !slices.Contains(recorded(), "start detached Mjolnir worker") {
 			t.Fatalf("attempt 2 never issued the launch command: %q", recorded())
+		}
+		wantSteps := []string{"build", "read", "publish", "read", "settle", "read", "start"}
+		matched := 0
+		for _, step := range executor.steps {
+			if matched < len(wantSteps) && step == wantSteps[matched] {
+				matched++
+			}
+		}
+		if matched != len(wantSteps) {
+			t.Fatalf("launch ordering = %q, want subsequence %q", executor.steps, wantSteps)
+		}
+		if want := owner.OperationID() + ".2"; owner.BootID() != want || executor.record.OperationID != want {
+			t.Fatalf("retry boot=%q published=%q, want %q", owner.BootID(), executor.record.OperationID, want)
+		}
+		intent, err = store.LoadWorkerRestart(childID)
+		if err != nil || intent != nil {
+			t.Fatalf("retry left restart intent: %+v %v", intent, err)
+		}
+		if err := owner.FinishRestart(ctx); err != nil {
+			t.Fatalf("finish absent intent: %v", err)
+		}
+		if err := store.BeginWorkerRestart(ctx, childID, &store.WorkerRestartIntent{OperationID: "other-boot", Target: target}); err != nil {
+			return err
+		}
+		if err := owner.FinishRestart(ctx); err != nil {
+			return err
+		}
+		intent, err = store.LoadWorkerRestart(childID)
+		if err != nil || intent == nil || intent.OperationID != "other-boot" {
+			t.Fatalf("different boot was retired: %+v %v", intent, err)
+		}
+		if err := store.FinishWorkerRestart(ctx, childID, "other-boot"); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -818,7 +908,7 @@ func startupCleanupFixture(t *testing.T, ownsEnvironment bool) (*Controller, str
 // A parent and its failed child, each placed by `target`. A local bare
 // worker root is a POSIX path a Windows controller cannot record, so a test
 // that must run there places the sessions in a container.
-func startupCleanupFixtureOn(t *testing.T, ownsEnvironment bool, target func(id string) core.TargetLocator) (*Controller, string) {
+func startupCleanupFixtureOn(t *testing.T, ownsEnvironment bool, target func(id string) core.TargetLocator, childIDs ...string) (*Controller, string) {
 	t.Helper()
 	config := sshDockerRegistrationConfig()
 	config.Targets["podman"] = core.TargetTemplateLocalBare{}
@@ -830,6 +920,9 @@ func startupCleanupFixtureOn(t *testing.T, ownsEnvironment bool, target func(id 
 	parent.Target = target(provisionedSession)
 	requireNoError(t, store.SaveSession(&parent))
 	childID := "fedcba9876543210fedcba9876543210"
+	if len(childIDs) > 0 {
+		childID = childIDs[0]
+	}
 	child := store.CheckpointTestSession(childID)
 	child.State = core.SessionStateStartupCleanup
 	child.LastError = ctlStr("fixture launch failed")

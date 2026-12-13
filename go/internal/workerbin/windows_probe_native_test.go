@@ -91,11 +91,67 @@ func TestWindowsProbeNativeHelper(t *testing.T) {
 		owner.Release()
 		os.Exit(0)
 	}
-	if err := runWindowsProbe(workerCommandWindowsProbe{root: root, mode: mode}); err != nil {
+	if err := runWindowsProbe(workerCommandWindowsProbe{root: root, mode: mode, settingsName: os.Getenv("MJ_TEST_SETTINGS_NAME"), startupName: os.Getenv("MJ_TEST_STARTUP_NAME"), exitName: os.Getenv("MJ_TEST_EXIT_NAME")}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+func TestWindowsProbeSettingsSelectsRootState(t *testing.T) {
+	root := t.TempDir()
+	for name, value := range map[string]string{"launch.json": "legacy", core.FencedWorkerSettingsFile: "fenced"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"legacy", "fenced"} {
+		if want == "fenced" {
+			if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"accepted","operation_id":"op","build_id":"build","boot_inputs":"boot"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(executable, "-test.run=^TestWindowsProbeNativeHelper$")
+		cmd.Env = append(os.Environ(), "MJ_TEST_COHERENT_ROOT="+root, "MJ_TEST_COHERENT_MODE=settings")
+		out, err := core.RunWithInput(cmd, nil)
+		if err != nil || !out.Status.Success() || string(out.Stdout) != want {
+			t.Fatalf("got %q stderr=%q err=%v, want %q", out.Stdout, out.Stderr, err, want)
+		}
+	}
+	for _, mode := range []string{"settings-legacy", "settings-fenced"} {
+		cmd := exec.Command(executable, "-test.run=^TestWindowsProbeNativeHelper$")
+		cmd.Env = append(os.Environ(), "MJ_TEST_COHERENT_ROOT="+root, "MJ_TEST_COHERENT_MODE="+mode)
+		out, err := core.RunWithInput(cmd, nil)
+		want := strings.TrimPrefix(mode, "settings-")
+		if err != nil || !out.Status.Success() || string(out.Stdout) != want {
+			t.Fatalf("%s: got %q stderr=%q err=%v, want %q", mode, out.Stdout, out.Stderr, err, want)
+		}
+	}
+
+}
+
+func TestWindowsProbeSettingsFinishesCutover(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "launch.json"), []byte("legacy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "-test.run=^TestWindowsProbeNativeHelper$")
+	cmd.Env = append(os.Environ(), "MJ_TEST_COHERENT_ROOT="+root, "MJ_TEST_COHERENT_MODE=settings")
+	out, err := core.RunWithInput(cmd, nil)
+	if err != nil || !out.Status.Success() || string(out.Stdout) != "legacy" {
+		t.Fatalf("stdout=%q stderr=%q err=%v", out.Stdout, out.Stderr, err)
+	}
 }
 
 func TestWindowsProbePausedLaunchAndDeniedAccess(t *testing.T) {
@@ -278,6 +334,27 @@ func TestWindowsTwoLaunchesHaveOneRootOwner(t *testing.T) {
 	for _, cmd := range children {
 		if err := cmd.Wait(); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestWindowsProbeExplicitNames(t *testing.T) {
+	root := t.TempDir()
+	for name, value := range map[string]string{"worker.lock": "", "chosen-settings": "settings", "chosen-startup": `{"step":"chosen"}`, "chosen-exit": `{"reason":"chosen"}`} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ mode, want string }{{"settings", "settings"}, {"exit", `{"reason":"chosen"}`}, {"probe", `"step":"chosen"`}} {
+		cmd := exec.Command(executable, "-test.run=^TestWindowsProbeNativeHelper$")
+		cmd.Env = append(os.Environ(), "MJ_TEST_COHERENT_ROOT="+root, "MJ_TEST_COHERENT_MODE="+tc.mode, "MJ_TEST_SETTINGS_NAME=chosen-settings", "MJ_TEST_STARTUP_NAME=chosen-startup", "MJ_TEST_EXIT_NAME=chosen-exit")
+		out, err := core.RunWithInput(cmd, nil)
+		if err != nil || !out.Status.Success() || !strings.Contains(string(out.Stdout), tc.want) {
+			t.Fatalf("%s: stdout=%q stderr=%q err=%v", tc.mode, out.Stdout, out.Stderr, err)
 		}
 	}
 }

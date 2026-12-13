@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -441,22 +442,21 @@ func WorkerRecoveryOf(executor core.CommandExecutor, locator *core.TargetsTarget
 
 // WorkerExitRecordReadOf reads the worker's exit record, or JSON null when
 // it left none. Reads only, so it works on a target whose disk is full.
-func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot string) targets.WorkerExitRecordRead {
+func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot string, layout core.WorkerRootLayout) targets.WorkerExitRecordRead {
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
 		if windows.Local() {
-			return targets.WorkerExitRecordRead{LocalRoot: workerRoot}
+			return targets.WorkerExitRecordRead{LocalRoot: workerRoot, Name: layout.ExitEvidence}
 		}
-		// Remote Windows uses its coherent store probe instead.
 		return targets.WorkerExitRecordRead{}
 	}
-	command := workerExitRecordCommand(locator, workerRoot)
+	command := workerExitRecordCommand(locator, workerRoot, layout.ExitEvidence)
 	return targets.WorkerExitRecordRead{Command: &command}
 }
 
 // workerExitRecordCommand prints the exit record of a POSIX root.
-func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, name string) core.CommandSpec {
 
-	path := workerRoot + "/" + core.WorkerExitFile
+	path := workerRoot + "/" + name
 	missing := provePathAbsent(path, "null")
 	script := "path=" + core.PosixQuote(path) + "; " + findListedEntry + " " +
 		"if [ -e \"$path\" ]; then exec cat -- \"$path\"; fi; " +
@@ -489,7 +489,8 @@ func ReadWorkerExitRecord(output []byte) (*WorkerExitRecord, error) {
 	return record, nil
 }
 
-func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
+// AdmitWorkerStart verifies placement and installs credentials before dispatch.
+func AdmitWorkerStart(owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
 	root, err := core.WorkerRoot(locator, owner.SessionID())
 	if err != nil {
 		return err
@@ -537,22 +538,24 @@ func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locat
 			}
 		}
 	}
-	_, err = targets.ExecuteChecked(executor, StartWorkerCommand(locator, workerRoot))
-	return err
+	return nil
 }
+
+// ErrWorkerLaunchOccupied means a worker holds the launch root.
+var ErrWorkerLaunchOccupied = errors.New("worker launch root is occupied")
 
 // StartWorkerDurably: every accepted boot is protected by the durable
 // replacement state machine. This includes provisioning and resume, not
 // just automatic upgrades. ctx is the context the owner's restart records
 // are written under (Rust: worker_lifecycle's task-local).
-func StartWorkerDurably(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
-	return StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, locator, workerRoot, github, nil)
+func StartWorkerDurably(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig, settings []byte) error {
+	return StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, locator, workerRoot, github, nil, settings)
 }
 
 // StartWorkerDurablyWithAwsProfile is StartWorkerDurably that first binds
 // the staged AWS profile to the boot, when stagedAwsProfile is non-nil (it
 // may point at nil, which clears the pin).
-func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig, stagedAwsProfile **string) error {
+func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig, stagedAwsProfile **string, settings []byte) error {
 	if err := owner.VerifyTarget(target); err != nil {
 		return err
 	}
@@ -577,7 +580,7 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 		return err
 	}
 	if intent != nil {
-		effect, err := launchEffect(intent.OperationID == owner.OperationID())
+		effect, err := launchEffect(owner.OwnsBoot(intent.OperationID))
 		if err != nil {
 			return err
 		}
@@ -588,6 +591,9 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 			}
 			if output.Status != 0 || strings.TrimSpace(lossyText(output.Stdout)) != "dead" {
 				return errors.New("another worker replacement is still booting")
+			}
+			if err := FenceDeadWorker(ctx, owner, executor, locator, workerRoot); err != nil {
+				return err
 			}
 			if err := owner.SettleDeadRestart(ctx, target); err != nil {
 				return err
@@ -616,14 +622,14 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if intent == nil {
 		return errors.New("worker boot intent disappeared")
 	}
-	if intent.OperationID != owner.OperationID() {
+	if intent.OperationID != owner.BootID() {
 		return errors.New("another worker replacement is still pending")
 	}
 	if effect, err = launchEffect(true); err != nil {
 		return err
 	}
 	if effect == core.WorkerRestartMachineEffectAdvancePhase(core.WorkerRestartMachinePhaseSwapping) {
-		if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhase(core.WorkerRestartMachinePhaseSwapping)); err != nil {
+		if err := store.AdvanceWorkerRestart(ctx, id, owner.BootID(), store.WorkerRestartPhase(core.WorkerRestartMachinePhaseSwapping)); err != nil {
 			return err
 		}
 	}
@@ -634,38 +640,126 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 		return errors.New("worker replacement has already launched")
 	}
 	if stagedAwsProfile != nil {
-		if err := store.RecordWorkerRestartAwsProfile(ctx, id, owner.OperationID(), *stagedAwsProfile); err != nil {
+		if err := store.RecordWorkerRestartAwsProfile(ctx, id, owner.BootID(), *stagedAwsProfile); err != nil {
 			return err
 		}
+	}
+	if settings == nil {
+		return errors.New("worker launch settings are missing")
+	}
+	if err := VerifyLaunchPlacement(ctx, owner, locator, workerRoot); err != nil {
+		return err
+	}
+	executable := workerRoot + "/hel"
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		executable = targets.WindowsWorkerBinary(workerRoot)
+	}
+	build, err := InstalledWorkerBuildID(executor, locator, executable)
+	if err != nil {
+		return err
+	}
+	if build != core.WorkerBuildID() {
+		return errors.New("installed worker build does not match the daemon")
+	}
+	record, err := ReadLaunchFence(executor, locator, workerRoot, executable)
+	if err != nil {
+		return err
+	}
+	if record.OperationID != owner.BootID() || record.State != worker.LaunchPending {
+		result, publishErr := PublishLaunchFence(ctx, owner, executor, locator, workerRoot, executable, record, owner.BootID(), core.WorkerBuildID(), settings)
+		if publishErr != nil {
+			// The target may have committed before the acknowledgement was lost.
+			record, err = ReadLaunchFence(executor, locator, workerRoot, executable)
+			if err != nil || record.OperationID != owner.BootID() || record.State != worker.LaunchPending || record.BuildID != core.WorkerBuildID() {
+				return publishErr
+			}
+		} else if result == worker.LaunchOccupied {
+			return ErrWorkerLaunchOccupied
+		} else if result != worker.LaunchPublished {
+			return fmt.Errorf("worker launch publication: %s", result)
+		} else {
+			record, err = ReadLaunchFence(executor, locator, workerRoot, executable)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if record.OperationID != owner.BootID() || record.State != worker.LaunchPending || record.BuildID != core.WorkerBuildID() || record.BootInputs == "" {
+		return errors.New("published worker launch is no longer pending")
 	}
 	before := core.WorkerRestartMachineBeforeStartWorker()
 	if before.Kind != core.WorkerRestartMachineEffectKindAdvancePhase {
 		panic("worker launch returned an unrelated effect")
 	}
-	if err := store.AdvanceWorkerRestart(ctx, id, owner.OperationID(), store.WorkerRestartPhase(before.Phase)); err != nil {
+	if err := store.AdvanceWorkerRestart(ctx, id, owner.BootID(), store.WorkerRestartPhase(before.Phase)); err != nil {
 		return err
 	}
-	return StartWorker(owner, executor, locator, workerRoot, github)
+	if err := AdmitWorkerStart(owner, executor, locator, workerRoot, github); err != nil {
+		return err
+	}
+	settle := func() error {
+		result, err := SettleLaunchFence(executor, locator, workerRoot, executable)
+		if err != nil {
+			return err
+		}
+		if result == worker.LaunchOccupied {
+			return ErrWorkerLaunchOccupied
+		}
+		current, err := ReadLaunchFence(executor, locator, workerRoot, executable)
+		if err != nil {
+			return err
+		}
+		if current.State != worker.LaunchPending || current.OperationID != record.OperationID || current.Revision != record.Revision {
+			return errors.New("published worker launch is no longer pending")
+		}
+		return nil
+	}
+	if err := settle(); err != nil {
+		return err
+	}
+	command := StartFencedWorkerCommand(locator, workerRoot, record.BootInputs, record.OperationID, record.Revision)
+	_, err = targets.ExecuteChecked(executor, command)
+	if err == nil {
+		return nil
+	}
+	current, readErr := ReadLaunchFence(executor, locator, workerRoot, executable)
+	if readErr != nil || current.State != worker.LaunchPending || current.OperationID != record.OperationID || current.Revision != record.Revision {
+		return err
+	}
+	if err := settle(); err != nil {
+		return err
+	}
+	_, err = targets.ExecuteChecked(executor, command)
+	return err
 }
 
-func StartWorkerCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+// StartFencedWorkerCommand carries the published identity to the detached worker.
+func StartFencedWorkerCommand(locator *core.TargetsTargetLocator, workerRoot, bootInputs, operationID string, revision uint64) core.CommandSpec {
+	config := bootInputs
+	identity := []string{"--launch-id", operationID, "--launch-revision", strconv.FormatUint(revision, 10)}
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
-		return windows.LaunchCommand(workerRoot)
+		args := append([]string{"launch", "--root", workerRoot, "--config", config}, identity...)
+		if windows.Local() {
+			args = append(args, "--accept-enclosing-job")
+		}
+		command := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, args)
+		command.Detaches = windows.Local()
+		return command.WithPurpose("start detached Mjolnir worker").
+			WithStage(core.ProvisionStage{Kind: core.ProvisionStageStarting})
 	}
 	binary := workerRoot + "/hel"
-	config := workerRoot + "/launch.json"
 	// A launch attempt cannot touch the incumbent's diagnostics or socket.
 	// The worker installs worker.log only after claiming worker.lock.
-	attemptLog := "hel_launch_log=$(mktemp " + core.PosixQuote(workerRoot) + "/worker-launch.XXXXXXXX) || exit $?; "
-	worker := core.JoinRemoteCommand([]string{binary, "worker", "run", "--root", workerRoot, "--config", config})
+	attemptLog := "umask 077; hel_launch_log=" + core.PosixQuote(workerRoot+"/"+core.WorkerLaunchLogName(operationID)) + "; "
+	worker := core.JoinRemoteCommand(append([]string{binary, "worker", "run", "--root", workerRoot, "--config", config}, identity...))
 	var command core.CommandSpec
 	if endpoint, ok := locator.ContainerEndpoint(); ok {
 		// Even a loader failure is retained in the attempt-specific log.
-		script := attemptLog + "exec " + worker + " >\"$hel_launch_log\" 2>&1"
+		script := attemptLog + "exec " + worker + " >>\"$hel_launch_log\" 2>&1"
 		command = endpoint.HostCommand(core.SshTrafficClassControl, core.EngineCommand(endpoint.Engine,
 			[]string{"exec", "--detach", endpoint.ContainerID, "sh", "-c", script}))
 	} else {
-		script := attemptLog + "nohup " + worker + " >\"$hel_launch_log\" 2>&1 </dev/null &"
+		script := attemptLog + "nohup " + worker + " >>\"$hel_launch_log\" 2>&1 </dev/null &"
 		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script})
 		// A local worker outlives the launch shell and inherits its process
 		// group.
@@ -705,11 +799,11 @@ func (e *startupFailureContext) As(target any) bool {
 // installed worker binary directly in the target. This surfaces loader
 // errors (for example a glibc-linked worker inside an older-glibc
 // container) that a detached start swallows.
-func WorkerProbeDiagnosis(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, err error) error {
+func WorkerProbeDiagnosis(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot, sessionID string, err error) error {
 	if failure, ok := WorkerBinaryProbeFailure(executor, locator, workerRoot); ok {
 		err = fmt.Errorf("%s: %w", failure, err)
 	}
-	probe, probeErr := DiagnoseWorkerReadOnly(executor, locator, workerRoot)
+	probe, probeErr := DiagnoseWorkerEvidence(executor, locator, workerRoot, sessionID)
 	if probeErr != nil {
 		return fmt.Errorf("the worker could not be probed: %s: %w", probeErr, err)
 	}
@@ -807,6 +901,7 @@ func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 }
 
 type WorkerStartupRecord struct {
+	LaunchID string `json:"launch_id"`
 	// Step is the latest step the worker reached.
 	Step string `json:"step"`
 	// Steps is the ordered startup history; older workers recorded only the
@@ -818,8 +913,9 @@ type WorkerStartupRecord struct {
 // required and `steps` defaults to empty.
 func (r *WorkerStartupRecord) UnmarshalJSON(data []byte) error {
 	var wire struct {
-		Step  *string             `json:"step"`
-		Steps []WorkerStartupStep `json:"steps"`
+		LaunchID string              `json:"launch_id"`
+		Step     *string             `json:"step"`
+		Steps    []WorkerStartupStep `json:"steps"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
@@ -827,7 +923,7 @@ func (r *WorkerStartupRecord) UnmarshalJSON(data []byte) error {
 	if wire.Step == nil {
 		return errors.New("missing field `step`")
 	}
-	*r = WorkerStartupRecord{Step: *wire.Step, Steps: wire.Steps}
+	*r = WorkerStartupRecord{LaunchID: wire.LaunchID, Step: *wire.Step, Steps: wire.Steps}
 	return nil
 }
 
@@ -864,7 +960,8 @@ func (r *WorkerStartupRecord) reached(step string) bool {
 }
 
 type WorkerExitRecord struct {
-	Reason string `json:"reason"`
+	LaunchID string `json:"launch_id"`
+	Reason   string `json:"reason"`
 	// Refusal is a sentence the worker wrote for whoever asked, when it
 	// stopped on a precondition the caller can fix rather than on an
 	// internal failure.
@@ -878,6 +975,7 @@ type WorkerExitRecord struct {
 // required and the rest default to absent.
 func (r *WorkerExitRecord) UnmarshalJSON(data []byte) error {
 	var wire struct {
+		LaunchID              string                            `json:"launch_id"`
 		Reason                *string                           `json:"reason"`
 		Refusal               *string                           `json:"refusal"`
 		At                    *string                           `json:"at"`
@@ -889,7 +987,7 @@ func (r *WorkerExitRecord) UnmarshalJSON(data []byte) error {
 	if wire.Reason == nil {
 		return errors.New("missing field `reason`")
 	}
-	*r = WorkerExitRecord{Reason: *wire.Reason, Refusal: wire.Refusal, At: wire.At, HarnessStartupFailure: wire.HarnessStartupFailure}
+	*r = WorkerExitRecord{LaunchID: wire.LaunchID, Reason: *wire.Reason, Refusal: wire.Refusal, At: wire.At, HarnessStartupFailure: wire.HarnessStartupFailure}
 	return nil
 }
 
@@ -979,14 +1077,18 @@ func (p *WorkerProbe) String() string {
 // independent evidence. POSIX probes may stage a control worker.
 func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
 
+	layout, err := SettledWorkerRootLayout(executor, locator, workerRoot, "")
+	if err != nil {
+		return nil, err
+	}
 	if localWindows(locator) {
-		return localWindowsWorkerProbe(executor, workerRoot)
+		return localWindowsWorkerProbeRecords(workerRoot, layout.StartupEvidence, layout.ExitEvidence)
 	}
 	if WindowsHost(locator) != nil {
-		return windowsProbeEvidence(executor, locator, workerRoot)
+		return windowsProbeEvidence(executor, locator, workerRoot, layout)
 	}
 	plan, err := targets.NewWorkerControlPlan("probe worker state",
-		[]targets.ControlCommand{workerProbeCommand(locator, workerRoot)}, locator, sessionID)
+		[]targets.ControlCommand{workerProbeCommand(locator, workerRoot, layout)}, locator, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1000,18 +1102,73 @@ func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocat
 	return parseWorkerProbe(&outputs[len(outputs)-1])
 }
 
+// ProbeLegacyWorker reads the evidence of a pre-fence launch during cutover.
+func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, layout WorkerEvidence) (*WorkerProbe, error) {
+	if localWindows(locator) {
+		return localWindowsWorkerProbeRecords(workerRoot, layout.StartupFile, layout.ExitFile)
+	}
+	if WindowsHost(locator) != nil {
+		output, err := RunWindowsWorkerProbeWithLayout(executor, locator, workerRoot, "probe", core.WorkerRootLayout{StartupEvidence: layout.StartupFile, ExitEvidence: layout.ExitFile}, false)
+		if err != nil {
+			return nil, err
+		}
+		return parseWindowsProbe(output.Stdout)
+	}
+	command := workerProbeScriptWithRecords(workerRoot, layout.StartupFile, layout.ExitFile).IntoCommand(func(script string) core.CommandSpec {
+		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose("probe worker state")
+	})
+	spec := command.UnstagedCommand()
+	output, err := targets.ExecuteChecked(executor, spec)
+	if err != nil {
+		return nil, err
+	}
+	return parseWorkerProbe(&output)
+}
+
+// DiagnoseWorkerEvidence selects evidence from the root and filters fenced records.
+func DiagnoseWorkerEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, sessionID string) (*WorkerProbe, error) {
+	rootLayout, err := SettledWorkerRootLayout(executor, locator, root, "")
+	if err != nil {
+		return nil, err
+	}
+	layout := WorkerEvidenceLayout(rootLayout.RequireLaunchID)
+	if !layout.RequireLaunchID {
+		return ProbeLegacyWorker(executor, locator, sessionID, root, layout)
+	}
+	probe, err := diagnoseWorkerReadOnly(executor, locator, root, rootLayout)
+	if err != nil {
+		return nil, err
+	}
+	if probe.Startup != nil || probe.Exit != nil {
+		id, err := ExpectedWorkerLaunchID(executor, locator, root, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		probe.KeepLaunchEvidence(id)
+	}
+	return probe, nil
+}
+
 // DiagnoseWorkerReadOnly is ProbeWorker for a diagnosis that only reports:
 // it never installs and never waits on the worker store. When nothing in
 // the root serves the probe, the diagnosis says so as its finding.
 func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (*WorkerProbe, error) {
+	layout, err := SettledWorkerRootLayout(executor, locator, workerRoot, "")
+	if err != nil {
+		return nil, err
+	}
+	return diagnoseWorkerReadOnly(executor, locator, workerRoot, layout)
+}
+
+func diagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, layout core.WorkerRootLayout) (*WorkerProbe, error) {
 
 	if localWindows(locator) {
-		return localWindowsWorkerProbe(executor, workerRoot)
+		return localWindowsWorkerProbeRecords(workerRoot, layout.StartupEvidence, layout.ExitEvidence)
 	}
 	if WindowsHost(locator) != nil {
-		return windowsProbeEvidence(executor, locator, workerRoot)
+		return windowsProbeEvidence(executor, locator, workerRoot, layout)
 	}
-	command := workerProbeCommand(locator, workerRoot).UnstagedCommand()
+	command := workerProbeCommand(locator, workerRoot, layout).UnstagedCommand()
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return nil, err
@@ -1026,13 +1183,10 @@ func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.Targets
 }
 
 // windowsProbeEvidence returns one coherent ownership and record observation.
-func windowsProbeEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (*WorkerProbe, error) {
-	output, err := RunWindowsWorkerProbeOperation(executor, locator, root, "probe")
+func windowsProbeEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string, layout core.WorkerRootLayout) (*WorkerProbe, error) {
+	output, err := RunWindowsWorkerProbeWithLayout(executor, locator, root, "probe", layout, false)
 	if err != nil {
 		return nil, err
-	}
-	if output.Status != 0 {
-		return nil, fmt.Errorf("worker evidence exited %d: %s", output.Status, output.Stderr)
 	}
 	return parseWindowsProbe(output.Stdout)
 }
@@ -1088,9 +1242,9 @@ func interpretWindowsMissingControl(output core.CommandOutput, err error) (bool,
 	}
 }
 
-func workerProbeCommand(locator *core.TargetsTargetLocator, workerRoot string) targets.ControlCommand {
+func workerProbeCommand(locator *core.TargetsTargetLocator, workerRoot string, layout core.WorkerRootLayout) targets.ControlCommand {
 
-	return workerProbeScript(workerRoot).IntoCommand(func(script string) core.CommandSpec {
+	return workerProbeScriptWithRecords(workerRoot, layout.StartupEvidence, layout.ExitEvidence).IntoCommand(func(script string) core.CommandSpec {
 		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 			WithPurpose("probe worker state")
 	})
@@ -1109,16 +1263,16 @@ func parseWorkerProbe(output *core.CommandOutput) (*WorkerProbe, error) {
 // inserted as they are; everything else it prints is a number. The live pid
 // is the holder of the worker lock, the same fact the liveness probe
 // reports.
-func workerProbeScript(workerRoot string) targets.ControlScript {
+func workerProbeScriptWithRecords(workerRoot, startupFile, exitFile string) targets.ControlScript {
 	return targets.WorkerDaemonHolderScript(workerRoot).MapScript(func(holder string) string {
 		return "hel_root=" + core.PosixQuote(workerRoot) + "\n" +
 			"hel_record() {\n" +
 			"    if [ -s \"$1\" ]; then cat \"$1\"; else printf null; fi\n" +
 			"}\n" +
 			"printf '{\"startup\":'\n" +
-			"hel_record \"$hel_root/" + core.WorkerStartupFile + "\"\n" +
+			"hel_record \"$hel_root/" + startupFile + "\"\n" +
 			"printf ',\"exit\":'\n" +
-			"hel_record \"$hel_root/" + core.WorkerExitFile + "\"\n" +
+			"hel_record \"$hel_root/" + exitFile + "\"\n" +
 			"printf ',\"pids\":['\n" +
 			holder + "\n" +
 			"printf ']}\\n'\n"
@@ -1169,6 +1323,29 @@ func RunWindowsWorkerProbeOperation(executor core.CommandExecutor, locator *core
 // RunWindowsWorkerProbeForRecovery requests preparation only when the host helper is missing.
 func RunWindowsWorkerProbeForRecovery(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string) (core.CommandOutput, error) {
 	return runWindowsWorkerProbe(executor, locator, root, mode, true)
+}
+
+// RunWindowsWorkerProbeWithLayout passes the selected names to the pinned worker.
+func RunWindowsWorkerProbeWithLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string, layout core.WorkerRootLayout, recovery bool) (core.CommandOutput, error) {
+	args := []string{"windows-probe", "--root", root, "--mode", mode}
+	switch mode {
+	case "settings":
+		args = append(args, "--settings-name", layout.Settings)
+	case "exit":
+		args = append(args, "--exit-name", layout.ExitEvidence)
+	case "probe":
+		args = append(args, "--startup-name", layout.StartupEvidence, "--exit-name", layout.ExitEvidence)
+	default:
+		return core.CommandOutput{}, fmt.Errorf("unsupported named Windows probe mode %q", mode)
+	}
+	output, err := runWindowsWorkerOperation(executor, locator, args, recovery)
+	if err != nil {
+		return output, err
+	}
+	if output.Status != 0 {
+		return output, fmt.Errorf("Windows worker %s probe exited with status %d: %s", mode, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	return output, nil
 }
 
 func runWindowsWorkerProbe(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string, recovery bool) (core.CommandOutput, error) {

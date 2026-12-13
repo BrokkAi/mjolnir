@@ -36,6 +36,9 @@ type observedRecoveryExecutor struct {
 }
 
 func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "read worker launch state" {
+		return core.CommandOutput{Status: 2, Stderr: []byte("unrecognized subcommand")}, nil
+	}
 	if command.Purpose == "probe Mjolnir worker daemon liveness" {
 		if e.probes >= len(e.answers) {
 			return core.CommandOutput{}, errors.New("too many liveness probes")
@@ -99,10 +102,13 @@ func runWindowsObservationRecovery(t *testing.T, answers []string, denied bool, 
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
 	gate := core.NewRecoveryGate()
 	fixture := &observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{gate: gate, id: id, checkPermit: true}, answers: answers, denied: denied}
-	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+	owned := configureOwnedRecoveryFixture(t, plan)
+	owned.gate = gate
+	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		fixture.CancellableProcessExecutor = executor
 		return fixture
-	})
+	}
+	outcome, err := owned.run(false)
 	if denied {
 		if err == nil || !strings.Contains(err.Error(), "access denied") || fixture.restarted {
 			t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
@@ -143,6 +149,8 @@ type blockedCleanupRecoveryExecutor struct {
 
 func (e *blockedCleanupRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	switch command.Purpose {
+	case "inspect worker launch state":
+		return core.CommandOutput{Status: 1}, nil
 	case "link shared Mjolnir worker":
 		if err := os.WriteFile(e.pinPath, []byte("linked"), 0600); err != nil {
 			return core.CommandOutput{}, err
@@ -292,10 +300,12 @@ func TestWindowsRecoveryCurrentBinaryUsesPreparedDecision(t *testing.T) {
 	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: locator, SessionID: id, InstalledDigest: core.NewCommandSpec("unused", nil).WithPurpose("test installed digest")}
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: &locator, WindowsProbeRoot: "worker", BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
 	fixture := &observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{installedDigest: digest, published: true}, answers: []string{"dead", "dead"}}
-	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+	owned := newOwnedRecoveryFixture(t, plan)
+	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		fixture.CancellableProcessExecutor = executor
 		return fixture
-	})
+	}
+	outcome, err := owned.run(false)
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !fixture.restarted || fixture.digestCalls != 1 || fixture.staged {
 		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
 	}
@@ -356,13 +366,16 @@ func TestWindowsUnresponsiveRecoveryPreparesOutsidePermit(t *testing.T) {
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: &locator, WindowsProbeRoot: "worker", BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
 	gate := core.NewRecoveryGate()
 	var fixture *unresponsiveRecoveryExecutor
-	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, true, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+	owned := configureOwnedRecoveryFixture(t, plan)
+	owned.gate = gate
+	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		if fixture == nil {
 			fixture = &unresponsiveRecoveryExecutor{gate: gate, id: id, checkPermit: true}
 		}
 		fixture.CancellableProcessExecutor = executor
 		return fixture
-	})
+	}
+	outcome, err := owned.run(true)
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedUnresponsive || !fixture.staged || !fixture.published || !fixture.linked || !fixture.promoted || !fixture.restarted {
 		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
 	}
@@ -442,6 +455,9 @@ type storageFlapRecoveryExecutor struct {
 }
 
 func (e *storageFlapRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "inspect worker launch state" {
+		return core.CommandOutput{Status: 1}, nil
+	}
 	if command.Purpose == "probe Mjolnir worker daemon liveness" && e.probes == e.clearAt {
 		targets.RecordSamples([]core.HostStorageSample{{Host: e.host}}, uint64(time.Now().Unix())+86400)
 	}
@@ -526,10 +542,13 @@ func TestWindowsRecoveryFullHintClearsBeforeAdmittedDecision(t *testing.T) {
 	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	gate := core.NewRecoveryGate()
 	fixture := &storageFlapRecoveryExecutor{observedRecoveryExecutor: observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{gate: gate, id: id, checkPermit: true}, answers: []string{"dead", "dead", "dead"}}, host: host, paths: paths.All(), marked: true, clearAt: 1}
-	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+	owned := configureOwnedRecoveryFixture(t, plan)
+	owned.gate = gate
+	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		fixture.CancellableProcessExecutor = executor
 		return fixture
-	})
+	}
+	outcome, err := owned.run(false)
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || fixture.publications != 1 || !fixture.restarted {
 		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
 	}

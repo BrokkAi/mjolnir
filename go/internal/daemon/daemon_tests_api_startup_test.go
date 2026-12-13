@@ -533,6 +533,9 @@ func TestChildStartupFailureWaitsForConfirmedWorkerDeath(t *testing.T) {
 	}
 
 	// A legacy readiness failure can set Error with the worker still running.
+	// This fixture implements its own accepted launch state.
+	t.Setenv("MJ_TEST_FENCE_READ_WORKER", "")
+
 	hel := filepath.Join(root, "hel")
 	core.InstallScriptOnlyFake(filepath.Dir(hel), filepath.Base(hel), `#!/bin/sh
 if [ "$3" = --help ]; then exit 0; fi
@@ -540,6 +543,8 @@ printf '%s\n' "$2" >> "$4/control.log"
 case "$2" in
     liveness) if [ -e "$4/worker-live" ]; then echo alive; else echo dead; fi ;;
     stop) echo "stop refused by fixture" >&2; exit 1 ;;
+    read-launch) echo '{"revision":1,"operation_id":"fixture-launch","state":"accepted"}' ;;
+    revoke-launch) echo already-accepted ;;
     *) exit 2 ;;
 esac
 `)
@@ -629,7 +634,10 @@ esac
 		t.Fatalf("finished child reports = %v, want none", finished)
 	}
 
-	exitRecord := filepath.Join(root, core.WorkerExitFile)
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"fixture-launch","state":"accepted"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exitRecord := filepath.Join(root, core.FencedWorkerExitFile)
 	if err := channels.Shutdown.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -644,6 +652,7 @@ esac
 		t.Fatal(err)
 	}
 	exit, err := json.Marshal(map[string]any{
+		"launch_id":               "fixture-launch",
 		"reason":                  "worker exited",
 		"harness_startup_failure": map[string]any{"message": cause},
 	})
@@ -660,6 +669,8 @@ esac
 	exitCommand := core.NewCommandSpec("cat", []string{exitRecord})
 	outcome, err := sessionruntime.RecoverWorkerControlled(t.Context(), sessiontypes.WorkerRecoveryPlan{
 		SourceTarget:  target,
+		LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root},
+		LaunchRoot:    root,
 		Target:        nil,
 		Workspace:     nil,
 		LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("printf", []string{"dead"})),
@@ -688,7 +699,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "liveness\nstop\nliveness\n"; string(log) != want {
+	if want := "liveness\nstop\nread-launch\nread-launch\nrevoke-launch\nliveness\n"; string(log) != want {
 		t.Fatalf("control.log = %q, want %q", log, want)
 	}
 	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {

@@ -2018,6 +2018,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		}
 	}
 	relay := NewRelayCell(durableRelay)
+	relay.rootOwner = owner
 	// The writer goroutine owns the relay from here, as Rust's writer thread
 	// does, and Rust drops the last RelayCell with the runtime, before the
 	// exit record is written and the root's ownership is released: every
@@ -5956,7 +5957,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	}
 	var candidatesDir *os.File
 	if staged {
-		path := filepath.Join(relayRoot, core.ReloadCandidatesDir)
+		path := filepath.Join(relayRoot, runtimeReloadLayout().candidates)
 		if dir, err := core.OpenDirNoFollow(path); err != nil {
 			// The candidate can still be retired; the startup sweep will
 			// reclaim it without a live handle.
@@ -5995,7 +5996,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	defer writer.release()
 	launchConfig := request.LaunchConfig
 	if staged {
-		path := filepath.Join(relayRoot, core.ReloadCandidatesDir, *request.CandidateID, "launch.json")
+		path := filepath.Join(relayRoot, runtimeReloadLayout().candidates, *request.CandidateID, runtimeReloadLayout().settings)
 		launch, err := core.WorkerLaunchConfigRead(path)
 		if err != nil {
 			return answer(compactionError(core.RelayErrorCodeInvalidState, "read candidate launch: "+err.Error()))

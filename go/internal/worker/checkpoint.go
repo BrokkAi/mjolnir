@@ -66,6 +66,13 @@ func (checkpointNativeState) Restore(session *core.SessionManifest, home string,
 }
 
 func exportCheckpoint(spec *checkpoint.CheckpointExportSpec) (checkpoint.TargetCheckpoint, error) {
+	root, err := checkpoint.ResolveTargetPath(spec.RelayRoot)
+	if err != nil {
+		return checkpoint.TargetCheckpoint{}, err
+	}
+	if err := SettleStandaloneRoot(root); err != nil {
+		return checkpoint.TargetCheckpoint{}, err
+	}
 	return checkpoint.ExportCheckpointWithNativeState(spec, checkpoint.SystemGit{}, checkpointNativeState{})
 }
 
@@ -252,6 +259,13 @@ func CaptureFromSpecReader(reader io.Reader) (checkpoint.CapturedCheckpoint, err
 	if err != nil {
 		return checkpoint.CapturedCheckpoint{}, err
 	}
+	root, err := checkpoint.ResolveTargetPath(spec.RelayRoot)
+	if err != nil {
+		return checkpoint.CapturedCheckpoint{}, err
+	}
+	if err := SettleStandaloneRoot(root); err != nil {
+		return checkpoint.CapturedCheckpoint{}, err
+	}
 	return checkpoint.CaptureCheckpointWithNativeState(&spec, checkpoint.SystemGit{}, checkpointNativeState{})
 }
 
@@ -392,6 +406,9 @@ func RestoreMissingFromSpecFile(path string, seedPath *string) error {
 	if err != nil {
 		return err
 	}
+	if err := SettleStandaloneRoot(spec.RelayRoot); err != nil {
+		return err
+	}
 	owner, err := WorkerRootOwnerAcquire(spec.RelayRoot)
 	if err != nil {
 		return err
@@ -424,6 +441,9 @@ func RestoreMissingFromSpecFile(path string, seedPath *string) error {
 func RestoreFromSpecFile(path string) error {
 	spec, err := readRestoreSpec(path)
 	if err != nil {
+		return err
+	}
+	if err := SettleStandaloneRoot(spec.RelayRoot); err != nil {
 		return err
 	}
 	return checkpoint.RestoreCheckpointWithNativeState(&spec, checkpoint.SystemGit{}, checkpointNativeState{})

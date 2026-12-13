@@ -803,6 +803,27 @@ func TestABatchOfWireReadsTellsPresentMissingAndFailingFilesApartInOneCommand(t 
 	}
 }
 
+func TestRemoteReadLaunchConfigSelectsRootState(t *testing.T) {
+	root := originDeltaWorkerRoot(t, 1)
+	enableFencedWorkerFixture(t)
+	core.InstallFakeWorker(root, "hel", "#!/bin/sh\nexit 0\n")
+	legacy := []byte(`{"session_id":"legacy","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":"/workspace","execution_policy":"configured_approvals"}`)
+	fenced := []byte(`{"session_id":"fenced","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":"/workspace","execution_policy":"configured_approvals"}`)
+	requireNoError(t, os.WriteFile(filepath.Join(root, "launch.json"), legacy, 0600))
+	requireNoError(t, os.WriteFile(filepath.Join(root, core.FencedWorkerSettingsFile), fenced, 0600))
+	backend := originDeltaBackend()
+	for _, want := range [][]byte{legacy, fenced} {
+		if string(want) == string(fenced) {
+			requireNoError(t, os.WriteFile(filepath.Join(root, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"accepted"}`), 0600))
+		}
+		_, got, err := readLaunchConfig(&backend, originDeltaSession, root, &originRemoteShell{})
+		requireNoError(t, err)
+		if string(got) != string(want) {
+			t.Fatalf("got %s, want %s", got, want)
+		}
+	}
+}
+
 func TestTheAcceptanceAndOriginChecksShareOneCommandAndStopAtAnAcceptedSuspend(t *testing.T) {
 	root := originDeltaWorkerRoot(t, 1)
 	var repositories []string

@@ -56,15 +56,6 @@ func isLocalWindows(locator *core.TargetsTargetLocator) bool {
 	return ok && windows.Local()
 }
 
-// rootFiles is each of names in a worker root on this machine.
-func rootFiles(workerRoot string, names []string) []string {
-	paths := make([]string, len(names))
-	for index, name := range names {
-		paths[index] = filepath.Join(workerRoot, name)
-	}
-	return paths
-}
-
 // workerFile is a file of the worker root as the host spells it.
 func (w WindowsTarget) workerFile(workerRoot, name string) string {
 	if w.Local() {
@@ -85,23 +76,6 @@ func (w WindowsTarget) WorkerCommand(class core.SshTrafficClass, workerRoot stri
 		return WindowsWorkerCommand(class, w.SSH, workerRoot, arguments)
 	}
 	return core.NewCommandSpec(w.WorkerBinary(workerRoot), append([]string{"worker"}, arguments...))
-}
-
-// LaunchCommand is the detached start: `hel.exe worker launch` starts
-// `worker run` outside the caller's job and console and returns at once.
-func (w WindowsTarget) LaunchCommand(workerRoot string) core.CommandSpec {
-	if !w.Local() {
-		return WindowsWorkerLaunchCommand(w.SSH, workerRoot)
-	}
-	command := w.WorkerCommand(core.SshTrafficClassControl, workerRoot,
-		[]string{"launch", "--root", workerRoot, "--config", w.workerFile(workerRoot, "launch.json"),
-			"--accept-enclosing-job"})
-	// The worker outlives the launch, so the launch gets no job that would
-	// end it. A job around the daemon itself is shared with the worker when it
-	// does not allow breakaway: the daemon ends with that job too.
-	command.Detaches = true
-	return command.WithPurpose("start detached Mjolnir worker").
-		WithStage(core.ProvisionStage{Kind: core.ProvisionStageStarting})
 }
 
 // ControlCommand is one control subcommand of a worker: `liveness`,
@@ -153,6 +127,8 @@ type WorkerExitRecordRead struct {
 	// LocalRoot is the worker root on this machine whose record is read
 	// here, when Command is nil.
 	LocalRoot string
+	// Name is the selected exit evidence file for a local root.
+	Name string
 }
 
 // Read is the exit record as the worker wrote it, or JSON `null`.
@@ -161,7 +137,7 @@ func (r *WorkerExitRecordRead) Read(executor core.CommandExecutor) ([]byte, erro
 		if r.LocalRoot == "" {
 			return nil, errors.New("worker exit record reader is unavailable")
 		}
-		return LocalWorkerRecord(r.LocalRoot, core.WorkerExitFile)
+		return LocalWorkerRecord(r.LocalRoot, r.Name)
 	}
 	output, err := executor.Execute(r.Command)
 	if err != nil {

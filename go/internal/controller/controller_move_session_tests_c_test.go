@@ -168,7 +168,7 @@ func stagedRunCase(t *testing.T, mode string) {
 		marker = "reject-in-place-restart"
 	case "lost-reply":
 		marker = "lose-in-place-restart-reply"
-	case "failed":
+	case "failed", "legacy-failed":
 		marker = "fail-in-place-after-commit"
 	}
 	if marker != "" {
@@ -215,7 +215,12 @@ func stagedRunCase(t *testing.T, mode string) {
 			t.Fatalf("state = %q, want running", session.State)
 		}
 		stagedAssertCandidatesEmpty(t, fixture.WorkerRoot)
-		launch, err := core.WorkerLaunchConfigRead(filepath.Join(fixture.WorkerRoot, "launch.json"))
+		record, err := worker.ReadLaunchRecord(fixture.WorkerRoot)
+		requireNoError(t, err)
+		if record.Revision != 4 || record.State != worker.LaunchAccepted {
+			t.Fatalf("launch record after reload = %+v, want accepted revision 4", record)
+		}
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile))
 		requireNoError(t, err)
 		if launch.AcceptedReloadOperationID == nil || *launch.AcceptedReloadOperationID != operation.OperationID {
 			t.Fatalf("accepted reload operation id = %v, want %q", launch.AcceptedReloadOperationID, operation.OperationID)
@@ -280,7 +285,28 @@ func stagedRunCase(t *testing.T, mode string) {
 			t.Fatalf("restart_harness_in_place requests = %d, want 1", count)
 		}
 		stagedAssertCandidatesEmpty(t, fixture.WorkerRoot)
-	case "failed":
+	case "failed", "legacy-failed":
+		if mode == "failed" {
+			// The stand-in writes the failure in the root's selected layout.
+			layout, err := core.LocalWorkerRootLayout(fixture.WorkerRoot)
+			requireNoError(t, err)
+			exit := tbReadFile(t, filepath.Join(fixture.WorkerRoot, layout.ExitEvidence))
+			var evidence map[string]any
+			requireNoError(t, json.Unmarshal(exit, &evidence))
+			evidence["launch_id"] = "older-launch"
+			stale, err := json.Marshal(evidence)
+			requireNoError(t, err)
+			requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerExitFile), stale, 0o666))
+			_, found, err := fixture.Controller.committedInPlaceFailure(&operation, executor)
+			requireNoError(t, err)
+			if found {
+				t.Fatal("a previous worker exit was attributed to the accepted launch")
+			}
+			evidence["launch_id"] = "stand-in-launch"
+			exit, err = json.Marshal(evidence)
+			requireNoError(t, err)
+			requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerExitFile), exit, 0o666))
+		}
 		executeError := tcRequireError(t, result)
 		outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: executeError}, executor)
 		requireNoError(t, err)
@@ -412,6 +438,13 @@ func TestInPlaceMoveFailedCommittedReloadAndDeadRecoverySettleDestinationError(t
 	}
 }
 
+func TestLegacyInPlaceMoveFailedCommittedReloadSettlesAndReleasesFence(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedRunCase(t, "legacy-failed")
+	}
+}
+
 func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
@@ -444,7 +477,7 @@ func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing
 	if session := tcLoadSession(t); session.LastProfile != InPlaceSourceProfile {
 		t.Fatalf("last profile = %q, want %q", session.LastProfile, InPlaceSourceProfile)
 	}
-	receipt, err := core.WorkerLaunchConfigRead(filepath.Join(fixture.WorkerRoot, "launch.json"))
+	receipt, err := core.WorkerLaunchConfigRead(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile))
 	requireNoError(t, err)
 	if receipt.AcceptedReloadOperationID == nil || *receipt.AcceptedReloadOperationID != operation.OperationID {
 		t.Fatalf("accepted reload operation id = %v, want %q", receipt.AcceptedReloadOperationID, operation.OperationID)
@@ -1115,6 +1148,7 @@ func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
 	operation.Phase = core.MovePhaseCapturing
 	operation.InPlaceState.FenceDispatch("store-that-was-replaced")
 	stagedWriteCommittedLaunch(t, fixture.WorkerRoot, operation.OperationID)
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), 0o666))
 	requireNoError(t, store.SaveMoveOperation(&operation))
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	executor := stagedMoveExecutor()

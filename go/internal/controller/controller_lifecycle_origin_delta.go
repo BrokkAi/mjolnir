@@ -283,18 +283,33 @@ func removeWireFiles(backend *core.TargetsTargetLocator, sessionID string, root 
 	return err
 }
 
-func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root string, executor core.CommandExecutor) (core.WorkerLaunchConfig, error) {
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
-		return core.WorkerLaunchConfigRead(core.Join(root, "launch.json"))
-	}
-	launch, present, err := readWire[core.WorkerLaunchConfig](backend, sessionID, root, "launch.json", executor)
+func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root string, executor core.CommandExecutor) (core.WorkerLaunchConfig, []byte, error) {
+	layout, err := workerstaging.SettledWorkerRootLayout(executor, backend, root, "")
 	if err != nil {
-		return core.WorkerLaunchConfig{}, err
+		return core.WorkerLaunchConfig{}, nil, err
+	}
+	name := layout.Settings
+	if windows, ok := targets.WindowsTargetOf(backend); ok && !windows.Local() {
+		output, err := workerstaging.RunWindowsWorkerProbeWithLayout(executor, backend, root, "settings", layout, false)
+		if err != nil {
+			return core.WorkerLaunchConfig{}, nil, err
+		}
+		launch, _, err := decodeWire[core.WorkerLaunchConfig](root, name, &output.Stdout)
+		return launch, output.Stdout, err
+	}
+	answers, err := readWireBatch(backend, sessionID, root, []string{name}, "read current worker settings", executor)
+	if err != nil {
+		return core.WorkerLaunchConfig{}, nil, err
+	}
+	index := 0
+	launch, present, err := decodeWire[core.WorkerLaunchConfig](root, name, answers[index])
+	if err != nil {
+		return core.WorkerLaunchConfig{}, nil, err
 	}
 	if !present {
-		return core.WorkerLaunchConfig{}, fmt.Errorf("read %s/launch.json: file not found", root)
+		return core.WorkerLaunchConfig{}, nil, fmt.Errorf("read %s/%s: file not found", root, name)
 	}
-	return launch, nil
+	return launch, *answers[index], nil
 }
 
 func workerIdentityIsAlive(backend *core.TargetsTargetLocator, sessionID string, root string, worker core.WorkerIdentity, executor core.CommandExecutor, allowUnsupported bool) (bool, error) {
@@ -1243,7 +1258,7 @@ func (o *originDeltaSuspend) liveWorkerMode(executor core.CommandExecutor) (core
 	case "dead\n":
 		return 0, false, nil
 	case "alive\n", "starting\n":
-		launch, err := readLaunchConfig(&o.backend, o.sessionID, o.root, executor)
+		launch, _, err := readLaunchConfig(&o.backend, o.sessionID, o.root, executor)
 		if err != nil {
 			return 0, false, err
 		}

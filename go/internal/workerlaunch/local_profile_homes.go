@@ -50,6 +50,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // LinkedProfileHome is a session whose staged home was linked to the profile
@@ -112,7 +113,12 @@ func linkProfileHome(workerRoot string) (profileHome string, ok bool, err error)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", false, rustIOError(err)
 	}
-	installedHome, ok, err := core.InstalledHarnessHome(core.PathPush(workerRoot, "launch.json"))
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+	layout, err := workerstaging.SettledWorkerRootLayout(core.ProcessExecutor{}, &locator, workerRoot, "")
+	if err != nil {
+		return "", false, err
+	}
+	installedHome, ok, err := core.InstalledHarnessHome(filepath.Join(workerRoot, layout.Settings))
 	if err != nil || !ok {
 		return "", false, err
 	}

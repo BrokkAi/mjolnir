@@ -23,12 +23,8 @@ func (c *Controller) workerPlacement(ctx context.Context, sessionID string) (cor
 	return workerlaunch.WorkerPlacement(ctx, &c.Config, &c.State, sessionID)
 }
 
-func (c *Controller) prepareWorkerFiles(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, history workerstaging.LaunchHistory) (string, bool, error) {
-	awsProfile, err := workerlaunch.PrepareWorkerFiles(ctx, &c.Config, &c.State, sessionID, backend, workerRoot, executor, history)
-	if err != nil || awsProfile == nil {
-		return "", false, err
-	}
-	return *awsProfile, true, nil
+func (c *Controller) prepareWorkerFiles(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, history workerstaging.LaunchHistory) (*workerlaunch.StagedWorkerProfile, error) {
+	return workerlaunch.PrepareWorkerFiles(ctx, &c.Config, &c.State, sessionID, backend, workerRoot, executor, history)
 }
 
 func (c *Controller) prepareWorkerFilesFor(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, preparation workerstaging.WorkerFilePreparation, history workerstaging.LaunchHistory) (workerlaunch.StagedWorkerProfile, error) {
@@ -48,18 +44,14 @@ func (c *Controller) prepareBuildCacheLinks(session *core.SessionRecord, backend
 	return workerlaunch.PrepareBuildCacheLinks(session, backend, launch, executor)
 }
 
-// Replace the installed launch configuration of a session whose worker is
-// not running. A session with a build cache first gets the private mbx and
-// policy snapshot that configuration names, so no restart can boot with a
+// Prepare the private mbx and policy snapshot named by a launch configuration,
+// so no restart can boot with a
 // `MJ_MBX_CONFIG_DIR` whose files are not there.
-func (c *Controller) installLaunchConfig(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) error {
+func (c *Controller) prepareLaunchConfig(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) error {
 	if session := c.State.Sessions.GetShared(sessionID); session != nil {
 		if err := c.prepareBuildCacheLinks(session, backend, launch, executor); err != nil {
 			return fmt.Errorf("stage the session's mbx before installing its launch configuration: %w", err)
 		}
-	}
-	if err := workerstaging.ReplaceInstalledWorkerLaunchConfig(ctx, executor, backend, sessionID, launch); err != nil {
-		return fmt.Errorf("install the current Mjolnir worker launch configuration: %w", err)
 	}
 	return nil
 }

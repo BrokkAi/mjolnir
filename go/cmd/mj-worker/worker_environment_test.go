@@ -107,7 +107,10 @@ func newPushFixture(t *testing.T) *pushFixture {
 		"target_environment": environment, "cwd": fixture.repository,
 		"execution_policy": "configured_approvals",
 	}, &config)
-	if err := config.Write(filepath.Join(fixture.root, "launch.json")); err != nil {
+	if err := config.Write(filepath.Join(fixture.root, core.FencedWorkerSettingsFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture.root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := worker.ConfigureGithubCLI(fixture.root, environment, nil, nil, false); err != nil {
@@ -498,7 +501,7 @@ func TestBranchExportPreservesLocalAndExplicitSSHPushesWithoutAToken(t *testing.
 	quote := core.PosixQuote
 	core.InstallFakeCommand(fixture.directory, "fixture ssh",
 		fmt.Sprintf("#!/bin/sh\nexec %s receive-pack %s\n", quote(fixture.git), quote(fixture.remote)))
-	configPath := filepath.Join(fixture.root, "launch.json")
+	configPath := filepath.Join(fixture.root, core.FencedWorkerSettingsFile)
 	config, err := core.WorkerLaunchConfigRead(configPath)
 	if err != nil {
 		t.Fatal(err)
@@ -616,9 +619,7 @@ func TestCheckpointWorkerRemainsVisibleAndStoppableAfterCleanReexec(t *testing.T
 		"target_environment": map[string]any{"MJ_INSTANCE": "qa-empty-recovery-1063"},
 		"cwd":                root, "execution_policy": "configured_approvals",
 	})
-	command := core.NewCommandSpec(filepath.Join(workerRoot, "hel"), []string{
-		"worker", "run", "--root", workerRoot, "--config", config,
-	})
+	command := core.NewCommandSpec(filepath.Join(workerRoot, "hel"), publishTestLaunch(t, workerRoot, config))
 	command.Env = map[string]string{
 		"SHELL":       "/missing-parent-shell",
 		"MJ_INSTANCE": "wrong-launcher-instance",
@@ -708,13 +709,11 @@ func containerWorkerTokenAfterStart(t *testing.T, existing *string, noGithubCred
 		"execution_policy":   "configured_approvals",
 	})
 	stageWorkers(t, workerRoot)
-	command := core.NewCommandSpec(workerExecutable, []string{
-		"worker", "run", "--root", workerRoot, "--config", config,
-	})
+	command := core.NewCommandSpec(workerExecutable, publishTestLaunch(t, workerRoot, config))
 	command.Env = map[string]string{"GH_TOKEN": "container-token"}
 	running := executeInBackground(command, 15*time.Second)
 	// The harness step comes after the GitHub setup.
-	startup := filepath.Join(workerRoot, core.WorkerStartupFile)
+	startup := filepath.Join(workerRoot, core.FencedWorkerStartupFile)
 	reachedHarness := func() bool {
 		steps, err := os.ReadFile(startup)
 		return err == nil && strings.Contains(string(steps), "harness-resolve")

@@ -5,9 +5,9 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -119,10 +119,6 @@ func TestStoppedDockerSessionRecoversWithTheCurrentWorkerBuild(t *testing.T) {
 			LivenessProbe: liveness,
 			BinaryRefresh: binaryRefresh,
 			LaunchRefresh: &launchRefresh,
-			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
-				Description: "restart isolated Docker worker",
-				Commands:    []core.CommandSpec{workerstaging.StartWorkerCommand(&locator, root)},
-			}),
 		}
 		if _, err := sessionruntime.RecoverWorkerControlled(context.Background(), plan, false, nil, core.ProcessExecutor{}); err != nil {
 			return err
@@ -269,7 +265,7 @@ func TestAContainerRunsItsImagesWorkerThroughTheHelLink(t *testing.T) {
 			return err
 		}
 		if err := workerstaging.InstallWorkerFiles(core.ProcessExecutor{}, &locator, session, root, root+"/profile",
-			workerstaging.WorkerInstallImage{}, fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil); err != nil {
+			workerstaging.WorkerInstallImage{}, fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil, core.WorkerRootLayouts(false)); err != nil {
 			return err
 		}
 		if err := asRoot("test ! -e " + unused); err != nil {
@@ -279,7 +275,25 @@ func TestAContainerRunsItsImagesWorkerThroughTheHelLink(t *testing.T) {
 			`test "$(id -u)" != 0 && test "$(readlink "$1/hel")" = /opt/mjolnir/mj-worker && test -x "$1/hel"`, "sh", root); err != nil {
 			return fmt.Errorf("the session's hel must be a link to the image's worker: %w", err)
 		}
-		if _, err := targets.ExecuteChecked(core.ProcessExecutor{}, workerstaging.StartWorkerCommand(&locator, root)); err != nil {
+		settings, err := os.ReadFile(fixture.LaunchConfig)
+		if err != nil {
+			return err
+		}
+		digest := sha256.Sum256(settings)
+		const operationID = "image-worker-test"
+		publish := core.LocatorCommand(core.SshTrafficClassControl, &locator, []string{root + "/hel", "worker", "publish-launch", "--root", root, "--expected-revision", "0", "--expected-state", "", "--operation-id", operationID, "--build-id", core.WorkerBuildID(), "--settings-digest", fmt.Sprintf("%x", digest)})
+		output, err := (core.ProcessExecutor{}).ExecuteWithStdin(&publish, bytes.NewReader(settings))
+		if err != nil {
+			return err
+		}
+		if _, err := targets.CheckOutput(&publish, output); err != nil {
+			return err
+		}
+		record, err := workerstaging.ReadLaunchFence(core.ProcessExecutor{}, &locator, root, root+"/hel")
+		if err != nil {
+			return err
+		}
+		if _, err := targets.ExecuteChecked(core.ProcessExecutor{}, workerstaging.StartFencedWorkerCommand(&locator, root, record.BootInputs, record.OperationID, record.Revision)); err != nil {
 			return err
 		}
 		reconnectPlan, err := targets.ReconnectPlan(&locator, session)
@@ -746,24 +760,17 @@ func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *t
 		restarted := filepath.Join(root, "restarted")
 		requireNoError(t, os.WriteFile(binary, []byte("old worker"), 0o666))
 		requireNoError(t, os.WriteFile(launch, []byte("old launch schema"), 0o666))
-		nextLaunch := filepath.Join(directory, "next-launch.json")
-		requireNoError(t, os.WriteFile(nextLaunch, []byte("new launch schema"), 0o666))
+		settings := []byte(`{"session_id":"fixture","harness":"claude","bridge_command":"/usr/bin/false","bridge_args":[],"environment":{},"cwd":"workspace","execution_policy":true}`)
 		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 		binaryRefresh, err := workerstaging.WorkerBinaryRefreshPlan(&locator, sessionID)
 		requireNoError(t, err)
-		digest := sha256.Sum256([]byte("new launch schema"))
 		plan := sessiontypes.WorkerRecoveryPlan{
 			SourceTarget:  core.TargetLocatorLocalBare{WorkerRoot: root},
+			LaunchLocator: locator,
+			LaunchRoot:    root,
 			LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("printf", []string{"dead\n"})),
 			BinaryRefresh: binaryRefresh,
-			LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{
-				ExpectedSHA256:  hex.EncodeToString(digest[:]),
-				InstalledDigest: workerstaging.InstalledFileDigestCommand(&locator, launch, "identify test launch config"),
-				Replace: core.CommandPlan{
-					Description: "install new launch schema",
-					Commands:    []core.CommandSpec{core.NewCommandSpec("cp", []string{nextLaunch, launch})},
-				},
-			},
+			LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{Settings: settings},
 			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
 				Description: "restart test worker",
 				Commands:    []core.CommandSpec{core.NewCommandSpec("touch", []string{restarted})},
@@ -772,7 +779,7 @@ func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *t
 		record := store.CheckpointTestSession(sessionID)
 		record.Target = plan.SourceTarget
 		requireNoError(t, store.SaveSession(&record))
-		_, err = sessionruntime.RecoverWorkerControlled(ctx, plan, false, &sessionID, core.ProcessExecutor{})
+		_, err = sessionruntime.RecoverWorkerControlledPrepared(ctx, plan, false, &sessionID, core.ProcessExecutor{})
 		if err == nil || !strings.Contains(err.Error(), "MJ_WORKER_BINARY is not a file") {
 			t.Fatalf("%v", err)
 		}
@@ -783,7 +790,7 @@ func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *t
 		}
 
 		requireNoError(t, os.WriteFile(os.Getenv("MJ_WORKER_BINARY"), []byte("legacy worker"), 0o666))
-		_, err = sessionruntime.RecoverWorkerControlled(ctx, plan, false, &sessionID, core.ProcessExecutor{})
+		_, err = sessionruntime.RecoverWorkerControlledPrepared(ctx, plan, false, &sessionID, core.ProcessExecutor{})
 		if err == nil || !strings.Contains(err.Error(), "missing worker build stamp") {
 			t.Fatalf("%v", err)
 		}
@@ -795,11 +802,18 @@ func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *t
 
 		// The same recovery plan retries after the matching worker is installed;
 		// no controller restart or replanning is needed.
-		requireNoError(t, os.WriteFile(os.Getenv("MJ_WORKER_BINARY"), workerstaging.StampedWorker([]byte("new worker")), 0o666))
-		_, err = sessionruntime.RecoverWorkerControlled(ctx, plan, false, &sessionID, core.ProcessExecutor{})
+		fake, err := os.ReadFile(core.FakeWorkerDispatcher())
 		requireNoError(t, err)
-		requireFileText(t, binary, string(workerstaging.StampedWorker([]byte("new worker"))))
-		requireFileText(t, launch, "new launch schema")
+		requireNoError(t, os.WriteFile(os.Getenv("MJ_WORKER_BINARY"), fake, 0o755))
+		requireNoError(t, os.WriteFile(filepath.Join(root, "hel.script"), []byte("[ \"$1 $2\" = \"worker run\" ] && touch "+core.PosixQuote(restarted)+"\n"), 0o755))
+		executor := newFenceFixtureExecutor(t, core.ProcessExecutor{})
+		_, err = sessionruntime.RecoverWorkerControlledPrepared(ctx, plan, false, &sessionID, executor)
+		requireNoError(t, err)
+		requireFileText(t, binary, string(fake))
+		if !bytes.Equal(executor.settings, settings) {
+			t.Fatal("published settings differ")
+		}
+		requireFileText(t, launch, "old launch schema")
 		if !pathExists(restarted) {
 			t.Fatal("the worker was not restarted")
 		}

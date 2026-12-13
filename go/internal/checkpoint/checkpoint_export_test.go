@@ -809,12 +809,23 @@ func TestCheckpointCollectsTheConfiguredMemoryReplicaForNonClaudeHarnesses(t *te
 	crossLaunch := checkpointMust(core.WorkerLaunchConfigRead(filepath.Join(spec.RelayRoot, "launch.json")))(t)
 	crossLaunch.ProjectMemory.Root = filepath.Join(crossHome, "projects/replica/memory")
 	crossLaunch.ProjectMemory.BaselineRoot = filepath.Join(crossHome, "projects/replica/.hel-memory-baseline")
-	checkpointNoError(t, crossLaunch.Write(filepath.Join(crossRelay, "launch.json")))
+	// A fenced root still contains the source settings until publication.
+	checkpointNoError(t, launch.Write(filepath.Join(crossRelay, core.FencedWorkerSettingsFile)))
+	checkpointNoError(t, launch.Write(filepath.Join(crossRelay, "launch.json")))
+	if runtime.GOOS != "windows" {
+		// Model the installed fenced worker's read-launch response.
+		checkpointNoError(t, os.WriteFile(filepath.Join(crossRelay, "hel"), []byte(`#!/bin/sh
+printf '%s' '{"revision":1}'
+`), 0o700))
+	}
+	destinationSettings := checkpointMust(json.Marshal(crossLaunch))(t)
+	destinationMemory := checkpointMust(DestinationMemoryFromSettings(destinationSettings))(t)
 	checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
 		ReportRoot:            nil,
 		ArchivePath:           spec.OutputPath,
 		WorkspaceRoot:         spec.WorkspaceRoot,
 		RelayRoot:             crossRelay,
+		DestinationMemory:     destinationMemory,
 		HarnessHome:           crossHome,
 		RestoreRepositories:   false,
 		RestoreNative:         false,

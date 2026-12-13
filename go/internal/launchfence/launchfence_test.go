@@ -1,0 +1,98 @@
+package launchfence
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func TestReadWorkerRootUsesRecordWithoutInstalledWorker(t *testing.T) {
+	for _, state := range []string{"pending", "cutover"} {
+		t.Run(state, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"`+state+`"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// A present pre-fence executable cannot determine the layout either.
+			if state == "pending" {
+				if err := os.WriteFile(filepath.Join(root, "hel"), []byte("old"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+			record, fenced, err := ReadWorkerRoot(core.ProcessExecutor{}, &locator, root)
+			if err != nil || !fenced || string(record.State) != state {
+				t.Fatalf("record=%+v fenced=%v err=%v", record, fenced, err)
+			}
+		})
+	}
+}
+
+type windowsExecutor struct {
+	core.ProcessExecutor
+	commands []string
+	outputs  []core.CommandOutput
+	err      error
+}
+
+func (e *windowsExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.commands = append(e.commands, strings.Join(command.Args, " "))
+	if len(e.outputs) == 0 {
+		return core.CommandOutput{}, e.err
+	}
+	output := e.outputs[0]
+	e.outputs = e.outputs[1:]
+	return output, nil
+}
+
+func TestReadWorkerRootRemoteWindows(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "win", Os: core.SshHostOsWindows}}
+	transport := errors.New("transport failed")
+	for _, tc := range []struct {
+		name        string
+		outputs     []core.CommandOutput
+		err         error
+		wantInstall bool
+		wantError   bool
+	}{
+		{"record", []core.CommandOutput{{}, {Stdout: []byte(`{"revision":3,"state":"pending"}`)}}, nil, false, false},
+		{"missing", []core.CommandOutput{{}, {Status: 1}, {Status: 1}}, nil, true, true},
+		{"old", []core.CommandOutput{{}, {Status: 2, Stderr: []byte("unrecognized subcommand")}}, nil, true, true},
+		{"transport", []core.CommandOutput{{}}, transport, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &windowsExecutor{outputs: tc.outputs, err: tc.err}
+			record, fenced, err := ReadWorkerRoot(executor, locator, `workers\abc`)
+			if !fenced || (err != nil) != tc.wantError {
+				t.Fatalf("record=%+v fenced=%v err=%v", record, fenced, err)
+			}
+			var install *WorkerInstallRequired
+			if errors.As(err, &install) != tc.wantInstall {
+				t.Fatalf("install error: %v", err)
+			}
+			if len(executor.commands) < 2 || !strings.Contains(executor.commands[0], "where.exe") || !strings.Contains(executor.commands[1], "read-launch") {
+				t.Fatalf("commands: %v", executor.commands)
+			}
+			if err == nil && record.Revision != 3 {
+				t.Fatalf("record: %+v", record)
+			}
+		})
+	}
+}
+
+func TestReadWorkerRootWithLayoutDoesNotSelectAgain(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "win", Os: core.SshHostOsWindows}}
+	executor := &windowsExecutor{outputs: []core.CommandOutput{{Stdout: []byte(`{"revision":2,"state":"accepted"}`)}}}
+	record, fenced, err := ReadWorkerRootWithLayout(executor, locator, `workers\abc`, core.WorkerRootLayouts(true))
+	if err != nil || !fenced || record.Revision != 2 || len(executor.commands) != 1 || !strings.Contains(executor.commands[0], "read-launch") {
+		t.Fatalf("record=%+v fenced=%v err=%v commands=%v", record, fenced, err, executor.commands)
+	}
+	_, fenced, err = ReadWorkerRootWithLayout(executor, locator, `workers\abc`, core.WorkerRootLayouts(false))
+	if err != nil || fenced || len(executor.commands) != 1 {
+		t.Fatalf("legacy fenced=%v err=%v commands=%v", fenced, err, executor.commands)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,21 +139,54 @@ func smRegisterWithRecoveryTarget(t *testing.T) {
 // smMissingWorkspaceTarget is the relay target of the missing workspace
 // tests: its worker is unreachable, its workspace is missing, and restarting
 // it touches restarted.
-func smMissingWorkspaceTarget(missing, restarted, description string) sessiontypes.RelaySessionTarget {
+func smWriteFenceWorker(t *testing.T, root, restarted string) {
+	t.Helper()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$2" in
+ build-id) printf '%%s\n' %s ;;
+ read-launch) if [ -f %s/worker-launch-state.json ]; then cat %s/worker-launch-state.json; else printf '{}'; fi ;;
+ publish-launch)
+  while [ "$#" -gt 0 ]; do case "$1" in --operation-id) op="$2"; shift ;; --settings-digest) digest="$2"; shift ;; esac; shift; done
+  cat > %s/settings
+  [ "$(shasum -a 256 %s/settings | cut -d' ' -f1)" = "$digest" ] || exit 1
+  printf '{"revision":1,"operation_id":"%%s","state":"pending","build_id":"%%s","boot_inputs":"%%s/boot"}' "$op" %s %s > %s/worker-launch-state.json
+  printf published ;;
+ revoke-launch) printf already-accepted ;;
+ finish-cutover) printf published ;;
+ run) sed 's/"state":"pending"/"state":"accepted"/' %s/worker-launch-state.json > %s/accepted && mv %s/accepted %s/worker-launch-state.json && touch %s ;;
+ *) exit 1 ;;
+esac
+`, core.PosixQuote(core.WorkerBuildID()), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(core.WorkerBuildID()), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(restarted))
+	if err := os.WriteFile(filepath.Join(root, "hel"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func smMissingWorkspaceTarget(t *testing.T, missing, restarted string) sessiontypes.RelaySessionTarget {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), core.LeasedRelaySession)
+	smWriteFenceWorker(t, root, restarted)
+	source := core.TargetLocatorLocalBare{WorkerRoot: root}
+	record, err := store.LoadSessionRecord(core.LeasedRelaySession)
+	if err != nil || record == nil {
+		t.Fatalf("load session: %v", err)
+	}
+	record.Target = source
+	if err := store.SaveSession(record); err != nil {
+		t.Fatal(err)
+	}
 	return sessiontypes.RelaySessionTarget{
 		SessionID: core.LeasedRelaySession,
 		Spec:      core.NewCommandSpec("sh", []string{"-c", "exit 1"}),
 		WorkerRecovery: &sessiontypes.WorkerRecoveryPlan{
-			SourceTarget: smRecoverySourceTarget(),
-			Workspace: &sessiontypes.WorkerWorkspace{
-				Target:    core.ManagedWorktreeTargetLocal{},
-				Directory: missing,
-			},
+			SourceTarget:  source,
+			Workspace:     &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: missing},
 			LivenessProbe: smControlPlan(core.NewCommandSpec("printf", []string{"dead\n"})),
-			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
-				Description: description,
-				Commands:    []core.CommandSpec{core.NewCommandSpec("touch", []string{restarted})},
-			}),
+			LaunchRoot:    root, LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root},
+			LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte(`{}`)},
 		},
 	}
 }
@@ -173,7 +207,7 @@ func TestMissingWorkspaceActorParksUntilItsTargetChanges(t *testing.T) {
 		directory := t.TempDir()
 		missing := filepath.Join(directory, "worktree")
 		restarted := filepath.Join(directory, "worker-restarted")
-		target := smMissingWorkspaceTarget(missing, restarted, "restart after workspace restore")
+		target := smMissingWorkspaceTarget(t, missing, restarted)
 		manager, err := SpawnSessionManager(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -245,7 +279,7 @@ func TestMissingWorkspaceActorRetriesWhenRecoveryPlanChanges(t *testing.T) {
 	if err := os.Mkdir(restored, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	target := smMissingWorkspaceTarget(missing, restarted, "restart with restored workspace")
+	target := smMissingWorkspaceTarget(t, missing, restarted)
 	manager, err := SpawnSessionManager(context.Background())
 	if err != nil {
 		t.Fatal(err)

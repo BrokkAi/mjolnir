@@ -5,7 +5,6 @@ package workerstaging
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -198,6 +197,21 @@ func (p *PreparedWorkerBinary) InstallWithExecutor(owner *store.WorkerPermit, ex
 
 // Name is the private staging name in the worker root (Rust: Deref<str>).
 func (p *PreparedWorkerBinary) Name() string { return p.name }
+
+// Executable names the prepared worker on its target before promotion.
+func (p *PreparedWorkerBinary) Executable() (string, error) {
+	root, err := core.WorkerRoot(&p.locator, p.sessionID)
+	if err != nil {
+		return "", err
+	}
+	if windows, ok := targets.WindowsTargetOf(&p.locator); ok {
+		if windows.Local() {
+			return filepath.Join(root, p.name), nil
+		}
+		return targets.WindowsWorkerFile(root, p.name), nil
+	}
+	return core.Text(core.Join(root, p.name)), nil
+}
 
 // Close discards the private staging files, then unregisters the staging
 // (Rust: Drop).
@@ -435,30 +449,6 @@ func InstallStagedWorkerBinary(owner *store.WorkerPermit, staging string, execut
 	return err
 }
 
-// ReplaceInstalledWorkerLaunchConfig: ctx carries the session's worker
-// permit (Rust: worker_lifecycle's task-local).
-func ReplaceInstalledWorkerLaunchConfig(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, launch *core.WorkerLaunchConfig) error {
-	if _, err := store.Require(ctx, sessionID); err != nil {
-		return err
-	}
-	plan, err := WorkerLaunchRefreshPlan(locator, sessionID, launch)
-	if err != nil {
-		return err
-	}
-	return ApplyWorkerLaunchReplacement(executor, &plan)
-}
-
-// ApplyWorkerLaunchReplacement writes a launch configuration to an existing root.
-func ApplyWorkerLaunchReplacement(executor core.CommandExecutor, plan *sessiontypes.WorkerLaunchRefreshPlan) error {
-	if plan.LocalPath != "" {
-		return core.AtomicWriteExisting(plan.LocalPath, plan.LocalBody)
-	}
-	if _, err := plan.Replace.Execute(executor); err != nil {
-		return WindowsPrivateWriteError(err)
-	}
-	return nil
-}
-
 // PrepareManagedHarnessForUpgrade prepares the exact managed harness using
 // the current worker binary. Remote targets receive a separately staged
 // copy; local bare targets run the binary directly with a private launch
@@ -495,13 +485,13 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	}
 	stagingRoot := workerRoot + "/" + id
 	stagingBinary := stagingRoot + "/hel"
-	stagingConfig := stagingRoot + "/launch.json"
+	stagingConfig := stagingRoot + "/settings.json"
 	staging, err := os.MkdirTemp("", ".tmp")
 	if err != nil {
 		return fmt.Errorf("create managed harness upgrade staging: %w", rustIOError(err))
 	}
 	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
-	localConfig := pathJoin(staging, "launch.json")
+	localConfig := pathJoin(staging, "settings.json")
 	if err := launch.Write(localConfig); err != nil {
 		return err
 	}
@@ -608,7 +598,10 @@ func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 			prepared.Close()
 		}
 	}()
-	executable := windowsJoin(root, prepared.Name())
+	executable, err := prepared.Executable()
+	if err != nil {
+		return err
+	}
 	// The store sweep retains this config while its registered pin is live.
 	config := windowsJoin(root, prepared.Name()+".store-harness-config")
 	storeRoot, err := StoreRoot(locator, sessionID)
@@ -692,7 +685,7 @@ func prepareContainerHarnessForUpgrade(executor core.CommandExecutor, locator *c
 	}
 	stagingRoot := workerRoot + "/" + name
 	stagingBinary := stagingRoot + "/hel"
-	stagingConfig := stagingRoot + "/launch.json"
+	stagingConfig := stagingRoot + "/settings.json"
 
 	result := func() error {
 		if _, err := targets.ExecuteChecked(executor,
@@ -745,25 +738,50 @@ func upgradeSerdeJSONPretty(value any) ([]byte, error) {
 	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
 }
 
-func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, launch *core.WorkerLaunchConfig) error {
+func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, launch *core.WorkerLaunchConfig, settings []byte) error {
 	if !launch.RequiresHarnessPreparation() {
 		return nil
 	}
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
-		// The storage board does not yet measure Windows SSH hosts (#1967).
-		config := targets.WindowsWorkerFile(workerRoot, "launch.json")
-		if windows.Local() {
-			config = filepath.Join(workerRoot, "launch.json")
+		// Keep this input private to the preparation, including across reloads.
+		id, err := core.NewCommandID("harness-config")
+		if err != nil {
+			return err
 		}
-		command := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"prepare-harness", "--config", config})
-		_, err := targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
-		return err
+		config := targets.WindowsWorkerFile(workerRoot, id)
+		if windows.Local() {
+			config = filepath.Join(workerRoot, id)
+		}
+		write := windows.WorkerCommand(core.SshTrafficClassBulk, workerRoot, []string{"write-private-file", "--path", config, "--size", strconv.Itoa(len(settings))}).WithSensitiveStdin(settings)
+		_, prepared := targets.ExecuteChecked(executor, write.WithPurpose("stage private managed harness configuration"))
+		if prepared == nil {
+			command := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"prepare-harness", "--config", config})
+			_, prepared = targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
+		}
+		// The settings can hold credentials, so they are removed whether or
+		// not preparation succeeded; a failed write may have left part of them.
+		cleanup := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"windows-store", "--operation", "remove-pin", "--store", workerRoot, "--root", config})
+		_, removed := targets.ExecuteChecked(executor, cleanup.WithPurpose("remove private managed harness configuration"))
+		if prepared != nil {
+			if removed != nil {
+				slog.Warn("could not remove the private managed harness configuration after a failed preparation", "path", config, "error", removed.Error())
+			}
+			return prepared
+		}
+		return removed
 	}
 	if err := targets.EnsureRoomFor(locator, []string{targets.HarnessCachePath(locator), launch.HarnessHome}, func() (uint64, error) { return 0, nil }, "install the managed harness"); err != nil {
 		return err
 	}
-	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{workerRoot + "/hel", "worker", "prepare-harness", "--config", workerRoot + "/launch.json"})
-	_, err := targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
+	// The input is private to this preparation and cannot be replaced by a reload.
+	// The settings can hold credentials, so the trap removes them on every exit.
+	script := "umask 077; config=$(mktemp " + core.PosixQuote(workerRoot+"/harness-config.XXXXXXXX") + ") || exit $?; " +
+		"trap 'rm -f -- \"$config\"' EXIT; " +
+		"cat > \"$config\" || exit $?; " + core.JoinRemoteCommand([]string{workerRoot + "/hel", "worker", "prepare-harness", "--config"}) +
+		" \"$config\""
+	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithSensitiveStdin(settings).
+		WithPurpose("prepare exact managed harness before worker startup")
+	_, err := targets.ExecuteChecked(executor, command)
 	return err
 }
 
@@ -887,30 +905,17 @@ func InstalledFileDigestCommand(locator *core.TargetsTargetLocator, path, purpos
 		[]string{"sh", "-c", installedFileDigestScript, "mj-worker-digest", path}).WithPurpose(purpose)
 }
 
-func WorkerLaunchRefreshPlan(locator *core.TargetsTargetLocator, sessionID string, launch *core.WorkerLaunchConfig) (sessiontypes.WorkerLaunchRefreshPlan, error) {
-	workerRoot, err := core.WorkerRoot(locator, sessionID)
-	if err != nil {
-		return sessiontypes.WorkerLaunchRefreshPlan{}, err
-	}
-	installed := workerRoot + "/launch.json"
-	body, err := upgradeSerdeJSONPretty(launch)
+func WorkerLaunchRefreshPlan(_ *core.TargetsTargetLocator, _ string, launch *core.WorkerLaunchConfig) (sessiontypes.WorkerLaunchRefreshPlan, error) {
+	body, err := EncodeWorkerLaunchSettings(launch)
 	if err != nil {
 		return sessiontypes.WorkerLaunchRefreshPlan{}, fmt.Errorf("serialize worker launch config: %w", err)
 	}
-	digest := sha256.Sum256(body)
-	if windows, ok := targets.WindowsTargetOf(locator); ok && windows.Local() {
-		return sessiontypes.WorkerLaunchRefreshPlan{ExpectedSHA256: core.LowerHex(digest[:]), LocalPath: filepath.Join(workerRoot, "launch.json"), LocalBody: body}, nil
-	}
-	replace := writeLaunchConfigCommand(locator, installed, body).
-		WithPurpose("replace stale Mjolnir worker launch config")
-	return sessiontypes.WorkerLaunchRefreshPlan{
-		ExpectedSHA256:  core.LowerHex(digest[:]),
-		InstalledDigest: InstalledFileDigestCommand(locator, installed, "identify installed Mjolnir worker launch config"),
-		Replace: core.CommandPlan{
-			Description: "replace stale Mjolnir launch config for session " + sessionID,
-			Commands:    []core.CommandSpec{replace},
-		},
-	}, nil
+	return sessiontypes.WorkerLaunchRefreshPlan{Settings: body}, nil
+}
+
+// EncodeWorkerLaunchSettings produces the exact bytes sent to publication.
+func EncodeWorkerLaunchSettings(launch *core.WorkerLaunchConfig) ([]byte, error) {
+	return upgradeSerdeJSONPretty(launch)
 }
 
 func writeLaunchConfigCommand(locator *core.TargetsTargetLocator, installed string, body []byte) core.CommandSpec {

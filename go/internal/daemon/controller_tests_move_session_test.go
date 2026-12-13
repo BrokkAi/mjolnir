@@ -46,9 +46,14 @@ const moveSessionModule = "mj_daemon::controller_tests::move_session"
 // with its own store and the fake worker dispatcher.
 func moveSessionChild(t *testing.T) *targets.IsolatedTest {
 	t.Helper()
-	return targets.NewIsolatedTest(targets.TestName(moveSessionModule, t.Name())).
+	child := targets.NewIsolatedTest(targets.TestName(moveSessionModule, t.Name())).
 		Env("MJ_WORKER_BINARY", controller.FakeWorkerDispatcher()).
 		IsolatedStore(t.TempDir())
+	switch t.Name() {
+	case "TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation", "TestInPlaceMoveChecksActiveWorkBeforeStagingAndCancelsWhenAcknowledged", "TestInPlaceMovePreservesSourceProfileFilesWhenWorkerRefusesRestart", "TestInPlaceMovePreservesFresherCodexLoginWhenDestinationIsPromoted", "TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates":
+		child.Env("MJ_TEST_FENCED_RELAY", "1")
+	}
+	return child
 }
 
 // moveSessionIsolatedTestChild is `isolated_test_child`: it runs the calling
@@ -1275,6 +1280,7 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) { //nolint:tpara
 					Env("MJ_WORKER_BINARY", controller.FakeWorkerDispatcher()).
 					IsolatedStore(t.TempDir()).
 					Env("MJ_MOVE_NATIVE_DRAIN_MODE", mode).
+					Env("MJ_TEST_FENCED_RELAY", "1").
 					Env(marker, "1").
 					Env(core.LatchRecordSubagentAdmission, "1").
 					Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification).

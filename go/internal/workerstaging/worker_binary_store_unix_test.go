@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -258,7 +259,7 @@ func TestConcurrentSessionsShareOneVerifiedUploadAndSwapsLeaveOtherLinksUnchange
 	storeMust(t, os.WriteFile(config, []byte("{}"), 0o666))
 	storeMust(t, os.WriteFile(filepath.Join(temp, "peer.json"), []byte("{}"), 0o666))
 	storeMust(t, InstallWorkerFiles(executor, &a, first, filepath.Dir(aPath), filepath.Join(temp, "profile"),
-		WorkerInstallHost{Path: replacement}, config, config, profile, nil, nil))
+		WorkerInstallHost{Path: replacement}, config, config, profile, nil, nil, core.WorkerRootLayouts(false)))
 	if !bytes.Equal(storeRead(t, aPath), storeRead(t, replacement)) {
 		t.Fatal("the session does not run the new worker")
 	}
@@ -822,7 +823,7 @@ func TestCachedInstallsCollectAndLinkOnFullTargetsButUploadsAndFallbackCopiesAre
 	storeMust(t, os.WriteFile(config, []byte("{}"), 0o666))
 	storeMust(t, os.WriteFile(filepath.Join(temp, "peer.json"), []byte("{}"), 0o666))
 	storeMust(t, InstallWorkerFiles(executor, &locator, id, filepath.Join(temp, id), filepath.Join(temp, "profile"),
-		WorkerInstallHost{Path: worker}, config, config, profile, nil, nil))
+		WorkerInstallHost{Path: worker}, config, config, profile, nil, nil, core.WorkerRootLayouts(false)))
 	unchecked := core.NewCommandSpec("true", nil)
 	_, err = ReplaceTargetWorkerBinaryIfStale(executor, &locator, id, &unchecked, worker)
 	storeMust(t, err)
@@ -1188,5 +1189,36 @@ func TestImageInstallCollectsASingleLeftoverHostBinary(t *testing.T) {
 	}
 	if !storeExists(filepath.Join(root, ".collected")) {
 		t.Fatal("the collection was not recorded")
+	}
+}
+
+func TestInstallWorkerFilesUsesCutoverLayout(t *testing.T) {
+	const child = "MJ_TEST_INSTALL_CUTOVER_LAYOUT"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("workerstaging::worker_binary::store::tests", t.Name())).
+			IsolatedStore(t.TempDir()).Env(child, "1").Run()
+		return
+	}
+	temp := t.TempDir()
+	const id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	locator := storeTestTarget(t, temp, id)
+	root := locator.WorkerRoot
+	storeMust(t, os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"state":"cutover"}`), 0600))
+	worker := storeTestSource(t, temp, "worker")
+	settings := filepath.Join(temp, "config")
+	storeMust(t, os.WriteFile(settings, []byte(`{"test":"cutover"}`), 0600))
+	storeMust(t, os.WriteFile(filepath.Join(temp, core.WorkerPeerFile), []byte(`{}`), 0600))
+	profile := filepath.Join(temp, "profile-stage")
+	storeMust(t, os.Mkdir(profile, 0700))
+	executor := core.ProcessExecutor{}
+	layout, err := launchfence.ReadLayout(executor, &locator, root)
+	storeMust(t, err)
+	storeMust(t, InstallWorkerFiles(executor, &locator, id, root, filepath.Join(root, "profile"),
+		WorkerInstallHost{Path: worker}, settings, settings, profile, nil, nil, layout))
+	if got := storeRead(t, filepath.Join(root, core.FencedWorkerSettingsFile)); string(got) != `{"test":"cutover"}` {
+		t.Fatalf("installed settings = %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, core.WorkerRootLayouts(false).Settings)); !os.IsNotExist(err) {
+		t.Fatalf("legacy settings exist or cannot be inspected: %v", err)
 	}
 }

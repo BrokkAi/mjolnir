@@ -23,6 +23,8 @@ package worker
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -434,6 +436,17 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 							ExpectedStoreID: restart.ExpectedStoreID,
 							CandidateID:     *restart.CandidateID,
 						}
+						if evidenceLaunchID != "" {
+							owner, err := WorkerRootOwnerAcquire(workerRoot)
+							if err != nil {
+								return err
+							}
+							defer owner.Release()
+							err = owner.AdvanceSettingsRevision()
+							if err != nil {
+								return err
+							}
+						}
 						if err := commitPendingReload(workerRoot, &pending); err != nil {
 							return err
 						}
@@ -449,7 +462,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 						sweepRetiredCandidate(workerRoot, *restart.CandidateID)
 						return nil
 					}
-					return restart.LaunchConfig.Write(filepath.Join(workerRoot, "launch.json"))
+					return restart.LaunchConfig.Write(filepath.Join(workerRoot, workerRootLayout.Settings))
 				}()
 				if promoted != nil {
 					panic(fmt.Sprintf("stand-in candidate promotion failed: %v", promoted))
@@ -467,7 +480,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 						Message string `json:"message"`
 					}{message}})
 					standInMust(err, "encode the worker exit")
-					standInMust(os.WriteFile(filepath.Join(workerRoot, core.WorkerExitFile), exit, 0o666), "write the worker exit")
+					standInMust(os.WriteFile(filepath.Join(workerRoot, workerRootLayout.ExitEvidence), exit, 0o666), "write the worker exit")
 					body = core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInternal, message, false,
 						core.RelayErrorDetailReloadFailedAfterCommit{OperationID: restart.OperationID})}
 				} else if err := relay.markInPlaceHarnessRestarted(restart.OperationID, restart.ExpectedStoreID); err != nil {
@@ -678,6 +691,14 @@ func ServeLatchRelay() {
 	if !ok {
 		return
 	}
+	layoutRoot := root
+	if staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root")); err == nil {
+		layoutRoot = string(staged)
+	}
+	standInMust(SetWorkerRootLayout(layoutRoot), "select stand-in worker layout")
+	if os.Getenv("MJ_TEST_FENCED_RELAY") == "1" {
+		SetEvidenceLaunchID("stand-in-launch")
+	}
 	if runLatchRelayDaemonIfAsked(root) {
 		return
 	}
@@ -712,7 +733,10 @@ func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUn
 		// A launch that names no native session has nothing to load, so the
 		// worker opens a new one and has nothing to report.
 		launchNamesNative := func() bool {
-			launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
+			layout, err := core.LocalWorkerRootLayout(root)
+			standInMust(err, "select stand-in layout")
+			settings := layout.Settings
+			launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, settings))
 			standInMust(err, "read the stand-in worker's launch configuration")
 			return launch.NativeSessionID != nil
 		}
@@ -1597,6 +1621,28 @@ func SeedContextClear(root, old, new string) {
 
 // SeedSourceRelay is the source relay journal an in-place move starts from.
 func SeedSourceRelay(workerRoot string) string {
+	if os.Getenv("MJ_TEST_FENCED_RELAY") == "1" {
+		layout, err := core.LocalWorkerRootLayout(workerRoot)
+		standInMust(err, "select fixture layout")
+		settings, err := os.ReadFile(filepath.Join(workerRoot, layout.Settings))
+		standInMust(err, "read fixture launch settings")
+		digest := sha256.Sum256(settings)
+		result, err := PublishSettingsLaunch(workerRoot, 0, "", "stand-in-launch", "stand-in-build", settings, hex.EncodeToString(digest[:]))
+		standInMust(err, "publish fixture launch")
+		if result != LaunchPublished {
+			panic(fmt.Sprintf("publish fixture launch: %s", result))
+		}
+		record, err := ReadLaunchRecord(workerRoot)
+		standInMust(err, "read fixture launch")
+		owner, err := WorkerRootOwnerAcquire(workerRoot)
+		standInMust(err, "acquire fixture worker root")
+		result, err = owner.AcceptLaunch(record.Revision, record.OperationID, record.BuildID, record.BootInputs)
+		standInMust(err, "accept fixture launch")
+		owner.Release()
+		if result != LaunchDidAccept {
+			panic(fmt.Sprintf("accept fixture launch: %s", result))
+		}
+	}
 	sourceRelay := filepath.Join(filepath.Dir(workerRoot), "source-relay")
 	standInMust(os.MkdirAll(sourceRelay, 0o777), "create the source relay")
 	standInMust(os.WriteFile(filepath.Join(sourceRelay, "staged-worker-root"), []byte(workerRoot), 0o666),

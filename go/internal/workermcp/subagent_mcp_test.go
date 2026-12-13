@@ -1178,3 +1178,24 @@ func TestReviewCheckinDecisionToolSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestReadLaunchSettingsFencedRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"state":"cutover"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, core.FencedWorkerSettingsFile), []byte(`{"layout":"fenced"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "launch.json"), []byte(`{"layout":"legacy"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	value, present, err := readLaunchSettings(filepath.Join(root, "worker.sock"))
+	if err != nil || !present {
+		t.Fatalf("present=%v err=%v", present, err)
+	}
+	got, _ := subagentMCPGet(value, "layout")
+	if got != "fenced" {
+		t.Fatalf("layout=%v", got)
+	}
+}

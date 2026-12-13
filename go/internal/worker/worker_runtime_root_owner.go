@@ -6,6 +6,7 @@
 package worker
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -72,6 +73,7 @@ type WorkerRootOwner struct {
 	attempt  string
 	file     *core.FileLock
 	exitGate ExitRecordGate
+	launchMu sync.Mutex
 }
 
 func newWorkerRootOwner(root string, file *core.FileLock) *WorkerRootOwner {
@@ -146,7 +148,16 @@ func WorkerRootOwnerProbeUnlocked[T any](root string, inspect func() T) (RootLoc
 // lock, refusing a root another worker (or a legacy worker's control
 // socket) already owns.
 func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
-	result, err := acquireWorkerRoot(root)
+	return workerRootOwnerAcquire(root, true)
+}
+
+// WorkerRootOwnerAcquirePublished never creates a root or lock for a rejected launch.
+func WorkerRootOwnerAcquirePublished(root string) (*WorkerRootOwner, error) {
+	return workerRootOwnerAcquire(root, false)
+}
+
+func workerRootOwnerAcquire(root string, create bool) (*WorkerRootOwner, error) {
+	result, err := acquireWorkerRoot(root, create)
 	if err != nil {
 		return nil, err
 	}
@@ -177,15 +188,21 @@ type rootOwnerAcquisition struct {
 }
 
 // acquireWorkerRoot is the single decision point for all root owners.
-func acquireWorkerRoot(root string) (rootOwnerAcquisition, error) {
-	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
-		return rootOwnerAcquisition{}, fmt.Errorf("create worker root %s: %w", root, err)
+func acquireWorkerRoot(root string, create bool) (rootOwnerAcquisition, error) {
+	if create {
+		if err := core.CreateOwnerOnlyDirectory(root); err != nil {
+			return rootOwnerAcquisition{}, fmt.Errorf("create worker root %s: %w", root, err)
+		}
 	}
 	root, err := core.Canonicalize(root)
 	if err != nil {
 		return rootOwnerAcquisition{}, err
 	}
-	file, err := os.OpenFile(filepath.Join(root, "worker.lock"), os.O_RDWR|os.O_CREATE, 0o666)
+	flags := os.O_RDWR
+	if create {
+		flags |= os.O_CREATE
+	}
+	file, err := os.OpenFile(filepath.Join(root, "worker.lock"), flags, 0o666)
 	if err != nil {
 		return rootOwnerAcquisition{}, err
 	}
@@ -232,6 +249,30 @@ func (o *WorkerRootOwner) Attempt() string { return o.attempt }
 // and clean shutdown, beside RecordExitError.
 func (o *WorkerRootOwner) ExitGate() ExitRecordGate { return o.exitGate }
 
+// WriteControlIdentity preserves the frozen older holder/stop interface.
+// The caller has accepted the launch and, on Windows, created its job.
+func (o *WorkerRootOwner) WriteControlIdentity() error {
+	if o.file == nil {
+		return errors.New("worker root lock not held")
+	}
+	pid := uint32(os.Getpid())
+	birth, err := core.ProcessBirthIdentity(pid)
+	if err != nil {
+		return fmt.Errorf("identify worker process: %w", err)
+	}
+	body, err := json.Marshal(struct {
+		PID          uint32 `json:"pid"`
+		ProcessBirth string `json:"process_birth"`
+	}{PID: pid, ProcessBirth: birth})
+	if err != nil {
+		return err
+	}
+	if err := core.AtomicWriteExisting(filepath.Join(o.root, core.WorkerStartupFile), body); err != nil {
+		return fmt.Errorf("write worker control identity: %w", err)
+	}
+	return nil
+}
+
 // RecordExitError records err as this worker's exit, unless an exit was
 // already recorded, and reports whether this call wrote it.
 func (o *WorkerRootOwner) RecordExitError(err error) bool {
@@ -240,7 +281,7 @@ func (o *WorkerRootOwner) RecordExitError(err error) bool {
 
 // ClearStartupRecords clears records left by an earlier owner of this root.
 func (o *WorkerRootOwner) ClearStartupRecords() {
-	for _, name := range []string{core.WorkerExitFile, core.WorkerStartupFile} {
+	for _, name := range []string{exitEvidenceFile(), startupEvidenceFile()} {
 		err := os.Remove(filepath.Join(o.root, name))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			core.DiagnosticStderr("Mjolnir: could not clear worker diagnostic %s: %v", name, err)

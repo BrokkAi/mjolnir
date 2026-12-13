@@ -150,7 +150,7 @@ type workerCommandLiveness struct {
 
 // workerCommandHolder prints the pid of the worker holding a root's lock, or
 // nothing (hidden).
-type workerCommandWindowsProbe struct{ root, mode string }
+type workerCommandWindowsProbe struct{ root, mode, settingsName, startupName, exitName string }
 type workerCommandWindowsGit struct{ request string }
 
 // workerCommandWindowsMemorySeed installs one ordered project memory seed.
@@ -199,8 +199,10 @@ type workerCommandDiscoverConfig struct {
 
 // workerCommandRun owns an ACP bridge and durable session event log.
 type workerCommandRun struct {
-	root   string
-	config string
+	root           string
+	config         string
+	launchID       string
+	launchRevision string
 }
 
 // workerCommandPrepareHarness prepares an exact managed harness without
@@ -216,8 +218,13 @@ type workerCommandEnsureDirectory struct {
 	excludeIn     *string
 }
 
-type workerCommandPublishLaunch struct{ root, operationID, revision, state, digest, inputs string }
-type workerCommandRevokeLaunch struct{ root, operationID, revision string }
+type workerCommandPublishLaunch struct {
+	root, operationID, revision, state, buildID, settingsDigest string
+}
+type workerCommandRevokeLaunch struct{ root, operationID, revision, state string }
+type workerCommandReadLaunch struct{ root string }
+type workerCommandFinishCutover struct{ root string }
+type workerCommandResetRoot struct{ root, mode, profile, revision, state string }
 
 // workerCommandWritePrivateFile atomically installs private bytes from stdin.
 type workerCommandWritePrivateFile struct {
@@ -238,8 +245,10 @@ type workerCommandWindowsStore struct {
 
 // workerCommandLaunch launches a detached native worker (Windows only).
 type workerCommandLaunch struct {
-	root   string //nolint:unused // read in main_windows.go
-	config string //nolint:unused // read in main_windows.go
+	root           string //nolint:unused // read in main_windows.go
+	config         string //nolint:unused // read in main_windows.go
+	launchID       string //nolint:unused // read in main_windows.go
+	launchRevision string //nolint:unused // read in main_windows.go
 	// acceptEnclosingJob starts the worker inside the job that encloses the
 	// launcher when that job does not let a process leave it, instead of
 	// failing. A local launch passes it: the daemon that asked shares the job.
@@ -498,6 +507,9 @@ func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
 func (workerCommandPublishLaunch) isWorkerCommand()          {}
+func (workerCommandFinishCutover) isWorkerCommand()          {}
+func (workerCommandReadLaunch) isWorkerCommand()             {}
+func (workerCommandResetRoot) isWorkerCommand()              {}
 func (workerCommandRevokeLaunch) isWorkerCommand()           {}
 func (workerCommandEnsureDirectory) isWorkerCommand()        {}
 func (workerCommandClearWindowsProfile) isWorkerCommand()    {}
@@ -721,10 +733,31 @@ func workerMain(argv []string) int {
 	}
 	var owner *worker.WorkerRootOwner
 	if run, ok := args.command.(workerCommandRun); ok {
+		// Exit 75 identifies a launch rejected before startup preparation.
+		const launchRejectedExitCode = 75
+		revision, revisionErr := strconv.ParseUint(run.launchRevision, 10, 64)
+		if run.launchID == "" || revisionErr != nil {
+			return launchRejectedExitCode
+		}
 		owner, err = acquireRootOwner(run.root, parsed.workerRootLockFD, parsed.loginEnvironmentReady)
+		if errors.Is(err, os.ErrNotExist) {
+			return launchRejectedExitCode
+		}
 		if err != nil {
 			return reportMainError(err)
 		}
+		if parsed.workerRootLockFD == nil {
+			result, acceptErr := owner.AcceptLaunch(revision, run.launchID, core.WorkerBuildID(), run.config)
+			if acceptErr != nil {
+				owner.Release()
+				return reportMainError(acceptErr)
+			}
+			if result != worker.LaunchDidAccept {
+				owner.Release()
+				return launchRejectedExitCode
+			}
+		}
+		worker.SetFencedLaunch(run.launchID)
 	}
 	// A detached worker's only channel is its root directory, so the exit
 	// record has to cover the whole of startup: a panic or an error in the
@@ -738,9 +771,20 @@ func workerMain(argv []string) int {
 	err = func() error {
 		if exitRoot != "" {
 			defer recordWorkerLastWords()
+			if err := prepareRootOwner(owner, parsed.loginEnvironmentReady); err != nil {
+				return err
+			}
+			if parsed.workerRootLockFD == nil && runtime.GOOS != "windows" {
+				if err := worker.CleanFencedReloadCandidates(exitRoot); err != nil {
+					return fmt.Errorf("clean fenced reload candidates: %w", err)
+				}
+			}
 			// The job comes before the startup record, so a failure to
 			// create it leaves no stale record of a started worker.
 			if err := setupWorkerJob(); err != nil {
+				return err
+			}
+			if err := owner.WriteControlIdentity(); err != nil {
 				return err
 			}
 			worker.RecordStartupStep(exitRoot, "start")
@@ -889,13 +933,6 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 	if exitRoot != "" && runtime.GOOS != "windows" {
 		worker.RecordStartupStep(exitRoot, core.WorkerStartupStepLoginEnvironment)
 	}
-	if run, ok := parsed.command.(commandWorker).command.(workerCommandRun); ok && runtime.GOOS != "windows" {
-		// A reload that committed before the previous worker stopped is
-		// finished before anything reads launch.json.
-		if _, err := worker.RollForwardPendingReloadIfAny(run.root); err != nil {
-			return core.WorkerHarnessStartupFailure{Message: "recover committed harness reload: " + err.Error()}
-		}
-	}
 	if err := bootstrapLoginEnvironment(parsed, owner); err != nil {
 		return fmt.Errorf("initialize worker environment: %w", err)
 	}
@@ -951,12 +988,40 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return nil
 		}
 		return os.MkdirAll(command.path, 0700)
+	case workerCommandReadLaunch:
+		record, err := worker.ReadLaunchRecord(command.root)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(record)
+	case workerCommandFinishCutover:
+		result, err := worker.FinishCutover(command.root)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(os.Stdout, result)
+		return err
+	case workerCommandResetRoot:
+		revision, err := strconv.ParseUint(command.revision, 10, 64)
+		if err != nil {
+			return err
+		}
+		result, err := worker.ResetRoot(command.root, worker.RootReset{Mode: command.mode, PreviousProfileRoot: command.profile, ExpectedRevision: revision, ExpectedState: worker.LaunchState(command.state)})
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(os.Stdout, result)
+		return err
 	case workerCommandPublishLaunch:
 		revision, err := strconv.ParseUint(command.revision, 10, 64)
 		if err != nil {
 			return err
 		}
-		result, err := worker.PublishLaunch(command.root, revision, worker.LaunchState(command.state), command.operationID, command.digest, command.inputs)
+		settings, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return err
+		}
+		result, err := worker.PublishSettingsLaunch(command.root, revision, worker.LaunchState(command.state), command.operationID, command.buildID, settings, command.settingsDigest)
 		if err != nil {
 			return err
 		}
@@ -967,7 +1032,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return err
 		}
-		result, err := worker.RevokeLaunch(command.root, revision, command.operationID)
+		result, err := worker.RevokeLaunch(command.root, revision, worker.LaunchState(command.state), command.operationID)
 		if err != nil {
 			return err
 		}

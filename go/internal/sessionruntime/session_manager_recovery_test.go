@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // Rust's `cfg!(test)` in recover_worker_admitted holds for this package's
@@ -142,6 +143,9 @@ func (e recoveryPreparationExecutor) Execute(command *core.CommandSpec) (core.Co
 
 // Hard-won: 9317fe87c: recovery exhausted its 30-second deadline during staging.
 func TestRecoveryAllowsPreparationLongerThanThePreviousThirtySecondDeadline(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
 	synctest.Test(t, func(t *testing.T) {
 		started, release, restarted := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		plan := sessiontypes.WorkerRecoveryPlan{
@@ -149,16 +153,17 @@ func TestRecoveryAllowsPreparationLongerThanThePreviousThirtySecondDeadline(t *t
 			LivenessProbe: smControlPlan(recoverySpec("probe", "probe slowly staged recovery")),
 			Restart:       recoveryRestartPlan("restart after slow preparation", recoverySpec("restart", "")),
 		}
+		fixture := newOwnedRecoveryFixture(t, plan)
+		fixture.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+			return recoveryPreparationExecutor{executor, started, release, restarted}
+		}
 		type result struct {
 			outcome WorkerRecoveryOutcome
 			err     error
 		}
 		done := make(chan result, 1)
 		go func() {
-			outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil,
-				func(executor core.CancellableProcessExecutor) core.CommandExecutor {
-					return recoveryPreparationExecutor{executor, started, release, restarted}
-				})
+			outcome, err := fixture.run(false)
 			done <- result{outcome, err}
 		}()
 		<-started
@@ -209,6 +214,9 @@ func TestOnlyDeadWorkerConnectionFailuresRequestARestart(t *testing.T) {
 }
 
 func TestRecoveryRestartsALiveWorkerOnlyAfterAFailedHandshake(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
 	directory := t.TempDir()
 	restarted := filepath.Join(directory, "restarted")
 	recovery := func(liveness string) sessiontypes.WorkerRecoveryPlan {
@@ -223,19 +231,23 @@ func TestRecoveryRestartsALiveWorkerOnlyAfterAFailedHandshake(t *testing.T) {
 		}
 	}
 
-	expectOutcome(t, recovery("alive"), false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive})
+	fixture := newOwnedRecoveryFixture(t, recovery("alive"))
+	fixture.expect(false, WorkerRecoveryOutcomeKindAlive)
 	mustNotExist(t, restarted, "a live worker must not be restarted")
 
-	expectOutcome(t, recovery("starting"), true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting})
+	fixture.plan.LivenessProbe = recovery("starting").LivenessProbe
+	fixture.expect(true, WorkerRecoveryOutcomeKindStarting)
 	mustNotExist(t, restarted, "a worker recovering its journal must not be restarted")
 
-	expectOutcome(t, recovery("alive"), true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedUnresponsive})
+	fixture.plan.LivenessProbe = recovery("alive").LivenessProbe
+	fixture.expect(true, WorkerRecoveryOutcomeKindRestartedUnresponsive)
 	mustExist(t, restarted, "a worker that cannot serve a fresh handshake is restarted")
 	if err := os.Remove(restarted); err != nil {
 		t.Fatal(err)
 	}
 
-	expectOutcome(t, recovery("dead"), false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	fixture.plan.LivenessProbe = recovery("dead").LivenessProbe
+	fixture.expect(false, WorkerRecoveryOutcomeKindRestartedDead)
 	mustExist(t, restarted, "a confirmed dead worker is restarted")
 }
 
@@ -279,6 +291,9 @@ func TestWindowsRecoveryLeavesWorkspaceCheckToWorker(t *testing.T) {
 // Hard-won: e579584b9: a harness that failed to open on a full disk went to Error once space returned.
 // Hard-won: #1620: a room-for-the-worker-root sample restarted a worker whose workspace mount was still full.
 func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
 	// The storage board is per process; this host name is this test's own.
 	host := "full-disk-recovery-host"
 	directory := t.TempDir()
@@ -287,21 +302,23 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	// The marker says the harness never opened; the full disk is why, so
 	// space returning must restart it rather than end in Error.
 	exitRecord := fmt.Sprintf(
-		`{"reason":"relay coordinator failed: append journal: No space left on device (os error 28)","refusal":null,"at":"%s","version":"test","recent_log":["failed diagnostic\n"],"harness_startup_failure":{"message":"ACP runtime failed: No space left on device (os error 28)"}}    `,
+		`{"launch_id":"full-disk-launch","reason":"relay coordinator failed: append journal: No space left on device (os error 28)","refusal":null,"at":"%s","version":"test","recent_log":["failed diagnostic\n"],"harness_startup_failure":{"message":"ACP runtime failed: No space left on device (os error 28)"}}    `,
 		stoppedAt.Format("2006-01-02T15:04:05Z"))
 	plan := sessiontypes.WorkerRecoveryPlan{
 		SourceTarget: core.TargetLocatorSshBare{
 			Host: host,
 			// The workspace is on a mount of its own, apart from the worker
 			// root, and the exit record does not say which one was full.
-			Workspace: "/home/jonathan/Projects/app",
+			Workspace: "/home/jonathan/Projects/" + core.LeasedRelaySession,
 		},
 		ExitRecord:    &targets.WorkerExitRecordRead{Command: ptrTo(recoverySpec("printf", "read test worker exit record", "%s", exitRecord))},
 		LivenessProbe: smControlPlan(recoverySpec("printf", "probe test worker liveness", "dead\n")),
 		Restart:       recoveryRestartPlan("restart test worker", touchSpec(restarted, "restart test worker")),
 	}
 
-	outcome, err := recoverWorker(plan, false)
+	fixture := newOwnedRecoveryFixture(t, plan)
+	fixture.initial = worker.LaunchRecord{Revision: 1, OperationID: "full-disk-launch", State: worker.LaunchAccepted}
+	outcome, err := fixture.run(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +339,7 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	// Still full by measurement: still no restart.
 	now := uint64(time.Now().Unix())
 	targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(host, 0, 40<<30)}, now)
-	outcome, err = recoverWorker(plan, false)
+	outcome, err = fixture.run(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +351,7 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	// The worker root has room, but the workspace's mount is still full: a
 	// restart would fail the same way.
 	targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(host, 40<<30, 0)}, now)
-	outcome, err = recoverWorker(plan, false)
+	outcome, err = fixture.run(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +366,7 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	// Space was freed. The old exit record predates this measurement, so it
 	// no longer holds recovery back.
 	targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(host, 40<<30, 40<<30)}, now+1)
-	expectOutcome(t, plan, false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	fixture.expect(false, WorkerRecoveryOutcomeKindRestartedDead)
 	mustExist(t, restarted, "recovery did not resume once space was free")
 
 }
@@ -357,6 +374,9 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 func ptrTo[T any](value T) *T { return &value }
 
 func TestRecoveryReplacesOnlyAStaleWorkerBinaryBeforeRestart(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
 	directory := t.TempDir()
 	source := filepath.Join(directory, "current-worker")
 	refreshed := filepath.Join(directory, "worker-refreshed")
@@ -390,45 +410,43 @@ func TestRecoveryReplacesOnlyAStaleWorkerBinaryBeforeRestart(t *testing.T) {
 		}
 	}
 
-	expectOutcome(t, recovery(currentDigest, false), false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	fixture := newOwnedRecoveryFixture(t, recovery(currentDigest, false))
+	fixture.expect(false, WorkerRecoveryOutcomeKindRestartedDead)
 	mustNotExist(t, refreshed, "a current binary must not be copied")
 	mustExist(t, restarted, "the worker was not restarted")
 
 	if err := os.Remove(restarted); err != nil {
 		t.Fatal(err)
 	}
-	expectOutcome(t, recovery(strings.Repeat("0", 64), true), false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	replacement := recovery(strings.Repeat("0", 64), true)
+	fixture.plan.BinaryRefresh = replacement.BinaryRefresh
+	fixture.plan.Restart = replacement.Restart
+	fixture.expect(false, WorkerRecoveryOutcomeKindRestartedDead)
 	mustExist(t, refreshed, "a stale binary must be refreshed")
 	mustExist(t, restarted, "refresh must finish before restart")
 }
 
-func TestRecoveryRefreshesAStaleLaunchConfigBeforeRestart(t *testing.T) {
-	directory := t.TempDir()
-	refreshed := filepath.Join(directory, "launch-refreshed")
-	restarted := filepath.Join(directory, "worker-restarted")
-	restart := withRecoveryEnv(
-		recoverySpec("sh", "restart test worker", "-c", `test -f "$MJ_TEST_REFRESHED" && touch -- "$MJ_TEST_RESTARTED"`),
-		"MJ_TEST_REFRESHED", refreshed, "MJ_TEST_RESTARTED", restarted)
+func TestRecoveryPublishesExactLaunchSettingsBeforeRestart(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	restarted := filepath.Join(t.TempDir(), "worker-restarted")
 	plan := sessiontypes.WorkerRecoveryPlan{
 		SourceTarget:  smRecoverySourceTarget(),
 		LivenessProbe: smControlPlan(recoverySpec("printf", "probe test worker liveness", "dead\n")),
-		LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{
-			ExpectedSHA256:  strings.Repeat("a", 64),
-			InstalledDigest: recoverySpec("printf", "identify test launch config", strings.Repeat("b", 64)+"  /worker/launch.json\n"),
-			Replace: core.CommandPlan{
-				Description: "refresh test launch config",
-				Commands:    []core.CommandSpec{touchSpec(refreshed, "refresh test launch config")},
-			},
-		},
-		Restart: recoveryRestartPlan("restart test worker", restart),
+		Restart:       recoveryRestartPlan("restart test worker", touchSpec(restarted, "restart test worker")),
 	}
-
-	expectOutcome(t, plan, false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
-	mustExist(t, refreshed, "the launch config was not refreshed")
-	mustExist(t, restarted, "config refresh must finish before restart")
+	fixture := newOwnedRecoveryFixture(t, plan)
+	fixture.settings = []byte(`{"exact":"new settings"}`)
+	fixture.plan.LaunchRefresh.Settings = fixture.settings
+	fixture.expect(false, WorkerRecoveryOutcomeKindRestartedDead)
+	mustExist(t, restarted, "the worker was not started after publication")
 }
 
 func TestRecoveryStartsAStoppedTargetBeforeProbingItsWorker(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
 	directory := t.TempDir()
 	targetStarted := filepath.Join(directory, "target-started")
 	workerRestarted := filepath.Join(directory, "worker-restarted")
@@ -469,7 +487,8 @@ func TestRecoveryStartsAStoppedTargetBeforeProbingItsWorker(t *testing.T) {
 		LivenessProbe: smControlPlan(liveness),
 		Restart:       recoveryRestartPlan("restart test worker", touchSpec(workerRestarted, "restart test worker")),
 	}
-	expectOutcome(t, plan, false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
+	fixture := newOwnedRecoveryFixture(t, plan)
+	fixture.expect(false, WorkerRecoveryOutcomeKindRestartedDead)
 	mustExist(t, targetStarted, "the target was not started")
 	mustExist(t, workerRestarted, "the worker was not restarted")
 }
@@ -674,7 +693,12 @@ type missingWindowsEvidenceExecutor struct {
 }
 
 func (e *missingWindowsEvidenceExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "read worker launch state" {
+		return core.CommandOutput{Status: 2, Stderr: []byte("unrecognized subcommand")}, nil
+	}
 	switch command.Purpose {
+	case "inspect worker launch state":
+		return core.CommandOutput{Status: 1}, nil
 	case "probe Mjolnir worker daemon liveness":
 		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 	case "detect target platform":
@@ -795,12 +819,9 @@ func (e missingWindowsControlExecutor) ExecuteWithStdinWithoutDeadline(_ *core.C
 }
 
 func TestWindowsRecoveryPublishesMissingControlFallback(t *testing.T) {
-	const marker = "MJ_TEST_RECOVERY_MISSING_CONTROL_PIN"
-	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+	if !ownedRecoveryChild(t) {
 		return
 	}
-
 	source := filepath.Join(t.TempDir(), "worker")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -811,9 +832,11 @@ func TestWindowsRecoveryPublishesMissingControlFallback(t *testing.T) {
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: locator, WindowsProbeRoot: `worker`, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("test", nil).WithPurpose("test restart"))}
 	var published, staged, fallback, restarted bool
-	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+	fixture := newOwnedRecoveryFixture(t, plan)
+	fixture.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		return missingWindowsControlExecutor{executor, &published, &staged, &fallback, &restarted}
-	})
+	}
+	outcome, err := fixture.run(false)
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !published || !staged || !fallback || !restarted {
 		t.Fatalf("outcome=%+v published=%v staged=%v fallback=%v restarted=%v err=%v", outcome, published, staged, fallback, restarted, err)
 	}
@@ -828,7 +851,7 @@ func (e truncatedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 	switch command.Purpose {
 	case "test liveness":
 		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
-	case "test exit record":
+	case "test exit record", "read the Mjolnir worker's exit record":
 		return core.CommandOutput{Stdout: []byte(`{"reason":"truncated`)}, nil
 	case "test restart":
 		*e.restarted = true
@@ -839,6 +862,9 @@ func (e truncatedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 }
 
 func TestRecoveryRestartsDeadWorkerWithTruncatedExit(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
 	exit := recoverySpec("unused", "test exit record")
 	plan := sessiontypes.WorkerRecoveryPlan{
 		SourceTarget:  smRecoverySourceTarget(),
@@ -847,10 +873,11 @@ func TestRecoveryRestartsDeadWorkerWithTruncatedExit(t *testing.T) {
 		Restart:       recoveryRestartPlan("test restart", recoverySpec("unused", "test restart")),
 	}
 	restarted := false
-	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil,
-		func(executor core.CancellableProcessExecutor) core.CommandExecutor {
-			return truncatedRecoveryExecutor{executor, &restarted}
-		})
+	fixture := newOwnedRecoveryFixture(t, plan)
+	fixture.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		return truncatedRecoveryExecutor{executor, &restarted}
+	}
+	outcome, err := fixture.run(false)
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !restarted {
 		t.Fatalf("outcome=%+v restarted=%v err=%v", outcome, restarted, err)
 	}

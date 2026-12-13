@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -34,7 +33,7 @@ func localWindows(locator *core.TargetsTargetLocator) bool {
 // installLocalWindowsWorkerFiles creates the worker root and copies the
 // launch configuration, ownership marker and peer metadata into it, as the
 // POSIX local install does with `mkdir` and `cp`.
-func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer string) error {
+func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer, settingsName string) error {
 	if err := os.MkdirAll(workerRoot, 0o700); err != nil {
 		return fmt.Errorf("create local worker directory %s: %w", workerRoot, rustIOError(err))
 	}
@@ -42,7 +41,7 @@ func installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer st
 	if err != nil {
 		return fmt.Errorf("read local worker launch configuration: %w", err)
 	}
-	if err := ApplyWorkerLaunchReplacement(nil, &sessiontypes.WorkerLaunchRefreshPlan{LocalPath: filepath.Join(workerRoot, "launch.json"), LocalBody: launchBody}); err != nil {
+	if err := core.AtomicWriteExisting(filepath.Join(workerRoot, settingsName), launchBody); err != nil {
 		return fmt.Errorf("install local worker launch configuration: %w", err)
 	}
 	for _, file := range []struct{ source, name, what string }{
@@ -76,18 +75,18 @@ func installLocalWindowsWorkerBinary(executor core.CommandExecutor, locator *cor
 	return installLocalWindowsWorkerAt(executor, store, "", destination, source, digest, nil, false)
 }
 
-// localWindowsWorkerProbe observes ownership and records under one root lock.
-func localWindowsWorkerProbe(_ core.CommandExecutor, workerRoot string) (*WorkerProbe, error) {
+// localWindowsWorkerProbeRecords observes ownership and records under one root lock.
+func localWindowsWorkerProbeRecords(workerRoot, startupFile, exitFile string) (*WorkerProbe, error) {
 	type records struct {
 		startup, exit []byte
 		err           error
 	}
 	observed, err := worker.WorkerRootOwnerProbeUnlocked(workerRoot, func() records {
-		startup, err := targets.LocalWorkerRecord(workerRoot, core.WorkerStartupFile)
+		startup, err := targets.LocalWorkerRecord(workerRoot, startupFile)
 		if err != nil {
 			return records{err: err}
 		}
-		exit, err := targets.LocalWorkerRecord(workerRoot, core.WorkerExitFile)
+		exit, err := targets.LocalWorkerRecord(workerRoot, exitFile)
 		return records{startup: startup, exit: exit, err: err}
 	})
 	if err != nil {

@@ -300,6 +300,9 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 // advanced. Nested in `upgrade_container_worker` in Rust.
 func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) error {
 	sessionID := owner.SessionID()
+	if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, root); err != nil {
+		return err
+	}
 	if err := owner.SettleDeadRestart(ctx, target); err != nil {
 		return err
 	}
@@ -323,13 +326,17 @@ func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.Wo
 	if err := workerstaging.InstallStagedWorkerBinary(owner, staging.Name(), executor, backend, sessionID); err != nil {
 		return err
 	}
-	if err := c.installLaunchConfig(ctx, sessionID, backend, &launch, executor); err != nil {
+	if err := c.prepareLaunchConfig(ctx, sessionID, backend, &launch, executor); err != nil {
 		return err
 	}
 	if err := owner.BeginRestart(ctx, target, core.WorkerBuildID()); err != nil {
 		return err
 	}
-	return workerstaging.StartWorkerDurably(ctx, owner, target, executor, backend, root, &c.Config.Github)
+	settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+	if err != nil {
+		return err
+	}
+	return workerstaging.StartWorkerDurably(ctx, owner, target, executor, backend, root, &c.Config.Github, settings)
 }
 
 // The answer of an idle reservation: nil when the worker is not idle yet.

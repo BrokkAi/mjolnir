@@ -25,6 +25,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 )
 
 // QueueRestorePolicy is who dispatches the archived queue and the archived
@@ -187,11 +188,13 @@ type CheckpointRestoreSpec struct {
 	WorkspaceRoot string `json:"workspace_root"`
 	// ReportRoot is the target-side root for report files; older controllers
 	// restore beside repositories.
-	ReportRoot          *string `json:"report_root,omitempty"`
-	RelayRoot           string  `json:"relay_root"`
-	HarnessHome         string  `json:"harness_home"`
-	RestoreRepositories bool    `json:"restore_repositories"`
-	RestoreNative       bool    `json:"restore_native"`
+	ReportRoot *string `json:"report_root,omitempty"`
+	RelayRoot  string  `json:"relay_root"`
+	// DestinationMemory distinguishes an explicitly disabled destination from a legacy spec.
+	DestinationMemory   *DestinationProjectMemory `json:"destination_memory,omitempty"`
+	HarnessHome         string                    `json:"harness_home"`
+	RestoreRepositories bool                      `json:"restore_repositories"`
+	RestoreNative       bool                      `json:"restore_native"`
 	// QueuePolicy is also read from the legacy alias
 	// "discard_queued_prompts", as a policy or a boolean.
 	QueuePolicy QueueRestorePolicy `json:"queue_policy"`
@@ -377,17 +380,42 @@ func restoreProjectMemory(archive *VerifiedArchive, payloadReader *CheckpointPay
 	return nil
 }
 
+// DestinationProjectMemory carries only the destination paths needed by restore.
+type DestinationProjectMemory struct {
+	ProjectMemory *ProjectMemoryRestoreEndpoint `json:"project_memory"`
+}
+
+// DestinationMemoryFromSettings extracts the restore paths without retaining secrets.
+func DestinationMemoryFromSettings(settings []byte) (*DestinationProjectMemory, error) {
+	var launch projectMemoryCheckpointLaunch
+	if err := json.Unmarshal(settings, &launch); err != nil {
+		return nil, fmt.Errorf("parse destination worker settings: %w", err)
+	}
+	return &DestinationProjectMemory{ProjectMemory: launch.ProjectMemory}, nil
+}
+
 // projectMemoryRoots is the replica and baseline the launch names, relative
 // to the harness home; nil when the relay has no launch or the launch has no
 // project memory.
 func projectMemoryRoots(spec *CheckpointRestoreSpec) (*[2]string, error) {
-	launchPath := core.Join(spec.RelayRoot, "launch.json")
-	if !checkpointExists(launchPath) {
-		return nil, nil
-	}
-	launch, err := readProjectMemoryCheckpointEndpoint(launchPath)
-	if err != nil {
-		return nil, err
+	var launch projectMemoryCheckpointLaunch
+	if spec.DestinationMemory != nil {
+		launch.ProjectMemory = spec.DestinationMemory.ProjectMemory
+	} else {
+		// Older restore specifications name only a relay root. Accepted workers
+		// have completed cutover (worker.TestAcceptedWorkerNeverObservesCutover);
+		// standalone callers settle first.
+		launchPath, err := launchfence.LocalSettingsPath(spec.RelayRoot)
+		if err != nil {
+			return nil, err
+		}
+		if !checkpointExists(launchPath) {
+			return nil, nil
+		}
+		launch, err = readProjectMemoryCheckpointEndpoint(launchPath)
+		if err != nil {
+			return nil, err
+		}
 	}
 	memory := launch.ProjectMemory
 	if memory == nil {

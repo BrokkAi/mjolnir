@@ -345,11 +345,14 @@ func observeWorkerThatExitsDuringHarnessStartup(t *testing.T, reason string, ref
 	requireNoError(t, os.WriteFile(filepath.Join(root, "resume-discard-before-ready"), nil, 0o666))
 	requireNoError(t, os.WriteFile(filepath.Join(root, "exit-while-waiting-for-native"), nil, 0o666))
 	exit, err := json.Marshal(map[string]any{
+		"launch_id":               "fixture-launch",
 		"reason":                  reason,
 		"harness_startup_failure": map[string]any{"message": refusal},
 	})
 	requireNoError(t, err)
-	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerExitFile), exit, 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(root, core.FencedWorkerExitFile), exit, 0o666))
+	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"fixture-launch","state":"accepted"}`), 0600))
+	requireNoError(t, os.WriteFile(filepath.Join(root, "hel"), []byte("#!/bin/sh\nif [ \"$2\" = read-launch ]; then printf '%s' '{\"revision\":1,\"operation_id\":\"fixture-launch\",\"state\":\"accepted\"}'; fi\n"), 0o755))
 	session := store.CheckpointTestSession(core.LatchRelaySession)
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
 	requireNoError(t, store.SaveSession(&session))

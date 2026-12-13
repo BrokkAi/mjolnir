@@ -8,6 +8,8 @@ configuration/data directories; the daemon is stopped and containers destroyed
 before exit. Text evidence is copied to --artifacts.
 """
 
+import worker_launch
+
 import argparse
 import json
 import os
@@ -210,7 +212,7 @@ destination = "fixture"
             run(["podman", "exec", cid, "python3", "-c",
                  "import json,sys; s=json.load(open(sys.argv[1])); assert 'MJ_SESSION_PROJECT_TOOLS_ROOTS' not in s['environment']",
                  worker_root + "/acp-supervisor.json"])
-            startup = run(["podman", "exec", cid, "cat", worker_root + "/worker-startup.json"])
+            startup = worker_launch.remote_read(run, cid, worker_root, "startup")
             (args.artifacts / f"{recipe}-startup.json").write_text(startup)
             if recipe != "empty":
                 assert "Install project tools" in startup, startup

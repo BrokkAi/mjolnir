@@ -7,10 +7,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // controllerTestsLifecycleModule is `module_path!()` of
@@ -62,6 +65,7 @@ type pausedRecoveryExecutor struct {
 	entered   chan struct{}
 	release   chan struct{}
 	restarted atomic.Bool
+	launch    worker.LaunchRecord
 }
 
 func (p *pausedRecoveryExecutor) PauseDeadline() *core.DeadlinePause {
@@ -76,8 +80,24 @@ func (p *pausedRecoveryExecutor) ExecuteWithoutDeadline(command *core.CommandSpe
 	return p.Execute(command)
 }
 
-func (p *pausedRecoveryExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
-	return p.Execute(command)
+func (p *pausedRecoveryExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return p.ExecuteWithStdin(command, input)
+}
+
+func (p *pausedRecoveryExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if !strings.Contains(strings.Join(command.Args, " "), "publish-launch") {
+		return p.Execute(command)
+	}
+	settings, err := io.ReadAll(input)
+	if err != nil || string(settings) != `{}` {
+		return core.CommandOutput{}, errors.New("fixture received wrong launch settings")
+	}
+	intent, err := store.LoadWorkerRestart(p.sessionID)
+	if err != nil || intent == nil {
+		return core.CommandOutput{}, errors.New("fixture missing restart intent")
+	}
+	p.launch = worker.LaunchRecord{Revision: 1, OperationID: intent.OperationID, State: worker.LaunchPending, BuildID: core.WorkerBuildID(), BootInputs: "/fixture-boot"}
+	return core.CommandOutput{Stdout: []byte("published")}, nil
 }
 
 func (p *pausedRecoveryExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -89,6 +109,20 @@ func (p *pausedRecoveryExecutor) ExecuteCleanupWithTimeout(command *core.Command
 }
 
 func (p *pausedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	args := strings.Join(command.Args, " ")
+	if strings.Contains(args, "finish-cutover") {
+		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
+	}
+	if command.Purpose == "inspect worker launch state" {
+		return core.CommandOutput{Status: 1}, nil
+	}
+	if strings.Contains(args, "read-launch") {
+		data, err := json.Marshal(p.launch)
+		return core.CommandOutput{Stdout: data}, err
+	}
+	if strings.Contains(args, "build-id") {
+		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+	}
 	if command.Program == "probe" {
 		p.entered <- struct{}{}
 		select {
@@ -98,8 +132,11 @@ func (p *pausedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comman
 			return core.CommandOutput{}, errors.New("the probe was never released")
 		}
 	} else {
-		if command.Program != "restart" {
-			p.t.Errorf("program = %q, want restart", command.Program)
+		if command.Purpose != "start detached Mjolnir worker" {
+			p.t.Errorf("command = %v, want fenced worker start", command)
+		}
+		if !strings.Contains(args, p.launch.OperationID) || !strings.Contains(args, p.launch.BootInputs) || !strings.Contains(args, "--launch-revision") {
+			p.t.Errorf("start lacks published launch identity: %v", command.Args)
 		}
 		state, err := store.LoadState()
 		if err != nil {
@@ -142,14 +179,24 @@ func TestDestructionWaitsForRecoveryAndFailedCleanupNeverRestartsTheTarget(t *te
 	if err := store.SaveSession(record); err != nil {
 		t.Fatal(err)
 	}
+	locator, err := targets.BackendLocator(record.Target, record, &ctl.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := core.WorkerRoot(&locator, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	plan := sessiontypes.WorkerRecoveryPlan{
 		SourceTarget:  record.Target,
+		LaunchLocator: locator,
+		LaunchRoot:    root,
 		Target:        nil,
 		Workspace:     nil,
 		ExitRecord:    nil,
 		LivenessProbe: targets.WorkerControlPlanFromCommandSpec(core.NewCommandSpec("probe", nil)),
 		BinaryRefresh: nil,
-		LaunchRefresh: nil,
+		LaunchRefresh: &sessiontypes.WorkerLaunchRefreshPlan{Settings: []byte(`{}`)},
 		Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
 			Description: "restart worker",
 			Commands:    []core.CommandSpec{core.NewCommandSpec("restart", nil)},

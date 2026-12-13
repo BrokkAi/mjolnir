@@ -3,6 +3,7 @@
 package workerlaunch
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -57,13 +58,22 @@ func TestWindowsRefreshAndCandidateStageProjectMemory(t *testing.T) {
 		{Kind: workerstaging.WorkerFilePreparationStageCandidate, OperationID: "move", ExpectedStoreID: "store", CandidateID: "candidate", WorkerProtocol: core.RelayProtocolVersion},
 	} {
 		var launch *core.WorkerLaunchConfig
+		var staged StagedWorkerProfile
 		store.WorkerTestScope(context.Background(), id, func(ctx context.Context) struct{} {
-			launch, _, err = StageWorkerFilesFor(ctx, &config, &state, id, backend, root, core.ProcessExecutor{}, preparation, workerstaging.LaunchHistoryStored{}, nil)
+			launch, staged, err = StageWorkerFilesFor(ctx, &config, &state, id, backend, root, core.ProcessExecutor{}, preparation, workerstaging.LaunchHistoryStored{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return struct{}{}
 		})
+		settingsPath := filepath.Join(root, "launch.json")
+		if preparation.Kind == workerstaging.WorkerFilePreparationStageCandidate {
+			settingsPath = filepath.Join(root, core.ReloadCandidatesDir, preparation.CandidateID, "launch.json")
+		}
+		settings, err := os.ReadFile(settingsPath)
+		if err != nil || !bytes.Equal(staged.Settings, settings) {
+			t.Fatalf("returned settings differ from staged settings: %v", err)
+		}
 		if launch == nil {
 			read, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
 			if err != nil {

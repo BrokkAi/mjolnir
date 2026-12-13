@@ -13,11 +13,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -111,6 +113,10 @@ func (c *Controller) settleInPlaceReloadFailure(operation *core.MoveOperation, f
 	return store.SaveMoveOperation(operation)
 }
 
+func pendingMoveReload(backend *core.TargetsTargetLocator, id, root string, layout core.WorkerRootLayout, executor core.CommandExecutor) (core.PendingInPlaceReload, bool, error) {
+	return readWire[core.PendingInPlaceReload](backend, id, root, layout.PendingReload, executor)
+}
+
 func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, executor core.CommandExecutor) (core.WorkerLaunchConfig, bool, error) {
 	id := operation.Selection.SessionID
 	session := c.State.Sessions.GetShared(id)
@@ -128,7 +134,16 @@ func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, execu
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
-	pending, found, err := readWire[core.PendingInPlaceReload](&backend, id, root, core.PendingReloadFile, executor)
+	layout, err := workerstaging.SettledWorkerRootLayout(executor, &backend, root, "")
+	if err != nil {
+		return core.WorkerLaunchConfig{}, false, err
+	}
+	return committedInPlaceLaunchWithLayout(operation, &backend, root, layout, executor)
+}
+
+func committedInPlaceLaunchWithLayout(operation *core.MoveOperation, backend *core.TargetsTargetLocator, root string, layout core.WorkerRootLayout, executor core.CommandExecutor) (core.WorkerLaunchConfig, bool, error) {
+	id := operation.Selection.SessionID
+	pending, found, err := pendingMoveReload(backend, id, root, layout, executor)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
@@ -136,15 +151,18 @@ func (c *Controller) committedInPlaceLaunch(operation *core.MoveOperation, execu
 		if err := core.ValidateCandidateID(pending.CandidateID); err != nil {
 			return core.WorkerLaunchConfig{}, false, err
 		}
-		return readWire[core.WorkerLaunchConfig](
-			&backend,
+		candidate, found, err := readWire[core.WorkerLaunchConfig](
+			backend,
 			id,
 			root,
-			fmt.Sprintf("%s/%s/launch.json", core.ReloadCandidatesDir, pending.CandidateID),
+			fmt.Sprintf("%s/%s/%s", layout.ReloadCandidates, pending.CandidateID, layout.Settings),
 			executor,
 		)
+		if err != nil || found {
+			return candidate, found, err
+		}
 	}
-	launch, found, err := readWire[core.WorkerLaunchConfig](&backend, id, root, "launch.json", executor)
+	launch, found, err := readWire[core.WorkerLaunchConfig](backend, id, root, layout.Settings, executor)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, false, err
 	}
@@ -171,11 +189,25 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	exit, found, err := readWire[workerstaging.WorkerExitRecord](&backend, id, root, core.WorkerExitFile, executor)
+	layout, err := workerstaging.SettledWorkerRootLayout(executor, &backend, root, "")
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	if !found || exit.HarnessStartupFailure == nil {
+	record, _, err := launchfence.ReadWorkerRootWithLayout(executor, &backend, root, layout)
+	if err != nil {
+		return committedReloadFailure{}, false, err
+	}
+	if layout.RequireLaunchID && (record.State != worker.LaunchAccepted || record.OperationID == "") {
+		return committedReloadFailure{}, false, nil
+	}
+	exit, found, err := readWire[struct {
+		LaunchID              string                            `json:"launch_id"`
+		HarnessStartupFailure *core.WorkerHarnessStartupFailure `json:"harness_startup_failure"`
+	}](&backend, id, root, layout.ExitEvidence, executor)
+	if err != nil {
+		return committedReloadFailure{}, false, err
+	}
+	if !found || (layout.RequireLaunchID && exit.LaunchID != record.OperationID) || exit.HarnessStartupFailure == nil {
 		return committedReloadFailure{}, false, nil
 	}
 	failure := exit.HarnessStartupFailure
@@ -189,7 +221,7 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) != "dead" {
 		return committedReloadFailure{}, false, nil
 	}
-	launch, found, err := c.committedInPlaceLaunch(operation, executor)
+	launch, found, err := committedInPlaceLaunchWithLayout(operation, &backend, root, layout, executor)
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}

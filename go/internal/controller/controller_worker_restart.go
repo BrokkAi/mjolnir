@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -171,13 +172,13 @@ func markIfTransportDied(errorArg error) error {
 // harness started leaves only a closed pipe on the error. Ask the target why
 // it exited, so the worker's own startup refusal leads the error chain. An
 // error that already names the cause is left alone.
-func enrichReadinessError(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, errorArg error) error {
+func enrichReadinessError(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot, sessionID string, errorArg error) error {
 	var preparation sessiontypes.HarnessPreparationFailure
 	var startup core.WorkerHarnessStartupFailure
 	if executor.CancellationRequested() || errors.As(errorArg, &preparation) || errors.As(errorArg, &startup) {
 		return errorArg
 	}
-	return workerstaging.WorkerProbeDiagnosis(executor, locator, workerRoot, errorArg)
+	return workerstaging.WorkerProbeDiagnosis(executor, locator, workerRoot, sessionID, errorArg)
 }
 
 // Apply the same boot observation decision as reconnect recovery.
@@ -221,6 +222,7 @@ type installedWorkerRestart struct {
 	Launch               *core.WorkerLaunchConfig
 	Prepared             bool
 	DiscardQueuedPrompts *string
+	Settings             []byte
 	StagedAwsProfile     **string // Rust: Option<Option<&str>>; nil is the outer None.
 	SwapAdmission        *core.UpgradeWork
 	Messages             *workerRestartMessages
@@ -302,7 +304,7 @@ func workerLivenessIsDead(output core.CommandOutput) bool {
 
 // A reconstructed pathname cannot repair a process's unlinked cwd.
 // Reuse the upgrade reservation before replacing only this parent.
-func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *string, executor core.CommandExecutor) (core.MaterializedSession, error) {
+func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor) (core.MaterializedSession, error) {
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -346,7 +348,7 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 // parent is still waiting. It reports whether the repair ran. The connection
 // and the swap admission are given up on every exit, as the loop body's
 // scope ends in Rust.
-func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string) (bool, core.MaterializedSession, error) {
+func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, harness core.HarnessKind, clearID string) (bool, core.MaterializedSession, error) {
 	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, reconnect, sessionID, executor, backend, root, workerRestartTimeout)
 	if err != nil {
 		return false, core.MaterializedSession{}, err
@@ -622,15 +624,10 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	}
 	// The accepted swap records its target before touching a process. Once
 	// detached startup succeeds, the next daemon can resume observation.
-	operationID := owner.OperationID()
-	intent := store.WorkerRestartIntent{
-		OperationID:  operationID,
-		Target:       session.Target,
-		DesiredBuild: installed,
-	}
-	if err := store.BeginWorkerRestart(ctx, sessionID, &intent); err != nil {
+	if err := owner.BeginRestart(ctx, session.Target, installed); err != nil {
 		return nil, err
 	}
+	operationID := owner.BootID()
 	preStop := func() error {
 		if err := staging.Install(owner); err != nil {
 			return fmt.Errorf("install the prepared worker under its idle reservation: %w", err)
@@ -651,11 +648,11 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 		return nil, fmt.Errorf("%s: %w", restartForUpgrade.Stop, err)
 	}
 	slog.Debug("worker restart confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
-	// Old workers reject unknown launch fields and may reread on stop.
-	if err := workerstaging.ReplaceInstalledWorkerLaunchConfig(ctx, executor, &backend, sessionID, &launch); err != nil {
-		return nil, withWorkerRestartLeftNoWorker(fmt.Errorf("install the worker launch configuration under its idle reservation: %w", err))
+	settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+	if err != nil {
+		return nil, err
 	}
-	if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github); err != nil {
+	if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, settings); err != nil {
 		return nil, withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restartForUpgrade.Start, err))
 	}
 	// The process now owns boot/journal recovery. Waiting for its socket
@@ -682,7 +679,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	connection.SetProjectMemoryTarget(c.projectMemoryTargetAfterRestart(sessionID, "project memory will not be synchronized after worker upgrade"))
 	opened, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, harness)
 	if err != nil {
-		return nil, enrichReadinessError(executor, &backend, workerRoot, err)
+		return nil, enrichReadinessError(executor, &backend, workerRoot, sessionID, err)
 	}
 	if err := ensureWorkerRestartReady(sessionID, connection, installed); err != nil {
 		return nil, err
@@ -859,15 +856,10 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return purpose.busyRefusal(sessionID, true)
 		}
 
-		operationID := owner.OperationID()
-		intent := store.WorkerRestartIntent{
-			OperationID:  operationID,
-			Target:       session.Target,
-			DesiredBuild: installed,
-		}
-		if err := store.BeginWorkerRestart(ctx, sessionID, &intent); err != nil {
+		if err := owner.BeginRestart(ctx, session.Target, installed); err != nil {
 			return err
 		}
+		operationID := owner.BootID()
 		onAccepted()
 		preStop := func() error {
 			if err := staging.Install(owner); err != nil {
@@ -889,10 +881,11 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restartForUpgrade.Stop, err))
 		}
 		slog.Info("suspend worker upgrade confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
-		if err := workerstaging.ReplaceInstalledWorkerLaunchConfig(ctx, executor, &backend, sessionID, &launch); err != nil {
-			return withWorkerRestartLeftNoWorker(fmt.Errorf("install the worker launch configuration under its idle reservation: %w", err))
+		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+		if err != nil {
+			return err
 		}
-		if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github); err != nil {
+		if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, settings); err != nil {
 			return withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restartForUpgrade.Start, err))
 		}
 		// The process now owns boot/journal recovery. Waiting for its socket
@@ -920,7 +913,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		connection.SetProjectMemoryTarget(c.projectMemoryTargetAfterRestart(sessionID, "project memory will not be synchronized after worker upgrade"))
 		opened, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, harness)
 		if err != nil {
-			return enrichReadinessError(executor, &backend, workerRoot, withWorkerRestartLeftNoWorker(err))
+			return enrichReadinessError(executor, &backend, workerRoot, sessionID, withWorkerRestartLeftNoWorker(err))
 		}
 		if err := ensureWorkerRestartReady(sessionID, connection, installed); err != nil {
 			return withWorkerRestartLeftNoWorker(err)
@@ -1004,6 +997,9 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 		if session := c.State.Sessions.GetShared(sessionID); session != nil {
 			target = session.Target
 		}
+		if target == nil {
+			return sessionruntime.StandaloneSession{}, errors.New("session has no recorded target; cannot start its worker")
+		}
 		if target != nil {
 			if err := owner.VerifyTarget(target); err != nil {
 				return sessionruntime.StandaloneSession{}, err
@@ -1020,6 +1016,9 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 				if !workerLivenessIsDead(output) {
 					return sessionruntime.StandaloneSession{}, errors.New("worker replacement is still booting; reconnect before restarting it")
 				}
+				if err := workerstaging.FenceDeadWorker(ctx, owner, executor, restart.Backend, restart.WorkerRoot); err != nil {
+					return sessionruntime.StandaloneSession{}, err
+				}
 				if err := owner.SettleDeadRestart(ctx, target); err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
@@ -1028,7 +1027,7 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 				if err := owner.BeginRestart(ctx, target, ""); err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
-				if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
+				if err := store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
 			}
@@ -1061,6 +1060,9 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		if session := c.State.Sessions.GetShared(sessionID); session != nil {
 			target = session.Target
 		}
+		if target == nil {
+			return sessionruntime.StandaloneSession{}, errors.New("session has no recorded target; cannot start its worker")
+		}
 		if target != nil {
 			if err := owner.VerifyTarget(target); err != nil {
 				return sessionruntime.StandaloneSession{}, err
@@ -1076,13 +1078,16 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 				if err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
-				if core.WorkerRestartMachineLaunch(phase, intent.OperationID == owner.OperationID(), true) == core.WorkerRestartMachineEffectProbeDeadAndSettle {
+				if core.WorkerRestartMachineLaunch(phase, intent.OperationID == owner.BootID(), true) == core.WorkerRestartMachineEffectProbeDeadAndSettle {
 					output, err := workerstaging.ProbeWorkerLiveness(executor, restart.Backend, sessionID, restart.WorkerRoot)
 					if err != nil {
 						return sessionruntime.StandaloneSession{}, err
 					}
 					if !workerLivenessIsDead(output) {
 						return sessionruntime.StandaloneSession{}, errors.New("worker replacement is still booting")
+					}
+					if err := workerstaging.FenceDeadWorker(ctx, owner, executor, restart.Backend, restart.WorkerRoot); err != nil {
+						return sessionruntime.StandaloneSession{}, err
 					}
 					if err := owner.SettleDeadRestart(ctx, target); err != nil {
 						return sessionruntime.StandaloneSession{}, err
@@ -1104,7 +1109,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 			if err := owner.BeginRestart(ctx, target, ""); err != nil {
 				return err
 			}
-			return store.AdvanceWorkerRestart(ctx, sessionID, owner.OperationID(), store.WorkerRestartPhaseSwapping)
+			return store.AdvanceWorkerRestart(ctx, sessionID, owner.BootID(), store.WorkerRestartPhaseSwapping)
 		}
 		if restart.DiscardQueuedPrompts == nil {
 			if err := admitStart(); err != nil {
@@ -1126,7 +1131,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 					return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
 				}
 				if restart.Launch != nil {
-					if err := c.installLaunchConfig(ctx, sessionID, restart.Backend, restart.Launch, executor); err != nil {
+					if err := c.prepareLaunchConfig(ctx, sessionID, restart.Backend, restart.Launch, executor); err != nil {
 						return err
 					}
 				}
@@ -1154,12 +1159,14 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 					return err
 				}
 			}
-			var started error
-			if target != nil {
-				started = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github, restart.StagedAwsProfile)
-			} else {
-				started = workerstaging.StartWorker(owner, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github)
+			if restart.Settings == nil && restart.Launch != nil {
+				var err error
+				restart.Settings, err = workerstaging.EncodeWorkerLaunchSettings(restart.Launch)
+				if err != nil {
+					return err
+				}
 			}
+			started := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot, &c.Config.Github, restart.StagedAwsProfile, restart.Settings)
 			if started != nil {
 				return fmt.Errorf("%s: %w", restart.Messages.Start, started)
 			}
@@ -1212,7 +1219,7 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 	// Journal recovery runs before control.sock exists and can take minutes.
 	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, restart.Reconnect, sessionID, executor, restart.Backend, restart.WorkerRoot, workerRestartTimeout)
 	if err != nil {
-		diagnosed := workerstaging.WorkerProbeDiagnosis(executor, restart.Backend, restart.WorkerRoot, err)
+		diagnosed := workerstaging.WorkerProbeDiagnosis(executor, restart.Backend, restart.WorkerRoot, sessionID, err)
 		return sessionruntime.StandaloneSession{}, withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restart.Messages.Connect, diagnosed))
 	}
 	// The connection is closed on every exit that does not return it.
@@ -1248,7 +1255,7 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 	}()
 	if readiness != nil {
 		readiness = markIfTransportDied(readiness)
-		readiness = enrichReadinessError(executor, restart.Backend, restart.WorkerRoot, readiness)
+		readiness = enrichReadinessError(executor, restart.Backend, restart.WorkerRoot, sessionID, readiness)
 		var failure sessiontypes.HarnessPreparationFailure
 		if errors.As(readiness, &failure) && observedUpdatedAt != nil {
 			if err := c.persistHarnessPreparationFailure(ctx, sessionID, failure.Error(), *observedUpdatedAt); err != nil {
@@ -1273,7 +1280,7 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 		if outcome != core.WorkerRestartMachineEffectActivateIntent && outcome != core.WorkerRestartMachineEffectRetireIntent {
 			return sessionruntime.StandaloneSession{}, errors.New("restarted worker did not finish preparation")
 		}
-		if err := store.FinishWorkerRestart(ctx, sessionID, owner.OperationID()); err != nil {
+		if err := owner.FinishRestart(ctx); err != nil {
 			return sessionruntime.StandaloneSession{}, err
 		}
 	}

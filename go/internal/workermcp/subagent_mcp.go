@@ -270,11 +270,6 @@ type childReportBudget struct {
 	limit     uint64
 }
 
-// subagentMCPLaunchFile is Rust's socket.with_file_name("launch.json").
-func subagentMCPLaunchFile(socket string) string {
-	return filepath.Join(filepath.Dir(socket), "launch.json")
-}
-
 // childReportBudgetFromLaunch reads the budget from the launch settings;
 // nil when an older controller configured no budget.
 func childReportBudgetFromLaunch(launch any) (*childReportBudget, error) {
@@ -1174,8 +1169,13 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 // readLaunchSettings reads the launch file beside socket as plain JSON, so
 // fields from older or newer launch files are optional. present is false
 // when there is no launch file.
+// The accepted worker has completed cutover; see
+// worker.TestAcceptedWorkerNeverObservesCutover.
 func readLaunchSettings(socket string) (launch any, present bool, err error) {
-	path := subagentMCPLaunchFile(socket)
+	path, err := core.CurrentLocalWorkerSettingsPath(filepath.Dir(socket))
+	if err != nil {
+		return nil, false, fmt.Errorf("select launch settings: %w", err)
+	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil

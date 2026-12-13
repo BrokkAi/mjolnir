@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 )
 
 // captureCheckpointStageManifest is the stage's manifest file name (Rust
@@ -1123,8 +1124,13 @@ func collectCheckpointRepositories(workspaceRoot string, specifications []Checkp
 		UntrackedFilesInclude, &CaptureConsent{})
 }
 
+// Worker callers have accepted a completed cutover; standalone callers settle first.
 func verifyOriginDeltaCaptureScope(relayRoot string, workspaceRoot string, sessionID string, repositories []CheckpointRepositorySpec, git GitCommandRunner) error {
-	launch, err := core.WorkerLaunchConfigRead(core.Join(relayRoot, "launch.json"))
+	path, err := launchfence.LocalSettingsPath(relayRoot)
+	if err != nil {
+		return err
+	}
+	launch, err := core.WorkerLaunchConfigRead(path)
 	if err != nil {
 		return err
 	}
@@ -1543,8 +1549,14 @@ func collectCheckpointRepository(
 // CheckpointHarnessHome uses the installed worker's source paths while
 // retaining the controller's requirement that the export belongs to the
 // same physical harness home.
+// Accepted workers have completed cutover before reading settings; see
+// worker.TestAcceptedWorkerNeverObservesCutover. Standalone callers settle first.
 func CheckpointHarnessHome(relayRoot string, requested string) (string, error) {
-	installed, ok, err := core.InstalledHarnessHome(core.Join(relayRoot, "launch.json"))
+	path, err := launchfence.LocalSettingsPath(relayRoot)
+	if err != nil {
+		return "", err
+	}
+	installed, ok, err := core.InstalledHarnessHome(path)
 	if err != nil {
 		return "", err
 	}
@@ -1624,13 +1636,17 @@ func collectCheckpointNativeArtifactsWithReports(session *core.SessionManifest, 
 // CollectCheckpointSupplementalArtifacts collects launch-scoped attachments,
 // reports and project memory with the same selection and safety checks used
 // by checkpoint archives.
+// Worker callers have accepted a completed cutover; standalone callers settle first.
 func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string, workspaceRoot string, reportDirectories *[]string) ([]core.NativeArtifact, CheckpointReportOmissions, error) {
 	attachments := core.AttachmentStoreWorker(relayRoot)
 	artifacts, err := attachments.ArchiveArtifacts()
 	if err != nil {
 		return nil, CheckpointReportOmissions{}, err
 	}
-	launchPath := core.Join(relayRoot, "launch.json")
+	launchPath, err := launchfence.LocalSettingsPath(relayRoot)
+	if err != nil {
+		return nil, CheckpointReportOmissions{}, err
+	}
 	launch, launchErr := readProjectMemoryCheckpointEndpoint(launchPath)
 	// Children share the parent's workspace; only the parent's checkpoint
 	// carries that report tree. The stable launch flag owns this
@@ -1708,8 +1724,8 @@ func collectProjectMemoryTree(home, root string, artifacts *[]core.NativeArtifac
 // needed for collection. Fully parsing the current worker config would
 // reject launch files written by older versions.
 type projectMemoryCheckpointLaunch struct {
-	HandbackTool  bool                             `json:"handback_tool" serde:"default"`
-	ProjectMemory *projectMemoryCheckpointEndpoint `json:"project_memory" serde:"default"`
+	HandbackTool  bool                          `json:"handback_tool" serde:"default"`
+	ProjectMemory *ProjectMemoryRestoreEndpoint `json:"project_memory" serde:"default"`
 }
 
 // UnmarshalJSON accepts unknown fields, as serde does for this struct.
@@ -1718,15 +1734,15 @@ func (l *projectMemoryCheckpointLaunch) UnmarshalJSON(data []byte) error {
 	return checkpointStrictDecode(data, (*plain)(l), false)
 }
 
-type projectMemoryCheckpointEndpoint struct {
+type ProjectMemoryRestoreEndpoint struct {
 	Root         string  `json:"root"`
 	BaselineRoot *string `json:"baseline_root" serde:"default"`
 }
 
 // UnmarshalJSON requires root and accepts unknown fields, as serde does for
 // this struct.
-func (e *projectMemoryCheckpointEndpoint) UnmarshalJSON(data []byte) error {
-	type plain projectMemoryCheckpointEndpoint
+func (e *ProjectMemoryRestoreEndpoint) UnmarshalJSON(data []byte) error {
+	type plain ProjectMemoryRestoreEndpoint
 	return checkpointStrictDecode(data, (*plain)(e), false)
 }
 

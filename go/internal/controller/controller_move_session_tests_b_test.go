@@ -134,7 +134,7 @@ func TestCancelledUnfencedMoveRecoveryResolvesWithoutAWorker(t *testing.T) {
 		t.Fatalf("error = %v", saved.Error)
 	}
 	for _, purpose := range executor.Purposes() {
-		if !strings.Contains(purpose, "liveness") {
+		if !strings.Contains(purpose, "liveness") && purpose != "read worker launch state" {
 			t.Fatalf("a command other than the liveness probe ran: %q", purpose)
 		}
 	}
@@ -191,6 +191,14 @@ func TestUnfencedCancelReconciliationAtomicallyFailsUnconsentedClosing(t *testin
 
 // Hard-won: #1709: a pending reload could start a harness during checkpoint-only recovery.
 func TestFencedDeadWorkerWithPendingReloadRefusesCheckpointOnlyReopen(t *testing.T) {
+	testDeadWorkerPendingReloadRefusesReopen(t, true)
+}
+
+func TestLegacyDeadWorkerWithPendingReloadRefusesCheckpointOnlyReopen(t *testing.T) {
+	testDeadWorkerPendingReloadRefusesReopen(t, false)
+}
+
+func testDeadWorkerPendingReloadRefusesReopen(t *testing.T, fenced bool) {
 	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
@@ -210,7 +218,12 @@ func TestFencedDeadWorkerWithPendingReloadRefusesCheckpointOnlyReopen(t *testing
 		CandidateID:     "candidate",
 		GitSetupName:    nil,
 	}
-	pendingPath := filepath.Join(fixture.WorkerRoot, core.PendingReloadFile)
+	marker := core.PendingReloadFile
+	if fenced {
+		marker = core.FencedPendingReloadFile
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"accepted"}`), 0o600))
+	}
+	pendingPath := filepath.Join(fixture.WorkerRoot, marker)
 
 	ctx := context.Background()
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
@@ -237,7 +250,7 @@ func TestFencedDeadWorkerWithPendingReloadRefusesCheckpointOnlyReopen(t *testing
 		}
 	}
 	for _, purpose := range executor.Purposes() {
-		if !strings.Contains(purpose, "liveness") {
+		if !strings.Contains(purpose, "liveness") && purpose != "read worker launch state" {
 			t.Fatalf("a command other than the liveness probe ran: %q", purpose)
 		}
 	}
@@ -258,7 +271,29 @@ func TestFencedDeadWorkerPreservesPriorMoveReceiptOnCheckpointOnlyReopen(t *test
 	operation.CancellationRequested = true
 	operation.InPlaceState.FenceDispatch("store")
 	requireNoError(t, store.SaveMoveOperation(&operation))
-	path := filepath.Join(fixture.WorkerRoot, "launch.json")
+	enableFencedWorkerFixture(t)
+	path := filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile)
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"pending","operation_id":"previous","build_id":"fixture","boot_inputs":"boot.json","included_reload_id":"prior-move"}`), 0600))
+	candidate := filepath.Join(fixture.WorkerRoot, core.FencedReloadCandidatesDir, "candidate")
+	requireNoError(t, os.MkdirAll(candidate, 0700))
+	marker, err := core.SerdeJSON(core.PendingInPlaceReload{OperationID: "prior-move", CandidateID: "candidate"})
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedPendingReloadFile), marker, 0600))
+	result, err := worker.FinishCutover(fixture.WorkerRoot)
+	requireNoError(t, err)
+	if result != worker.LaunchPublished {
+		t.Fatalf("settle = %s", result)
+	}
+	owner, err := worker.WorkerRootOwnerAcquire(fixture.WorkerRoot)
+	requireNoError(t, err)
+	result, err = owner.AcceptLaunch(1, "previous", "fixture", "boot.json")
+	requireNoError(t, err)
+	owner.Release()
+	if result != worker.LaunchDidAccept {
+		t.Fatalf("accept = %s", result)
+	}
+	legacy := filepath.Join(fixture.WorkerRoot, "launch.json")
+	requireNoError(t, os.WriteFile(path, tbReadFile(t, legacy), 0o666))
 	launch, err := core.WorkerLaunchConfigRead(path)
 	requireNoError(t, err)
 	launch.AcceptedReloadOperationID = ctlStr("prior-move")
@@ -519,5 +554,52 @@ func TestRecoverCancelledFencedMovePreservesFailedAfterCommit(t *testing.T) {
 	}
 	if session.LastError == nil || !strings.Contains(*session.LastError, "startup failed") {
 		t.Fatalf("last error = %v", session.LastError)
+	}
+}
+
+func TestMoveCommittedPendingReloadUsesRootLayout(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	executor := stagedMoveExecutor()
+	legacySettings := tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json"))
+	for _, fenced := range []bool{false, true} {
+		marker, candidates, settings := core.PendingReloadFile, core.ReloadCandidatesDir, "launch.json"
+		if fenced {
+			marker, candidates, settings = core.FencedPendingReloadFile, core.FencedReloadCandidatesDir, core.FencedWorkerSettingsFile
+			requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, worker.WorkerLaunchStateFile), []byte(`{"revision":1,"state":"cutover"}`), 0o600))
+		}
+		candidate := filepath.Join(fixture.WorkerRoot, candidates, "candidate")
+		requireNoError(t, os.MkdirAll(candidate, 0o700))
+		requireNoError(t, os.WriteFile(filepath.Join(candidate, settings), legacySettings, 0o600))
+		pending, err := core.SerdeJSON(core.PendingInPlaceReload{OperationID: operation.OperationID, CandidateID: "candidate"})
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, marker), pending, 0o600))
+		launch, found, err := fixture.Controller.committedInPlaceLaunch(&operation, executor)
+		requireNoError(t, err)
+		if !found {
+			t.Fatalf("fenced=%v: committed reload not found", fenced)
+		}
+		var expected core.WorkerLaunchConfig
+		requireNoError(t, json.Unmarshal(legacySettings, &expected))
+		if !reflect.DeepEqual(launch, expected) {
+			t.Fatalf("fenced=%v: candidate settings differ", fenced)
+		}
+		expected.AcceptedReloadOperationID = &operation.OperationID
+		current, err := json.Marshal(expected)
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, settings), current, 0o600))
+		requireNoError(t, os.RemoveAll(candidate))
+		launch, found, err = committedInPlaceLaunchWithLayout(&operation, &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}, fixture.WorkerRoot, core.WorkerRootLayouts(fenced), executor)
+		requireNoError(t, err)
+		if !found || !reflect.DeepEqual(launch, expected) {
+			t.Fatalf("fenced=%v: missing candidate did not use committed settings: %+v", fenced, launch)
+		}
+		requireNoError(t, os.Remove(filepath.Join(fixture.WorkerRoot, marker)))
 	}
 }

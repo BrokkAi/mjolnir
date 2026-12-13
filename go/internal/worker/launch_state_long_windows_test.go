@@ -21,7 +21,8 @@ func TestLaunchStateLongPathConcurrentReader(t *testing.T) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	result, err := PublishLaunch(root, 0, "", "initial", "digest", "boot")
+	input := launchTestSettings("fixture")
+	result, err := publishFixture(root, 0, "", "worker-owner-initial", "digest", input)
 	if err != nil || result != LaunchPublished {
 		t.Fatalf("initial: %s %v", result, err)
 	}
@@ -57,26 +58,30 @@ func TestLaunchStateLongPathConcurrentReader(t *testing.T) {
 			t.Errorf("read: %v", err)
 		}
 	}()
-	revision := uint64(1)
-	id := "initial"
+	record, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision := record.Revision
+	id := "worker-owner-initial"
 	for i := range 50 {
 		// Keep the destination open across the replace, forcing the shared-reader case.
 		held, err := core.OpenWindowsFile(filepath.Join(root, WorkerLaunchStateFile), windows.GENERIC_READ, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL)
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err = RevokeLaunch(root, revision, id)
+		result, err = RevokeLaunch(root, revision, LaunchPending, id)
 		closeErr := held.Close()
 		if err != nil || result != LaunchDidRevoke || closeErr != nil {
 			t.Fatalf("revoke %d: %s %v close: %v", i, result, err, closeErr)
 		}
 		revision++
-		id = fmt.Sprint(i)
+		id = fmt.Sprintf("worker-owner-%d", i)
 		held, err = core.OpenWindowsFile(filepath.Join(root, WorkerLaunchStateFile), windows.GENERIC_READ, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL)
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err = PublishLaunch(root, revision, LaunchRevoked, id, "digest", "boot")
+		result, err = publishFixture(root, revision, LaunchRevoked, id, "digest", input)
 		closeErr = held.Close()
 		if err != nil || result != LaunchPublished || closeErr != nil {
 			t.Fatalf("publish %d: %s %v close: %v", i, result, err, closeErr)
