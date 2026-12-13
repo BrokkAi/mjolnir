@@ -11,7 +11,8 @@ An unattended Mjolnir dashboard should send phone notifications for open Decisio
 - [x] Traced the Decisions filters and the shared delivery ledger.
 - [x] Share published form eligibility and restrict automatic phone delivery.
 - [x] Run focused Go and web tests, type-check the viewer, and rebuild its embedded bundle.
-- [ ] Run the affected package suites and lint. Review and push.
+- [x] Run the affected package suites and address the review finding about muted check-ins.
+- [x] Rebuild and run the notification regressions on the integrated branch. Pass code review.
 
 ## Surprises & Discoveries
 
@@ -25,7 +26,7 @@ Persist phone eligibility alongside ledger visibility so ranking and scheduling 
 
 ## Outcomes & Retrospective
 
-The focused tests pass. They cover terminal alert retention, mixed prose and form cards, retry ordering, and the upgrade from a ledger with pending phone deliveries. The full affected package suites and review are pending.
+The Go package suites, viewer type-check, and 457 web tests passed. The final notification regressions passed after the review check-in fix and upstream merge. They cover terminal alert retention, muted review check-ins, mixed prose and form cards, retry ordering, and the upgrade from a ledger with pending phone deliveries. The integrated client and worker compile and review passed.
 
 ## Context and Orientation
 
@@ -33,7 +34,7 @@ The focused tests pass. They cover terminal alert retention, mixed prose and for
 
 ## Plan of Work
 
-Expose the eligible form on the Go card and publish its presence in JSON. Use that method for the terminal dashboard and to classify phone entries. Have the web viewer read the published fact. Store the classification in the ledger and check it during enqueue, ranking, and claim. Keep the claim check against the current runtime projection so an older ledger row cannot admit a superseded item.
+Expose the eligible form on the Go card and publish its presence in JSON. Use that method for the terminal dashboard and to classify phone entries. Have the web viewer read the published fact. Publish Decision Card visibility separately from card lifetime so clients preserve drafts and the delivery loop uses the same mute exception. Store the phone classification in the ledger and check it during enqueue, ranking, and claim. Keep the claim check against the current runtime projection so an older ledger row cannot admit a superseded item.
 
 ## Concrete Steps
 
@@ -53,4 +54,4 @@ The store and viewer regressions hold the mixed-card and existing-device fixture
 
 ## Interfaces and Dependencies
 
-The notification card JSON carries an optional boolean for the Decisions form. The delivery ledger uses the same value when persisting whether a card item can be sent to a phone.
+The notification card JSON carries an optional boolean for the Decisions form. Published Decision Cards carry an optional flag when hidden in Priority. The delivery ledger uses the same classification when persisting whether a card item can be sent to a phone.
