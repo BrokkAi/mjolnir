@@ -1419,14 +1419,22 @@ func ProfileClearSpec(harness core.HarnessKind) (paths []string, protectedPaths 
 }
 
 // InstallReloadCandidate stages a reload candidate under
-// `<worker_root>/fenced-reload-candidates/<candidate_id>`, through the same transfer
+// the live worker's candidate layout, through the same transfer
 // paths as a worker's own files, with no login links in the private overlay,
 // then uploads its manifest. Live files are not touched.
 func InstallReloadCandidate(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, candidateID string, manifest string, staged StagedWorkerProfile) error {
 	if err := core.ValidateCandidateID(candidateID); err != nil {
 		return err
 	}
-	root := workerRoot + "/" + core.FencedReloadCandidatesDir + "/" + candidateID
+	record, supported, err := ReadInstalledLaunchFence(executor, locator, workerRoot)
+	if err != nil {
+		return err
+	}
+	dir, settings := core.ReloadCandidatesDir, "launch.json"
+	if supported && record.Revision != 0 {
+		dir, settings = core.FencedReloadCandidatesDir, core.FencedWorkerSettingsFile
+	}
+	root := workerRoot + "/" + dir + "/" + candidateID
 	// Reuse the exact transfer paths, with no login links in the private overlay.
 	if err := installWorkerProfileFiles(executor, locator, sessionID, root, root+"/profile", StagedWorkerProfile{
 		Launch:      staged.Launch,
@@ -1434,7 +1442,7 @@ func InstallReloadCandidate(executor core.CommandExecutor, locator *core.Targets
 		Profile:     staged.Profile,
 		SharedLogin: nil,
 		SharedPaths: staged.SharedPaths,
-	}, core.FencedWorkerSettingsFile); err != nil {
+	}, settings); err != nil {
 		return err
 	}
 	if windows, ok := targets.WindowsTargetOf(locator); ok {
@@ -1479,9 +1487,10 @@ func RemoveReloadCandidate(executor core.CommandExecutor, locator *core.TargetsT
 	if err := core.ValidateCandidateID(candidateID); err != nil {
 		return err
 	}
+	legacy := workerRoot + "/" + core.ReloadCandidatesDir + "/" + candidateID
 	path := workerRoot + "/" + core.FencedReloadCandidatesDir + "/" + candidateID
 	_, err := targets.ExecuteChecked(executor, core.LocatorCommand(core.SshTrafficClassControl, locator,
-		[]string{"rm", "-rf", "--", path}).WithPurpose("remove reload candidate"))
+		[]string{"rm", "-rf", "--", legacy, path}).WithPurpose("remove reload candidate"))
 	return err
 }
 

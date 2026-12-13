@@ -1371,7 +1371,7 @@ func TestReloadCandidateInstallAndCleanupLeaveLiveFilesIntact(t *testing.T) {
 	commands := slices.Clone(recorder.commands)
 	recorder.mu.Unlock()
 	if len(commands) != 1 || commands[0].Program != "rm" ||
-		!slices.Equal(commands[0].Args, []string{"-rf", "--", "/var/lib/hel/workers/test-session/fenced-reload-candidates/candidate"}) {
+		!slices.Equal(commands[0].Args, []string{"-rf", "--", "/var/lib/hel/workers/test-session/reload-candidates/candidate", "/var/lib/hel/workers/test-session/fenced-reload-candidates/candidate"}) {
 		t.Fatalf("commands %v", commands)
 	}
 
@@ -1412,8 +1412,8 @@ func checkLocalReloadCandidateFiles(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	candidate := filepath.Join(root, "fenced-reload-candidates/candidate")
-	for _, name := range []string{"worker-settings.json", "ownership.json", "peer.json", "manifest.json", "profile/config.toml"} {
+	candidate := filepath.Join(root, "reload-candidates/candidate")
+	for _, name := range []string{"launch.json", "ownership.json", "peer.json", "manifest.json", "profile/config.toml"} {
 		info, err := os.Stat(filepath.Join(candidate, name))
 		if err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("%s: %v", name, err)
@@ -1435,6 +1435,19 @@ func checkLocalReloadCandidateFiles(t *testing.T) {
 	}
 	if got := readFixture(t, filepath.Join(root, "launch.json")); got != "live" {
 		t.Fatal(got)
+	}
+	// The installed fence reader reports a nonzero revision for a fenced root.
+	writeFixture(t, filepath.Join(root, "hel"), []byte("#!/bin/sh\nprintf '{\"revision\":1}'\n"))
+	if err := os.Chmod(filepath.Join(root, "hel"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallReloadCandidate(core.ProcessExecutor{}, &locator, "test-session", root, "fenced", manifest, StagedWorkerProfile{
+		Launch: launch, Ownership: launch, Profile: stage,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFixture(t, filepath.Join(root, core.FencedReloadCandidatesDir, "fenced", core.FencedWorkerSettingsFile)); got != "candidate" {
+		t.Fatalf("fenced settings: %q", got)
 	}
 }
 

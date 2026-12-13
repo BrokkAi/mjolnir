@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -242,7 +243,7 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 				workerstaging.LaunchHistoryStored{},
 			)
 			workerLaunchMust(t, err)
-			candidateSettings := workerLaunchReadFile(t, filepath.Join(root, core.FencedReloadCandidatesDir, candidateID, core.FencedWorkerSettingsFile))
+			candidateSettings := workerLaunchReadFile(t, filepath.Join(root, core.ReloadCandidatesDir, candidateID, "launch.json"))
 			if !bytes.Equal(staged.Settings, candidateSettings) {
 				t.Fatal("returned settings differ from the staged candidate")
 			}
@@ -255,8 +256,8 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 			t.Fatalf("bin/%s = %q, want the live shim", name, got)
 		}
 	}
-	candidate := filepath.Join(root, core.FencedReloadCandidatesDir, "candidate")
-	launch := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(filepath.Join(candidate, core.FencedWorkerSettingsFile)))
+	candidate := filepath.Join(root, core.ReloadCandidatesDir, "candidate")
+	launch := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(filepath.Join(candidate, "launch.json")))
 	memory := launch.ProjectMemory
 	if memory == nil {
 		t.Fatal("the candidate's launch has no project memory")
@@ -277,7 +278,7 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 		{"new-worker", core.RelayProtocolVersion, false},
 	} {
 		stageCandidate(step.candidateID, step.protocol)
-		overlay := filepath.Join(root, core.FencedReloadCandidatesDir, step.candidateID, "profile")
+		overlay := filepath.Join(root, core.ReloadCandidatesDir, step.candidateID, "profile")
 		for _, path := range []string{memory.Root, memory.BaselineRoot} {
 			relative, ok := core.PathStripPrefix(path, home)
 			if !ok {
@@ -297,7 +298,7 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 		t.Fatalf("accepted reload operation = %v, want move", launch.AcceptedReloadOperationID)
 	}
 	for _, name := range []string{
-		core.FencedWorkerSettingsFile,
+		"launch.json",
 		"ownership.json",
 		"peer.json",
 		"manifest.json",
@@ -330,6 +331,14 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 	}
 	if got := workerLaunchReadFile(t, filepath.Join(home, "config.toml")); string(got) != "live profile" {
 		t.Fatalf("profile config.toml = %q, want the live profile", got)
+	}
+	pending, err := json.Marshal(core.PendingInPlaceReload{OperationID: "move", ExpectedStoreID: "store", CandidateID: "candidate"})
+	workerLaunchMust(t, err)
+	workerLaunchMust(t, os.WriteFile(filepath.Join(root, core.PendingReloadFile), pending, 0600))
+	operation, err := worker.RollForwardPendingReloadIfAny(root)
+	workerLaunchMust(t, err)
+	if operation == nil || *operation != "move" {
+		t.Fatalf("rolled forward operation = %v", operation)
 	}
 }
 
