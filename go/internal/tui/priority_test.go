@@ -743,7 +743,9 @@ func TestAButtonOnAnyCardInTheStreamActsOnThatCard(t *testing.T) {
 // gate can only be answered here.
 func TestMutingASessionKeepsItsReviewCheckinOnPriority(t *testing.T) {
 	dashboard := priorityDashboard()
-	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_plain", "d1", 70), reviewCheckinCard()})
+	ordinary := decisionAt("dec_plain", "d1", 70)
+	ordinary.HiddenInPriority = true
+	dashboard.SetDecisionCards([]core.DecisionCard{ordinary, reviewCheckinCard()})
 	for _, id := range []string{"d1", "q1"} {
 		dashboard.state.Mut().Sessions.GetMut(id).NotificationsIgnored = true
 	}
@@ -2650,7 +2652,9 @@ func TestPriorityCountsEqualTheDeckAcrossEveryKindOfCard(t *testing.T) {
 	checkin := reviewCheckinCard()
 	checkin.SessionID = "d2"
 	// d2 is muted: its plain decision hides, its check-in stays.
-	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_plain", "d1", 70), decisionAt("dec_muted", "d2", 60), checkin, decisionAt("dec_orphan", "nowhere", 50)})
+	muted := decisionAt("dec_muted", "d2", 60)
+	muted.HiddenInPriority = true
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_plain", "d1", 70), muted, checkin, decisionAt("dec_orphan", "nowhere", 50)})
 	all, decisions := dashboard.priorityCounts()
 	if want := len(dashboard.priorityEntries(PriorityTabActivity)); all != want {
 		t.Fatalf("all %d, the deck has %d: %q", all, want, entryIDs(dashboard))

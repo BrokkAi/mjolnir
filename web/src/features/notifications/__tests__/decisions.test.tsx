@@ -24,7 +24,7 @@ it('accepts older snapshots and renders live delta cards interleaved with inbox 
   expect(within(items[0]).getByText('Choose direction')).toBeInTheDocument();
   expect(within(items[1]).getByText('Session one')).toBeInTheDocument();
   expect(attentionCount([row], undefined, [card, { ...card, decision_id: 'd2' }])).toBe(1);
-  expect(attentionCount([{ ...row, notifications_ignored: true }], undefined, [card])).toBe(0);
+  expect(attentionCount([{ ...row, notifications_ignored: true }], undefined, [{ ...card, hidden_in_priority: true }])).toBe(0);
 });
 
 it('confirms choices, expands evidence and sends note or dismissal through decision actions', async () => {

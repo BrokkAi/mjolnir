@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -43,7 +44,7 @@ func TestWindowsReportDirectoryUsesPinnedReadOnlyHelper(t *testing.T) {
 	}
 	missing = true
 	_, err = prepareReportDir(executor, backend, "parent", `C:\repo\.mj\agents`, &project)
-	if err == nil || !strings.Contains(err.Error(), "published Windows worker unavailable") || calls != 2 {
+	if err == nil || !errors.Is(err, targets.ErrWindowsHelperUnavailable) || calls != 2 {
 		t.Fatalf("missing helper: calls=%d err=%v", calls, err)
 	}
 }

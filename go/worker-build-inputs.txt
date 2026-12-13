@@ -15,6 +15,7 @@ go/internal/checkpoint
 go/internal/core
 go/internal/harnessinstall
 go/internal/l10n
+go/internal/launchfence
 go/internal/logfmt
 go/internal/microvm
 go/internal/review

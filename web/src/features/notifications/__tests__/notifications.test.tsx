@@ -178,7 +178,7 @@ describe('Notifications inbox', () => {
   });
 
   it('shows a compact question in Activity and a live form in Decisions', () => {
-    hydrate([liveRow('s1', { attention: 'needs_input', notification_card: card({ form: { source: 'elicitation', request_id: 'e1', message: 'Which colour?', raised_at_ms: NOW - 1000 } }), pending_elicitations: [{ id: 'e1', message: 'Which colour?', fields: [{ id: 'colour', title: 'Colour', kind: 'text', required: false }] }] })]);
+    hydrate([liveRow('s1', { attention: 'needs_input', notification_card: card({ has_decision_form: true, form: { source: 'elicitation', request_id: 'e1', message: 'Which colour?', raised_at_ms: NOW - 1000 } }), pending_elicitations: [{ id: 'e1', message: 'Which colour?', fields: [{ id: 'colour', title: 'Colour', kind: 'text', required: false }] }] })]);
     mockFetch({});
     render(<NotificationsView />);
     const item = screen.getByTestId('notification-s1');
@@ -190,7 +190,7 @@ describe('Notifications inbox', () => {
   });
 
   it('mutes the session via the server action and removes it from Activity and Decisions when the stream confirms', async () => {
-    const row = liveRow('s1', { attention: 'needs_input', notification_card: card({ form: { source: 'elicitation', request_id: 'e1', message: 'Question', raised_at_ms: NOW } }) });
+    const row = liveRow('s1', { attention: 'needs_input', notification_card: card({ has_decision_form: true, form: { source: 'elicitation', request_id: 'e1', message: 'Question', raised_at_ms: NOW } }) });
     hydrate([row]);
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     useUiStore.setState({ priorityTab: 'activity' });
@@ -288,6 +288,7 @@ describe('Notifications inbox', () => {
         title: 'Asker',
         attention: 'needs_input',
         notification_card: card({
+          has_decision_form: true,
           form: { source: 'elicitation', request_id: 'e1', message: 'Pick one?', raised_at_ms: NOW - 1_000 },
         }),
       }),
@@ -399,6 +400,7 @@ describe('Notifications inbox', () => {
         title: 'Asker',
         attention: 'needs_input',
         notification_card: card({
+          has_decision_form: true,
           form: { source: 'elicitation', request_id: 'e1', message: 'Pick one?', raised_at_ms: NOW - 1_000 },
         }),
       }),

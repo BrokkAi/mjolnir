@@ -210,7 +210,7 @@ func TestOraclePoolMigrationIsCompatibleWithRevision197(t *testing.T) {
 	schemaTestMust(t, err)
 	defer db.Close()
 	state := schemaTestState(t, db)
-	schemaTestExpectState(t, state, oraclePoolRevision, minimumCompatibleVersion)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	schemaTestMust(t, state.ensureSupportedBy(ec2HostReplacementsRevision))
 }
 

@@ -620,6 +620,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var resetRoot workerCommandResetRoot
 	var revokeLaunch workerCommandRevokeLaunch
 	var ensureDirectory workerCommandEnsureDirectory
+	var removeWorkerRootFile workerCommandRemoveWorkerRootFile
 	var clearProfile workerCommandClearWindowsProfile
 	var proxy workerCommandProxy
 	var acpSupervisor workerCommandAcpSupervisor
@@ -757,6 +758,10 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			text(flags, &revokeLaunch.revision, "expected_revision", "")
 			text(flags, &revokeLaunch.state, "expected_state", "")
 		}, func() workerCommand { return revokeLaunch }),
+		leaf("remove-worker-root-file", "Remove a file from a stopped worker root", true, func(flags *pflag.FlagSet) {
+			path(flags, &removeWorkerRootFile.root, "root", "")
+			text(flags, &removeWorkerRootFile.name, "name", "")
+		}, func() workerCommand { return removeWorkerRootFile }),
 		leaf("ensure-directory", "Create a target directory", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &ensureDirectory.path, "path", "")
