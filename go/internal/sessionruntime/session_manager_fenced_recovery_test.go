@@ -1,0 +1,131 @@
+//go:build unix
+
+package sessionruntime
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_FENCED_RECOVERY_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	id := core.LeasedRelaySession
+	session, err := store.ReadDurableSessionRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), id)
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	if err := store.SaveSession(session); err != nil {
+		t.Fatal(err)
+	}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: session.Target, LaunchRoot: root, LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}}
+	ctx := context.Background()
+	run := func(f func(context.Context) error) {
+		t.Helper()
+		_, err := store.WorkerTestRunBlocking(ctx, id, "test recovery", core.ProcessExecutor{}, func(ctx context.Context) (struct{}, error) { return struct{}{}, f(ctx) })
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name                string
+		state               worker.LaunchState
+		live, build, revoke string
+		wantStart           int
+		wantKind            *WorkerRecoveryOutcomeKind
+		wantIntent          bool
+	}{
+		{name: "pending redispatch", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
+		{name: "pending occupied", state: worker.LaunchPending, live: "alive", build: core.WorkerBuildID(), wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
+		{name: "accepted occupied", state: worker.LaunchAccepted, live: "alive", wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
+		{name: "accepted dead", state: worker.LaunchAccepted, live: "dead", revoke: string(worker.LaunchAlreadyAccepted)},
+		{name: "accepted stale probe", state: worker.LaunchAccepted, live: "dead", revoke: string(worker.LaunchOccupied), wantKind: kindPtr(WorkerRecoveryOutcomeKindAlive), wantIntent: true},
+		{name: "pending wrong build", state: worker.LaunchPending, live: "dead", build: "different", revoke: string(worker.LaunchDidRevoke)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			intent := store.WorkerRestartIntent{OperationID: "worker-owner-original", Target: session.Target}
+			run(func(ctx context.Context) error {
+				if err := store.BeginWorkerRestart(ctx, id, &intent); err != nil {
+					return err
+				}
+				if err := store.AdvanceWorkerRestart(ctx, id, intent.OperationID, store.WorkerRestartPhaseSwapping); err != nil {
+					return err
+				}
+				return store.AdvanceWorkerRestart(ctx, id, intent.OperationID, store.WorkerRestartPhaseAwaitingReadiness)
+			})
+			record := worker.LaunchRecord{Revision: 4, OperationID: intent.OperationID, State: tc.state, BuildID: core.WorkerBuildID(), BootInputs: root + "/boot"}
+			starts := 0
+			executor := &ctExecutor{}
+			executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				args := strings.Join(cmd.Args, " ")
+				switch {
+				case strings.Contains(args, "read-launch"):
+					body, _ := json.Marshal(record)
+					return core.CommandOutput{Stdout: body}, nil
+				case strings.Contains(args, "build-id"):
+					return core.CommandOutput{Stdout: []byte(tc.build)}, nil
+				case strings.Contains(args, "revoke-launch"):
+					if !strings.Contains(args, "--expected-revision 4") || !strings.Contains(args, "--operation-id "+intent.OperationID) {
+						return core.CommandOutput{}, fmt.Errorf("incorrect revocation: %s", args)
+					}
+					return core.CommandOutput{Stdout: []byte(tc.revoke)}, nil
+				case cmd.Purpose == "start detached Mjolnir worker":
+					if !strings.Contains(args, intent.OperationID) || !strings.Contains(args, "--launch-revision") {
+						return core.CommandOutput{}, fmt.Errorf("wrong launch: %s", args)
+					}
+					starts++
+					record.State = worker.LaunchAccepted
+					return core.CommandOutput{}, nil
+				default:
+					return core.CommandOutput{}, fmt.Errorf("unexpected command %s %s", cmd.Program, args)
+				}
+			}
+			run(func(ctx context.Context) error {
+				outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live)
+				if err != nil {
+					return err
+				}
+				if tc.wantKind == nil && outcome != nil || tc.wantKind != nil && (outcome == nil || outcome.Kind != *tc.wantKind) {
+					return fmt.Errorf("outcome = %+v", outcome)
+				}
+				return nil
+			})
+			if starts != tc.wantStart {
+				t.Fatalf("starts = %d, want %d", starts, tc.wantStart)
+			}
+			if tc.wantStart == 1 {
+				run(func(ctx context.Context) error {
+					_, err := resumeRecoveryLaunch(ctx, &plan, id, executor, "alive")
+					return err
+				})
+				if starts != 1 {
+					t.Fatalf("accepted launch dispatched again: %d", starts)
+				}
+			}
+			stored, err := store.LoadWorkerRestart(id)
+			if err != nil || (stored != nil) != tc.wantIntent {
+				t.Fatalf("intent = %+v, %v", stored, err)
+			}
+			if stored != nil {
+				run(func(ctx context.Context) error { return store.FinishWorkerRestart(ctx, id, intent.OperationID) })
+			}
+		})
+	}
+}
+
+func kindPtr(k WorkerRecoveryOutcomeKind) *WorkerRecoveryOutcomeKind { return &k }
