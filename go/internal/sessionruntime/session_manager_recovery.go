@@ -107,9 +107,6 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	if plan.WindowsProbeLocator != nil {
 		var output core.CommandOutput
 		output, err = workerstaging.RunWindowsWorkerProbeWithLayout(executor, plan.WindowsProbeLocator, plan.WindowsProbeRoot, "exit", rootLayout, true)
-		if err == nil && output.Status != 0 {
-			err = fmt.Errorf("Windows worker exit read failed: %s", output.Stderr)
-		}
 		data = output.Stdout
 	} else if plan.ReadExitFromRoot {
 		reader := workerstaging.WorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot, rootLayout)

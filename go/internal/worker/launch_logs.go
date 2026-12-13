@@ -4,13 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // sweepLaunchLogs runs under the root lock before publishing a new launch.
-func sweepLaunchLogs(root, current string) error {
+func sweepLaunchLogs(root string, keep ...string) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return fmt.Errorf("read launch logs: %w", err)
@@ -22,7 +21,10 @@ func sweepLaunchLogs(root, current string) error {
 			continue
 		}
 		id, ok = strings.CutSuffix(id, ".log")
-		if !ok || !ValidLaunchID(id) || name == core.WorkerLaunchLogName(current) || entry.IsDir() {
+		if !ok || !ValidLaunchID(id) || entry.IsDir() {
+			continue
+		}
+		if slices.Contains(keep, id) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(root, name)); err != nil && !os.IsNotExist(err) {

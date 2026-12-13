@@ -1112,9 +1112,6 @@ func ProbeLegacyWorker(executor core.CommandExecutor, locator *core.TargetsTarge
 		if err != nil {
 			return nil, err
 		}
-		if output.Status != 0 {
-			return nil, fmt.Errorf("legacy worker evidence exited %d: %s", output.Status, output.Stderr)
-		}
 		return parseWindowsProbe(output.Stdout)
 	}
 	command := workerProbeScriptWithRecords(workerRoot, layout.StartupFile, layout.ExitFile).IntoCommand(func(script string) core.CommandSpec {
@@ -1190,9 +1187,6 @@ func windowsProbeEvidence(executor core.CommandExecutor, locator *core.TargetsTa
 	output, err := RunWindowsWorkerProbeWithLayout(executor, locator, root, "probe", layout, false)
 	if err != nil {
 		return nil, err
-	}
-	if output.Status != 0 {
-		return nil, fmt.Errorf("worker evidence exited %d: %s", output.Status, output.Stderr)
 	}
 	return parseWindowsProbe(output.Stdout)
 }
@@ -1344,7 +1338,14 @@ func RunWindowsWorkerProbeWithLayout(executor core.CommandExecutor, locator *cor
 	default:
 		return core.CommandOutput{}, fmt.Errorf("unsupported named Windows probe mode %q", mode)
 	}
-	return runWindowsWorkerOperation(executor, locator, args, recovery)
+	output, err := runWindowsWorkerOperation(executor, locator, args, recovery)
+	if err != nil {
+		return output, err
+	}
+	if output.Status != 0 {
+		return output, fmt.Errorf("Windows worker %s probe exited with status %d: %s", mode, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	return output, nil
 }
 
 func runWindowsWorkerProbe(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, mode string, recovery bool) (core.CommandOutput, error) {

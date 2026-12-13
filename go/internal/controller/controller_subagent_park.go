@@ -902,9 +902,6 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	} else if ok && !windows.Local() {
 		var output core.CommandOutput
 		output, exitErr = workerstaging.RunWindowsWorkerProbeWithLayout(executor, backend, workerRoot, "exit", layout, false)
-		if exitErr == nil && output.Status != 0 {
-			exitErr = fmt.Errorf("read fenced Windows worker exit: %s", output.Stderr)
-		}
 		if exitErr == nil {
 			var record *workerstaging.WorkerExitRecord
 			record, exitErr = workerstaging.ReadWorkerExitRecord(output.Stdout)

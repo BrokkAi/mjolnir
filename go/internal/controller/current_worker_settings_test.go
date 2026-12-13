@@ -54,6 +54,7 @@ func TestRemoteWindowsReadLaunchConfigUsesNativeProbe(t *testing.T) {
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityRemote{SHA256: digest}}}})
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 	for _, id := range []string{"legacy", "fenced"} {
+		failProbe := false
 		body := []byte(`{"session_id":"` + id + `","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":"C:\\workspace","execution_policy":"configured_approvals"}`)
 		executor := &checkpointTestsExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 			if command.Purpose == "detect target platform" {
@@ -80,11 +81,19 @@ func TestRemoteWindowsReadLaunchConfigUsesNativeProbe(t *testing.T) {
 			if !strings.Contains(line, digest) || !strings.Contains(line, "windows-probe") || !strings.Contains(line, "--settings-name") || !strings.Contains(line, layout.Settings) {
 				t.Fatalf("unexpected Windows command: %s", line)
 			}
+			if failProbe {
+				return core.CommandOutput{Status: 9, Stderr: []byte("hel-run-start\nsettings access denied\nhel-run-exit: 9\n")}, nil
+			}
 			return core.CommandOutput{Stdout: body, Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}}
 		launch, got, err := readLaunchConfig(backend, "session", `C:\worker`, executor)
 		if err != nil || launch.SessionID != id || string(got) != string(body) {
 			t.Fatalf("launch=%+v settings=%s err=%v", launch, got, err)
+		}
+		failProbe = true
+		_, _, err = readLaunchConfig(backend, "session", `C:\worker`, executor)
+		if err == nil || !strings.Contains(err.Error(), "settings") || !strings.Contains(err.Error(), "9") || !strings.Contains(err.Error(), "settings access denied") {
+			t.Fatalf("settings probe error = %v", err)
 		}
 	}
 }

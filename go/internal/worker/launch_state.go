@@ -122,11 +122,9 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 				return "", fmt.Errorf("remove prior worker boot inputs: %w", err)
 			}
 		}
-		if err := sweepLaunchLogs(o.root, operationID); err != nil {
-			return "", err
-		}
+		previousID := record.OperationID
 		record.OperationID, record.State, record.BuildID, record.BootInputs = operationID, LaunchPending, buildID, bootInputs
-		if err := o.writeLaunchRecord(record); err != nil {
+		if err := o.writePublishedLaunch(record, previousID); err != nil {
 			return "", err
 		}
 		if err := removeIncludedReload(o.root, record.IncludedReloadID); err != nil {
@@ -134,6 +132,15 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 		}
 		return LaunchPublished, nil
 	})
+}
+
+// Keep the record's launch log until its replacement is durable. Sweep first
+// so a failed removal is retried at the next publication.
+func (o *WorkerRootOwner) writePublishedLaunch(record LaunchRecord, previousID string) error {
+	if err := sweepLaunchLogs(o.root, record.OperationID, previousID); err != nil {
+		return err
+	}
+	return o.writeLaunchRecord(record)
 }
 
 // ValidLaunchID reports whether id is a safe published launch identity.
