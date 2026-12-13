@@ -285,8 +285,25 @@ func ec2List(args ec2CommandList, root string) error {
 	return nil
 }
 
+// ec2ExactRecord bypasses unrelated records only for a present operation ID.
+func ec2ExactRecord(root, host string) (*ec2Record, bool, error) {
+	probe := ec2Record{Operation: host}
+	dir, err := probe.Directory(root)
+	if err != nil {
+		return nil, false, nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, "resources.json")); err != nil {
+		return nil, false, nil
+	}
+	record, found, err := controller.LoadEc2Record(root, host)
+	return record, found, err
+}
+
 // ec2FindRecord is the one record the selector names.
 func ec2FindRecord(root, host string) (*ec2Record, error) {
+	if record, found, err := ec2ExactRecord(root, host); err != nil || found {
+		return record, err
+	}
 	saved, err := ec2Records(root)
 	if err != nil {
 		return nil, err
@@ -344,6 +361,11 @@ type ec2HostLocation struct {
 }
 
 func ec2LocateHost(args ec2CommandDestroy, root string) (ec2HostLocation, error) {
+	if record, found, err := ec2ExactRecord(root, args.host); err != nil {
+		return ec2HostLocation{}, err
+	} else if found {
+		return ec2HostLocation{target: record.Target}, nil
+	}
 	saved, err := ec2Records(root)
 	if err != nil {
 		return ec2HostLocation{}, err

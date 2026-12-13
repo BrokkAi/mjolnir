@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -47,9 +48,12 @@ func Ec2PrepareInertAttemptLocked(root, operation, targetName, region, account s
 // Ec2SweepUnlinkedInertAttemptsLocked removes only untouched attempts owned by
 // this job and not linked by the durable job record. The caller holds the lock.
 func Ec2SweepUnlinkedInertAttemptsLocked(root, targetName, jobID string, linkedOperation *string) error {
-	records, err := Ec2Records(root)
+	records, failures, err := Ec2RecordsTolerant(root)
 	if err != nil {
 		return err
+	}
+	for _, failure := range failures {
+		slog.Warn("could not scan EC2 record", "operation", failure.Operation, "path", failure.Path, "error", failure.Err)
 	}
 	for _, record := range records {
 		if record.Target != targetName || record.ReplacementJobID == nil || *record.ReplacementJobID != jobID || linkedOperation != nil && record.Operation == *linkedOperation || record.State != Ec2RecordStatePreparing || record.InstanceID != nil || record.SpotRequestID != nil || record.LaunchUncertain || record.LaunchAcknowledged || record.EipAllocationPending || record.EipAllocationID != nil || record.PublicIP != nil || record.Platform != nil || record.LocalNVMe || len(record.Attempts) != 0 || record.HostReady || record.DestroyRequested || record.InstanceTerminated || record.InstanceMissing || record.SpotRequestResolved || record.ReplacementTombstone {
@@ -716,8 +720,22 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 
 	}
 	ec2Progress(args.progress, l10n.F("Launched %s; waiting for EC2 running state and cloud-init.", id))
-	if _, err := cloud.Call("ec2", []string{"wait", "instance-running"}, Ec2Object("InstanceIds", []any{id})); err != nil {
-		return Ec2Record{}, err
+	if _, waitErr := cloud.Call("ec2", []string{"wait", "instance-running"}, Ec2Object("InstanceIds", []any{id})); waitErr != nil {
+		if errors.Is(waitErr, context.Canceled) || errors.Is(waitErr, core.ErrOperationCancelled) || ctx.Err() != nil {
+			return Ec2Record{}, waitErr
+		}
+		if _, authErr := IsEc2AuthError(waitErr); authErr {
+			return Ec2Record{}, waitErr
+		}
+		probe, probeErr := cloud.Ec2("describe-instances", Ec2Object("InstanceIds", []any{id}))
+		if probeErr == nil {
+			if encoded, err := jsonvalue.Marshal(probe); err == nil {
+				if _, state, err := strictEc2Instance(encoded, id); err == nil && (state == "terminated" || state == "shutting-down") {
+					return Ec2Record{}, ec2PostLaunchFailure(waitErr)
+				}
+			}
+		}
+		return Ec2Record{}, waitErr
 	}
 	live, err := cloud.Ec2("describe-instances", Ec2Object("InstanceIds", []any{id}))
 	if err != nil {

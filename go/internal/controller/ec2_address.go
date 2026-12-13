@@ -147,10 +147,10 @@ func Ec2AllocateAddressLocked(cloud *Ec2Cloud, record *Ec2Record, root string) (
 // ReleaseEc2OperationEIPs releases only addresses still owned by this operation.
 // Ownership is checked again after an InUse response because associations can change.
 func ReleaseEc2OperationEIPs(ctx context.Context, cloud *Ec2Cloud, operation, expectedInstanceID string) error {
-	return releaseEc2OperationEIPsForAllocation(ctx, cloud, operation, expectedInstanceID, nil)
+	return ReleaseEc2OperationEIPsForAllocation(ctx, cloud, operation, expectedInstanceID, nil)
 }
 
-func releaseEc2OperationEIPsForAllocation(ctx context.Context, cloud *Ec2Cloud, operation, expectedInstanceID string, knownAllocationID *string) error {
+func ReleaseEc2OperationEIPsForAllocation(ctx context.Context, cloud *Ec2Cloud, operation, expectedInstanceID string, knownAllocationID *string) error {
 	cloud = cloud.withContext(ctx)
 	for {
 		if err := ctx.Err(); err != nil {

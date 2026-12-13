@@ -65,6 +65,13 @@ func TestEc2SweepInertAttempts(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(root, ops[3], "id_ed25519"), []byte("key"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	corrupt := filepath.Join(root, strings.Repeat("f", 32))
+	if err := os.MkdirAll(corrupt, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corrupt, "resources.json"), []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err = Ec2SweepUnlinkedInertAttemptsLocked(root, "box", job, &ops[1]); err != nil {
 		t.Fatal(err)
 	}
@@ -319,5 +326,33 @@ func TestEc2ProvisionPostLaunchFailure(t *testing.T) {
 	got, err := Ec2ProvisionPlacementLocked(context.Background(), root, NewEc2Cloud(nil, nil, executor), executor, opts)
 	if !errors.Is(err, ErrEc2ProvisionPostLaunch) || got.InstanceID == nil || *got.InstanceID != "i-1" || got.EipAllocationPending {
 		t.Fatalf("record %+v error %v", got, err)
+	}
+}
+
+func TestEc2ProvisionWaitFailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name, wait, probe string
+		post, auth        bool
+	}{
+		{"terminated", "ERROR:WaiterFailure", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"}}]}]}`, true, false},
+		{"shutting-down", "ERROR:WaiterFailure", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"shutting-down"}}]}]}`, true, false},
+		{"running", "ERROR:WaiterFailure", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"running"}}]}]}`, false, false},
+		{"probe error", "ERROR:WaiterFailure", "ERROR:InternalError", false, false},
+		{"auth", "ERROR:ExpiredToken", "ERROR:InternalError", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			id := "i-1"
+			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", InstanceID: &id, State: Ec2RecordStateActive}
+			e := &spotFixtureExecutor{responses: map[string]string{"describe-instance-types": `{"InstanceTypes":[{"ProcessorInfo":{"SupportedArchitectures":["x86_64"]}}]}`, "wait": tc.wait, "describe-instances": tc.probe}}
+			_, err := ec2ProvisionBody(t.Context(), &ec2ProvisionArgs{runtime: Ec2Runtime("podman")}, ec2ProvisionPlacement{instanceType: "m5", zone: "z"}, NewEc2Cloud(nil, nil, e), e, rec, root, nil, nil)
+			_, auth := IsEc2AuthError(err)
+			if err == nil || errors.Is(err, ErrEc2ProvisionPostLaunch) != tc.post || auth != tc.auth {
+				t.Fatalf("err %v calls %v", err, e.calls)
+			}
+			if tc.auth && slices.Contains(e.calls, "describe-instances") {
+				t.Fatalf("auth probed: %v", e.calls)
+			}
+		})
 	}
 }

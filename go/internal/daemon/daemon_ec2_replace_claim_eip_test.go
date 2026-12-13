@@ -16,11 +16,16 @@ import (
 
 type ec2ClaimEIPTestExecutor struct {
 	core.ProcessExecutor
-	responses map[string]string
-	calls     []string
+	responses   map[string]string
+	addressByID string
+	calls       []string
 }
 
 func (e *ec2ClaimEIPTestExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	if e.addressByID != "" && strings.Contains(strings.Join(cmd.Args, " "), "AllocationIds") {
+		e.calls = append(e.calls, "describe-addresses-by-id")
+		return core.CommandOutput{Stdout: []byte(e.addressByID)}, nil
+	}
 	for _, a := range cmd.Args {
 		if response, ok := e.responses[a]; ok {
 			e.calls = append(e.calls, a)
@@ -255,6 +260,49 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 				})
 				if err != nil || !changed {
 					t.Fatal(err)
+				}
+			})
+		}
+		for _, owned := range []bool{true, false} {
+			t.Run(fmt.Sprintf("saved-id-owned-%v", owned), func(t *testing.T) {
+				saved, _, err := controller.LoadEc2Record(root, op)
+				if err != nil {
+					t.Fatal(err)
+				}
+				allocation := "eipalloc-1"
+				saved.EipAllocationID = &allocation
+				if err := saved.Save(root); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					saved.EipAllocationID = nil
+					if err := saved.Save(root); err != nil {
+						t.Error(err)
+					}
+					exec.addressByID = ""
+				})
+				manager := "mj-ec2"
+				if !owned {
+					manager = "other"
+				}
+				exec.calls = nil
+				exec.responses["get-caller-identity"] = `{"Account":"123"}`
+				exec.responses["describe-addresses"] = `{"Addresses":[]}`
+				exec.responses["release-address"] = `{}`
+				exec.addressByID = fmt.Sprintf(`{"Addresses":[{"AllocationId":"eipalloc-1","Tags":[{"Key":"mj:managed-by","Value":%q},{"Key":"mj:operation","Value":%q}]}]}`, manager, op)
+				got, changed, err := runEc2ReplacementReleaseEIPPhase(t.Context(), r, *row, d)
+				want := core.Ec2ReplacementPhaseFailed
+				if owned {
+					want = core.Ec2ReplacementPhaseProvisioning
+				}
+				if err != nil || got.Phase != want || changed != owned || !strings.Contains(strings.Join(exec.calls, ","), "describe-addresses-by-id") || strings.Contains(strings.Join(exec.calls, ","), "release-address") != owned {
+					t.Fatalf("row %+v changed=%v error=%v calls=%v", got, changed, err, exec.calls)
+				}
+				if _, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, want, func(current *core.Ec2HostReplacementRecord) error {
+					current.Phase = core.Ec2ReplacementPhaseReleasingOldEIP
+					return nil
+				}); err != nil || !changed {
+					t.Fatalf("reset: %v", err)
 				}
 			})
 		}

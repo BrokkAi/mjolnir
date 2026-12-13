@@ -215,7 +215,7 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 			return err
 		}
 	}
-	if err := releaseEc2OperationEIPsForAllocation(ctx, cloud, record.Operation, instanceID, progress.EipAllocationID); err != nil {
+	if err := ReleaseEc2OperationEIPsForAllocation(ctx, cloud, record.Operation, instanceID, progress.EipAllocationID); err != nil {
 		return err
 	}
 	groups, err := cloud.Ec2("describe-security-groups", Ec2Object("Filters", Ec2ManagedFilters(&record.Operation)))

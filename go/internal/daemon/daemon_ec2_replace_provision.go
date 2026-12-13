@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -209,10 +210,13 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				lock.Drop()
 				return row, false, e
 			}
-			records, e := controller.Ec2Records(d.recordsRoot)
+			records, failures, e := controller.Ec2RecordsTolerant(d.recordsRoot)
 			if e != nil {
 				lock.Drop()
 				return row, false, e
+			}
+			for _, failure := range failures {
+				slog.Warn("could not scan EC2 record", "operation", failure.Operation, "path", failure.Path, "error", failure.Err)
 			}
 			for _, rec := range records {
 				if rec.Target == row.TargetName && rec.ReplacementJobID != nil && *rec.ReplacementJobID == job && rec.State != controller.Ec2RecordStateCleanedUp {

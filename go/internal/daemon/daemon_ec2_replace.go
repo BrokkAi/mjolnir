@@ -266,6 +266,13 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			owned[*r.CompletedNewOperation] = struct{}{}
 		}
 	}
+	defer func() {
+		if ctx.Err() == nil {
+			for name := range toWake {
+				s.wakes.wake(name, false)
+			}
+		}
+	}()
 	cfg, err := core.ConfigLoadFrom(s.cfg.configPath)
 	if err != nil {
 		return err
@@ -290,9 +297,12 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 	if err := sweepUnreferencedEc2ReplacementTombstones(s.state, s.cfg.recordsRoot); err != nil {
 		slog.Warn("EC2 replacement tombstone sweep failed", "error", err)
 	}
-	records, err := controller.Ec2Records(s.cfg.recordsRoot)
+	records, failures, err := controller.Ec2RecordsTolerant(s.cfg.recordsRoot)
 	if err != nil {
 		return err
+	}
+	for _, failure := range failures {
+		slog.Warn("could not scan EC2 record", "operation", failure.Operation, "path", failure.Path, "error", failure.Err)
 	}
 	activeRecords := map[string]struct{}{}
 	for _, rec := range records {
@@ -345,9 +355,6 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 				s.emitNotice(l10n.F("EC2 operation %s (%s) in region %s is not configured and requires manual cleanup: mj ec2 destroy %s --region %s", rec.Operation, rec.Target, rec.Region, rec.Operation, rec.Region))
 			}
 		}
-	}
-	for name := range toWake {
-		s.wakes.wake(name, false)
 	}
 	return nil
 }

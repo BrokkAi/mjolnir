@@ -305,7 +305,7 @@ func ec2ClaimEIPRelease(ctx context.Context, r *RuntimeState, row core.Ec2HostRe
 		}
 	}
 	if err == nil {
-		err = controller.ReleaseEc2OperationEIPs(ctx, cloud, row.OldOperation, row.OldInstanceID)
+		err = controller.ReleaseEc2OperationEIPsForAllocation(ctx, cloud, row.OldOperation, row.OldInstanceID, rec.EipAllocationID)
 	}
 	if ec2ClaimEIPCancelled(ctx, err) {
 		return row, false, nil

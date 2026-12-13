@@ -1940,3 +1940,29 @@ func TestEc2DestroyForgetPendingAllocation(t *testing.T) {
 		t.Fatalf("record remains: %v", err)
 	}
 }
+
+func TestEc2ExactOperationIgnoresCorruptSibling(t *testing.T) {
+	root := t.TempDir()
+	rec := ec2Record{Operation: strings.Repeat("a", 32), Target: "healthy", Region: "region", State: ec2RecordStateActive}
+	check(t, ec2SaveAttempt(&rec, root))
+	bad := strings.Repeat("b", 32)
+	check(t, os.MkdirAll(filepath.Join(root, bad), 0700))
+	check(t, os.WriteFile(filepath.Join(root, bad, "resources.json"), []byte("bad json"), 0600))
+	got, err := ec2FindRecord(root, rec.Operation)
+	if err != nil || got == nil || got.Operation != rec.Operation {
+		t.Fatalf("find %+v %v", got, err)
+	}
+	location, err := ec2LocateHost(ec2CommandDestroy{host: rec.Operation}, root)
+	if err != nil || location.target != "healthy" {
+		t.Fatalf("location %+v %v", location, err)
+	}
+	if _, err := ec2FindRecord(root, "healthy"); err == nil {
+		t.Fatal("target selector ignored corruption")
+	}
+	if _, err := ec2LocateHost(ec2CommandDestroy{host: "healthy"}, root); err == nil {
+		t.Fatal("location selector ignored corruption")
+	}
+	if _, err := ec2FindRecord(root, bad); err == nil {
+		t.Fatal("corrupt exact operation accepted")
+	}
+}

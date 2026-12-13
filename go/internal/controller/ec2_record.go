@@ -247,38 +247,73 @@ func (r *Ec2Record) Save(root string) error {
 	return core.AtomicWrite(filepath.Join(directory, "resources.json"), body)
 }
 
-// Ec2Records is every record under root.
-func Ec2Records(root string) ([]Ec2Record, error) {
-	// Rust's `!root.exists()`: any failure to look counts as absent.
+// Ec2RecordError identifies an unreadable operation record.
+type Ec2RecordError struct {
+	Operation, Path string
+	Err             error
+}
+
+// Ec2RecordsTolerant returns readable records and individual record failures.
+func Ec2RecordsTolerant(root string) ([]Ec2Record, []Ec2RecordError, error) {
 	if _, err := os.Stat(root); err != nil {
-		return nil, nil
+		if os.IsNotExist(err) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var records []Ec2Record
+	var failures []Ec2RecordError
 	for _, entry := range entries {
+		if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
 		path := filepath.Join(root, entry.Name(), "resources.json")
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		info, err := os.Stat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			failures = append(failures, Ec2RecordError{entry.Name(), path, err})
+			continue
+		}
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		body, err := os.ReadFile(path)
 		if err != nil {
-			return nil, err
+			failures = append(failures, Ec2RecordError{entry.Name(), path, err})
+			continue
 		}
 		var record Ec2Record
 		if err := json.Unmarshal(body, &record); err != nil {
-			return nil, l10n.Errorf("read %s: %w", path, err)
+			failures = append(failures, Ec2RecordError{entry.Name(), path, l10n.Errorf("read %s: %w", path, err)})
+			continue
 		}
 		directory, err := record.Directory(root)
-		if err != nil {
-			return nil, err
+		if err == nil && filepath.Join(directory, "resources.json") != path {
+			err = l10n.Errorf("EC2 record has mismatched operation ID")
 		}
-		if filepath.Join(directory, "resources.json") != path {
-			return nil, l10n.Errorf("EC2 record has mismatched operation ID")
+		if err != nil {
+			failures = append(failures, Ec2RecordError{entry.Name(), path, err})
+			continue
 		}
 		records = append(records, record)
+	}
+	return records, failures, nil
+}
+
+// Ec2Records requires every operation record to be readable.
+func Ec2Records(root string) ([]Ec2Record, error) {
+	records, failures, err := Ec2RecordsTolerant(root)
+	if err != nil {
+		return nil, err
+	}
+	if len(failures) > 0 {
+		return nil, failures[0].Err
 	}
 	return records, nil
 }
@@ -309,22 +344,16 @@ func LoadEc2Record(root, operation string) (*Ec2Record, bool, error) {
 
 // LoadActiveEc2RecordForTarget finds the active operation owning an identity.
 func LoadActiveEc2RecordForTarget(root, targetName, identityPath string) (*Ec2Record, bool, error) {
-	records, err := Ec2Records(root)
+	operation, ok := core.Ec2IdentityOperation(identityPath, root)
+	if !ok {
+		return nil, false, nil
+	}
+	record, found, err := LoadEc2Record(root, operation)
 	if err != nil {
 		return nil, false, err
 	}
-	for i := range records {
-		record := &records[i]
-		if record.Target != targetName || record.State != Ec2RecordStateActive {
-			continue
-		}
-		dir, err := record.Directory(root)
-		if err != nil {
-			return nil, false, err
-		}
-		if core.HostPathEqual(identityPath, filepath.Join(dir, "id_ed25519")) {
-			return record, true, nil
-		}
+	if found && record.Target == targetName && record.State == Ec2RecordStateActive {
+		return record, true, nil
 	}
 	return nil, false, nil
 }

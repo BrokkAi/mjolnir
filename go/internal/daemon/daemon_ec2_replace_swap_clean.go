@@ -257,9 +257,12 @@ func runEc2ReplacementCleanOldHostPhase(ctx context.Context, r *RuntimeState, ro
 }
 
 func sweepUnreferencedEc2ReplacementTombstones(r *RuntimeState, recordsRoot string) error {
-	records, err := controller.Ec2Records(recordsRoot)
+	records, failures, err := controller.Ec2RecordsTolerant(recordsRoot)
 	if err != nil {
 		return err
+	}
+	for _, failure := range failures {
+		slog.Warn("could not scan EC2 record", "operation", failure.Operation, "path", failure.Path, "error", failure.Err)
 	}
 	for _, rec := range records {
 		if rec.State != controller.Ec2RecordStateCleanedUp || !rec.ReplacementTombstone {

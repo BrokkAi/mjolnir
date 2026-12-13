@@ -190,6 +190,12 @@ func ec2IdentityOperation(identity, recordsRoot string) ([]string, string, bool)
 	return components, operation, true
 }
 
+// Ec2IdentityOperation identifies the record named by an EC2 identity path.
+func Ec2IdentityOperation(identity, recordsRoot string) (string, bool) {
+	_, operation, ok := ec2IdentityOperation(identity, recordsRoot)
+	return operation, ok
+}
+
 func IsEc2ManagedIdentityPath(identity, recordsRoot string) bool {
 	_, _, ok := ec2IdentityOperation(identity, recordsRoot)
 	return ok

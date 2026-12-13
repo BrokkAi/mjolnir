@@ -107,6 +107,13 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	corrupt := filepath.Join(root, strings.Repeat("9", 32))
+	if err := os.MkdirAll(corrupt, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corrupt, "resources.json"), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	row := core.Ec2HostReplacementRecord{TargetName: "other", ReplacementID: "replacement", OldOperation: oldOp, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
 	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
 		t.Fatalf("claim: %v", err)
@@ -190,6 +197,29 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(notices, "\n"), warning) {
 		t.Fatalf("resolved warning remains: %v", notices)
+	}
+
+	// Drain the wakes emitted by the second successful scan before checking the error path.
+	for range 2 {
+		select {
+		case <-woken:
+		case <-time.After(time.Second):
+			t.Fatal("missing second wake")
+		}
+	}
+	if err := os.WriteFile(configPath, []byte("invalid = ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runStartupRecovery(t.Context()); err == nil {
+		t.Fatal("invalid config accepted")
+	}
+	select {
+	case name := <-woken:
+		if name != "other" {
+			t.Fatalf("unexpected error-path wake %s", name)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("in-flight row was not woken on config error")
 	}
 
 }
