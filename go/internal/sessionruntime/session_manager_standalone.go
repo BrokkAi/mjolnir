@@ -2441,13 +2441,17 @@ func errorChainAny(err error, visit func(error) bool) bool {
 }
 
 // crashReportOwner belongs to one session actor, across its reconnects.
-// Its mutex makes starting and retiring the single task one decision.
+// Its mutex decides which attachment's task is current. Overlapping writes
+// are safe: Spool.WriteNow serializes and deduplicates event IDs across all
+// destinations, and the worker's acknowledgement decides which caller logs.
+// At daemon exit a blocked write is abandoned; cancellation prevents its acknowledgement if it returns.
 type crashReportOwner struct {
-	mu        sync.Mutex
-	sessionID string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	task      *core.JoinHandle[struct{}]
+	mu         sync.Mutex
+	sessionID  string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	taskCancel context.CancelFunc
+	task       *core.JoinHandle[struct{}]
 }
 type crashReportOwnerKey struct{}
 
@@ -2461,38 +2465,28 @@ func (o *crashReportOwner) start(target sessiontypes.RelaySessionTarget, page co
 	if o.ctx.Err() != nil {
 		return
 	}
-	if o.task != nil {
-		select {
-		case <-o.task.Done():
-			o.join(o.task)
-		default:
-			return
-		}
+	if o.taskCancel != nil {
+		o.taskCancel()
 	}
+	taskCtx, cancel := context.WithCancel(o.ctx)
+	o.taskCancel = cancel
 	spec := target.Spec.Clone()
 	o.task = core.Spawn(func() struct{} {
-		client, err := ConnectRelayClient(o.ctx, &spec, target.SessionID)
+		defer cancel()
+		defer func() {
+			if failure := recover(); failure != nil {
+				slog.Error("session worker crash reporting task panicked", "session_id", target.SessionID, "error", fmt.Sprint(failure))
+			}
+		}()
+		client, err := ConnectRelayClient(taskCtx, &spec, target.SessionID)
 		if err == nil {
 			defer client.Close()
-			err = reportWorkerCrashPages(o.ctx, client, target.SessionID, page)
+			err = reportWorkerCrashPages(taskCtx, client, target.SessionID, page)
 		}
-		if err != nil && o.ctx.Err() == nil {
+		if err != nil && taskCtx.Err() == nil {
 			slog.Warn("session worker crash reporting failed; reports remain for the next attachment", "session_id", target.SessionID, "error", err)
 		}
 		return struct{}{}
 	})
 }
-func (o *crashReportOwner) join(task *core.JoinHandle[struct{}]) {
-	if _, err := task.Join(context.Background()); err != nil {
-		slog.Error("session worker crash reporting task panicked", "session_id", o.sessionID, "error", err)
-	}
-}
-func (o *crashReportOwner) stop() {
-	o.cancel()
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.task != nil {
-		o.join(o.task)
-		o.task = nil
-	}
-}
+func (o *crashReportOwner) stop() { o.cancel() }

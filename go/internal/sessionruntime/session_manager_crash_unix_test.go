@@ -12,7 +12,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,6 +258,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	}
 	spec := core.NewCommandSpec(executable, []string{"-test.run=^TestWorkerCrashRelayProxy$"}).WithPurpose("crash relay proxy")
 	spec.Env["MJ_CRASH_PROXY_SOCKET"] = filepath.Join(root, "control.sock")
+	spec.Env["MJ_CRASH_PROXY_PID"] = filepath.Join(spoolRoot, "proxy.pid")
 	managedTarget := sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession, Spec: spec}
 	oldWrite := writeWorkerCrashEvent
 	defer func() { writeWorkerCrashEvent = oldWrite }()
@@ -269,6 +273,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			t.Fatal(err)
 		}
 		entered, release := make(chan struct{}), make(chan struct{})
+		var releaseOnce sync.Once
+		releaseWriter := func() { releaseOnce.Do(func() { close(release) }) }
 		writeWorkerCrashEvent = func(event telemetry.Event, dest string) error {
 			close(entered)
 			<-release
@@ -277,43 +283,42 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
 		managedCtx := context.WithValue(ctx, crashReportOwnerKey{}, owner)
 		var attached *StandaloneSession
+		var task *core.JoinHandle[struct{}]
+		defer func() {
+			owner.stop()
+			releaseWriter()
+			if task != nil {
+				_, _ = task.Join(context.Background())
+			}
+			if attached != nil {
+				attached.Close()
+			}
+		}()
 		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &managedTarget, &attached); err != nil {
 			t.Fatal(err)
 		}
 		<-entered
+		owner.mu.Lock()
+		task = owner.task
+		owner.mu.Unlock()
+		if task == nil {
+			t.Fatal("missing crash task")
+		}
 		if _, err := attached.Client.Status(managedCtx); err != nil {
 			t.Fatalf("connection unusable while spool blocked: %v", err)
 		}
-		var concurrent *StandaloneSession
-		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &managedTarget, &concurrent); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := concurrent.Client.Status(managedCtx); err != nil {
-			t.Fatalf("second connection unusable: %v", err)
-		}
-		concurrent.Close()
 		if cancel {
-			owner.cancel()
+			stopped := make(chan struct{})
+			go func() { owner.stop(); close(stopped) }()
+			<-stopped // stop must return while the writer remains blocked.
 			if _, err := os.Stat(path(id)); err != nil {
 				t.Fatalf("cancelled report already acknowledged: %v", err)
 			}
 		}
-		close(release)
-		if cancel {
-			owner.stop()
-		} else {
-			owner.mu.Lock()
-			task := owner.task
-			owner.mu.Unlock()
-			if task == nil {
-				t.Fatal("missing crash task")
-			}
-			if _, err := task.Join(ctx); err != nil {
-				t.Fatal(err)
-			}
-			owner.stop()
+		releaseWriter()
+		if _, err := task.Join(ctx); err != nil {
+			t.Fatal(err)
 		}
-		attached.Close()
 		if cancel {
 			if _, err := os.Stat(path(id)); err != nil {
 				t.Fatalf("cancelled report lost: %v", err)
@@ -322,6 +327,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			t.Fatalf("report not acknowledged: %v", err)
 		}
 	}
+
 	telemetry.SetStartDecision(telemetry.Decision{Collect: true, Destination: telemetry.DestinationLocal})
 	telemetry.SetActiveSpool(spool, telemetry.DestinationLocal)
 	firstManaged := newID()
@@ -363,6 +369,151 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if err != nil || len(events) != 4 {
 		t.Fatalf("retry event missing: %v %v", events, err)
 	}
+	// A newer attachment supersedes a blocked reporter, even if its old
+	// connection dies before the old write returns.
+	func() {
+		logs.Reset()
+		firstID, secondID := newID(), newID()
+		create := func(id string) {
+			t.Helper()
+			header.Launch = id
+			body, err := json.Marshal(header)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path(id), append(append([]byte("mj-crash "), body...), []byte("\npanic: x\n")...), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		create(firstID)
+		entered, release := make(chan struct{}), make(chan struct{})
+		var releases sync.Once
+		releaseWriter := func() { releases.Do(func() { close(release) }) }
+		var calls atomic.Int32
+		writeWorkerCrashEvent = func(event telemetry.Event, dest string) error {
+			if calls.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return telemetry.WriteActive(event, dest)
+		}
+		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
+		managedCtx := context.WithValue(ctx, crashReportOwnerKey{}, owner)
+		var first, second *StandaloneSession
+		var firstTask, secondTask *core.JoinHandle[struct{}]
+		defer func() {
+			owner.stop()
+			releaseWriter()
+			if firstTask != nil {
+				_, _ = firstTask.Join(context.Background())
+			}
+			if secondTask != nil {
+				_, _ = secondTask.Join(context.Background())
+			}
+			if first != nil {
+				first.Close()
+			}
+			if second != nil {
+				second.Close()
+			}
+		}()
+		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &managedTarget, &first); err != nil {
+			t.Fatal(err)
+		}
+		<-entered
+		owner.mu.Lock()
+		firstTask = owner.task
+		owner.mu.Unlock()
+		if firstTask == nil {
+			t.Fatal("missing original reporter")
+		}
+		pidText, err := os.ReadFile(spec.Env["MJ_CRASH_PROXY_PID"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(string(pidText))
+		if err != nil {
+			t.Fatal(err)
+		}
+		create(secondID)
+		if _, err := SyncActorConnection(managedCtx, core.NewRecoveryGate(), &managedTarget, &second); err != nil {
+			t.Fatal(err)
+		}
+		owner.mu.Lock()
+		secondTask = owner.task
+		owner.mu.Unlock()
+		if secondTask == nil || secondTask == firstTask {
+			t.Fatal("new attachment did not supersede reporter")
+		}
+		oldProxy, err := os.FindProcess(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := oldProxy.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := secondTask.Join(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path(secondID)); !os.IsNotExist(err) {
+			t.Fatalf("new crash not acknowledged: %v", err)
+		}
+		releaseWriter()
+		if _, err := firstTask.Join(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path(firstID)); !os.IsNotExist(err) {
+			t.Fatalf("old crash not acknowledged: %v", err)
+		}
+		if count := strings.Count(logs.String(), "session worker crashed"); count != 2 {
+			t.Fatalf("overlapping crash logs: %d %s", count, logs.String())
+		}
+	}()
+	// A task panic is reported even though production never joins the task.
+	func() {
+		logs.Reset()
+		panicID := newID()
+		header.Launch = panicID
+		raw, err := json.Marshal(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path(panicID), append(append([]byte("mj-crash "), raw...), []byte("\npanic: x\n")...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		writeWorkerCrashEvent = func(telemetry.Event, string) error { panic("test panic") }
+		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
+		var connection *StandaloneSession
+		var task *core.JoinHandle[struct{}]
+		defer func() {
+			owner.stop()
+			if task != nil {
+				_, _ = task.Join(context.Background())
+			}
+			if connection != nil {
+				connection.Close()
+			}
+		}()
+		if _, err := SyncActorConnection(context.WithValue(ctx, crashReportOwnerKey{}, owner), core.NewRecoveryGate(), &managedTarget, &connection); err != nil {
+			t.Fatal(err)
+		}
+		owner.mu.Lock()
+		task = owner.task
+		owner.mu.Unlock()
+		if task == nil {
+			t.Fatal("missing panic test task")
+		}
+		if _, err := task.Join(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := logs.String(); strings.Count(got, "session worker crash reporting task panicked") != 1 || !strings.Contains(got, "level=ERROR") {
+			t.Fatalf("panic log: %s", got)
+		}
+		if err := os.Remove(path(panicID)); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	writeWorkerCrashEvent = oldWrite
 	telemetry.SetStartDecision(telemetry.Decision{})
 	telemetry.SetActiveSpool(nil, "")
 
@@ -483,6 +634,11 @@ func TestWorkerCrashRelayProxy(t *testing.T) {
 	if !ok {
 		return
 	}
+	if marker := os.Getenv("MJ_CRASH_PROXY_PID"); marker != "" {
+		if err := os.WriteFile(marker, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+			os.Exit(1)
+		}
+	}
 	connection, err := net.Dial("unix", path)
 	if err != nil {
 		os.Exit(1)
@@ -490,18 +646,4 @@ func TestWorkerCrashRelayProxy(t *testing.T) {
 	go func() { _, _ = io.Copy(connection, os.Stdin); _ = connection.Close() }()
 	_, _ = io.Copy(os.Stdout, connection)
 	os.Exit(0)
-}
-
-func TestCrashReportOwnerReportsPanicOnce(t *testing.T) {
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	defer slog.SetDefault(previous)
-	owner := newCrashReportOwner(context.Background(), "panic-session")
-	owner.task = core.Spawn(func() struct{} { panic("test panic") })
-	owner.stop()
-	owner.stop()
-	if got := strings.Count(logs.String(), "session worker crash reporting task panicked"); got != 1 || !strings.Contains(logs.String(), "level=ERROR") {
-		t.Fatalf("panic log: %s", logs.String())
-	}
 }
