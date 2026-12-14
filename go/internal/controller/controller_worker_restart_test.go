@@ -240,7 +240,7 @@ func restartError(sessionID string, executor core.CommandExecutor) (failure erro
 	record := store.CheckpointTestSession(sessionID)
 	record.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
 	if runtime.GOOS == "windows" {
-		record.Target = core.TargetLocatorSshBare{Host: "restart.example", Workspace: "/w"}
+		record.Target = core.TargetLocatorSshBare{Host: "restart.example", Workspace: "/w", WorkerID: &sessionID}
 	}
 	if err := store.SaveSession(&record); err != nil {
 		return err, false

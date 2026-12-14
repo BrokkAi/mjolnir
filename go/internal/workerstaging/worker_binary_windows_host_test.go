@@ -192,8 +192,8 @@ func TestAWindowsSessionGetsItsPrivateFilesAndProfileWithoutAPosixCommand(t *tes
 	// A link is installed as the file it names, whatever the host's links are.
 	shared := filepath.Join(directory, "shared-login")
 	write(shared, "login")
-	if err := os.Symlink(shared, filepath.Join(profile, "auth.json")); err != nil {
-		t.Skipf("no symbolic links here: %v", err)
+	if _, err := core.InstallFileLink(shared, filepath.Join(profile, "auth.json")); err != nil {
+		t.Fatal(err)
 	}
 
 	host := newWindowsTestHost(nil)

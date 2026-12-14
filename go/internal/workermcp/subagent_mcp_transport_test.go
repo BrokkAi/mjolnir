@@ -295,15 +295,14 @@ func TestReportBudgetDoesNotFollowFileOrDirectorySymlinks(t *testing.T) {
 	_ = large.Close()
 	for link, target := range map[string]string{
 		"directory-link": outside,
-		"file-link":      filepath.Join(outside, "large"),
 		"broken-link":    filepath.Join(outside, "missing"),
 	} {
-		if err := os.Symlink(target, filepath.Join(reports, link)); err != nil {
-			if symlinkPrivilegeMissing(err) {
-				t.Skip("Windows symbolic link privilege is not held")
-			}
+		if err := core.InstallDirectoryLink(target, filepath.Join(reports, link)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := core.InstallObstructingLink(filepath.Join(outside, "large"), filepath.Join(reports, "file-link")); err != nil {
+		t.Fatal(err)
 	}
 	if err := (&childReportBudget{directory: reports, limit: 0}).check(); err != nil {
 		t.Fatal(err)

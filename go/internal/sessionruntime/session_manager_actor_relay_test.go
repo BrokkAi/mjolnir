@@ -139,11 +139,16 @@ func smRegisterWithRecoveryTarget(t *testing.T) {
 // smMissingWorkspaceTarget is the relay target of the missing workspace
 // tests: its worker is unreachable, its workspace is missing, and restarting
 // it touches restarted.
+// smWriteFenceWorker installs a stand-in worker that answers the launch fence
+// and touches restarted when it runs. A local Windows worker starts through
+// `worker launch` rather than `worker run`.
 func smWriteFenceWorker(t *testing.T, root, restarted string) {
 	t.Helper()
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Forward slashes are valid to Windows, to its POSIX shell and in JSON.
+	shellRoot := core.PosixQuote(filepath.ToSlash(root))
 	script := fmt.Sprintf(`#!/bin/sh
 case "$2" in
  build-id) printf '%%s\n' %s ;;
@@ -151,18 +156,17 @@ case "$2" in
  publish-launch)
   while [ "$#" -gt 0 ]; do case "$1" in --operation-id) op="$2"; shift ;; --settings-digest) digest="$2"; shift ;; esac; shift; done
   cat > %s/settings
-  [ "$(shasum -a 256 %s/settings | cut -d' ' -f1)" = "$digest" ] || exit 1
+  if command -v sha256sum >/dev/null; then sum=sha256sum; else sum='shasum -a 256'; fi
+  [ "$($sum < %s/settings | cut -d' ' -f1)" = "$digest" ] || exit 1
   printf '{"revision":1,"operation_id":"%%s","state":"pending","build_id":"%%s","boot_inputs":"%%s/boot"}' "$op" %s %s > %s/worker-launch-state.json
   printf published ;;
  revoke-launch) printf already-accepted ;;
  finish-cutover) printf published ;;
- run) sed 's/"state":"pending"/"state":"accepted"/' %s/worker-launch-state.json > %s/accepted && mv %s/accepted %s/worker-launch-state.json && touch %s ;;
+ run | launch) sed 's/"state":"pending"/"state":"accepted"/' %s/worker-launch-state.json > %s/accepted && mv %s/accepted %s/worker-launch-state.json && touch %s ;;
  *) exit 1 ;;
 esac
-`, core.PosixQuote(core.WorkerBuildID()), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(core.WorkerBuildID()), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(root), core.PosixQuote(restarted))
-	if err := os.WriteFile(filepath.Join(root, "hel"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+`, core.PosixQuote(core.WorkerBuildID()), shellRoot, shellRoot, shellRoot, shellRoot, core.PosixQuote(core.WorkerBuildID()), shellRoot, shellRoot, shellRoot, shellRoot, shellRoot, shellRoot, core.PosixQuote(filepath.ToSlash(restarted)))
+	core.InstallFakeWorker(root, "hel", script)
 }
 
 func smMissingWorkspaceTarget(t *testing.T, missing, restarted string) sessiontypes.RelaySessionTarget {

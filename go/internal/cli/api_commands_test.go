@@ -88,8 +88,12 @@ func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(probes, "probe.log"), bytes.Repeat([]byte("x"), 120_000), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("report.md", filepath.Join(probes, "latest")); err != nil {
-		t.Fatal(err)
+	// An ordinary Windows account cannot create a symbolic link to a file, so
+	// the link's entry is added to the listing by hand there.
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink("report.md", filepath.Join(probes, "latest")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, entry := range []struct {
 		name    string
@@ -122,6 +126,11 @@ func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
 		return listing
 	}
 	directory := list(probes)
+	if runtime.GOOS == "windows" {
+		directory.Entries = slices.Insert(directory.Entries, 0, checkpoint.ListedEntry{
+			Name: "latest", Kind: checkpoint.ListedKindSymlink, Size: 9, Target: stringPointer("report.md"),
+		})
+	}
 	// The standard library cannot set a symlink's own time, so the link's
 	// creation time is replaced; everything else is what the target read.
 	for index := range directory.Entries {
