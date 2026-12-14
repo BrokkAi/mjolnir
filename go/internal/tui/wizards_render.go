@@ -1624,8 +1624,10 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		help = append([]chat.Line{pickerHelp(l10n.F("Restoring: %s", wizard.title))}, help...)
 	}
 	var moreActions []chat.ButtonSpec[WizardControl]
+	nextEnabled := wizard.ProfileAdvanceEnabled(dashboard)
 	if wizard.step == WizardStepTarget {
 		moreActions = targetStepActions()
+		nextEnabled = targetAdvanceEnabled(dashboard, wizard)
 	}
 	renderPicker(
 		frame,
@@ -1638,7 +1640,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			hasBack:     wizard.HasBack(),
 			selected:    selected,
 			control:     control,
-			nextEnabled: wizard.step != WizardStepTarget || targetAdvanceEnabled(dashboard, wizard),
+			nextEnabled: nextEnabled,
 			moreActions: moreActions,
 		},
 		form,

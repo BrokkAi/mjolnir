@@ -6977,3 +6977,68 @@ func TestMoveProviderPickerNavigationAndLossyAccount(t *testing.T) {
 		t.Fatal("explicit account must stay pinned")
 	}
 }
+
+func TestMoveWaitsForProviderDiscoveryBeforeAdvancing(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.quotaProviders.tasks = make(map[string]*ProviderTask)
+	for _, id := range []string{"codex-1", "codex-2"} {
+		delete(dashboard.quotaProviders.resolved, id)
+		dashboard.quotaProviders.tasks[id] = &ProviderTask{profile: dashboard.config.Get().Profiles[id], handle: &providerTaskHandle{done: make(chan struct{})}}
+	}
+	dashboard.FocusSessions()
+	wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+	wizard := resumeWizard(dashboard)
+	terminal := newWizardsTerminal(120, 30)
+	draw := func() {
+		terminal.buffer = uv.NewBuffer(120, 30)
+		renderCombinedWithThemeAndSymbols(chat.NewFrame(terminal.buffer), dashboard, map[string]*chat.ActiveChat{}, ConversationAccess{opening: map[PaneId]string{}, canShow: func(PaneId, string) bool { return true }}, false, chat.Resolve(dashboard.config.Get().Theme, false, nil).Theme, core.SymbolSetUnicode)
+	}
+	draw()
+	// The current account is a concrete choice. Visit another row and return
+	// to choose the resolving provider itself.
+	readyKey(dashboard, key(tea.KeyUp))
+	readyKey(dashboard, key(tea.KeyDown))
+	draw()
+	if wizard.form.IsEnabled(WizardControlNext) {
+		t.Fatalf("rendered Next enabled; focus=%v items=%v selected=%d\n%s", wizard.moveProfilePicker(dashboard).focusedProvider, newWizardProfileItems(dashboard, wizard.moveProfilePicker(dashboard).expandedProviders, true), wizard.ProfileListSelected(dashboard), strings.Join(terminal.lines(), "\n"))
+	}
+	if action := readyKey(dashboard, key(tea.KeyEnter)); !wizardActionIsNone(action) {
+		t.Fatalf("resolving provider advanced: %#v", action)
+	}
+	if wizard.step != WizardStepProfile {
+		t.Fatalf("step %v, want profile", wizard.step)
+	}
+	// Expanding the provider allows explicitly choosing an account immediately.
+	readyKey(dashboard, key(tea.KeyRight))
+	readyKey(dashboard, key(tea.KeyRight))
+	draw()
+	if !wizard.form.IsEnabled(WizardControlNext) {
+		t.Fatal("explicit account should remain available during discovery")
+	}
+	if wizard.destinationProfile(dashboard) != "codex-1" {
+		t.Fatal("explicit account selection was lost")
+	}
+	// Once discovery resolves, a provider choice can be requested, and its
+	// pending selection disables the rendered Next and repeated Enter.
+	for _, id := range []string{"codex-1", "codex-2"} {
+		profile := dashboard.config.Get().Profiles[id]
+		dashboard.quotaProviders.resolved[id] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderOpenAI{}, Generation: dashboard.quotaProviders.generation}
+		delete(dashboard.quotaProviders.tasks, id)
+	}
+	readyKey(dashboard, key(tea.KeyLeft))
+	selection, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("resolved provider must start selection")
+	}
+	draw()
+	if wizard.form.IsEnabled(WizardControlNext) {
+		t.Fatal("rendered Next must be disabled while selection is pending")
+	}
+	if action := readyKey(dashboard, key(tea.KeyEnter)); !wizardActionIsNone(action) {
+		t.Fatalf("pending selection advanced: %#v", action)
+	}
+	dashboard.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	if wizard.destinationProfile(dashboard) != "codex-2" {
+		t.Fatal("resolved account not selected")
+	}
+}

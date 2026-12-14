@@ -11,6 +11,7 @@ When moving a session, choose an account the same way as in Create. Pick a provi
 - [x] (2026-12-14) Mapped Create and Move in the terminal, browser, and desktop app and verified the existing provider and Move API contracts.
 - [x] (2026-12-14) Shared the terminal Create picker with Move and passed focused Go tests covering provider navigation, stale replies, and destination preparation.
 - [x] (2026-12-14) Shared the browser Create picker with Move and rebuilt the embedded web bundle. Focused React and Chromium tests and desktop type checking passed.
+- [x] (2026-12-14) Blocked terminal advancement while a provider is still being discovered. The keyboard and rendered Next regression and the regenerated Go translation inventory passed their focused checks.
 - [ ] Complete integrated validation and review, then push the current branch to `origin/master`.
 
 ## Surprises & Discoveries
@@ -19,6 +20,8 @@ The desktop app imports the browser Create and Move pages directly through `desk
 
 The existing provider resolver releases its quota reservation after returning a profile. Its optional target field checks that a target is configured. The Move controller validates the concrete destination when it prepares the operation.
 
+First review found that keyboard activation could send a temporary provider name to the scheduler before discovery finished. Use the same advance condition for rendering Next and handling activation.
+
 ## Decision Log
 
 - Keep automatic selection scoped to a chosen provider. Create's Auto (Primary) operates across configured primary models. A Move starts from an existing session and defaults to its current profile when available. This keeps the default predictable and lets users opt into automatic selection by choosing a provider. 2026-12-14, Codex.
@@ -26,7 +29,7 @@ The existing provider resolver releases its quota reservation after returning a 
 
 ## Outcomes & Retrospective
 
-The three interfaces now offer provider and named account selection. Focused validation passed, including a browser check that selects a provider and exercises Move preparation and confirmation. Broader checks and review are in progress.
+The three interfaces now offer provider and named account selection. There are passing full runs for the Go terminal, CLI and server packages, the web test suite, the deterministic Chromium suite and the desktop build. The terminal review follow-up passed focused tests and the Go translation check. Its review and broader recheck are in progress.
 
 ## Context and Orientation
 
@@ -60,6 +63,10 @@ Canceling or retrying a provider lookup leaves the session intact. The lookup on
 
 Focused terminal tests passed with `go/scripts/go-dev test ./internal/tui -run 'Test.*(Move|Wizard|ProfilePicker)' -count=1`. The focused browser and Create/Move React suites passed with two and twenty tests respectively. The browser test uses Chromium against the fixture server and checks the concrete destination through the preparation handed to confirmation.
 
+The full web suite passed 476 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Go package tests for `./internal/tui ./internal/cli ./internal/server` passed, and the pinned Go linter reported zero issues on the initial implementation.
+
 ## Interfaces and Dependencies
 
 Reuse `client.ProviderProfileSelectionRequest` and the browser API functions `getProfileProviders` and `selectProviderProfile`. The existing `MoveSelection.ProfileID` carries the resolved account. Go's terminal dashboard and the React renderer keep their respective UI implementations, with Create and Move sharing picker behavior within each.
+
+Updated on 2026-12-14 with the first review finding and broader validation results.

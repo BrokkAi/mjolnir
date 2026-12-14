@@ -14789,7 +14789,8 @@
     },
     "Selecting profile…": {
       "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
+        "internal/tui/wizards_dashboard_new_session.go",
+        "internal/tui/wizards_dashboard_resume.go"
       ]
     },
     "Send": {

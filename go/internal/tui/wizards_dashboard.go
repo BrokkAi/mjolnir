@@ -310,6 +310,9 @@ func (d *DashboardState) activateWizardControl(wizard WizardDraft, id WizardCont
 	if wizard.Step() == WizardStepReview || wizard.Step() == WizardStepLaunching {
 		return d.activateWizardReview(id, wizard)
 	}
+	if wizard.Step() == WizardStepProfile && (id == WizardControlProfileList || id == WizardControlNext) && !wizard.ProfileAdvanceEnabled(d) {
+		return d.keep(wizard)
+	}
 	if action, handled := wizard.ActivateExtra(d, id); handled {
 		return action
 	}

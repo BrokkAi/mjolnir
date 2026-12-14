@@ -346,11 +346,6 @@ func (w *NewWizard) SubmitReview(dashboard *DashboardState) DashboardAction {
 // ActivateExtra: the bundle creator and the project directory belong to
 // creation alone. Back is handed back so the shared step machine runs it.
 func (w *NewWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (DashboardAction, bool) {
-	if w.step == WizardStepProfile && (id == WizardControlProfileList || id == WizardControlNext) {
-		if provider := w.effectiveFocusedProvider(dashboard); provider != nil && newWizardIsResolvingProvider(provider) {
-			return dashboard.keep(w), true
-		}
-	}
 	if w.step == WizardStepReview && w.subagents.activate(id) {
 		return dashboard.keep(w), true
 	}
