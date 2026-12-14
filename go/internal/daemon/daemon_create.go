@@ -39,6 +39,8 @@ const (
 // How long creating a parent's report root on its target may take.
 const reportRootTimeout time.Duration = 60 * time.Second
 
+var orchestratorRegisteredTestHook atomic.Pointer[func(context.Context)]
+
 func (r *RuntimeState) startCreateSession(ctx context.Context, request client.CreateSessionRequest) (client.RegisteredSession, error) {
 	return r.startCreateSessionWithDefaults(ctx, request, createDefaultsInteractive)
 }
@@ -193,39 +195,11 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		return core.SubagentRecord{}, err
 	}
 	if existing != nil {
-		replay := sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: parentID, RequestKey: requestID}
-		for {
-			location, err := prepareChildReportHost(ctx, replay)
-			if err != nil {
-				return core.SubagentRecord{}, err
-			}
-			work, err := core.UpgradeActivity("orchestrator admission")
-			if err != nil {
-				return core.SubagentRecord{}, err
-			}
-			current, err := blocking(ctx, func() (childReportPreparation, error) {
-				loaded, err := controller.ControllerLoad()
-				if err != nil {
-					return childReportPreparation{}, err
-				}
-				return childReportLocation(&loaded, replay)
-			})
-			if err != nil {
-				work.Release()
-				return core.SubagentRecord{}, err
-			}
-			if !sameChildReportHost(location, current) {
-				work.Release()
-				continue
-			}
-			session, found := r.SessionRecord(existing.ChildSessionID)
-			err = r.finishSubagentRegistration(ctx, existing, !found || session.State == core.SessionStateProvisioning, false)
-			work.Release()
-			if err != nil {
-				return core.SubagentRecord{}, err
-			}
-			return *existing, nil
+		session, found := r.SessionRecord(existing.ChildSessionID)
+		if err := r.finishSubagentRegistration(ctx, existing, !found || session.State == core.SessionStateProvisioning, false); err != nil {
+			return core.SubagentRecord{}, err
 		}
+		return *existing, nil
 	}
 
 	projection, err := r.runtimePublication()
@@ -260,6 +234,9 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
 	template, err := config.EnsureTargetEnabled(targetID)
 	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	if err := controller.RequireManagedCloneTarget(template); err != nil {
 		return core.SubagentRecord{}, err
 	}
 	bare := core.IsBareProjectTarget(template)
@@ -395,120 +372,76 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		selection = &chosen
 	}
-	var relation core.SubagentRecord
-	for {
-		relation, err = func() (core.SubagentRecord, error) {
-			// Admission resolves the child's default from its own capacity sample
-			// (see admitContainerLaunchResolvingDefault); the allocation it returns
-			// is the one the placement below stores on the child.
-			preparedDestination, err := blocking(ctx, func() (*core.TargetsTargetLocator, error) {
-				loaded, err := controller.ControllerLoad()
-				if err != nil {
-					return nil, err
-				}
-				return windowsOrchestratorDestination(&loaded, targetID), nil
-			})
-			if err != nil {
-				return core.SubagentRecord{}, err
-			}
-			if preparedDestination != nil {
-				control := NewLifecycleControl()
-				prepareErr := prepareWindowsCreateHosts(ctx, windowsCreateHostInventory{prospective: preparedDestination}, &control)
-				current, err := blocking(ctx, func() (*core.TargetsTargetLocator, error) {
-					loaded, err := controller.ControllerLoad()
-					if err != nil {
-						return nil, err
-					}
-					return windowsOrchestratorDestination(&loaded, targetID), nil
-				})
-				if err != nil {
-					return core.SubagentRecord{}, err
-				}
-				if !sameWindowsCreateDestination(windowsCreateHostInventory{prospective: preparedDestination}, windowsCreateHostInventory{prospective: current}) {
-					return core.SubagentRecord{}, errWindowsCreateDestinationChanged
-				}
-				if prepareErr != nil {
-					return core.SubagentRecord{}, prepareErr
-				}
-			}
-			var allocation core.SessionResourceAllocation
-			var capacity containerAdmission
-			if sized {
-				capacity, allocation, err = r.admitContainerLaunchResolvingDefault(ctx, targetID, func(limits *core.HostContainerSize) (core.SessionResourceAllocation, error) {
-					// The launch minimum is enforced by the shared resolving
-					// admission on this candidate; no duplicate check here.
-					resolved := sizing.resolveWithLimits(limits)
-					return core.SessionResourceAllocationContainer{Cpus: resolved.Size.Cpus, MemoryBytes: resolved.Size.MemoryBytes}, nil
-				}, nil, nil, nil)
-			} else {
-				capacity, err = r.admitContainerLaunch(ctx, targetID, nil, nil, nil, nil)
-			}
-			if err != nil {
-				return core.SubagentRecord{}, err
-			}
-			defer capacity.Drop()
-			upgradeWork, err := core.UpgradeActivity("orchestrator admission")
-			if err != nil {
-				return core.SubagentRecord{}, err
-			}
-			defer upgradeWork.Release()
-			relation, err := blocking(ctx, func() (core.SubagentRecord, error) {
-				loaded, err := controller.ControllerLoad()
-				if err != nil {
-					return core.SubagentRecord{}, err
-				}
-				if !sameWindowsCreateDestination(windowsCreateHostInventory{prospective: preparedDestination}, windowsCreateHostInventory{prospective: windowsOrchestratorDestination(&loaded, targetID)}) {
-					return core.SubagentRecord{}, errWindowsCreateDestinationChanged
-				}
-				var resolved *string
-				if directory != nil {
-					executor := core.CancellableProcessExecutorWithTimeout(reportRootTimeout)
-					path, err := loaded.ResolveProjectDirectory(targetID, *directory, &executor)
-					if err != nil {
-						return core.SubagentRecord{}, err
-					}
-					resolved = &path
-				}
-				model := selection.Model
-				return loaded.RegisterOrchestratorWithManager(sessiontypes.RegisterSubagentRequest{
-					SpawnWorktree:       nil,
-					Kind:                core.SubagentKindWorker,
-					Orchestrator:        true,
-					ReviewerLaunch:      nil,
-					ParentSessionID:     parentID,
-					TaskName:            taskName,
-					ProfileID:           selection.ProfileID,
-					Model:               &model,
-					Effort:              selection.Effort,
-					FastMode:            selection.FastMode,
-					WorkingDirectory:    "",
-					InitialPrompt:       selection.Prompt,
-					RequestKey:          requestID,
-					ReportRoot:          nil,
-					Category:            core.SubagentTaskTypeOrchestrator.ID(),
-					NoGithubCredentials: spawn.NoGithubCredentials,
-				}, controller.OrchestratorPlacement{
-					TargetID:   targetID,
-					BundleID:   bundleID,
-					Project:    project,
-					Directory:  resolved,
-					Allocation: allocation,
-				}, &r.sessionManager)
-			})
-			if err != nil {
-				return core.SubagentRecord{}, err
-			}
-			return relation, nil
-		}()
-		if errors.Is(err, errWindowsCreateDestinationChanged) {
-			continue
-		}
+	// Admission resolves the child's default from its own capacity sample
+	// (see admitContainerLaunchResolvingDefault); the allocation it returns
+	// is the one the placement below stores on the child.
+	var allocation core.SessionResourceAllocation
+	var capacity containerAdmission
+	if sized {
+		capacity, allocation, err = r.admitContainerLaunchResolvingDefault(ctx, targetID, func(limits *core.HostContainerSize) (core.SessionResourceAllocation, error) {
+			// The launch minimum is enforced by the shared resolving
+			// admission on this candidate; no duplicate check here.
+			resolved := sizing.resolveWithLimits(limits)
+			return core.SessionResourceAllocationContainer{Cpus: resolved.Size.Cpus, MemoryBytes: resolved.Size.MemoryBytes}, nil
+		}, nil, nil, nil)
+	} else {
+		capacity, err = r.admitContainerLaunch(ctx, targetID, nil, nil, nil, nil)
+	}
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	defer capacity.Drop()
+	upgradeWork, err := core.UpgradeActivity("orchestrator admission")
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	defer upgradeWork.Release()
+	relation, err := blocking(ctx, func() (core.SubagentRecord, error) {
+		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return core.SubagentRecord{}, err
 		}
-		break
+		var resolved *string
+		if directory != nil {
+			executor := core.CancellableProcessExecutorWithTimeout(reportRootTimeout)
+			path, err := loaded.ResolveProjectDirectory(targetID, *directory, &executor)
+			if err != nil {
+				return core.SubagentRecord{}, err
+			}
+			resolved = &path
+		}
+		model := selection.Model
+		return loaded.RegisterOrchestratorWithManager(sessiontypes.RegisterSubagentRequest{
+			SpawnWorktree:       nil,
+			Kind:                core.SubagentKindWorker,
+			Orchestrator:        true,
+			ReviewerLaunch:      nil,
+			ParentSessionID:     parentID,
+			TaskName:            taskName,
+			ProfileID:           selection.ProfileID,
+			Model:               &model,
+			Effort:              selection.Effort,
+			FastMode:            selection.FastMode,
+			WorkingDirectory:    "",
+			InitialPrompt:       selection.Prompt,
+			RequestKey:          requestID,
+			ReportRoot:          nil,
+			Category:            core.SubagentTaskTypeOrchestrator.ID(),
+			NoGithubCredentials: spawn.NoGithubCredentials,
+		}, controller.OrchestratorPlacement{
+			TargetID:   targetID,
+			BundleID:   bundleID,
+			Project:    project,
+			Directory:  resolved,
+			Allocation: allocation,
+		}, &r.sessionManager)
+	})
+	if err != nil {
+		return core.SubagentRecord{}, err
 	}
 	reservation.CommitSession(&relation.ChildSessionID)
+	capacity.Drop()
+	runSuspendTestHook(ctx, &orchestratorRegisteredTestHook)
 	if err := r.finishSubagentRegistration(ctx, &relation, true, true); err != nil {
 		return core.SubagentRecord{}, err
 	}
@@ -522,15 +455,6 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 // owns. One match on that stretch moves such a child to `Error`, so the
 // parent sees a failed child and the oracle's one-live-oracle rule frees
 // its slot.
-func windowsOrchestratorDestination(loaded *controller.Controller, targetID string) *core.TargetsTargetLocator {
-	template, ok := loaded.Config.Targets[targetID].(core.TargetTemplateSshBare)
-	if !ok || template.SSH.Os != core.SshHostOsWindows {
-		return nil
-	}
-	ssh := core.SshTargetFromSshConnection(&template.SSH)
-	return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
-}
-
 // childReportPreparation identifies the host and the record whose target was prepared.
 type childReportPreparation struct {
 	sessionID string

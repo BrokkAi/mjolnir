@@ -893,6 +893,14 @@ func ControllerLoad() (Controller, error) {
 	return Controller{Config: config, State: state}, nil
 }
 
+// RequireManagedCloneTarget checks the target before recording a managed clone.
+func RequireManagedCloneTarget(template core.TargetTemplate) error {
+	if template.HostOS().IsWindows() {
+		return core.RefusalUnusablef("a managed clone is not yet supported on Windows targets (#1791); omit `create_managed_worktree` to run in the selected checkout")
+	}
+	return nil
+}
+
 // EnsureSupportedOnWindowsTarget refuses operation for a session that runs on
 // a Windows host, or for a move or resume toward one (destination), before
 // anything is mutated or probed. A Windows worker cannot yet checkpoint,
@@ -1166,10 +1174,10 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			"a Windows target runs in the selected checkout (managed clones are not yet " +
 				"supported, #1791), so `branch` and `base` cannot choose its starting revision")
 	}
-	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && template.HostOS().IsWindows() {
-		return SessionRegistration{}, core.RefusalUnusablef(
-			"a managed clone is not yet supported on Windows targets (#1791); " +
-				"omit `create_managed_worktree` to run in the selected checkout")
+	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree {
+		if err := RequireManagedCloneTarget(template); err != nil {
+			return SessionRegistration{}, err
+		}
 	}
 	if (options.ProjectDirectory != nil) != core.IsBareProjectTarget(template) {
 		return SessionRegistration{}, errors.New("raw project directories require a bare target, and bare targets require one")

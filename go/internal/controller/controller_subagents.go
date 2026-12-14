@@ -404,6 +404,9 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		if err != nil {
 			return core.SubagentRecord{}, err
 		}
+		if err := RequireManagedCloneTarget(template); err != nil {
+			return core.SubagentRecord{}, err
+		}
 		if !profile.Kind.SupportsDelegationTools() {
 			return core.SubagentRecord{}, errors.New("orchestrator profile must support delegation")
 		}

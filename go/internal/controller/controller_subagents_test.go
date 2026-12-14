@@ -717,3 +717,31 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 		t.Fatal("a depth-3 worker was accepted")
 	}
 }
+
+func TestOrchestratorRegistrationRejectsCurrentWindowsTemplate(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_ORCHESTRATOR_WINDOWS_TARGET") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	config.Targets["destination"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian}
+	controller := registrationController(config)
+	parent := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	parent.State = core.SessionStateRunning
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), parent.ID)}
+	parent.TargetTemplateID = "local"
+	parent.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
+	controller.State.Sessions.Insert(parent.ID, parent)
+	saveFixtureState(t, controller)
+	request := workerRequest(parent.ID, "orchestrator", "current-template", "work")
+	request.Orchestrator = true
+	_, err := controller.RegisterOrchestratorWithManager(request, OrchestratorPlacement{TargetID: "destination"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "#1791") {
+		t.Fatalf("registration error = %v", err)
+	}
+	ids, err := store.ListSubagentIDs(parent.ID)
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("registered children = %v, %v", ids, err)
+	}
+}
