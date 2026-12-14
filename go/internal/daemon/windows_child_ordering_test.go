@@ -1254,6 +1254,8 @@ exec sleep 60
 	case <-time.After(10 * time.Second):
 		t.Fatal("original close did not start")
 	}
+	core.UpgradeGate().BeginDraining()
+	defer core.UpgradeGate().ExpireDrainForTest()
 	retry, finished := make(chan error, 1), make(chan struct{})
 	t.Cleanup(func() {
 		releaseOnce.Do(func() { close(release) })
@@ -1468,5 +1470,140 @@ esac
 	children, err = store.ListSubagentIDs(parent.ID)
 	if err != nil || len(children) != 2 || child.ChildSessionID == completed.ID {
 		t.Fatalf("replayed children = %v, %v", children, err)
+	}
+}
+
+func TestChildCloseRefusesDrainAfterPreparation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "calls")
+	t.Setenv("MJ_CLOSE_RACE_CALLS", marker)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+printf '%s\n' "$*" >> "$MJ_CLOSE_RACE_CALLS"
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	source := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = win
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("close handoff after preparation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range []struct {
+		name, parent, child string
+		windows             bool
+	}{
+		{"windows", "0123456789abcdef0123456789abcdef", "1123456789abcdef0123456789abcdef", true},
+		{"local", "2123456789abcdef0123456789abcdef", "3123456789abcdef0123456789abcdef", false},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			parent := runtimeTestSession(spec.parent, workspace.ID, core.SessionStateRunning)
+			child := runtimeTestSession(spec.child, workspace.ID, core.SessionStateParked)
+			if spec.windows {
+				child.TargetTemplateID = "win"
+				child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `workspaces\` + parent.ID, WorkerID: &child.ID}
+				runtime := core.TargetRuntimeSettingsFromTemplate(win)
+				child.TargetRuntime = &runtime
+			} else {
+				child.TargetTemplateID = "local"
+				child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dir, "worker", child.ID)}
+				runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["local"])
+				child.TargetRuntime = &runtime
+			}
+			if err := store.SaveSession(&parent); err != nil {
+				t.Fatal(err)
+			}
+			relation := runtimeTestSubagent(child.ID, parent.ID)
+			if err := store.SaveSubagentSession(&child, &relation); err != nil {
+				t.Fatal(err)
+			}
+			state := testRuntimeStateLoadingTheStore(t)
+			reached, resume, remove := hookPair(&childClosePreparedTestHook)
+			defer remove()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done, finished := make(chan error, 1), make(chan struct{})
+			t.Cleanup(func() {
+				cancel()
+				select {
+				case resume <- struct{}{}:
+				default:
+				}
+				select {
+				case <-finished:
+				case <-time.After(10 * time.Second):
+					t.Error("close did not stop")
+				}
+			})
+			go func() { defer close(finished); done <- state.CloseSubagentRequest(ctx, child.ID, parent.ID, "race") }()
+			waitHook(t, reached, "close prepared")
+			before, err := os.ReadFile(marker)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if spec.windows && len(before) == 0 {
+				t.Fatal("Windows host was not prepared")
+			}
+			if !spec.windows && len(before) > 0 {
+				t.Fatal("local preparation contacted SSH")
+			}
+			core.UpgradeGate().BeginDraining()
+			t.Cleanup(core.UpgradeGate().ExpireDrainForTest)
+			resume <- struct{}{}
+			select {
+			case err := <-done:
+				if !isUpgradeHandoffRefusal(err) {
+					t.Fatalf("close during drain = %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("close did not refuse")
+			}
+			after, err := os.ReadFile(marker)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if string(before) != string(after) {
+				t.Fatalf("SSH during close admission: %q -> %q", before, after)
+			}
+			if state, found, err := store.LoadSessionState(child.ID); err != nil || !found || state != core.SessionStateParked {
+				t.Fatalf("child after refusal = %v, %v, %v", state, found, err)
+			}
+			remove()
+			core.UpgradeGate().ExpireDrainForTest()
+			if err := state.CloseSubagentRequest(t.Context(), child.ID, parent.ID, "race"); err != nil {
+				t.Fatalf("close retry: %v", err)
+			}
+			if state, found, err := store.LoadSessionState(child.ID); err != nil || !found || state != core.SessionStateStopped {
+				t.Fatalf("child after retry = %v, %v, %v", state, found, err)
+			}
+		})
+		if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 	}
 }

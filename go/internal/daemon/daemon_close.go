@@ -49,6 +49,7 @@ var (
 	suspendAfterAcceptanceTestHook atomic.Pointer[func(context.Context)]
 	// The hooks of the close of a child, held before and after its durable
 	// close intent commits.
+	childClosePreparedTestHook     atomic.Pointer[func(context.Context)]
 	childCloseBeforeCommitTestHook atomic.Pointer[func(context.Context)]
 	childCloseAfterCommitTestHook  atomic.Pointer[func(context.Context)]
 )
@@ -1486,9 +1487,13 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 			return err
 		}
 	}
+	runSuspendTestHook(ctx, &childClosePreparedTestHook)
 	control := NewLifecycleControl()
+	start := lifecycleStartRequest(string(encoded), nil, &control).automatic()
+	label := "subagent close admission"
+	start.deferrableAdmission = &label
 	started, err := r.admitPermanentCloseLifecycle(ctx, sessionID, lifecycleKindSuspend,
-		lifecycleStartRequest(string(encoded), nil, &control).automatic(),
+		start,
 		nil,
 		true,
 		func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
@@ -1515,6 +1520,9 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 			}
 			return state.suspendAdmitted(ctx, &sessionAdmission, sessionID, control, core.SuspendConsent{}, acceptedRecord, false, nil, core.CloseKindClose)
 		})
+	if isUpgradeHandoffRefusal(err) {
+		return windowsPreparationHandoffRefusal()
+	}
 	if err != nil {
 		return err
 	}
