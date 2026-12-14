@@ -5,7 +5,7 @@ import { parseUnifiedDiff } from '../src/app/diff.ts';
 import { highlightFile, languageForPath } from '../src/app/diffHighlight.ts';
 
 test('detects languages from decoded names, with a plain fallback', () => {
-  for (const [name, expected] of [['a/b.go', 'go'], ['s/app.TSX', 'typescript'], ['s/x.jsx', 'javascript'], ['Dockerfile', 'bash'], ['résumé.toml', 'ini'], ['path/z.unknown', undefined], ['go', undefined], ['constructor', undefined], ['file.constructor', undefined], ['toString', undefined], ['file.__proto__', undefined]]) {
+  for (const [name, expected] of [['a/b.go', 'go'], ['s/app.TSX', 'typescript'], ['s/x.jsx', 'javascript'], ['Dockerfile', 'dockerfile'], ['Dockerfile.dev', 'dockerfile'], ['build.Dockerfile', 'dockerfile'], ['résumé.toml', 'ini'], ['path/z.unknown', undefined], ['go', undefined], ['constructor', undefined], ['file.constructor', undefined], ['toString', undefined], ['file.__proto__', undefined]]) {
     assert.equal(languageForPath(name!), expected);
   }
 });
@@ -65,6 +65,21 @@ test('every mapped language has a registered grammar', () => {
   ];
   for (const name of names) {
     const language = languageForPath(name);
-    assert.ok(language && Object.hasOwn(common, language), `${name}: ${language}`);
+    assert.ok(language && (language === 'dockerfile' || Object.hasOwn(common, language)), `${name}: ${language}`);
+  }
+});
+
+test('Dockerfile instructions use Dockerfile grammar', () => {
+  const [file] = parseUnifiedDiff(`diff --git a/Dockerfile b/Dockerfile
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -0,0 +1,3 @@
++FROM alpine
++COPY src /app
++RUN echo hello
+`);
+  const rows = highlightFile(file!)![0]!;
+  for (const [index, instruction] of ['FROM', 'COPY', 'RUN'].entries()) {
+    assert.ok(rows[index]!.some(token => token.text === instruction && token.classes.includes('hljs-keyword')), instruction);
   }
 });

@@ -208,7 +208,7 @@ function handleProtocol(request: Request): Promise<Response> {
     const lockId = request.headers.get('x-mj-desktop-lock');
     const lock = screenLock;
     return forward(request, connections, daemonFetch, lockId === null ? undefined : {
-      current: () => lock !== null && screenLock === lock && lock.id === lockId && lock.current(),
+      current: () => lock !== null && screenLock === lock && lock.id === lockId && lock.current() && desktopPrefs.get().afkOnLock,
     });
   }
   // The shared client asks the daemon's root whether an upgrade handoff has
@@ -535,8 +535,10 @@ function registerIpc(): void {
   ipcMain.on('mj:theme', (_event, value: unknown) => { if (value === 'dark' || value === 'light') applyWindowTheme(value); });
   ipcMain.handle('mj:prefs-get', () => desktopPrefs.get());
   ipcMain.handle('mj:prefs-set', async (_event, patch: unknown) => {
-    if (patch && typeof patch === 'object' && (patch as { afkOnLock?: unknown }).afkOnLock === false) invalidateScreenLock();
     const next = await desktopPrefs.update(patch);
+    // Locks can arrive during the write. Retire whichever lock is active
+    // when the saved preference takes effect, including any pending retry.
+    if (!next.afkOnLock) invalidateScreenLock();
     send('mj:prefs-changed', next);
     return next;
   });

@@ -1,11 +1,12 @@
 import { common, createLowlight } from 'lowlight';
+import dockerfile from 'highlight.js/lib/languages/dockerfile';
 import type { Root, RootContent } from 'hast';
 import type { DiffFile, DiffHunk } from './diff';
 
 export interface Token { text: string; classes: string[] }
 export type HighlightedFile = Token[][][];
 
-const lowlight = createLowlight(common);
+const lowlight = createLowlight({ ...common, dockerfile });
 const extensions: Record<string, string> = {
   go: 'go', rs: 'rust', sh: 'bash', bash: 'bash', zsh: 'bash', sql: 'sql',
   ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
@@ -15,11 +16,12 @@ const extensions: Record<string, string> = {
   rb: 'ruby', php: 'php', kt: 'kotlin', swift: 'swift', cs: 'csharp', lua: 'lua', pl: 'perl',
 };
 const filenames: Record<string, string> = {
-  makefile: 'makefile', dockerfile: 'bash', '.bashrc': 'bash', '.zshrc': 'bash', '.gitconfig': 'ini',
+  makefile: 'makefile', dockerfile: 'dockerfile', '.bashrc': 'bash', '.zshrc': 'bash', '.gitconfig': 'ini',
 };
 
 export function languageForPath(path: string): string | undefined {
   const name = path.split(/[\\/]/).pop()?.toLowerCase() ?? '';
+  if (name.startsWith('dockerfile.') || name.endsWith('.dockerfile')) return 'dockerfile';
   if (Object.hasOwn(filenames, name)) return filenames[name];
   const extension = name.includes('.') ? name.split('.').pop() ?? '' : '';
   return Object.hasOwn(extensions, extension) ? extensions[extension] : undefined;
