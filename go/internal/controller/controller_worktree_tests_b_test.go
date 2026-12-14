@@ -510,8 +510,8 @@ func TestARawCheckoutOnAnSSHHostCannotConvert(t *testing.T) {
 	if err == nil {
 		t.Fatal("a raw session on an SSH host resumed on podman")
 	}
-	if reason := err.Error(); !strings.Contains(reason, "on an SSH host") {
-		t.Fatalf("%s", reason)
+	if reason := err.Error(); reason != "this session opens /srv/project directly on the host it last ran on; resume it on a bare target on that host" {
+		t.Fatalf("reason = %q", reason)
 	}
 	mirrored := RawSessionOn("ssh-bare", "/srv/project")
 	mirroredAt := int64(1)
