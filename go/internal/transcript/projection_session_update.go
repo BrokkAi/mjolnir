@@ -83,6 +83,7 @@ func projectSessionUpdate(
 			return err
 		}
 		configuration.Values = values
+		configuration.ModelIdentity = core.ModelIdentityFromConfigOptions(update.ConfigOptionUpdate.ConfigOptions, nil)
 		mutation.Configuration = &configuration
 	case update.CurrentModeUpdate != nil:
 		configuration := cloneSessionConfiguration(current.Configuration)
@@ -636,7 +637,7 @@ func upsert(mutation *core.MaterializedSessionMutation, item core.TranscriptItem
 // jsonvalue form core.SessionConfiguration.Values holds.
 func ConfigurationValues(options []schema.SessionConfigOption) (map[string]any, error) {
 	for i := range options {
-		if string(options[i].ID) == core.ProjectionKey {
+		if string(options[i].ID) == core.ProjectionKey || string(options[i].ID) == core.ModelIdentityProjectionKey {
 			return nil, errors.New("adapter configuration uses reserved goal state key")
 		}
 	}

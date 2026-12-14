@@ -363,12 +363,8 @@ func spawnQuotaTelemetryRefresh(state *RuntimeState, reports *async.Mutex[map[st
 			case <-categoryTick:
 				telemetry := state.quotaTelemetry
 				powerRanking := state.powerRanking
-				config := withOwner(state, func(owner *runtimeStateOwner) core.Config {
-					return core.DeepClone(owner.controller().Config)
-				})
-				advertised := quotaAdvertisedModels(state, &config)
 				refreshed, joinErr := core.SpawnBlocking(func() error {
-					if err := telemetry.RefreshCategoryStatsFromStore(&config, advertised); err != nil {
+					if err := telemetry.RefreshCategoryStatsFromStore(); err != nil {
 						return err
 					}
 					snapshot := powerRanking.Snapshot()
@@ -478,7 +474,7 @@ func refreshQuotaTelemetry(state *RuntimeState, reports *async.Mutex[map[string]
 	telemetry := state.quotaTelemetry
 	powerRanking := state.powerRanking.Snapshot()
 	refreshed, joinErr := core.SpawnBlocking(func() error {
-		if err := telemetry.RefreshFromStore(profiles, now, &config, advertisedModels); err != nil {
+		if err := telemetry.RefreshFromStore(profiles, now); err != nil {
 			return err
 		}
 		return telemetry.RefreshProjectionsAndReserves(projectionReports, now, accounts.ReserveRefreshInputs{

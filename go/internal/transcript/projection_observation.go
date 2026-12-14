@@ -140,7 +140,12 @@ func queuedPromptsEqual(left, right []core.MaterializedQueuedPrompt) bool {
 func cloneSessionConfiguration(configuration core.SessionConfiguration) core.SessionConfiguration {
 	values := make(map[string]any, len(configuration.Values))
 	maps.Copy(values, configuration.Values)
-	return core.SessionConfiguration{Goal: configuration.Goal, Values: values}
+	var identity *core.SessionModelIdentity
+	if configuration.ModelIdentity != nil {
+		copied := *configuration.ModelIdentity
+		identity = &copied
+	}
+	return core.SessionConfiguration{Goal: configuration.Goal, ModelIdentity: identity, Values: values}
 }
 
 // keepHandoffState keeps the hidden handoff state the harness cannot see
@@ -245,6 +250,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			return err
 		}
 		configuration.Values = values
+		configuration.ModelIdentity = core.ModelIdentityFromConfigOptions(observation.ConfigOptions, nil)
 		keepHandoffState(current, &configuration)
 		mutation.Configuration = &configuration
 	case core.RelayObservationSessionModesConfigured:
@@ -339,12 +345,19 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			continuationID: observation.ContinuationID,
 		}, mutation)
 	case core.RelayObservationConfigurationUpdated:
-		if observation.Key == HandoffStateKey {
+		if observation.Key == HandoffStateKey || observation.Key == core.ModelIdentityProjectionKey {
 			slog.Warn("harness attempted to change reserved handoff state key")
 			return nil
 		}
 		configuration := cloneSessionConfiguration(current.Configuration)
 		configuration.Values[observation.Key] = observation.Value
+		if configuration.ModelIdentity != nil {
+			surface := core.AcpSessionSurfaceFromConfiguration(configuration.Values)
+			current, ok := surface.CurrentModel()
+			if !ok || strings.TrimSpace(current) != strings.TrimSpace(configuration.ModelIdentity.Value) {
+				configuration.ModelIdentity = nil
+			}
+		}
 		mutation.Configuration = &configuration
 	case core.RelayObservationCheckpointReady:
 	case core.RelayObservationUserShellOutput:

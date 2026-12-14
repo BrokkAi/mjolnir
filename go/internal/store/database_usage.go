@@ -58,17 +58,22 @@ func recordTurnSelectionAt(connection Queryer, session, command string, configur
 	if current, ok := surface.CurrentEffort(); ok {
 		effort = &current
 	}
+	var modelIdentity *string
+	if model != nil {
+		modelIdentity = configuration.ResolvedModelIdentity(*model)
+	}
 	// The session's profile at turn start: a later restart can switch it,
 	// and destroying a sub-agent deletes its session row. A child copies its
 	// accounting category, including NULL from a registration that predates
 	// the column. A session with no accounting row is top-level, so it is
 	// `primary`. Older writers name columns and leave `category` untouched.
 	_, err = connection.Exec(`INSERT INTO session_turn_selections(
-            session_id, command_id, model, effort, profile, harness_kind, category, started_at_ms
+            session_id, command_id, model, effort, profile, harness_kind, model_identity, category, started_at_ms
         ) VALUES (
             ?1, ?2, ?3, ?4,
             (SELECT last_profile FROM sessions WHERE session_id=?1),
             (SELECT harness_kind FROM sessions WHERE session_id=?1),
+            ?6,
             CASE
                 WHEN EXISTS (
                     SELECT 1 FROM subagent_accounting WHERE child_session_id=?1
@@ -79,7 +84,7 @@ func recordTurnSelectionAt(connection Queryer, session, command string, configur
                 ELSE 'primary'
             END, ?5
         )
-        ON CONFLICT(session_id, command_id) DO NOTHING`, session, command, model, effort, startedAtMs)
+        ON CONFLICT(session_id, command_id) DO NOTHING`, session, command, model, effort, startedAtMs, modelIdentity)
 	return err
 }
 
@@ -1010,11 +1015,11 @@ func turnCostTicks(usage *core.TokenUsage, model *string) (*uint64, error) {
 	return attributedTurnCostTicks(usage, selection)
 }
 
-func LoadCellCostObservations(maxPerCell int, canonicalModel func(harness core.HarnessKind, profileID *string, model string) string) (map[CellCostKey]CellCostObservation, error) {
-	return LoadCellCostObservationsFrom(DatabasePath(), maxPerCell, canonicalModel)
+func LoadCellCostObservations(maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
+	return LoadCellCostObservationsFrom(DatabasePath(), maxPerCell)
 }
 
-func LoadCellCostObservationsFrom(path string, maxPerCell int, canonicalModel func(harness core.HarnessKind, profileID *string, model string) string) (map[CellCostKey]CellCostObservation, error) {
+func LoadCellCostObservationsFrom(path string, maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
 	if maxPerCell == 0 {
 		return map[CellCostKey]CellCostObservation{}, nil
 	}
@@ -1023,10 +1028,10 @@ func LoadCellCostObservationsFrom(path string, maxPerCell int, canonicalModel fu
 		return nil, err
 	}
 	defer connection.Close()
-	return cellCostObservations(connection, maxPerCell, canonicalModel)
+	return cellCostObservations(connection, maxPerCell)
 }
 
-func cellCostObservations(connection Queryer, maxPerCell int, canonicalModel func(harness core.HarnessKind, profileID *string, model string) string) (map[CellCostKey]CellCostObservation, error) {
+func cellCostObservations(connection Queryer, maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
 	sessions, err := environmentTextRows(connection, 1, `WITH categorized AS MATERIALIZED (
             SELECT DISTINCT session_id FROM session_turn_selections WHERE category IS NOT NULL
          )
@@ -1048,14 +1053,14 @@ nextSession:
 		var sessionHarness *core.HarnessKind
 		harnessUnknown := false
 		err := func() error {
-			rows, err := connection.Query("SELECT category, model, effort, profile, harness_kind FROM session_turn_selections WHERE session_id = ?1", sessionID)
+			rows, err := connection.Query("SELECT category, COALESCE(model_identity, model), effort, harness_kind FROM session_turn_selections WHERE session_id = ?1", sessionID)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var category, model, effort, profileID, harnessText *string
-				if err := rows.Scan(&category, &model, &effort, &profileID, &harnessText); err != nil {
+				var category, model, effort, harnessText *string
+				if err := rows.Scan(&category, &model, &effort, &harnessText); err != nil {
 					return err
 				}
 				if harnessText == nil {
@@ -1074,9 +1079,6 @@ nextSession:
 				}
 				if model != nil && sessionHarness != nil && !harnessUnknown {
 					launchModel := strings.TrimSpace(*model)
-					if canonicalModel != nil {
-						launchModel = canonicalModel(*sessionHarness, profileID, launchModel)
-					}
 					if normalized := core.UsagePricingNormalizeModel(launchModel); normalized != "" {
 						models[normalized] = true
 					}
@@ -1206,7 +1208,7 @@ func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]Recen
             COALESCE(sa.category, 'primary'),
             sc.created_at,
             sts.harness_kind,
-            sts.model,
+            COALESCE(sts.model_identity, sts.model),
             sts.effort
          FROM session_contexts sc
          LEFT JOIN sessions s ON s.session_id = sc.session_id
@@ -1288,7 +1290,7 @@ type HourlyRoleDemandBucket struct {
 // hourlyRoleDemandSQL matches the expression indexed by
 // `session_turn_usage_completed_time` (migration 125) exactly so the time
 // window reads as an index range scan.
-const hourlyRoleDemandSQL = `SELECT u.session_id, u.body, s.model, s.effort, s.harness_kind,
+const hourlyRoleDemandSQL = `SELECT u.session_id, u.body, s.model, s.model_identity, s.effort, s.harness_kind,
             COALESCE(s.profile, sess.last_profile), COALESCE(s.category, a.category),
             a.kind, a.child_session_id IS NOT NULL
     FROM session_turn_usage u
@@ -1403,6 +1405,7 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 	type demandRow struct {
 		sessionID, body string
 		selection       core.UsageSelection
+		modelIdentity   *string
 		harnessText     *string
 		profileID       *string
 		category, kind  *string
@@ -1423,7 +1426,7 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 	defer rows.Close()
 	for rows.Next() {
 		var row demandRow
-		if err := rows.Scan(&row.sessionID, &row.body, &row.selection.Model, &row.selection.Effort, &row.harnessText,
+		if err := rows.Scan(&row.sessionID, &row.body, &row.selection.Model, &row.modelIdentity, &row.selection.Effort, &row.harnessText,
 			&row.profileID, &row.category, &row.kind, &row.isChild); err != nil {
 			return nil, err
 		}
@@ -1439,7 +1442,14 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 				key.harness, key.hasHarness = harness, true
 			}
 		}
-		key.model, key.hasModel = usageOptionalKey(pricedModel(row.profileID, row.selection.Model))
+		hasSnapshot := row.modelIdentity != nil && strings.TrimSpace(*row.modelIdentity) != ""
+		resolved := row.selection.Model
+		if hasSnapshot {
+			resolved = row.modelIdentity
+		} else {
+			resolved = pricedModel(row.profileID, row.selection.Model)
+		}
+		key.model, key.hasModel = usageOptionalKey(resolved)
 		key.effort, key.hasEffort = usageOptionalKey(row.selection.Effort)
 		if role == "primary" || role == "orchestrator" {
 			key.pinned, key.hasPinned = row.sessionID, true
@@ -1452,13 +1462,19 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 		var priced *uint64
 		if usage := turn.Usage; usage != nil && usage.Scope == core.UsageScopeTurn {
 			var attributed usageGroups
-			if err := attribute(usage, row.selection, &attributed); err != nil {
+			selection := row.selection
+			selection.Model = resolved
+			if err := attribute(usage, selection, &attributed); err != nil {
 				return nil, err
 			}
 			var sum uint64
 			known := len(attributed) > 0
 			for _, group := range attributed {
-				part, err := estimateModelCost(usage, pricedModel(row.profileID, group.selection.Model), group.totals)
+				model := group.selection.Model
+				if !hasSnapshot {
+					model = pricedModel(row.profileID, model)
+				}
+				part, err := estimateModelCost(usage, model, group.totals)
 				if err != nil {
 					return nil, err
 				}

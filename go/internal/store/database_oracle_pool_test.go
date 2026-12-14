@@ -203,7 +203,7 @@ func TestOraclePoolMigrationFromRevision197(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite")
 	db, err := open(path)
 	schemaTestMust(t, err)
-	schemaTestExec(t, db, "DROP TABLE oracle_pool_members; DROP TABLE oracle_pool_rounds; ALTER TABLE session_turn_selections DROP COLUMN harness_kind; UPDATE schema_compatibility SET minimum_compatible_version=193 WHERE singleton=1; DELETE FROM schema_migrations WHERE version>=198; PRAGMA user_version=197;")
+	schemaTestExec(t, db, "DROP TABLE oracle_pool_members; DROP TABLE oracle_pool_rounds; ALTER TABLE session_turn_selections DROP COLUMN harness_kind; ALTER TABLE session_turn_selections DROP COLUMN model_identity; UPDATE schema_compatibility SET minimum_compatible_version=193 WHERE singleton=1; DELETE FROM schema_migrations WHERE version>=198; PRAGMA user_version=197;")
 	schemaTestMust(t, db.Close())
 	forgetVerifiedSchema(path)
 	db, err = open(path)

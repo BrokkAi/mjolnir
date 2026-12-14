@@ -2836,6 +2836,7 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 	}
 	connection := schemaTestOpen(t, path)
 	if version < harnessScopedChoicesRevision {
+		schemaTestExecWhenColumn(t, connection, "session_turn_selections", "model_identity", "ALTER TABLE session_turn_selections DROP COLUMN model_identity;")
 		schemaTestExecWhenColumn(t, connection, "session_turn_selections", "harness_kind", "ALTER TABLE session_turn_selections DROP COLUMN harness_kind;")
 		if version >= finishedPinRevision {
 			schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=193 WHERE singleton=1")
@@ -5593,7 +5594,15 @@ func TestHarnessScopedChoicesForwardMigration(t *testing.T) {
 	if got := schemaTestInt(t, c, `SELECT count(*) FROM session_turn_selections WHERE command_id='old' AND harness_kind IS NULL`); got != 2 {
 		t.Fatalf("legacy unknown harness rows = %d", got)
 	}
-	schemaTestMust(t, recordTurnSelectionAt(c, "new", "new-turn", usageConfiguration(t, map[string]string{}), nil))
+	configuration := usageConfiguration(t, map[string]string{"model": "opus"})
+	configuration.ModelIdentity = &core.SessionModelIdentity{Value: "opus", Identity: "claude-opus-5-5"}
+	schemaTestMust(t, recordTurnSelectionAt(c, "new", "new-turn", configuration, nil))
+	if got := schemaTestOptionalText(t, c, `SELECT model_identity FROM session_turn_selections WHERE session_id='new'`); got == nil || *got != "claude-opus-5-5" {
+		t.Fatalf("identity snapshot = %v", got)
+	}
+	if got := schemaTestInt(t, c, `SELECT count(*) FROM session_turn_selections WHERE command_id='old' AND model_identity IS NULL`); got != 2 {
+		t.Fatalf("legacy unknown identities = %d", got)
+	}
 	schemaTestExec(t, c, `UPDATE sessions SET harness_kind='codex' WHERE session_id='new';`)
 	if got := schemaTestOptionalText(t, c, `SELECT harness_kind FROM session_turn_selections WHERE session_id='new'`); got == nil || *got != "claude" {
 		t.Fatalf("snapshot after move = %v", got)

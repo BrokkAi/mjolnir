@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -166,8 +167,6 @@ func TestRatioLedgerPersistsAcrossIdleWindowAvoidsDoubleCountingAndRehydratesHou
 		err := telemetryStore.refreshFromStoreWithLoaders(
 			profiles,
 			int64(now),
-			nil,
-			nil,
 			func(identity, profileID string, since uint64) ([]wiretypes.ProfileQuota, error) {
 				loads++
 				if profileID != profiles[0][0] || identity != profiles[0][1] {
@@ -333,7 +332,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 		ProfileID:             first.profile,
 		Category:              "subtle",
 		CreatedAtEpochSeconds: now,
-	}}, now-3600, nil, nil)
+	}}, now-3600)
 	if got := len(telemetryStore.Snapshot().RecentPlacements[first.profile]); got != 1 {
 		t.Fatalf("committed_pending entry must be deduplicated by session_id on refresh: %d", got)
 	}
@@ -356,7 +355,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 			ProfileID:             row.profileID,
 			Category:              "primary",
 			CreatedAtEpochSeconds: row.createdAt,
-		}}, now-7200, nil, nil)
+		}}, now-7200)
 		want := 1
 		if row.profileID == "profile-b" {
 			want = 2
@@ -370,7 +369,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 		ProfileID:             "profile-b",
 		Category:              "primary",
 		CreatedAtEpochSeconds: now,
-	}}, now-7200, nil, nil)
+	}}, now-7200)
 	if got := len(moved.Snapshot().RecentPlacements["profile-b"]); got != 1 {
 		t.Fatalf("placements %d", got)
 	}
@@ -1769,27 +1768,13 @@ func TestCellCostObservationNeverFallsBackAcrossHarnesses(t *testing.T) {
 	}
 }
 
-func TestDurablePlacementCanonicalizesLaunchModelToMatchPendingReservationAndCellCosts(t *testing.T) {
+func TestDurablePlacementMatchesPendingReservationAndCellCosts(t *testing.T) {
 	const now int64 = 1_700_000_000
 	const reset int64 = now + 7*86_400
 
 	claude := core.HarnessKindClaude
 	high := schedulerText("high")
 	subtle := schedulerText("subtle")
-
-	config := core.DefaultConfig()
-	config.Profiles = map[string]core.HarnessProfile{
-		"claude-1": core.NewHarnessProfile(core.HarnessKindClaude, "/home/claude-1"),
-		"claude-2": core.NewHarnessProfile(core.HarnessKindClaude, "/home/claude-2"),
-		"dsh-1":    core.NewHarnessProfile(core.HarnessKindDsh, "/home/dsh-1"),
-		"mcode-1":  core.NewHarnessProfile(core.HarnessKindMcode, "/home/mcode-1"),
-	}
-	advertised := core.ModelCatalogs{
-		"claude-1": {{Value: "opus", Name: "Opus 5.5"}},
-		"claude-2": {{Value: "opus", Name: "Opus 5.5"}},
-		"dsh-1":    {{Value: "deepseek-flash", Name: "deepseek-flash"}},
-		"mcode-1":  {{Value: "m:minimax:deepseek-flash:v:thinking", Name: "DeepSeek-Flash"}},
-	}
 
 	telemetryStore := NewQuotaTelemetryStore()
 	telemetryStore.ReplaceCellCosts(map[store.CellCostKey]store.CellCostObservation{
@@ -1852,16 +1837,16 @@ func TestDurablePlacementCanonicalizesLaunchModelToMatchPendingReservationAndCel
 	}
 
 	// Replace the pending reservation with a durable SQLite row that carries
-	// Claude Code's launch value "opus".
+	// the identity snapshotted when Claude Code selected "opus".
 	telemetryStore.ApplyStoreRefresh(map[WindowKey]WindowTelemetry{}, []store.RecentPlacementRow{{
 		SessionID:             "sess-claude-opus",
 		ProfileID:             "claude-1",
 		Category:              "subtle",
 		Harness:               &claude,
-		Model:                 schedulerText("opus"),
+		Model:                 schedulerText("claude-opus-5-5"),
 		Effort:                high,
 		CreatedAtEpochSeconds: now,
-	}}, now-3600, &config, advertised)
+	}}, now-3600)
 
 	placements := telemetryStore.Snapshot().RecentPlacements["claude-1"]
 	if len(placements) != 1 || placements[0].Model == nil || *placements[0].Model != "claude-opus-5-5" {
@@ -1873,57 +1858,96 @@ func TestDurablePlacementCanonicalizesLaunchModelToMatchPendingReservationAndCel
 			pendingScore.tier, pendingScore.bindingFailure, durableScore.tier, durableScore.bindingFailure)
 	}
 
-	// Pre-upgrade rows (Harness == nil) canonicalize via the profile's harness
-	// without fabricating a stored harness; missing profile catalogs fall back
-	// to sibling profiles of the same harness, and DSH vs MiniMax stay isolated.
-	dsh := core.HarnessKindDsh
-	mcode := core.HarnessKindMcode
-	partialAdvertised := core.ModelCatalogs{
-		"claude-1": nil,
-		"claude-2": advertised["claude-2"],
-		"dsh-1":    advertised["dsh-1"],
-		"mcode-1":  advertised["mcode-1"],
-	}
-	telemetryStore.ApplyStoreRefresh(map[WindowKey]WindowTelemetry{}, []store.RecentPlacementRow{
-		{
-			SessionID:             "sess-legacy-claude",
-			ProfileID:             "claude-1",
-			Category:              "subtle",
-			Harness:               nil,
-			Model:                 schedulerText("opus"),
-			Effort:                high,
-			CreatedAtEpochSeconds: now,
-		},
-		{
-			SessionID:             "sess-dsh",
-			ProfileID:             "dsh-1",
-			Category:              "subtle",
-			Harness:               &dsh,
-			Model:                 schedulerText("deepseek-flash"),
-			CreatedAtEpochSeconds: now,
-		},
-		{
-			SessionID:             "sess-mcode",
-			ProfileID:             "mcode-1",
-			Category:              "subtle",
-			Harness:               &mcode,
-			Model:                 schedulerText("m:minimax:deepseek-flash:v:thinking"),
-			CreatedAtEpochSeconds: now,
-		},
-	}, now-3600, &config, partialAdvertised)
+}
 
-	snap := telemetryStore.Snapshot()
-	if got := snap.RecentPlacements["claude-1"]; len(got) != 1 || got[0].Harness != nil || got[0].Model == nil || *got[0].Model != "claude-opus-5-5" {
-		t.Fatalf("legacy claude placement = %+v", got)
+func TestSameCategoryPendingAndStoredIdentityHaveTheSameMargins(t *testing.T) {
+	const now int64 = 1_700_000_000
+	path := filepath.Join(t.TempDir(), "placement.sqlite")
+	record := store.TestSession("stored-identity", "project")
+	record.HarnessKind = core.HarnessKindClaude
+	record.LastProfile = "claude-1"
+	if err := store.SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
 	}
-	if legacyScore := score(); legacyScore.tier != pendingScore.tier || legacyScore.bindingFailure == nil || legacyScore.bindingFailure.marginPct != pendingScore.bindingFailure.marginPct {
-		t.Fatalf("legacy claude score = (tier=%d failure=%+v), want pending=(tier=%d failure=%+v)",
-			legacyScore.tier, legacyScore.bindingFailure, pendingScore.tier, pendingScore.bindingFailure)
+	parent := store.TestSession("parent", "project")
+	if err := store.SaveSessionTo(path, &parent); err != nil {
+		t.Fatal(err)
 	}
-	if got := snap.RecentPlacements["dsh-1"]; len(got) != 1 || got[0].Model == nil || *got[0].Model != "deepseek-flash" {
-		t.Fatalf("dsh placement = %+v", got)
+	db, err := store.OpenConnection(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := snap.RecentPlacements["mcode-1"]; len(got) != 1 || got[0].Model == nil || *got[0].Model != "m:minimax:deepseek-flash:v:thinking" {
-		t.Fatalf("mcode placement = %+v", got)
+	for _, query := range []string{
+		`UPDATE sessions SET state='stopped', last_profile='claude-1' WHERE session_id='stored-identity'`,
+		`UPDATE session_contexts SET created_at='2023-11-14T22:13:20Z', profile_id='claude-1' WHERE session_id='stored-identity'`,
+		`INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name,category) VALUES ('stored-identity','parent','task','subtle')`,
+		`INSERT INTO session_turn_selections(session_id,command_id,model,model_identity,effort,profile,harness_kind,category) VALUES ('stored-identity','turn','opus','claude-opus-5-5','high','claude-1','claude','subtle')`,
+		`INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,turn_start_position,body) VALUES ('stored-identity','turn',1,0,'{"command_id":"turn","completed_ordinal":1,"completed_at_ms":1700000000000,"outcome":{"kind":"completed","stop_reason":"EndTurn"},"usage":{"scope":"turn","total_tokens":1,"input_tokens":1,"output_tokens":0,"provider_details":{"cost":{"usd_ticks":10000000000,"usd":"1.0000000000","is_partial":false}}}}')`,
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.LoadRecentPlacementsSinceFrom(path, now-3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cells, err := store.LoadCellCostObservationsFrom(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := store.NewHarnessCellCostKey("subtle", core.HarnessKindClaude, "claude-opus-5-5", schedulerText("high"))
+	if cells[key].SampleCount != 1 {
+		t.Fatalf("SQLite cells = %+v", cells)
+	}
+	catalogs := core.ModelCatalogs{"claude-1": {{Value: "opus", Name: "Opus 5.6"}}}
+	if got := core.ModelID(catalogs["claude-1"], "opus"); got != "claude-opus-5-6" {
+		t.Fatalf("catalog = %s", got)
+	}
+	ranking := PowerRankingSnapshotBaseline()
+	candidates := func() []*ScheduledCandidate {
+		return []*ScheduledCandidate{
+			scheduledSub("claude-1", core.HarnessKindClaude, "claude-opus-5-5", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(1, now+7*86400)}, nil, false),
+			scheduledSub("codex-1", core.HarnessKindCodex, "gpt-6.2-sol", schedulerText("medium"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(1, now+7*86400)}, nil, false),
+		}
+	}
+	choices := candidates()
+	firstBenchmark := schedulerValue(t, benchmarkTaskUsd(schedulerLookup(t, ranking, choices[0])))
+	secondBenchmark := schedulerValue(t, benchmarkTaskUsd(schedulerLookup(t, ranking, choices[1])))
+	if firstBenchmark == secondBenchmark {
+		t.Fatalf("candidate benchmarks are equal: %v", firstBenchmark)
+	}
+	for _, empirical := range []bool{false, true} {
+		t.Run(fmt.Sprint(empirical), func(t *testing.T) {
+			telemetry := NewQuotaTelemetryStore()
+			if empirical {
+				telemetry.ReplaceCellCosts(cells)
+			}
+			draw := candidates()[:1]
+			reservation, err := DrawAndReserve(telemetry, &draw, PlacementChild, schedulerText("subtle"), nil, ranking, now)
+			if err != nil || reservation == nil {
+				t.Fatalf("reservation: %v %v", reservation, err)
+			}
+			reservation.Commit(schedulerText("stored-identity"))
+			score := func() []scoredPool[*ScheduledCandidate] {
+				snapshot := telemetry.Snapshot()
+				return prepareScoredPools(candidates(), &SchedulingContext{Placement: PlacementChild, Category: schedulerText("subtle"), Telemetry: &snapshot, PowerRanking: ranking, NowSeconds: now})
+			}
+			pending := score()
+			if schedulerScore(t, pending, "claude-1").bindingFailure == nil {
+				t.Fatal("test did not exercise a binding margin")
+			}
+			telemetry.ApplyStoreRefresh(map[WindowKey]WindowTelemetry{}, rows, now-3600)
+			durable := score()
+			for _, id := range []string{"claude-1", "codex-1"} {
+				a, b := schedulerScore(t, pending, id), schedulerScore(t, durable, id)
+				if a.tier != b.tier || a.weight != b.weight || !reflect.DeepEqual(a.bindingFailure, b.bindingFailure) || !reflect.DeepEqual(a.estimatedCostUsd, b.estimatedCostUsd) {
+					t.Fatalf("%s pending=%+v durable=%+v", id, a, b)
+				}
+			}
+		})
 	}
 }

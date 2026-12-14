@@ -287,3 +287,52 @@ func TestLastCommandResultRoundTripsAndRewindClearsIt(t *testing.T) {
 		t.Fatalf("rewound = %+v", rewound)
 	}
 }
+
+func TestTurnSelectionIdentitySurvivesProjectionPageReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "identity.sqlite3")
+	id := "identity-pages"
+	record := TestSession(id, "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	initial := core.MaterializedSessionEmpty(id)
+	if err := SaveMaterializedSessionTo(path, &initial); err != nil {
+		t.Fatal(err)
+	}
+	configuration := core.SessionConfiguration{Values: map[string]any{"model": "opus"}, ModelIdentity: &core.SessionModelIdentity{Value: "opus", Identity: "claude-opus-5-5"}}
+	first := core.MaterializedSessionMutation{Configuration: &configuration}
+	digest := strings.Repeat("1", 64)
+	if _, err := applyProjectionPageTest(path, id, func(page *ProjectionPage) (struct{}, error) {
+		_, err := page.Apply(1, core.RelayEventGenesisDigest, digest, &first)
+		return struct{}{}, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadMaterializedSessionFrom(path, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded == nil || loaded.Configuration.ModelIdentity == nil || *loaded.Configuration.ModelIdentity != *configuration.ModelIdentity {
+		t.Fatalf("loaded = %+v", loaded)
+	}
+	turn := &core.MaterializedTurn{CommandID: "turn", StartedAtMs: 1}
+	second := core.MaterializedSessionMutation{ActiveTurn: &turn}
+	if _, err := applyProjectionPageTest(path, id, func(page *ProjectionPage) (struct{}, error) {
+		_, err := page.Apply(2, digest, strings.Repeat("2", 64), &second)
+		return struct{}{}, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var model, identity string
+	if err := db.QueryRow(`SELECT model, model_identity FROM session_turn_selections WHERE session_id=?1 AND command_id='turn'`, id).Scan(&model, &identity); err != nil {
+		t.Fatal(err)
+	}
+	if model != "opus" || identity != "claude-opus-5-5" {
+		t.Fatalf("selection = %q %q", model, identity)
+	}
+}

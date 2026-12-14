@@ -59,6 +59,8 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 		values["mode"] = string(state.Modes.CurrentModeID)
 	}
 	delete(values, core.ProjectionKey)
+	delete(values, core.ModelIdentityProjectionKey)
+	projection.Configuration.ModelIdentity = core.ModelIdentityFromConfigOptions(state.ConfigOptions, effective.Model)
 	delete(values, HandoffStateKey)
 	projection.Configuration.Values = values
 	if state.Goal.Known {

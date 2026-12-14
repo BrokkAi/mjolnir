@@ -6183,6 +6183,15 @@ PRAGMA user_version=%[1]d;`, acceptedCommandsRevision))
 					return err
 				}
 			}
+			present, err = tableHasColumn(tx, "session_turn_selections", "model_identity")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.Exec("ALTER TABLE session_turn_selections ADD COLUMN model_identity TEXT"); err != nil {
+					return err
+				}
+			}
 			_, err = tx.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
 INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
 PRAGMA user_version=%[1]d;`, harnessScopedChoicesRevision))

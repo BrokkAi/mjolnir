@@ -3764,3 +3764,52 @@ func TestTerminalCommandProjection(t *testing.T) {
 		})
 	}
 }
+
+func TestModelIdentityProjectionAndInvalidation(t *testing.T) {
+	const options = `[{"id":"model","name":"Model","type":"select","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.5"}]}]`
+	for _, update := range []bool{false, true} {
+		session := core.MaterializedSessionEmpty("identity")
+		if update {
+			projectionApplyObservation(t, &session, projectionUpdateJSON(t, `{"sessionUpdate":"config_option_update","configOptions":`+options+`}`))
+		} else {
+			var parsed []schema.SessionConfigOption
+			if err := json.Unmarshal([]byte(options), &parsed); err != nil {
+				t.Fatal(err)
+			}
+			projectionApplyObservation(t, &session, core.RelayObservationSessionConfigured{ConfigOptions: parsed})
+		}
+		if id := session.Configuration.ModelIdentity; id == nil || id.Value != "opus" || id.Identity != "claude-opus-5-5" {
+			t.Fatalf("identity = %+v", id)
+		}
+		if _, ok := session.Configuration.Values[core.ModelIdentityProjectionKey]; ok {
+			t.Fatal("identity leaked into values")
+		}
+		projectionApplyObservation(t, &session, core.RelayObservationConfigurationUpdated{Key: core.ModelIdentityProjectionKey, Value: "bad"})
+		if session.Configuration.ModelIdentity == nil {
+			t.Fatal("reserved write altered identity")
+		}
+		projectionApplyObservation(t, &session, core.RelayObservationConfigurationUpdated{Key: "model", Value: "sonnet"})
+		if session.Configuration.ModelIdentity != nil {
+			t.Fatal("identity survived model change")
+		}
+	}
+}
+
+func TestLiveBaselineResolvesEffectiveModelIdentity(t *testing.T) {
+	session := core.MaterializedSessionEmpty("baseline-identity")
+	worker := core.NewRelaySnapshot("baseline-identity")
+	update := projectionUpdateJSON(t, `{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","name":"Model","type":"select","currentValue":"unavailable","options":[{"value":"sonnet","name":"Sonnet 5.0"},{"value":"opus","name":"Opus 5.5"}]}]}`)
+	event := projectionEvent(t, &session, update)
+	if err := core.ApplyRelayEvent(&worker, &event); err != nil {
+		t.Fatal(err)
+	}
+	worker.Config["model"] = "opus"
+	baseline := core.LiveSessionBaseline{State: worker.OperationalState()}
+	recovered, err := MaterializedSessionFromLiveBaseline(&baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := recovered.Configuration.ModelIdentity; id == nil || id.Value != "opus" || id.Identity != "claude-opus-5-5" {
+		t.Fatalf("identity = %+v", id)
+	}
+}

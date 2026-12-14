@@ -502,7 +502,7 @@ func TestPushUpgradeLeavesActivityRetriesOutOfDecisionsDelivery(t *testing.T) {
 	pushTestClaim(t, db, &runtime, 0)
 	const proseIdentity = `["completion","s",3]`
 	schemaTestExec(t, db, `ALTER TABLE push_entries DROP COLUMN phone_eligible;
-		ALTER TABLE session_turn_selections DROP COLUMN harness_kind;
+		ALTER TABLE session_turn_selections DROP COLUMN harness_kind; ALTER TABLE session_turn_selections DROP COLUMN model_identity;
 		UPDATE schema_compatibility SET minimum_compatible_version=193 WHERE singleton=1;
 		DROP TABLE materialized_accepted_commands;
 		DELETE FROM schema_migrations WHERE version>=199;

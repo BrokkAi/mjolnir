@@ -772,7 +772,7 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 	usageMust(t, connection.Close())
 	usageMust(t, deleteSessionFrom(path, "destroyed"))
 
-	observed, err := LoadCellCostObservationsFrom(path, 2, nil)
+	observed, err := LoadCellCostObservationsFrom(path, 2)
 	usageMust(t, err)
 	expected := map[CellCostKey]CellCostObservation{
 		// 250k input tokens each at $4.00/M and $0.10/M.
@@ -1220,36 +1220,54 @@ func TestCellCostObservationsCanonicalizeWithinHarnessAndRejectMixedHistory(t *t
 			},
 		})
 		usageMust(t, err)
+		var turn core.MaterializedTurnOutcome
+		usageMust(t, json.Unmarshal(body, &turn))
+		serialized, err := serializeTurnOutcome(&turn)
+		usageMust(t, err)
 		_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
-                 VALUES (?1, 'turn-0', 1, 0, ?2)`, id, string(body))
+                 VALUES (?1, 'turn-0', 1, 0, ?2)`, id, serialized)
 		usageMust(t, err)
 	}
 	claude, antigravity := demandText("claude"), demandText("antigravity")
 	insert("claude", "claude", []selection{{claude, "opus"}}, 1)
+	insert("legacy", "claude", []selection{{claude, "opus"}}, 5)
 	insert("moved", "antigravity", []selection{{claude, "opus"}}, 3)
 	insert("antigravity", "antigravity", []selection{{antigravity, "claude-opus-5-5"}}, 2)
 	insert("mixed", "claude", []selection{{claude, "opus"}, {antigravity, "claude-opus-5-5"}}, 4)
 	insert("unknown", "claude", []selection{{nil, "opus"}}, 8)
+	_, err = connection.Exec(`UPDATE session_turn_selections SET model_identity='claude-opus-5-5' WHERE session_id IN ('claude', 'moved')`)
+	usageMust(t, err)
 	usageMust(t, connection.Close())
 
-	observed, err := LoadCellCostObservationsFrom(path, 10, func(harness core.HarnessKind, _ *string, model string) string {
-		if harness == core.HarnessKindClaude && model == "opus" {
-			return "claude-opus-5-5"
-		}
-		return model
-	})
+	observed, err := LoadCellCostObservationsFrom(path, 10)
 	usageMust(t, err)
 	expected := map[CellCostKey]CellCostObservation{
+		NewHarnessCellCostKey("reviewer", core.HarnessKindClaude, "opus", demandText("high")):                 {TotalAPIUsd: 5, SampleCount: 1},
 		NewHarnessCellCostKey("reviewer", core.HarnessKindClaude, "claude-opus-5-5", demandText("high")):      {TotalAPIUsd: 4, SampleCount: 2},
 		NewHarnessCellCostKey("reviewer", core.HarnessKindAntigravity, "claude-opus-5-5", demandText("high")): {TotalAPIUsd: 2, SampleCount: 1},
 	}
 	if !reflect.DeepEqual(observed, expected) {
 		t.Fatalf("observations = %+v, want %+v", observed, expected)
 	}
+	catalogs := core.ModelCatalogs{"profile": {{Value: "opus", Name: "Opus 5.6"}}}
+	buckets, err := LoadHourlyRoleDemandBucketsFrom(path, 0, 700_000, catalogs)
+	usageMust(t, err)
+	found := false
+	for _, bucket := range buckets {
+		if bucket.Model != nil && *bucket.Model == "claude-opus-5-5" && bucket.Harness != nil && *bucket.Harness == core.HarnessKindClaude {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("snapshot missing from hourly buckets: %+v", buckets)
+	}
 	placements, err := LoadRecentPlacementsSinceFrom(path, 0)
 	usageMust(t, err)
 	for _, placement := range placements {
-		if placement.SessionID == "moved" && (placement.Harness == nil || *placement.Harness != core.HarnessKindClaude) {
+		if placement.SessionID == "legacy" && (placement.Model == nil || *placement.Model != "opus") {
+			t.Fatalf("legacy model = %v", placement.Model)
+		}
+		if placement.SessionID == "moved" && (placement.Harness == nil || *placement.Harness != core.HarnessKindClaude || placement.Model == nil || *placement.Model != "claude-opus-5-5") {
 			t.Fatalf("moved placement lost its selection harness: %+v", placement)
 		}
 	}
