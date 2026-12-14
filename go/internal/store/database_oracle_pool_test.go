@@ -172,6 +172,103 @@ func TestOraclePoolLossTransitionSettlesOutstandingMember(t *testing.T) {
 	}
 }
 
+func TestOraclePoolNextQuestionReconcilesMissedChildLoss(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_MISSED_LOSS", "pool-missed-loss", "TestOraclePoolNextQuestionReconcilesMissedChildLoss") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := CheckpointTestSession("pool-parent")
+	delegationMust(t, SaveSession(&parent))
+	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}, {Model: "second"}})
+	delegationMust(t, err)
+	child := CheckpointTestSession("pool-child")
+	child.State = core.SessionStateRunning
+	relation := testSubagent(parent.ID, child.ID)
+	relation.Kind = core.SubagentKindOracle
+	relation.RequestKey = round.Members[0].DispatchKey
+	delegationMust(t, SaveSubagentSession(&child, &relation))
+	// A direct fault-state writer (EC2 fencing, environment recovery, and
+	// others) can skip pruneChildMailboxAfterStateWith.
+	_, err = submitDatabaseWrite("simulate direct child loss", func(connection *Connection) (struct{}, error) {
+		_, err := connection.Exec("UPDATE sessions SET state=?2, close_kind=NULL WHERE session_id=?1", child.ID, core.SessionStateLost.AsStr())
+		return struct{}{}, err
+	})
+	delegationMust(t, err)
+	entries, err := PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("combined answer escaped without reconciliation: %+v", entries)
+	}
+	_, _, err = OpenOraclePoolRound(parent.ID, "blocked-question", []core.SubagentChoice{{Model: "first"}})
+	var open OraclePoolRoundOpen
+	if !errors.As(err, &open) || open.RequestID != "question" {
+		t.Fatalf("open round refusal: %v", err)
+	}
+	loaded, found, err := LoadOraclePoolRound(parent.ID, "question")
+	delegationMust(t, err)
+	if !found || loaded.Members[0].OutcomeJSON == nil || loaded.Members[1].OutcomeJSON != nil {
+		t.Fatalf("partial reconciliation was not kept: %+v", loaded)
+	}
+	delegationMust(t, SettleOraclePoolMember(round.Members[1].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "second answer"}))
+	entries, err = PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(entries) != 1 || !strings.Contains(entries[0].EventJSON, "the oracle stopped") || !strings.Contains(entries[0].EventJSON, "second answer") {
+		t.Fatalf("reconciled round result: %+v", entries)
+	}
+	next, created, err := OpenOraclePoolRound(parent.ID, "next-question", []core.SubagentChoice{{Model: "first"}})
+	delegationMust(t, err)
+	if !created || next.RequestID != "next-question" {
+		t.Fatalf("next question: created=%v round=%+v", created, next)
+	}
+}
+
+func TestOraclePoolReconciliationClosesRoundWithHandbackAndMissingRelation(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_RECONCILE_CLOSE", "pool-reconcile-close", "TestOraclePoolReconciliationClosesRoundWithHandbackAndMissingRelation") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := CheckpointTestSession("pool-parent")
+	delegationMust(t, SaveSession(&parent))
+	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}, {Model: "second"}})
+	delegationMust(t, err)
+	for i, id := range []string{"pool-advice", "pool-orphan"} {
+		child := CheckpointTestSession(id)
+		child.State = core.SessionStateRunning
+		relation := testSubagent(parent.ID, id)
+		relation.Kind = core.SubagentKindOracle
+		relation.RequestKey = round.Members[i].DispatchKey
+		delegationMust(t, SaveSubagentSession(&child, &relation))
+		delegationMust(t, BindOraclePoolMember(round.Members[i].DispatchKey, id))
+	}
+	_, err = RecordSubagentHandback("pool-advice", &core.SubagentHandback{CommandID: core.GeneratedPromptSubagentInputID(round.Members[0].DispatchKey), Message: "saved advice", RecordedAtMs: 1})
+	delegationMust(t, err)
+	_, err = submitDatabaseWrite("simulate direct child losses", func(connection *Connection) (struct{}, error) {
+		if _, err := connection.Exec("UPDATE sessions SET state=?3, close_kind=NULL WHERE session_id IN (?1, ?2)", "pool-advice", "pool-orphan", core.SessionStateLost.AsStr()); err != nil {
+			return struct{}{}, err
+		}
+		_, err := connection.Exec("DELETE FROM subagent_sessions WHERE child_session_id=?1", "pool-orphan")
+		return struct{}{}, err
+	})
+	delegationMust(t, err)
+	next, created, err := OpenOraclePoolRound(parent.ID, "next-question", []core.SubagentChoice{{Model: "first"}})
+	delegationMust(t, err)
+	if !created || next.RequestID != "next-question" {
+		t.Fatalf("next question: created=%v round=%+v", created, next)
+	}
+	entries, err := PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(entries) != 1 || !strings.Contains(entries[0].EventJSON, "saved advice") || !strings.Contains(entries[0].EventJSON, "could not answer") {
+		t.Fatalf("reconciled combined result: %+v", entries)
+	}
+	delivered, found, err := LoadOraclePoolRound(parent.ID, "question")
+	delegationMust(t, err)
+	if !found || delivered.DeliveredEventKey == nil {
+		t.Fatalf("previous round was not settled: %+v", delivered)
+	}
+}
+
 func TestOraclePoolLateAnswerAfterFailureUsesOrdinaryDelivery(t *testing.T) {
 	if !delegationIsolated(t, "MJ_TEST_POOL_LATE_ANSWER", "pool-late-answer", "TestOraclePoolLateAnswerAfterFailureUsesOrdinaryDelivery") {
 		return
