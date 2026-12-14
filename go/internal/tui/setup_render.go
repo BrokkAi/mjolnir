@@ -159,6 +159,13 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 		noticeTextRows = noticeRows
 		if count > noticeRows {
 			noticeTextRows = max(noticeRows-1, 0)
+			// Never leave a truncated notice with no text row at all: at a
+			// tiny height the indicator alone would scroll forever over
+			// nothing. Take one of the gap rows instead.
+			if noticeTextRows == 0 && footerRow.Min.Y-top >= 2 {
+				noticeRows = 2
+				noticeTextRows = 1
+			}
 		}
 		dialog.noticeMaxScroll = max(count-noticeTextRows, 0)
 		dialog.noticeScroll = min(max(dialog.noticeScroll, 0), dialog.noticeMaxScroll)
