@@ -198,8 +198,12 @@ func ScanGrokSessions(home string, report func(SessionScanProgress[LocatedGrokSe
 // lookup is left to report why one is missing from it.
 func grokCandidates(sessions string) ([]kimiScanCandidate, error) {
 	candidates := []kimiScanCandidate{}
+	// Profiles used only by workers may never have created a local history.
 	entries, err := os.ReadDir(sessions)
 	if err != nil {
+		if importDirectoryAbsent(sessions, err) {
+			return candidates, nil
+		}
 		return nil, importIOError(err)
 	}
 	for _, cwdEntry := range entries {
