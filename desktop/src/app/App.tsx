@@ -156,8 +156,9 @@ function useSystemAttention(): void {
   const attentionCount = useAttentionCount();
   const loaded = useSessionStore(state => state.meta !== null);
   const decisionCardsSynced = useSessionStore(state => state.decisionCardsCursor !== null);
+  const incarnation = useSessionStore(state => state.cursor?.incarnation ?? null);
   const seenSessions = useRef<Set<string> | null>(null);
-  const seenDecisions = useRef<Set<string> | null>(null);
+  const seenDecisions = useRef<{ incarnation: string | null; ids: Set<string> } | null>(null);
   useEffect(() => {
     bridge?.setAttention(loaded ? attentionCount : 0);
   }, [loaded, attentionCount]);
@@ -173,8 +174,10 @@ function useSystemAttention(): void {
     if (seenSessions.current) {
       for (const row of waiting) {
         if (seenSessions.current.has(row.id) || document.hasFocus()) continue;
-        const msg = row.notification_card?.entries.at(-1)?.message;
-        const body = row.question_message || (typeof msg === 'object' ? msg.found : undefined) || (row.attention === 'failed' ? t('The session failed.') : t('The session needs you.'));
+        const body =
+          row.question_message ||
+          row.notification_card?.form?.message ||
+          (row.attention === 'failed' ? t('The session failed.') : t('The session needs you.'));
         bridge.notify({ title: row.title || 'Mjolnir', body, sessionId: row.id });
       }
     }
@@ -182,19 +185,23 @@ function useSystemAttention(): void {
   }, [rows, loaded]);
   useEffect(() => {
     if (!bridge) return;
-    if (!loaded || !decisionCardsSynced) {
+    if (!loaded) {
       seenDecisions.current = null;
       return;
     }
+    // Keep the last synchronized baseline across a same-daemon `reset_required`
+    // catch-up so cards raised while disconnected still notify once synced.
+    if (!decisionCardsSynced) return;
     const visible = decisionCards.filter(card => countsDecisionCard(card, rows[card.session_id]));
-    if (seenDecisions.current) {
+    const ids = new Set(visible.map(card => card.decision_id));
+    if (seenDecisions.current && seenDecisions.current.incarnation === incarnation) {
       for (const card of visible) {
-        if (seenDecisions.current.has(card.decision_id) || document.hasFocus()) continue;
+        if (seenDecisions.current.ids.has(card.decision_id) || document.hasFocus()) continue;
         bridge.notify({ title: rows[card.session_id]?.title || 'Mjolnir', body: card.headline, sessionId: card.session_id, decisionId: card.decision_id });
       }
     }
-    seenDecisions.current = new Set(visible.map(card => card.decision_id));
-  }, [rows, decisionCards, loaded, decisionCardsSynced]);
+    seenDecisions.current = { incarnation, ids };
+  }, [rows, decisionCards, loaded, decisionCardsSynced, incarnation]);
   useEffect(() => {
     if (!bridge) return;
     const offSession = bridge.onOpenSession(id => useDesktop.getState().open(id));

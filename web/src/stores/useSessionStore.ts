@@ -478,6 +478,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return;
     }
     useUiStore.getState().setPendingDecisionId(null);
+    writeDismissedFailures(get().cursor?.incarnation, {});
     get().handleSignedOut();
   },
 
@@ -496,7 +497,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     clearAllDraftState();
     clearAllElicitationDrafts();
     useUiStore.getState().clearElicitationSubmissions();
-    writeDismissedFailures(get().cursor?.incarnation, {});
     set({
       auth: 'signed_out',
       streamStatus: 'idle',
@@ -865,8 +865,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   dismissLaunchFailure: id =>
     set(state => {
       if (state.dismissedLaunchFailureIds[id]) return state;
-      const dismissedLaunchFailureIds: Record<string, true> = { ...state.dismissedLaunchFailureIds, [id]: true };
-      writeDismissedFailures(state.cursor?.incarnation, dismissedLaunchFailureIds);
+      const incarnation = state.cursor?.incarnation;
+      const dismissedLaunchFailureIds: Record<string, true> = {
+        ...readDismissedFailures(incarnation),
+        ...state.dismissedLaunchFailureIds,
+        [id]: true,
+      };
+      writeDismissedFailures(incarnation, dismissedLaunchFailureIds);
       return {
         dismissedLaunchFailureIds,
         ...derived(state, state.sessionsById, [], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, dismissedLaunchFailureIds)),
@@ -967,15 +972,23 @@ function pruneDismissedFailures(
   failures: SnapshotMetadata['launch_failures'] | undefined,
   incarnation: string | undefined,
 ): Record<string, true> {
-  const keys = Object.keys(dismissed);
+  const persisted = readDismissedFailures(incarnation);
+  const merged: Record<string, true> = { ...persisted, ...dismissed };
+  const keys = Object.keys(merged);
   if (keys.length === 0) return dismissed;
   const active = new Set((failures ?? []).map(failure => failure.id));
-  if (keys.every(id => active.has(id))) return dismissed;
   const next: Record<string, true> = {};
   for (const id of keys) {
     if (active.has(id)) next[id] = true;
   }
-  writeDismissedFailures(incarnation, next);
+  const nextKeys = Object.keys(next);
+  const persistedKeys = Object.keys(persisted);
+  if (nextKeys.length !== persistedKeys.length || nextKeys.some(id => !persisted[id])) {
+    writeDismissedFailures(incarnation, next);
+  }
+  if (nextKeys.length === Object.keys(dismissed).length && nextKeys.every(id => dismissed[id])) {
+    return dismissed;
+  }
   return next;
 }
 

@@ -1506,6 +1506,30 @@ describe('Decisions tab', () => {
     expect(useSessionStore.getState().attentionCount).toBe(0);
   });
 
+  it('merges launch-failure dismissals written by another tab for the same incarnation', () => {
+    const failures = [
+      { id: 'lf-1', workspace_id: 'w1', error: 'First failure.' },
+      { id: 'lf-2', workspace_id: 'w1', error: 'Second failure.' },
+    ];
+    useSessionStore.getState().handleSignedOut();
+    useSessionStore.getState().applySnapshot({
+      ...metadata({ launch_failures: failures }),
+      sessions: [],
+      interned: {},
+      cursor: { incarnation: 'daemon-a', sequence: 1 },
+    });
+    expect(useSessionStore.getState().attentionCount).toBe(2);
+
+    // Another tab dismisses lf-1 in localStorage while this tab still holds an empty in-memory set.
+    localStorage.setItem('mj.web.dismissed_launch_failures', JSON.stringify({ 'daemon-a': ['lf-1'] }));
+    useSessionStore.getState().dismissLaunchFailure('lf-2');
+
+    // Both dismissals survive in localStorage and state, and reloading keeps both hidden.
+    const stored = JSON.parse(localStorage.getItem('mj.web.dismissed_launch_failures') ?? '{}') as Record<string, string[]>;
+    expect(new Set(stored['daemon-a'])).toEqual(new Set(['lf-1', 'lf-2']));
+    expect(useSessionStore.getState().attentionCount).toBe(0);
+  });
+
   it('does not swallow Alt+brackets when there is only one decision', () => {
     hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW)]);
     useUiStore.setState({ priorityTab: 'decisions' });
