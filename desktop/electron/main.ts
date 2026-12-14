@@ -2,7 +2,7 @@
 // operating-system integration. Everything about sessions lives in the
 // renderer and the daemon; this file owns only what a browser tab cannot do.
 
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
+import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
@@ -28,9 +28,15 @@ const desktopPrefs = new DesktopPrefsStore(join(app.getPath('userData'), 'deskto
 const crashRecovery = new CrashRecoveryTracker();
 let quitting = false;
 let flushedBeforeQuit = false;
-app.on('before-quit', event => {
+function beginQuit(): void {
   quitting = true;
   invalidateScreenLock();
+}
+// An update can fail before quitting. On success the native updater closes
+// windows before app's before-quit event, so allow those closes here too.
+nativeUpdater.on('before-quit-for-update', beginQuit);
+app.on('before-quit', event => {
+  beginQuit();
   if (flushedBeforeQuit || !windowState.hasPendingWork()) return;
   event.preventDefault();
   flushedBeforeQuit = true;
@@ -619,7 +625,7 @@ function registerIpc(): void {
   });
   ipcMain.on('mj:restart-to-update', () => {
     // Without a question, and opening the app again afterwards.
-    if (appUpdate !== null) { quitting = true; invalidateScreenLock(); autoUpdater.quitAndInstall(true, true); }
+    if (appUpdate !== null) autoUpdater.quitAndInstall(true, true);
   });
   ipcMain.on('mj:notify', (_event, input: unknown) => {
     const { title, body, sessionId, decisionId } = (input ?? {}) as { title?: unknown; body?: unknown; sessionId?: unknown; decisionId?: unknown };

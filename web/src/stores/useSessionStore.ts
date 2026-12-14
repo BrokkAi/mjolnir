@@ -403,7 +403,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         delete next.request;
         putDetail(details, id, next, Boolean(state.sessionsById[id]));
       }
-      return { auth: 'checking', bootError: null, details };
+      return { auth: 'checking', upgrading: false, bootError: null, details };
     });
     // A conversation route starts its fetch now; the snapshot is not needed to ask for it.
     const route = parseRoute(location.hash);

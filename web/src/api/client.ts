@@ -93,9 +93,11 @@ export interface ApiHooks {
 }
 
 let hooks: ApiHooks = { signIn: () => 0, onUnauthorized: () => {}, onUpgrade: () => {} };
+let upgradeWaits: { signIn: number; count: number } | undefined;
 
 export function configureApi(next: Partial<ApiHooks>): void {
   hooks = { ...hooks, ...next };
+  if (next.signIn) upgradeWaits = undefined;
 }
 
 export interface ApiRequest {
@@ -139,9 +141,11 @@ async function drain(response: Response): Promise<void> {
 }
 
 /** Wait out an upgrade handoff; stops early once the request's sign-in ends. */
-async function waitForUpgrade(signal: AbortSignal | undefined, current: () => boolean): Promise<void> {
+async function waitForUpgrade(signal: AbortSignal | undefined, signIn: number, current: () => boolean): Promise<void> {
   if (!current()) return;
-  hooks.onUpgrade(true);
+  if (!upgradeWaits || upgradeWaits.signIn !== signIn) upgradeWaits = { signIn, count: 0 };
+  const waits = upgradeWaits;
+  if (waits.count++ === 0) hooks.onUpgrade(true);
   try {
     for (;;) {
       await sleep(UPGRADE_POLL_MS, signal);
@@ -155,7 +159,8 @@ async function waitForUpgrade(signal: AbortSignal | undefined, current: () => bo
       }
     }
   } finally {
-    if (current()) hooks.onUpgrade(false);
+    waits.count--;
+    if (upgradeWaits === waits && current() && waits.count === 0) hooks.onUpgrade(false);
   }
 }
 
@@ -191,7 +196,7 @@ async function send<T>(path: string, request: ApiRequest, read: (response: Respo
     if (response.status === 503 && response.headers.get('x-mj-upgrade') === 'pending') {
       await drain(response);
       request.signal?.throwIfAborted();
-      await waitForUpgrade(request.signal, current);
+      await waitForUpgrade(request.signal, signIn, current);
       // Never resend under a later sign-in; fail as that sign-in's requests do.
       if (!current()) throw new ApiError(t('unauthorized'), 401);
       continue;
