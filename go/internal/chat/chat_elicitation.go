@@ -680,16 +680,13 @@ func (s clickAnswerState) changedBy(d *elicitationDialog) bool {
 		s.page != d.currentPage()
 }
 
-// absorbsNearbyAction extends the guarded burst when reflow places another
-// target under or beside the guarded click.
+// absorbsNearbyAction reports whether reflow placed another target under or
+// beside the guarded click. It is a read-only probe: only a completed click
+// renews the window.
 func (v *elicitationView) absorbsNearbyAction(x, y int, now time.Time) bool {
 	first := v.lastOptionClick
-	if first == nil || now.Sub(first.at) > DoubleClickInterval ||
-		max(x-first.column, first.column-x) > 1 || max(y-first.row, first.row-y) > 1 {
-		return false
-	}
-	first.at = now
-	return true
+	return first != nil && now.Sub(first.at) <= DoubleClickInterval &&
+		max(x-first.column, first.column-x) <= 1 && max(y-first.row, first.row-y) <= 1
 }
 
 type burstClickDecision uint8

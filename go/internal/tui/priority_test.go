@@ -1206,6 +1206,135 @@ func TestNextPageChangeArmsBurstGuardForPriorityControls(t *testing.T) {
 	}
 }
 
+func priorityEdgeOptionForm(t *testing.T) (*DashboardState, map[string]*chat.ActiveChat, *chat.ActiveChat, *async.Unbounded[historyAnswer], *ratatuiTestTerminal) {
+	t.Helper()
+	dashboard := dashboardWithSession(runningSession())
+	request := question("session-1")
+	request.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{
+		{Value: "alpha", Title: "Alpha"},
+		{Value: "beta", Title: "Beta"},
+	}}
+	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "session-1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("session-1", request)
+	chats := map[string]*chat.ActiveChat{"session-1": active}
+	return dashboard, chats, active, answers, newRatatuiTestTerminal(120, 44)
+}
+
+func routePriorityBurstMouse(dashboard *DashboardState, chats map[string]*chat.ActiveChat, selection *chat.SelectionState, kind tea.MouseMsg, at uv.Position) {
+	event := mouseAt(kind, at)
+	if handled, _ := dashboard.RoutePriorityPreviewGesture(event, selection); handled {
+		return
+	}
+	if dashboard.AbsorbsLiveFormBurstClick(chats, event) && !selection.OwnsPointer() {
+		selection.Clear()
+		dashboard.CancelComponentPointer()
+		return
+	}
+	if _, routed := dashboard.HandleNotificationFormEvent(chats, event); !routed {
+		dashboard.HandleMouse(event)
+	}
+}
+
+func TestPriorityBurstReleaseFlowsToCapturedFormControl(t *testing.T) {
+	dashboard, chats, active, answers, terminal := priorityEdgeOptionForm(t)
+	lines := terminal.drawCombined(dashboard, chats)
+	form := *dashboard.notifications.formArea
+	alpha := point(lines, "Alpha")
+	clickAt := uv.Pos(form.Min.X, alpha.Y)
+	selection := chat.NewSelectionState()
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonDown, clickAt)
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonUp, clickAt)
+	lines = terminal.drawCombined(dashboard, chats)
+	cancel := point(lines, "Cancel")
+	if max(cancel.X-clickAt.X, clickAt.X-cancel.X) <= 1 && max(cancel.Y-clickAt.Y, clickAt.Y-cancel.Y) <= 1 {
+		t.Fatalf("Cancel %v is beside the option click %v", cancel, clickAt)
+	}
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonDown, cancel)
+	if _, captured := active.ElicitationPointerSurface(); !captured {
+		t.Fatal("pressing Cancel did not capture the form pointer")
+	}
+	// The press was not absorbed; its release near the original option click
+	// must flow to the captured control even though the old click is still
+	// within the burst window, so the control is not left capturing the pointer.
+	outside := uv.Pos(form.Min.X-1, clickAt.Y)
+	if !active.AbsorbsLiveFormBurstClick(outside.X, outside.Y, time.Now()) {
+		t.Fatal("fixture release cell is not near the armed burst")
+	}
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonUp, outside)
+	if _, captured := active.ElicitationPointerSurface(); captured {
+		t.Fatal("release near the burst left the form control capturing the pointer")
+	}
+	if !active.HasElicitation() || !dashboard.ViewingPriority() {
+		t.Fatal("the non-absorbed gesture answered or left the card")
+	}
+	noAnswer(t, answers)
+}
+
+func TestPriorityBurstPressDecisionPersistsThroughDragAndExpiry(t *testing.T) {
+	dashboard, chats, _, answers, terminal := priorityEdgeOptionForm(t)
+	lines := terminal.drawCombined(dashboard, chats)
+	form := *dashboard.notifications.formArea
+	alpha := point(lines, "Alpha")
+	clickAt := uv.Pos(form.Min.X, alpha.Y)
+	selection := chat.NewSelectionState()
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonDown, clickAt)
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonUp, clickAt)
+	lines = terminal.drawCombined(dashboard, chats)
+	cancel := point(lines, "Cancel")
+	outside := uv.Pos(form.Min.X-1, clickAt.Y)
+	if !dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonDown, outside)) {
+		t.Fatal("nearby press was not absorbed")
+	}
+	terminal.drawCombined(dashboard, chats)
+	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	if !dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, cancel)) {
+		t.Fatal("absorbed press did not keep its drag")
+	}
+	if !dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonUp, cancel)) {
+		t.Fatal("absorbed press did not keep its release")
+	}
+	if dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonDown, outside)) {
+		t.Fatal("expired burst absorbed a new press")
+	}
+	if dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonUp, outside)) {
+		t.Fatal("non-absorbed press's release was absorbed")
+	}
+	noAnswer(t, answers)
+}
+
+func TestPriorityBurstChecksDashboardCaptureBeforeGuard(t *testing.T) {
+	dashboard, chats, _, answers, terminal := priorityEdgeOptionForm(t)
+	lines := terminal.drawCombined(dashboard, chats)
+	form := *dashboard.notifications.formArea
+	alpha := point(lines, "Alpha")
+	clickAt := uv.Pos(form.Min.X, alpha.Y)
+	selection := chat.NewSelectionState()
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonDown, clickAt)
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonUp, clickAt)
+	terminal.drawCombined(dashboard, chats)
+	openArea, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "session-1"})
+	if !ok {
+		t.Fatal("no Go to Session button")
+	}
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonDown, uv.Pos(openArea.Min.X+1, openArea.Min.Y))
+	if !dashboard.ComponentPointerCaptured() {
+		t.Fatal("dashboard control did not capture the pointer on press")
+	}
+	outside := uv.Pos(form.Min.X-1, clickAt.Y)
+	if dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonDown, outside)) {
+		t.Fatal("guard absorbed a press while a dashboard control captured the pointer")
+	}
+	if dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonUp, outside)) {
+		t.Fatal("guard absorbed the release of a press taken while a control captured the pointer")
+	}
+	dashboard.CancelComponentPointer()
+	noAnswer(t, answers)
+}
+
 func TestShortDecisionsQuestionKeepsItsTitleWhilePaging(t *testing.T) {
 	dashboard := priorityDashboard()
 	request := question("q1")
