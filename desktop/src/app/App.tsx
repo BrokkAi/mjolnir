@@ -58,8 +58,7 @@ function runCommand(name: string): void {
       desktop.set({ paletteOpen: !desktop.paletteOpen, shortcutsOpen: false });
       break;
     case 'priority':
-      desktop.set({ paletteOpen: false, shortcutsOpen: false });
-      ui.navigate({ name: 'priority' });
+      openPriority();
       break;
     case 'toggle-terminal':
       desktop.set({ terminalOpen: !desktop.terminalOpen });

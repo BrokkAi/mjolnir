@@ -113,7 +113,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const serverTime = useSessionStore(state => state.meta?.server_time_ms);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
-  const decisionCardsSynced = useSessionStore(state => state.decisionCardsCursor !== null);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
@@ -221,8 +220,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         setPendingDecisionId(null);
         return;
       }
-      if (!decisionCardsSynced) return;
-      setPendingDecisionId(null);
     }
     const mainRect = main.getBoundingClientRect();
     const top = mainRect.top + (navRef.current?.getBoundingClientRect().height ?? 0);
@@ -234,7 +231,42 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     if (current && inView(current)) return;
     const next = cards.find(inView)?.dataset.decisionId ?? orderedDecisions[0]?.id ?? null;
     if (next && next !== activeIdRef.current) setActive(next);
-  }, [tab, orderedDecisionKey, pendingDecisionId, decisionCardsSynced, setActive, scrollToDecision, setPendingDecisionId]);
+  }, [tab, orderedDecisionKey, pendingDecisionId, setActive, scrollToDecision, setPendingDecisionId]);
+
+  // Manual scroll or pointer input cancels a pending jump so a late card never
+  // hijacks the person's place; programmatic scroll restoration is ignored.
+  useEffect(() => {
+    if (tab !== 'decisions' || !pendingDecisionId) return;
+    const main = rootRef.current?.closest('main');
+    if (!main) return;
+    const cancel = () => setPendingDecisionId(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (
+        event.key === 'PageDown' ||
+        event.key === 'PageUp' ||
+        event.key === 'Home' ||
+        event.key === 'End' ||
+        event.key === 'ArrowDown' ||
+        event.key === 'ArrowUp' ||
+        event.key === ' '
+      ) {
+        cancel();
+      }
+    };
+    main.addEventListener('wheel', cancel, { passive: true });
+    main.addEventListener('pointerdown', cancel, { passive: true });
+    main.addEventListener('touchstart', cancel, { passive: true });
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      main.removeEventListener('wheel', cancel);
+      main.removeEventListener('pointerdown', cancel);
+      main.removeEventListener('touchstart', cancel);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [tab, pendingDecisionId, setPendingDecisionId]);
 
   // Scrolling by hand past the active card makes the topmost visible one active.
   useEffect(() => {

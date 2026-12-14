@@ -10,7 +10,7 @@ import { AwayButton, goAfk } from './Away';
 import { bridge, connectionName, isMac, MOD } from './bridge';
 import { effectiveAttention, lastActivityMs, projectOf, rank, visibleDecisionCounts } from './model';
 import { useConnections } from './Runtimes';
-import { useDesktop } from './store';
+import { openPriority, useDesktop } from './store';
 import { AttentionGlyph, IconButton } from './ui';
 
 interface Shortcut {
@@ -120,7 +120,7 @@ export function TitleBar() {
       <UpdateButton />
       <AwayButton shortcut={shortcutKeys('go-afk')} />
       <span className="relative">
-        <IconButton title={tf('Priority (%s)', shortcutKeys('priority'))} active={route === 'priority'} onClick={() => navigate({ name: 'priority' })}><Bell size={15} /></IconButton>
+        <IconButton title={tf('Priority (%s)', shortcutKeys('priority'))} active={route === 'priority'} onClick={() => openPriority()}><Bell size={15} /></IconButton>
         {attention > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-4 text-white">{attention}</span>}
       </span>
       <IconButton title={t('Targets')} active={route === 'targets'} onClick={() => navigate({ name: 'targets' })}><Server size={15} /></IconButton>
@@ -237,7 +237,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       { id: 'inbox', label: t('Group sessions by attention (inbox)'), run: () => set({ groupBy: 'attention' }) },
       { id: 'project', label: t('Group sessions by project'), run: () => set({ groupBy: 'project' }) },
       { id: 'target', label: t('Group sessions by target'), run: () => set({ groupBy: 'target' }) },
-      { id: 'priority', label: t('Open priority'), hint: shortcutKeys('priority'), run: () => navigate({ name: 'priority' }) },
+      { id: 'priority', label: t('Open priority'), hint: shortcutKeys('priority'), run: () => openPriority() },
       { id: 'targets', label: t('Open targets'), run: () => navigate({ name: 'targets' }) },
       // Settings offers the way back to the screen these were chosen from.
       { id: 'add-machine', label: t('Add machine…'), run: () => useUiStore.getState().addMachine(useUiStore.getState().route) },

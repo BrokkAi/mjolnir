@@ -1364,23 +1364,37 @@ describe('Decisions tab', () => {
     } finally { restore(); }
   });
 
-  it('applies a pending decision target once its card arrives in the Decisions tab', () => {
+  it('keeps a pending decision target across prior cursors and restored scroll until the card arrives', () => {
     const restore = fakeLayout({ stack: true });
     try {
-      hydrate([liveRow('s1', { title: 'Decider' })], []);
-      useSessionStore.setState({ decisionCardsCursor: null });
-      useUiStore.setState({ priorityTab: 'decisions', pendingDecisionId: 'd3' });
+      hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW - 1_000)]);
+      useSessionStore.setState({ decisionCardsCursor: { incarnation: 'inc', sequence: 1 } });
+      useUiStore.setState({
+        priorityTab: 'decisions',
+        priorityScrollTop: { activity: 0, decisions: 50 },
+        pendingDecisionId: 'd3',
+      });
       const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      const main = container.querySelector('main') as HTMLElement;
+      fireEvent.scroll(main);
+      expect(useUiStore.getState().pendingDecisionId).toBe('d3');
+
+      // An unrelated sync while d3 is still in flight keeps d3 armed.
+      act(() => {
+        useSessionStore.setState({
+          decisionCards: [decision('d1', 's1', NOW - 1_000), decision('d2', 's1', NOW - 2_000)],
+          decisionCardsCursor: { incarnation: 'inc', sequence: 2 },
+        });
+      });
       expect(useUiStore.getState().pendingDecisionId).toBe('d3');
 
       act(() => {
         useSessionStore.setState({
           decisionCards: [1, 2, 3].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
-          decisionCardsCursor: { incarnation: 'inc', sequence: 1 },
+          decisionCardsCursor: { incarnation: 'inc', sequence: 3 },
         });
       });
 
-      const main = container.querySelector('main') as HTMLElement;
       expect(screen.getByText('3 / 3')).toBeInTheDocument();
       expect(main.scrollTop).toBe(200);
       expect(useUiStore.getState().activeDecisionId).toBe('d3');
@@ -1388,23 +1402,55 @@ describe('Decisions tab', () => {
     } finally { restore(); }
   });
 
-  it('clears a pending decision target when the feed syncs without that card', () => {
+  it('cancels a pending decision target on manual scroll input so a late card does not hijack focus', () => {
     const restore = fakeLayout({ stack: true });
     try {
-      hydrate([liveRow('s1', { title: 'Decider' })], []);
-      useSessionStore.setState({ decisionCardsCursor: null });
-      useUiStore.setState({ priorityTab: 'decisions', pendingDecisionId: 'gone' });
-      render(<AppShell><NotificationsView /></AppShell>);
+      hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW - 1_000), decision('d2', 's1', NOW - 2_000)]);
+      useSessionStore.setState({ decisionCardsCursor: { incarnation: 'inc', sequence: 1 } });
+      useUiStore.setState({ priorityTab: 'decisions', pendingDecisionId: 'd3' });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      const main = container.querySelector('main') as HTMLElement;
+
+      fireEvent.wheel(main);
+      expect(useUiStore.getState().pendingDecisionId).toBeNull();
 
       act(() => {
         useSessionStore.setState({
-          decisionCards: [decision('d1', 's1', NOW - 1_000)],
-          decisionCardsCursor: { incarnation: 'inc', sequence: 1 },
+          decisionCards: [1, 2, 3].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+          decisionCardsCursor: { incarnation: 'inc', sequence: 2 },
         });
       });
 
-      expect(screen.getByText('1 / 1')).toBeInTheDocument();
-      expect(useUiStore.getState().pendingDecisionId).toBeNull();
+      expect(screen.getByText('1 / 3')).toBeInTheDocument();
+      expect(main.scrollTop).toBe(0);
+    } finally { restore(); }
+  });
+
+  it('preserves topmost-visible recovery when the active card resolves while a pending target is absent', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate(
+        [liveRow('s1', { title: 'Decider' })],
+        [1, 2, 3, 4].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+      );
+      useUiStore.setState({ priorityTab: 'decisions', activeDecisionId: 'd3', pendingDecisionId: 'gone' });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      const main = container.querySelector('main') as HTMLElement;
+      main.scrollTop = 200; // d3 is at top of view, d4 below it
+      fireEvent.scroll(main);
+      expect(screen.getByText('3 / 4')).toBeInTheDocument();
+
+      // Active card d3 resolves while `gone` is still pending: falls through to topmost visible d4.
+      act(() => {
+        useSessionStore.setState({
+          decisionCards: [1, 2, 4].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+        });
+      });
+
+      expect(screen.getByText('3 / 3')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '‹ Previous' })).toBeEnabled();
+      expect(useUiStore.getState().activeDecisionId).toBe('d4');
+      expect(useUiStore.getState().pendingDecisionId).toBe('gone');
     } finally { restore(); }
   });
 

@@ -14,12 +14,9 @@ export function openPriority(target?: { tab?: 'activity' | 'decisions' | null; d
   if (desktop.paletteOpen || desktop.shortcutsOpen) desktop.set({ paletteOpen: false, shortcutsOpen: false });
   const ui = useUiStore.getState();
   const decisionId = target?.decisionId ?? null;
-  if (decisionId) {
-    ui.setPriorityTab('decisions');
-    ui.setPendingDecisionId(decisionId);
-  } else if (target?.tab) {
-    ui.setPriorityTab(target.tab);
-  }
+  if (decisionId) ui.setPriorityTab('decisions');
+  else if (target?.tab) ui.setPriorityTab(target.tab);
+  ui.setPendingDecisionId(decisionId);
   ui.navigate({ name: 'priority' });
 }
 
