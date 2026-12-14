@@ -591,7 +591,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// Start the primary manager after store preparation. Bootstrap failures
 	// below have an awaited epilogue just like failures in the serving loop.
 	delegationTx, delegationUpdates := sessionruntime.DelegationChannel()
-	manager, err := sessionruntime.SpawnSessionManagerObserved(ctx, &delegationTx, sessionwiki.HistoryExecute)
+	historyDeps := &sessionwiki.HistoryDepsHolder{}
+	historyExecutor := sessionwiki.NewHistoryExecutor(historyDeps)
+	manager, err := sessionruntime.SpawnSessionManagerObserved(ctx, &delegationTx, historyExecutor)
 	if err != nil {
 		return err
 	}
@@ -611,6 +613,75 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		workerUpgrades.Observer(),
 		workspaces,
 	)
+	state.historyExecutor = historyExecutor
+	historyRuntime := weak.Make(state)
+	historyDeps.Store(&sessionwiki.HistoryDeps{
+		ToolDetailLoader: func(ctx context.Context, sessionID, stableID string) (core.ToolCallDetailResult, error) {
+			return sessionruntime.LoadToolCallDetailWithCheckpointFallback(sessionID, stableID)
+		},
+		UsagePricing: func() (store.UsagePricingContext, error) {
+			runtime := historyRuntime.Value()
+			if runtime == nil {
+				return store.UsagePricingContext{}, errors.New("daemon stopped")
+			}
+			backend := runtime.quotaReportBackend()
+			if backend == nil {
+				return store.UsagePricingContext{}, errors.New("history pricing unavailable during daemon startup")
+			}
+			pricing, _, err := backend.usagePricingSnapshot()
+			return pricing, err
+		},
+		ProjectMatcher: func(projectQuery string) (func(string, string) bool, error) {
+			runtime := historyRuntime.Value()
+			if runtime == nil {
+				return nil, errors.New("daemon stopped")
+			}
+			backend := runtime.quotaReportBackend()
+			if backend == nil {
+				return nil, errors.New("history project matching unavailable during daemon startup")
+			}
+			config, err := backend.profileCatalog().Live()
+			if err != nil {
+				return nil, err
+			}
+			matcher, err := historyProjectMatcher(projectQuery, config)
+			if err != nil {
+				return nil, err
+			}
+			conn, err := store.OpenConnectionReadOnly(store.DatabasePath())
+			if err != nil {
+				return nil, err
+			}
+			defer conn.Close()
+			rows, err := conn.Query(`SELECT session_id,bundle_id FROM session_contexts WHERE bundle_id IS NOT NULL UNION SELECT session_id,bundle_id FROM project_session_aliases`)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			bundles := map[string][]string{}
+			for rows.Next() {
+				var session, bundle string
+				if err := rows.Scan(&session, &bundle); err != nil {
+					return nil, err
+				}
+				bundles[session] = append(bundles[session], bundle)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			return func(session, project string) bool {
+				if matcher(session, project, "") {
+					return true
+				}
+				for _, bundle := range bundles[session] {
+					if matcher(session, project, bundle) {
+						return true
+					}
+				}
+				return false
+			}, nil
+		},
+	})
 	state.launchID = launchID
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.seedMaterialized(materializedSeed)

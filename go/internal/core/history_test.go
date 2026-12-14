@@ -48,8 +48,8 @@ func TestSearchHistoryWireFormAcceptsSingularAliasAndUnionsIt(t *testing.T) {
 }
 
 func TestSearchHistoryValidationBoundsQueryRoleOrderAndScope(t *testing.T) {
-	if historySearch("  ", nil, nil).Validate() == nil {
-		t.Fatal("a blank query passed")
+	if err := historySearch("  ", nil, nil).Validate(); err != nil {
+		t.Fatalf("listing query: %v", err)
 	}
 	if historySearch(strings.Repeat("q", 4097), nil, nil).Validate() == nil {
 		t.Fatal("a long query passed")
@@ -285,5 +285,40 @@ func TestSerdeDecodeStructMatchesMemberNamesExactly(t *testing.T) {
 	}
 	if err := SerdeDecodeStruct([]byte(`{"name":"a","LIMIT":7}`), &got, true); err == nil || !strings.Contains(err.Error(), "unknown field `LIMIT`") {
 		t.Fatalf("denying unknown members refuses it: %v", err)
+	}
+}
+
+func TestHistoryV3Wire(t *testing.T) {
+	cases := []struct {
+		input    string
+		valid    bool
+		protocol uint32
+	}{
+		{`{"tool":"search_history","arguments":{}}`, true, RelayHistoryV3Protocol},
+		{`{"tool":"search_history","arguments":{"query":null}}`, false, 0},
+		{`{"tool":"search_history","arguments":{"role":"dialogue"}}`, false, 0},
+		{`{"tool":"read_session","arguments":{"session_id":"self","slice_begin":-2}}`, true, RelayHistoryV3Protocol},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":null}}`, true, 16},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":null,"aggregate":null}}`, false, 0},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":1,"limit":21}}`, false, 0},
+		{`{"tool":"query_actions","arguments":{"action_id":"a","include_output":true}}`, true, RelayHistoryV3Protocol},
+		{`{"tool":"query_actions","arguments":{"session_ids":[]}}`, false, 0},
+		{`{"tool":"query_actions","arguments":{"session_ids":[null]}}`, false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.input, func(t *testing.T) {
+			q, err := DecodeHistoryQuery([]byte(tc.input))
+			if err == nil {
+				err = q.Validate()
+			}
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v, error=%v", tc.valid, err)
+			}
+			if err == nil {
+				if got, _ := HistoryQueryProtocolRequirement(q); got != tc.protocol {
+					t.Fatalf("protocol=%d, want %d", got, tc.protocol)
+				}
+			}
+		})
 	}
 }

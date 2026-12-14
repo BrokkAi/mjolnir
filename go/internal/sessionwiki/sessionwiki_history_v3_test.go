@@ -1,0 +1,320 @@
+package sessionwiki
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"path/filepath"
+	"testing"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func TestResolvePythonSlice(t *testing.T) {
+	for _, tc := range []struct {
+		begin, end int64
+		lo, hi     int
+	}{{math.MinInt64, math.MaxInt64, 0, 5}, {-2, -1, 3, 4}, {9, -9, 5, 0}} {
+		lo, hi := resolvePythonSlice(5, &tc.begin, &tc.end)
+		if lo != tc.lo || hi != tc.hi {
+			t.Fatalf("bounds %d,%d: got %d,%d", tc.begin, tc.end, lo, hi)
+		}
+	}
+}
+
+func TestHistorySliceTailOverflow(t *testing.T) {
+	begin := int64(-2)
+	messages := []indexedMessage{{i: 0, role: "user", text: "older"}, {i: 1, role: "assistant", text: "😀abcd"}}
+	result, err := historyReadSlice(nil, &brokksessionwiki.SessionRow{SessionID: "s"}, messages, &core.HistoryQueryReadSession{SliceBegin: &begin, MaxChars: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := jsonvalue.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var value struct {
+		Messages []struct {
+			Text string `json:"text"`
+		} `json:"messages"`
+		Next    map[string]int `json:"next"`
+		Earlier map[string]int `json:"earlier"`
+	}
+	if err = json.Unmarshal(encoded, &value); err != nil {
+		t.Fatal(err)
+	}
+	if len(value.Messages) != 1 || value.Messages[0].Text != "😀a" || value.Next["offset"] != 2 || value.Next["slice_begin"] != 1 || value.Earlier["slice_end"] != 1 {
+		t.Fatalf("unexpected response %s", encoded)
+	}
+	_, err = historyReadSlice(nil, &brokksessionwiki.SessionRow{}, messages, &core.HistoryQueryReadSession{SliceBegin: &begin, MaxChars: 2, Offset: 1})
+	if err == nil {
+		t.Fatal("expected multi-message offset rejection")
+	}
+}
+
+func TestHistoryV3SearchListAndFilters(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "one", "hello alpha")
+	searchTestAdd(t, db, "two", "hello beta")
+	searchTestStamp(t, db, "one", "2026-01-01T10:00:00+02:00", "2026-01-01T10:00:00+02:00")
+	searchTestStamp(t, db, "two", "2026-01-01T09:00:00Z", "2026-01-01T09:00:00Z")
+	historyExec(t, db, "UPDATE files SET project = ?2 WHERE session_id = ?1", "one", `C:\work\demo\.mj\clones\abc`)
+	p := searchTestParams("")
+	p.limit = 1
+	first := searchTestRun(t, db, &p, nil)
+	if got := searchTestSessionIDs(t, first); len(got) != 1 || got[0] != "two" {
+		t.Fatalf("first %v", got)
+	}
+	cursor := testJSONString(t, testJSONAt(first, "next_cursor"))
+	p.cursor = &cursor
+	second := searchTestRun(t, db, &p, nil)
+	if got := searchTestSessionIDs(t, second); len(got) != 1 || got[0] != "one" {
+		t.Fatalf("second %v", got)
+	}
+	project := "demo"
+	p.cursor = nil
+	p.project = &project
+	matched := searchTestRun(t, db, &p, nil)
+	if got := searchTestSessionIDs(t, matched); len(got) != 1 || got[0] != "one" {
+		t.Fatalf("project %v", got)
+	}
+	since := "2026-01-01T08:30:00Z"
+	p.project = nil
+	p.since = &since
+	matched = searchTestRun(t, db, &p, nil)
+	if got := searchTestSessionIDs(t, matched); len(got) != 1 || got[0] != "two" {
+		t.Fatalf("since %v", got)
+	}
+	if historyReadsFullText(historyTestRequest(core.HistoryQuerySearchHistory{})) {
+		t.Fatal("listing waits for tokenizer")
+	}
+}
+
+func TestHistoryProjectMatcherBuiltOnce(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "one", "hello")
+	searchTestAdd(t, db, "two", "hello")
+	p := searchTestParams("")
+	project := "test"
+	p.project = &project
+	calls, matches := 0, 0
+	visibility := newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache())
+	visibility.historyDeps = &HistoryDeps{ProjectMatcher: func(query string) (func(string, string) bool, error) {
+		calls++
+		if query != project {
+			t.Fatalf("project %q", query)
+		}
+		return func(_, _ string) bool { matches++; return true }, nil
+	}}
+	_, err := searchHistoryExecute(db, &p, nil, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || matches != 2 {
+		t.Fatalf("builder calls %d, matches %d", calls, matches)
+	}
+}
+
+func TestHistoryV3AggregateIndexIntersection(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "agg", "hello")
+	historyExec(t, db, "INSERT INTO messages(session_id,role,text) VALUES ('agg','tool','output')")
+	historyExec(t, db, "INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id='agg'")
+	historyExec(t, db, "INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name,preview,is_error,duration_ms) VALUES ('agg',1,'tool:1','bash','command',1,6000)")
+	role := "dialogue"
+	result, err := historyQueryIn(db, historyTestRequest(core.HistoryQueryReadSession{SessionID: "agg", Role: &role, Aggregate: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := testJSONOf(t, result)
+	if got := testJSONAt(value, "actions_coverage"); got != "complete" {
+		t.Fatalf("coverage %v", got)
+	}
+	if got := testJSONAt(testJSONAt(value, "actions"), "total"); got != int64(0) {
+		t.Fatalf("actions %v", got)
+	}
+}
+
+func TestHistoryV3AggregateForeignRewrite(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "rewritten", "hello")
+	historyExec(t, db, "INSERT INTO messages(session_id,role,text) VALUES ('rewritten','tool','output')")
+	historyExec(t, db, "INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id='rewritten'")
+	historyExec(t, db, "INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name,preview,is_error) VALUES ('rewritten',1,'tool:1','bash','secret',1)")
+	historyExec(t, db, "UPDATE files SET path=path || '.foreign' WHERE session_id='rewritten'")
+	result, err := historyQueryIn(db, historyTestRequest(core.HistoryQueryReadSession{SessionID: "rewritten", Aggregate: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := testJSONOf(t, result)
+	if got := testJSONAt(value, "actions_coverage"); got != "partial" {
+		t.Fatalf("coverage %v", got)
+	}
+	if got := testJSONAt(testJSONAt(value, "actions"), "total"); got != int64(0) {
+		t.Fatalf("stale actions %v", got)
+	}
+}
+
+func TestHistoryV3SliceDialogueAndEmpty(t *testing.T) {
+	messages := []indexedMessage{{i: 0, role: "assistant", text: "answer"}}
+	for i := 1; i <= 20; i++ {
+		messages = append(messages, indexedMessage{i: i, role: "tool", text: "tool"})
+	}
+	begin := int64(-1)
+	role := "dialogue"
+	result, err := historyReadSlice(nil, &brokksessionwiki.SessionRow{}, messages, &core.HistoryQueryReadSession{SliceBegin: &begin, Role: &role, MaxChars: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := testJSONOf(t, result)
+	list := testJSONArray(t, testJSONAt(value, "messages"))
+	if len(list) != 1 || testJSONAt(list[0], "i") != int64(0) {
+		t.Fatalf("dialogue: %#v", value)
+	}
+	start, end := int64(5), int64(2)
+	result, err = historyReadSlice(nil, &brokksessionwiki.SessionRow{}, messages, &core.HistoryQueryReadSession{SliceBegin: &start, SliceEnd: &end, MaxChars: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value = testJSONOf(t, result)
+	slice := testJSONAt(value, "slice")
+	if testJSONAt(slice, "begin") != int64(5) || testJSONAt(slice, "end") != int64(5) || len(testJSONArray(t, testJSONAt(value, "messages"))) != 0 {
+		t.Fatalf("inverted: %#v", value)
+	}
+}
+
+func TestHistoryV3ActionID(t *testing.T) {
+	index := 42
+	for _, id := range []historyActionID{{Kind: "m", Session: "session", ID: "call"}, {Kind: "n", Owner: "owner", Child: "child", ID: "call"}, {Kind: "w", Session: "session", Index: &index, Hash: historyActionHash("bash", "echo")}} {
+		encoded, err := encodeHistoryActionID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeHistoryActionID(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Kind != id.Kind || decoded.Version != 1 {
+			t.Fatalf("decoded %+v", decoded)
+		}
+	}
+}
+
+func TestHistoryV3FiltersApplyToTermCounts(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "old", "common missing")
+	searchTestAdd(t, db, "new", "common other")
+	searchTestStamp(t, db, "old", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+	searchTestStamp(t, db, "new", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z")
+	p := searchTestParams("common missing absent")
+	since := "2026-01-15"
+	p.since = &since
+	result := searchTestRun(t, db, &p, nil)
+	if testJSONAt(result, "time_filter_scope") != "session_overlap" {
+		t.Fatalf("scope %#v", result)
+	}
+	terms := testJSONArray(t, testJSONAt(result, "term_counts"))
+	if len(terms) != 3 || testJSONAt(terms[0], "hits") != int64(1) || testJSONAt(terms[1], "hits") != int64(0) {
+		t.Fatalf("term counts %#v", terms)
+	}
+	p = searchTestParams("***")
+	if _, err := searchTestExecute(db, &p, nil); err == nil {
+		t.Fatal("invalid query accepted")
+	}
+}
+
+func TestHistoryV3AggregateCoverageAndSamples(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "samples", "initial")
+	for i := 1; i <= 7; i++ {
+		historyExec(t, db, "INSERT INTO messages(session_id,role,text) VALUES ('samples','tool','output')")
+		historyExec(t, db, "INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name,preview,is_error,duration_ms) VALUES ('samples',?1,?2,'bash','command',1,6000)", i, fmt.Sprintf("tool:%d", i))
+	}
+	run := func() any {
+		t.Helper()
+		v, err := historyQueryIn(db, historyTestRequest(core.HistoryQueryReadSession{SessionID: "samples", Aggregate: true}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return testJSONOf(t, v)
+	}
+	value := run()
+	if testJSONAt(value, "actions_coverage") != "partial" {
+		t.Fatalf("partial: %#v", value)
+	}
+	if observations := testJSONArray(t, testJSONAt(value, "observations")); len(observations) != 0 {
+		t.Fatalf("partial witness returned observations: %#v", observations)
+	}
+	historyExec(t, db, "INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id='samples'")
+	value = run()
+	observations := testJSONArray(t, testJSONAt(value, "observations"))
+	if len(observations) != 2 {
+		t.Fatalf("observations: %#v", observations)
+	}
+	for _, observation := range observations {
+		samples := testJSONArray(t, testJSONAt(observation, "samples"))
+		if len(samples) != 5 {
+			t.Fatalf("samples %d", len(samples))
+		}
+		for _, sample := range samples {
+			id := testJSONString(t, testJSONAt(sample, "action_id"))
+			if _, err := decodeHistoryActionID(id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	historyExec(t, db, "DROP TABLE mj_tool_actions_sessions")
+	value = run()
+	if testJSONAt(value, "actions_coverage") != "unavailable" {
+		t.Fatalf("unavailable: %#v", value)
+	}
+}
+
+func TestHistoryV3AggregateRootAndTreeUsage(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	root := store.TestSession("z-root", "project")
+	child := store.TestSession("a-child", "project")
+	if err := store.SaveSession(&root); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveSession(&child); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec("INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('a-child','z-root','task')"); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	TagsTestingIndexRow(t, db, "z-root", mjolnirTool)
+	historyExec(t, db, "UPDATE files SET path=?2 WHERE session_id=?1", "z-root", filepath.Join(core.CurrentDataLayout().Root(), "sessions", "z-root"))
+	historyExec(t, db, "INSERT INTO messages(session_id,role,text) VALUES ('z-root','user','hello')")
+	v, err := historyQueryIn(db, historyTestRequest(core.HistoryQueryReadSession{SessionID: "z-root", Aggregate: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := testJSONOf(t, v)
+	usage := testJSONAt(value, "session_usage")
+	if testJSONAt(usage, "root_usage", "scope") != "session_total" || testJSONAt(usage, "tree_usage", "scope") != "tree_total" || testJSONAt(usage, "tree_usage", "subagent_count") != int64(1) {
+		t.Fatalf("usage %#v", usage)
+	}
+}

@@ -285,6 +285,7 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
+	historyExecutor            func(context.Context, core.HistoryRequest, *string) core.HistoryResult
 	ec2Replacement             atomic.Pointer[ec2ReplacementService]
 	forceDestroyPreemptTimeout time.Duration
 	startupRetryBackoff        time.Duration

@@ -404,10 +404,11 @@ func rootCause(err error) error {
 // read must never fail wholesale because one row is unreadable. Each session
 // is classified at most once per query.
 type queryVisibility struct {
-	ownership *topLevelSnapshot
-	cache     *mjimport.NativeScanCache
-	hidden    map[string]bool
-	notices   []string
+	historyDeps *HistoryDeps
+	ownership   *topLevelSnapshot
+	cache       *mjimport.NativeScanCache
+	hidden      map[string]bool
+	notices     []string
 }
 
 func newQueryVisibility(ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) *queryVisibility {

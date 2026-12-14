@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -361,5 +362,53 @@ func TestDaemonPresenceDropsAPendingHistoryQueryAtTheGrace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(directory, DaemonReturnNoticeFile)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHistoryV3ProtocolGate(t *testing.T) {
+	begin := int64(-1)
+	filter := "2026-01-01"
+	project := "/project"
+	before := uint64(10)
+	queries := []struct {
+		name  string
+		query core.HistoryQuery
+		v3    bool
+	}{
+		{"actions", core.HistoryQueryQueryActions{}, true},
+		{"slice", core.HistoryQueryReadSession{SessionID: "s", SliceBegin: &begin}, true},
+		{"aggregate", core.HistoryQueryReadSession{SessionID: "s", Aggregate: true}, true},
+		{"listing", core.HistoryQuerySearchHistory{}, true},
+		{"project", core.HistoryQuerySearchHistory{Query: "x", Project: &project}, true},
+		{"since", core.HistoryQuerySearchHistory{Query: "x", Since: &filter}, true},
+		{"until", core.HistoryQuerySearchHistory{Query: "x", Until: &filter}, true},
+		{"start", core.HistoryQueryReadSession{SessionID: "s", Start: 1, Limit: 10}, false},
+		{"tail", core.HistoryQueryReadSession{SessionID: "s", Tail: true}, false},
+		{"before", core.HistoryQueryReadSession{SessionID: "s", Before: &before}, false},
+		{"search", core.HistoryQuerySearchHistory{Query: "x"}, false},
+	}
+	for _, tc := range queries {
+		for _, version := range []uint32{94, 119, 120} {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, version), func(t *testing.T) {
+				if tc.v3 && version == 94 {
+					return
+				}
+				e := defaultHistoryEndpoint()
+				reply := make(chan core.HistoryResult, 1)
+				e.pending["id"] = &historyPending{request: core.HistoryRequest{RequestID: "id", Query: tc.query}, expires: time.Now().Add(time.Minute), reply: reply}
+				listed := e.RequestsForProtocol(version)
+				if tc.v3 && version == 119 {
+					if len(listed) != 0 {
+						t.Fatal("v3 query listed")
+					}
+					result := <-reply
+					if !result.IsError || !strings.Contains(string(result.Value), "requires controller relay protocol 120") || !strings.Contains(string(result.Value), "newer daemon") {
+						t.Fatalf("%s", result.Value)
+					}
+				} else if len(listed) != 1 {
+					t.Fatalf("listed %d", len(listed))
+				}
+			})
+		}
 	}
 }

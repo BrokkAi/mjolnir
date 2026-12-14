@@ -4994,11 +4994,11 @@ func (a *ApiBackend) UsageRollup(ctx context.Context, query core.UsageRollupQuer
 		}
 		var matcher func(string, string, string) bool
 		if query.Project != nil {
-			catalog, err := store.ReadProjectCatalog()
+			var err error
+			matcher, err = historyProjectMatcher(*query.Project, config)
 			if err != nil {
 				return nil, err
 			}
-			matcher = usageProjectMatcher(*query.Project, catalog, config.Bundles)
 		}
 		report, err := store.LoadUsageRollup(query, pricing, providers, matcher, wiki)
 		if err != nil {
@@ -5031,6 +5031,14 @@ func loadUsageWikiMeta(connection store.Queryer, dataDir string) (map[string]sto
 		}
 	}
 	return metadata, rows.Err()
+}
+
+func historyProjectMatcher(project string, config core.Config) (func(string, string, string) bool, error) {
+	catalog, err := store.ReadProjectCatalog()
+	if err != nil {
+		return nil, err
+	}
+	return usageProjectMatcher(project, catalog, config.Bundles), nil
 }
 
 func usageProjectMatcher(project string, catalog core.ProjectCatalogView, bundles map[string]core.ProjectBundle) func(string, string, string) bool {
@@ -5076,7 +5084,10 @@ func usageProjectMatcher(project string, catalog core.ProjectCatalogView, bundle
 			return false
 		}
 		normalized := core.NormalizeProjectPath(dir)
-		return normalized == wanted || strings.HasPrefix(normalized, wanted+"/.mj/clones/") || (bare && core.ProjectBasename(normalized) == wanted)
+		if at := strings.Index(normalized, "/.mj/clones/"); at >= 0 {
+			normalized = normalized[:at]
+		}
+		return normalized == wanted || (bare && core.ProjectBasename(normalized) == wanted)
 	}
 }
 

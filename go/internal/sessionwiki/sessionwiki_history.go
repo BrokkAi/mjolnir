@@ -21,6 +21,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -34,6 +35,29 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+// HistoryDeps are daemon-owned services used by history queries.
+type HistoryDeps struct {
+	ToolDetailLoader func(context.Context, string, string) (core.ToolCallDetailResult, error)
+	ProjectMatcher   func(string) (func(string, string) bool, error)
+	UsagePricing     func() (store.UsagePricingContext, error)
+}
+
+type HistoryDepsHolder struct{ value atomic.Pointer[HistoryDeps] }
+
+func (h *HistoryDepsHolder) Store(deps *HistoryDeps) { h.value.Store(deps) }
+func NewHistoryExecutor(holder *HistoryDepsHolder) func(context.Context, core.HistoryRequest, *string) core.HistoryResult {
+	return func(ctx context.Context, request core.HistoryRequest, caller *string) core.HistoryResult {
+		var deps *HistoryDeps
+		if holder != nil {
+			deps = holder.value.Load()
+		}
+		return historyExecuteWith(ctx, historyPermits, request, caller, func(req *core.HistoryRequest, budget *historyQueryBudget, caller *string) (any, error) {
+			budget.deps = deps
+			return historyQuery(req, budget, caller)
+		})
+	}
+}
 
 // historyWork is Rust's `Work`: one request's query, run under a budget.
 type historyWork func(request *core.HistoryRequest, budget *historyQueryBudget, callerSessionID *string) (any, error)
@@ -89,6 +113,7 @@ func HistoryExecute(ctx context.Context, request core.HistoryRequest, callerSess
 // Rust's CancelOnDrop, which sets cancel when the waiting future is dropped,
 // is the caller's context ending in historyRunBounded.
 type historyQueryBudget struct {
+	deps     *HistoryDeps
 	ctx      context.Context
 	deadline time.Time
 }
@@ -502,7 +527,7 @@ func historyQuery(request *core.HistoryRequest, budget *historyQueryBudget, call
 		return nil, err
 	}
 	cache := mjimport.NativeScanCacheShared()
-	value, err := historyQueryInFor(queryer, request, &ownership, cache, callerSessionID)
+	value, err := historyQueryInForDepsContext(budget.ctx, queryer, request, &ownership, cache, callerSessionID, budget.deps)
 	if err != nil {
 		return nil, err
 	}
@@ -528,8 +553,17 @@ func historyQuery(request *core.HistoryRequest, budget *historyQueryBudget, call
 // historyQueryInFor is Rust's `query_in_for`: one request against an open
 // index, on behalf of callerSessionID.
 func historyQueryInFor(conn store.Queryer, request *core.HistoryRequest, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache, callerSessionID *string) (any, error) {
+	return historyQueryInForDeps(conn, request, ownership, cache, callerSessionID, nil)
+}
+
+func historyQueryInForDeps(conn store.Queryer, request *core.HistoryRequest, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache, callerSessionID *string, deps *HistoryDeps) (any, error) {
+	return historyQueryInForDepsContext(context.Background(), conn, request, ownership, cache, callerSessionID, deps)
+}
+
+func historyQueryInForDepsContext(ctx context.Context, conn store.Queryer, request *core.HistoryRequest, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache, callerSessionID *string, deps *HistoryDeps) (any, error) {
 	visibility := newQueryVisibility(ownership, cache)
-	value, err := historyRunQuery(conn, request, visibility, callerSessionID)
+	visibility.historyDeps = deps
+	value, err := historyRunQueryContext(ctx, conn, request, visibility, callerSessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -553,8 +587,10 @@ func historyQueryInFor(conn store.Queryer, request *core.HistoryRequest, ownersh
 // only they wait for a tokenizer migration. The rest work on a trigram index
 // at once.
 func historyReadsFullText(request *core.HistoryRequest) bool {
-	switch request.Query.(type) {
-	case core.HistoryQuerySearchHistory, core.HistoryQuerySearchSessions:
+	switch q := request.Query.(type) {
+	case core.HistoryQuerySearchHistory:
+		return strings.TrimSpace(q.Query) != ""
+	case core.HistoryQuerySearchSessions:
 		return true
 	default:
 		return false
@@ -591,14 +627,21 @@ func historyWaitForTokenizerMigration(ctx context.Context, timeout time.Duration
 // historyRunQuery is Rust's `run_query`: one request against an open index
 // under one query's visibility.
 func historyRunQuery(conn store.Queryer, request *core.HistoryRequest, visibility *queryVisibility, callerSessionID *string) (any, error) {
+	return historyRunQueryContext(context.Background(), conn, request, visibility, callerSessionID)
+}
+
+func historyRunQueryContext(ctx context.Context, conn store.Queryer, request *core.HistoryRequest, visibility *queryVisibility, callerSessionID *string) (any, error) {
 	switch query := request.Query.(type) {
+	case core.HistoryQueryQueryActions:
+		return historyQueryActions(ctx, conn, visibility.historyDeps, visibility, callerSessionID, &query)
 	case core.HistoryQuerySearchHistory:
 		var sessionIDs []string
 		if query.SessionIDs != nil {
 			sessionIDs = *query.SessionIDs
 		}
 		return searchHistoryExecute(conn, &searchHistoryParams{
-			query:           query.Query,
+			query:   strings.TrimSpace(query.Query),
+			project: query.Project, since: query.Since, until: query.Until,
 			sessionIDs:      core.MergedSearchHistorySessionIDs(sessionIDs, query.SessionID),
 			role:            query.Role,
 			order:           query.Order,
@@ -645,6 +688,12 @@ func historyRunQuery(conn store.Queryer, request *core.HistoryRequest, visibilit
 		messages, err := indexedMessagesLoad(conn, row.SessionID)
 		if err != nil {
 			return nil, err
+		}
+		if query.Aggregate {
+			return historyReadAggregate(conn, visibility.historyDeps, visibility.ownershipSnapshot(), row, messages, &query)
+		}
+		if query.SliceBegin != nil || query.SliceEnd != nil {
+			return historyReadSlice(visibility.ownershipSnapshot(), row, messages, &query)
 		}
 		page := historyPageRequest{
 			start:    historyInt(query.Start),
@@ -972,4 +1021,115 @@ func historyForwardPage(matching []*indexedMessage, request *historyPageRequest,
 		earlier = jsonvalue.Object{{Key: "before", Value: matching[pos0].i}}
 	}
 	return historyPageParts{page: page, next: next, earlier: earlier}
+}
+
+// resolvePythonSlice normalizes signed bounds before converting them to int.
+func resolvePythonSlice(n int, begin, end *int64) (int, int) {
+	bound := func(p *int64, fallback int) int {
+		if p == nil {
+			return fallback
+		}
+		v := *p
+		if v < 0 {
+			if v < -int64(n) {
+				return 0
+			}
+			v += int64(n)
+		}
+		if v > int64(n) {
+			return n
+		}
+		return int(v)
+	}
+	return bound(begin, 0), bound(end, n)
+}
+
+func historyReadSlice(ownership *topLevelSnapshot, row *brokksessionwiki.SessionRow, messages []indexedMessage, query *core.HistoryQueryReadSession) (any, error) {
+	matching := make([]*indexedMessage, 0, len(messages))
+	for i := range messages {
+		if historyMatchesRole(query.Role, messages[i].role) {
+			matching = append(matching, &messages[i])
+		}
+	}
+	lo, hi := resolvePythonSlice(len(matching), query.SliceBegin, query.SliceEnd)
+	if hi < lo {
+		hi = lo
+	}
+	right := (query.SliceBegin != nil && *query.SliceBegin < 0 && query.SliceEnd == nil) || (query.SliceEnd != nil && *query.SliceEnd < 0)
+	if right && hi-lo > 1 && query.Offset != 0 {
+		return nil, errors.New("offset cannot be combined with a multi-message tail slice")
+	}
+	remaining := historyBudget(historyInt(query.MaxChars))
+	offset := historyInt(query.Offset)
+	var cap *int
+	if query.MaxMessageChars != nil && *query.MaxMessageChars > 0 {
+		c := min(historyBudget(historyInt(*query.MaxMessageChars)), remaining)
+		cap = &c
+	}
+	page := []any{}
+	var next, earlier any
+	cursor := func(start, end int) jsonvalue.Object {
+		return jsonvalue.Object{{Key: "slice_begin", Value: start}, {Key: "slice_end", Value: end}}
+	}
+	if right {
+		first := hi
+		for i := hi - 1; i >= lo && i >= 0; i-- {
+			skip := 0
+			if i == hi-1 {
+				skip = offset
+			}
+			wanted := max(utf8.RuneCountInString(matching[i].text)-skip, 0)
+			if cap != nil {
+				wanted = min(wanted, *cap)
+			}
+			if len(page) > 0 && (remaining == 0 || wanted > remaining) {
+				break
+			}
+			take := min(wanted, remaining)
+			value, part := historyTakeMessage(matching[i], skip, take)
+			page = append(page, value)
+			first = i
+			remaining -= utf8.RuneCountInString(part.text)
+			if part.nextOffset != nil && cap == nil {
+				next = append(cursor(i, i+1), jsonvalue.Member{Key: "offset", Value: *part.nextOffset})
+				break
+			}
+		}
+		slices.Reverse(page)
+		if first > lo && hi > lo {
+			earlier = cursor(lo, first)
+		}
+	} else {
+		for i := lo; i < hi; i++ {
+			if len(page) > 0 && remaining == 0 {
+				next = cursor(i, hi)
+				break
+			}
+			skip := 0
+			if i == lo {
+				skip = offset
+			}
+			wanted := max(utf8.RuneCountInString(matching[i].text)-skip, 0)
+			if cap != nil {
+				wanted = min(wanted, *cap)
+				if len(page) > 0 && wanted > remaining {
+					next = cursor(i, hi)
+					break
+				}
+			}
+			value, part := historyTakeMessage(matching[i], skip, min(wanted, remaining))
+			page = append(page, value)
+			remaining -= utf8.RuneCountInString(part.text)
+			if part.nextOffset != nil && cap == nil {
+				next = append(cursor(i, hi), jsonvalue.Member{Key: "offset", Value: *part.nextOffset})
+				break
+			}
+		}
+	}
+	result := historySessionResponse(ownership, row, len(messages), page, next, earlier).(jsonvalue.Object)
+	if query.Role != nil {
+		result = append(result, jsonvalue.Member{Key: "filtered_messages", Value: len(matching)})
+	}
+	result = append(result, jsonvalue.Member{Key: "slice", Value: jsonvalue.Object{{Key: "begin", Value: lo}, {Key: "end", Value: hi}}})
+	return result, nil
 }

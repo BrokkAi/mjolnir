@@ -12,24 +12,27 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // searchHistoryParams is one search_history request.
 type searchHistoryParams struct {
-	query           string
-	sessionIDs      []string
-	role            *string
-	order           *string
-	limit           int
-	contextMessages int
-	maxChars        int
-	cursor          *string
+	query                 string
+	project, since, until *string
+	sessionIDs            []string
+	role                  *string
+	order                 *string
+	limit                 int
+	contextMessages       int
+	maxChars              int
+	cursor                *string
 }
 
 // defaultSearchHistoryParams is Rust's `Default` for SearchHistoryParams.
@@ -49,10 +52,10 @@ type searchHistoryFileMeta struct {
 // moves a session toward the front, never back past a cursor already issued.
 func (m *searchHistoryFileMeta) recency() string {
 	if m.row.LastActive != nil {
-		return *m.row.LastActive
+		return searchHistoryTimeKey(*m.row.LastActive)
 	}
 	if m.row.Started != nil {
-		return *m.row.Started
+		return searchHistoryTimeKey(*m.row.Started)
 	}
 	return ""
 }
@@ -61,10 +64,10 @@ func (m *searchHistoryFileMeta) recency() string {
 // update cannot move an already returned session past a cursor.
 func (m *searchHistoryFileMeta) age() string {
 	if m.row.Started != nil {
-		return *m.row.Started
+		return searchHistoryTimeKey(*m.row.Started)
 	}
 	if m.row.LastActive != nil {
-		return *m.row.LastActive
+		return searchHistoryTimeKey(*m.row.LastActive)
 	}
 	return ""
 }
@@ -74,6 +77,32 @@ func (m *searchHistoryFileMeta) orderKey(newest bool) string {
 		return m.recency()
 	}
 	return m.age()
+}
+
+func searchHistoryParseTime(raw string) (time.Time, bool) {
+	t, ok := core.ParseChronoRFC3339(raw)
+	if ok {
+		return t, true
+	}
+	t, err := time.Parse("2006-01-02", raw)
+	return t, err == nil
+}
+
+func searchHistoryTimeKey(raw string) string {
+	t, ok := searchHistoryParseTime(raw)
+	if !ok {
+		return ""
+	}
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
+}
+
+func searchHistoryProjectMatch(stored, query string) bool {
+	stored = core.NormalizeProjectPath(stored)
+	query = core.NormalizeProjectPath(query)
+	if i := strings.Index(stored, "/.mj/clones/"); i >= 0 {
+		stored = stored[:i]
+	}
+	return stored != "" && (stored == query || (!strings.Contains(query, "/") && core.ProjectBasename(stored) == query))
 }
 
 const searchHistoryAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -291,12 +320,68 @@ func searchHistoryExecute(conn store.Queryer, params *searchHistoryParams, calle
 		defer snapshot.Rollback()
 		conn = snapshot
 	}
-	if err := ensureSearchTokenizer(conn); err != nil {
-		return nil, err
+	listing := strings.TrimSpace(params.query) == ""
+	if !listing {
+		if err := ensureSearchTokenizer(conn); err != nil {
+			return nil, err
+		}
 	}
 	files, err := searchHistoryFiles(conn)
 	if err != nil {
 		return nil, err
+	}
+	var since, until *time.Time
+	if params.since != nil {
+		t, err := core.ParseHistoryTimeBound(*params.since, false)
+		if err != nil {
+			return nil, err
+		}
+		t = t.UTC()
+		since = &t
+	}
+	if params.until != nil {
+		t, err := core.ParseHistoryTimeBound(*params.until, true)
+		if err != nil {
+			return nil, err
+		}
+		t = t.UTC()
+		until = &t
+	}
+	var projectMatcher func(string, string) bool
+	if params.project != nil {
+		projectMatcher = func(_ string, project string) bool { return searchHistoryProjectMatch(project, *params.project) }
+		if visibility.historyDeps != nil && visibility.historyDeps.ProjectMatcher != nil {
+			projectMatcher, err = visibility.historyDeps.ProjectMatcher(*params.project)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	for id, meta := range files {
+		if params.project != nil {
+			match := projectMatcher(id, meta.row.Project)
+			if !match {
+				delete(files, id)
+				continue
+			}
+		}
+		var start, end time.Time
+		var hasStart, hasEnd bool
+		if meta.row.Started != nil {
+			start, hasStart = searchHistoryParseTime(*meta.row.Started)
+		}
+		if meta.row.LastActive != nil {
+			end, hasEnd = searchHistoryParseTime(*meta.row.LastActive)
+		}
+		if !hasStart && hasEnd {
+			start, hasStart = end, true
+		}
+		if !hasEnd && hasStart {
+			end, hasEnd = start, true
+		}
+		if (since != nil && (!hasEnd || end.Before(*since))) || (until != nil && (!hasStart || start.After(*until))) {
+			delete(files, id)
+		}
 	}
 	parsed := parseQuery(params.query)
 	if len(parsed.ignoredTerms) > 0 {
@@ -367,11 +452,15 @@ func searchHistoryExecute(conn store.Queryer, params *searchHistoryParams, calle
 		unresolved = append(unresolved, entry)
 	}
 	fts, ok := compileFTSMatch(parsed.groups)
-	if !ok {
-		return searchHistoryFinish(jsonvalue.Object{{Key: "sessions", Value: []any{}}}, unresolved, visibility), nil
+	if !listing && !ok {
+		return nil, errors.New("search query contains no searchable terms")
 	}
-	if !global && len(scope) == 0 {
-		return searchHistoryFinish(jsonvalue.Object{{Key: "sessions", Value: []any{}}}, unresolved, visibility), nil
+	if !listing && !global && len(scope) == 0 {
+		result := jsonvalue.Object{{Key: "sessions", Value: []any{}}}
+		if since != nil || until != nil {
+			result.Set("time_filter_scope", "session_overlap")
+		}
+		return searchHistoryFinish(result, unresolved, visibility), nil
 	}
 	newest := true
 	if params.order != nil {
@@ -403,7 +492,7 @@ func searchHistoryExecute(conn store.Queryer, params *searchHistoryParams, calle
 	if callerSessionID != nil {
 		fingerprintCaller = *callerSessionID
 	}
-	fingerprintInput, err := jsonvalue.Marshal([]any{fts, fingerprintScope, fingerprintRole, order, fingerprintCaller})
+	fingerprintInput, err := jsonvalue.Marshal([]any{fts, fingerprintScope, fingerprintRole, order, fingerprintCaller, listing, params.project, since, until})
 	if err != nil {
 		return nil, err
 	}
@@ -413,11 +502,14 @@ func searchHistoryExecute(conn store.Queryer, params *searchHistoryParams, calle
 	var cursor jsonvalue.Object
 	hasCursor := false
 	if params.cursor != nil {
-		cursor, err = searchHistoryCheckCursor(*params.cursor, fingerprint, order, global)
+		cursor, err = searchHistoryCheckCursor(*params.cursor, fingerprint, order, global || listing)
 		if err != nil {
 			return nil, err
 		}
 		hasCursor = true
+	}
+	if listing {
+		return searchHistoryList(files, scope, global, callerSessionID, visibility, newest, fingerprint, order, cursor, hasCursor, params.limit, unresolved, since != nil || until != nil)
 	}
 	var scopeFilter []string
 	if !global {
@@ -706,6 +798,9 @@ func searchHistoryExecute(conn store.Queryer, params *searchHistoryParams, calle
 		sessionValues = append(sessionValues, value)
 	}
 	result := jsonvalue.Object{{Key: "sessions", Value: sessionValues}}
+	if since != nil || until != nil {
+		result.Set("time_filter_scope", "session_overlap")
+	}
 	if omitted > 0 {
 		result.Set("self_hits_omitted", omitted)
 	}
@@ -942,4 +1037,64 @@ func searchHistoryTermCounts(conn store.Queryer, groups [][]queryAtom, files map
 		counts = append(counts, value)
 	}
 	return counts, nil
+}
+
+func searchHistoryList(files map[string]*searchHistoryFileMeta, scope []string, global bool, caller *string, visibility *queryVisibility, newest bool, fingerprint, order string, cursor jsonvalue.Object, hasCursor bool, limit int, unresolved []any, filteredTime bool) (any, error) {
+	sessions := []string{}
+	omitted := 0
+	for id, meta := range files {
+		if visibility.isChildLenient(&meta.row) || (!global && !slices.Contains(scope, id)) {
+			continue
+		}
+		if global && caller != nil && id == *caller {
+			omitted++
+			continue
+		}
+		sessions = append(sessions, id)
+	}
+	slices.SortFunc(sessions, func(a, b string) int {
+		c := cmp.Or(strings.Compare(files[a].orderKey(newest), files[b].orderKey(newest)), strings.Compare(a, b))
+		if newest {
+			return -c
+		}
+		return c
+	})
+	total := len(sessions)
+	if hasCursor {
+		key, _ := searchHistoryString(searchHistoryMember(cursor, "r"))
+		id, _ := searchHistoryString(searchHistoryMember(cursor, "s"))
+		sessions = slices.DeleteFunc(sessions, func(s string) bool {
+			c := cmp.Or(strings.Compare(files[s].orderKey(newest), key), strings.Compare(s, id))
+			if newest {
+				return c >= 0
+			}
+			return c <= 0
+		})
+	}
+	limit = min(max(limit, 1), 50)
+	more := len(sessions) > limit
+	sessions = sessions[:min(limit, len(sessions))]
+	values := []any{}
+	for _, id := range sessions {
+		r := &files[id].row
+		item := jsonvalue.Object{{Key: "session_id", Value: id}, {Key: "title", Value: brokksessionwiki.Redact(r.Title)}, {Key: "tool", Value: r.Tool}, {Key: "project", Value: r.Project}, {Key: "started", Value: searchHistoryOptionalString(r.Started)}, {Key: "ended", Value: searchHistoryOptionalString(r.LastActive)}, {Key: "indexed_at", Value: searchHistoryOptionalString(r.IndexedAt)}, {Key: "total_messages", Value: r.MsgCount}, {Key: "archived", Value: r.Archived}}
+		if active, known := historyResponseActive(visibility.ownershipSnapshot(), r); known {
+			item.Set("active", active)
+		}
+		values = append(values, item)
+	}
+	var next any
+	if more && len(sessions) > 0 {
+		id := sessions[len(sessions)-1]
+		raw, err := jsonvalue.Marshal(jsonvalue.Object{{Key: "v", Value: 1}, {Key: "o", Value: order}, {Key: "s", Value: id}, {Key: "r", Value: files[id].orderKey(newest)}, {Key: "i", Value: nil}, {Key: "f", Value: fingerprint}})
+		if err != nil {
+			return nil, err
+		}
+		next = searchHistoryEncode(raw)
+	}
+	result := jsonvalue.Object{{Key: "mode", Value: "list"}, {Key: "sessions", Value: values}, {Key: "total_matched", Value: total}, {Key: "next_cursor", Value: next}, {Key: "self_omitted", Value: omitted}, {Key: "unresolved_sessions", Value: unresolved}}
+	if filteredTime {
+		result.Set("time_filter_scope", "session_overlap")
+	}
+	return searchHistoryFinish(result, unresolved, visibility), nil
 }

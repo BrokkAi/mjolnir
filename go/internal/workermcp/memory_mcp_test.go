@@ -106,14 +106,40 @@ func TestMcpRegistersHistoryToolsWithoutProjectDocumentTools(t *testing.T) {
 			t.Fatalf("unexpected document tool %s", name)
 		}
 	}
-	if !slices.Equal(names, []string{"search_history", "read_session"}) {
+	if !slices.Equal(names, []string{"search_history", "read_session", "query_actions"}) {
 		t.Fatalf("%q", names)
 	}
 	read := mcpField(mcpField(reply, "result", "tools").([]any)[1], "inputSchema", "properties").(map[string]any)
-	for _, key := range []string{"tail", "before", "role", "max_message_chars"} {
+	for _, key := range []string{"slice_begin", "slice_end", "aggregate", "role", "offset", "max_chars", "max_message_chars"} {
 		if _, ok := read[key]; !ok {
 			t.Fatalf("read_session must expose %s", key)
 		}
+	}
+	for _, key := range []string{"start", "tail", "before", "limit"} {
+		if _, ok := read[key]; ok {
+			t.Fatalf("read_session advertises legacy %s", key)
+		}
+	}
+	tools := mcpField(reply, "result", "tools").([]any)
+	if required := mcpField(tools[0], "inputSchema", "required").([]any); slices.Contains(required, any("query")) {
+		t.Fatal("query must be optional")
+	}
+	actions := mcpField(tools[2], "inputSchema", "properties").(map[string]any)
+	for _, key := range []string{"action_id", "session_id", "session_ids", "include_subagents", "project", "tool", "command", "search", "failed_only", "exit_code", "min_duration_ms", "since", "until", "summary_only", "include_input", "include_output", "output_limit", "limit", "cursor"} {
+		if _, ok := actions[key]; !ok {
+			t.Fatalf("query_actions missing %s", key)
+		}
+	}
+	for _, key := range []string{"slice_begin", "slice_end"} {
+		if got := mcpField(read, key, "type").([]any); !slices.Equal(got, []any{"integer", "null"}) {
+			t.Fatalf("%s type: %v", key, got)
+		}
+	}
+	if required := mcpField(tools[1], "inputSchema", "required").([]any); !slices.Equal(required, []any{"session_id"}) {
+		t.Fatalf("read required: %v", required)
+	}
+	if len(actions) != 19 {
+		t.Fatalf("query_actions properties: %v", actions)
 	}
 	if got := mcpField(read, "max_message_chars", "minimum"); got != float64(0) {
 		t.Fatalf("%v", got)
@@ -125,6 +151,11 @@ func TestMcpRegistersHistoryToolsWithoutProjectDocumentTools(t *testing.T) {
 		t.Fatalf("%v", mcpField(read, "role", "enum"))
 	}
 	search := mcpField(mcpField(reply, "result", "tools").([]any)[0], "inputSchema", "properties").(map[string]any)
+	for _, key := range []string{"query", "project", "since", "until"} {
+		if _, ok := search[key]; !ok {
+			t.Fatalf("search_history missing %s", key)
+		}
+	}
 	if _, ok := search["session_id"]; ok {
 		t.Fatal("alias must stay unadvertised")
 	}
@@ -251,5 +282,20 @@ func TestSearchHistoryAcceptsBothSessionSpellingsAndLegacyToolsStillDispatch(t *
 		if err == nil || !strings.Contains(err.Error(), "unknown variant") {
 			t.Fatalf("%s: %v", removed.name, err)
 		}
+	}
+}
+
+func TestV3HistoryToolsForwardArguments(t *testing.T) {
+	search := forwardedQuery(t, jsonvalue.Object{{Key: "project", Value: "/project"}, {Key: "since", Value: "2026-01-01"}}, "search_history").(core.HistoryQuerySearchHistory)
+	if search.Query != "" || search.Project == nil || *search.Project != "/project" || search.Since == nil {
+		t.Fatalf("%+v", search)
+	}
+	read := forwardedQuery(t, jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "slice_begin", Value: -1}, {Key: "aggregate", Value: true}}, "read_session").(core.HistoryQueryReadSession)
+	if read.SliceBegin == nil || *read.SliceBegin != -1 || !read.Aggregate {
+		t.Fatalf("%+v", read)
+	}
+	action := forwardedQuery(t, jsonvalue.Object{{Key: "action_id", Value: "id"}, {Key: "include_input", Value: true}, {Key: "include_output", Value: true}, {Key: "output_limit", Value: 100}}, "query_actions").(core.HistoryQueryQueryActions)
+	if action.ActionID == nil || *action.ActionID != "id" || !action.IncludeInput || !action.IncludeOutput || action.OutputLimit == nil || *action.OutputLimit != 100 {
+		t.Fatalf("%+v", action)
 	}
 }
