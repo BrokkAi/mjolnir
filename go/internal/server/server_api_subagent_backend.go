@@ -190,7 +190,6 @@ type SubagentBackend interface {
 	CreateWorkspace(ctx context.Context, name string) (core.WorkspaceRecord, error)
 	RefreshWorkspaces(ctx context.Context) error
 	CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error
-	CancelWorkspaceClose(id string) error
 	ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error)
 	RemoveProject(ctx context.Context, id string) error
 	// SetConfig changes one setting on the session's live actor
@@ -511,10 +510,6 @@ func (SubagentBackendDefaults) RefreshWorkspaces(ctx context.Context) error { re
 
 func (SubagentBackendDefaults) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
 	return ApiFailureUnavailablef("workspace close is unavailable")
-}
-
-func (SubagentBackendDefaults) CancelWorkspaceClose(id string) error {
-	return ApiFailureUnavailablef("workspace close cancellation is unavailable")
 }
 
 func (SubagentBackendDefaults) ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error) {

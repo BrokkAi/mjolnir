@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -34,8 +35,137 @@ func (c *capacityProbeSet) refreshing(reading *core.TargetCapacityState) bool {
 // spawnDaemonCapacityPoller is the daemon's capacity poller, over
 // sampleCapacityTarget. It ends when the target feed's sender closes or the
 // update receiver closes.
-func spawnDaemonCapacityPoller() (*async.WatchSender[capacityProbeSet], async.MpscSender[struct{}], *async.MpscReceiver[capacityPollUpdate]) {
-	return spawnCapacityPollerWith(sampleCapacityTarget)
+func spawnDaemonCapacityPoller(probes *capacityProbeState) (*async.WatchSender[capacityProbeSet], async.MpscSender[struct{}], *async.MpscReceiver[capacityPollUpdate]) {
+	return spawnCapacityPollerWithState(sampleCapacityTarget, probes)
+}
+
+// capacityProbeExpectedStop reports whether err is a typed cancellation or
+// shutdown rather than a failure of the probe task.
+func capacityProbeExpectedStop(err error) bool {
+	return errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, core.ErrOperationCancelled) ||
+		core.IsRuntimeShuttingDown(err)
+}
+
+// capacityProbeFailure carries a recovered panic from a probe task alongside
+// the error reported to callers. Timeout callers still report the timeout; the
+// panic cause tells the probe owner to hold the target until its inputs change.
+type capacityProbeFailure struct {
+	err      error
+	cause    error
+	timedOut bool
+}
+
+func (f *capacityProbeFailure) Error() string { return f.err.Error() }
+func (f *capacityProbeFailure) Unwrap() error { return f.err }
+
+type capacityProbePanic struct {
+	cause    error
+	timedOut bool
+}
+
+func capacityProbePanicOf(err error) (capacityProbePanic, bool) {
+	var failure *capacityProbeFailure
+	if errors.As(err, &failure) {
+		return capacityProbePanic{cause: failure.cause, timedOut: failure.timedOut}, true
+	}
+	return capacityProbePanic{}, false
+}
+
+// capacityProbeState owns each target's held panic disposition. A target whose
+// probe task panicked is not sampled again while it keeps the same schedule
+// identity and refresh generation; a changed target or a new refresh request
+// admits one retry.
+type capacityProbeState struct {
+	mu       sync.Mutex
+	panicked map[string]capacityProbeHold
+}
+
+type capacityProbeHold struct {
+	target     core.DeploymentCapacityTarget
+	generation uint64
+	err        error
+}
+
+func newCapacityProbeState() *capacityProbeState {
+	return &capacityProbeState{panicked: map[string]capacityProbeHold{}}
+}
+
+func (s *capacityProbeState) held(target *core.DeploymentCapacityTarget, generation uint64) (error, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hold, ok := s.panicked[target.ID]
+	if !ok {
+		return nil, false
+	}
+	if generation > hold.generation || !target.SameScheduleIdentity(&hold.target) {
+		delete(s.panicked, target.ID)
+		return nil, false
+	}
+	return hold.err, true
+}
+
+func (s *capacityProbeState) reconcile(targets []core.DeploymentCapacityTarget, generation uint64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, hold := range s.panicked {
+		if generation > hold.generation {
+			delete(s.panicked, id)
+			continue
+		}
+		index := slices.IndexFunc(targets, func(target core.DeploymentCapacityTarget) bool { return target.ID == id })
+		if index < 0 || !targets[index].SameScheduleIdentity(&hold.target) {
+			delete(s.panicked, id)
+		}
+	}
+}
+
+func logCapacityProbePanic(targetID string, panicErr error, timedOut bool) {
+	if timedOut {
+		slog.Error("timed-out capacity probe task failed", "target_id", targetID, "error", panicErr)
+	} else {
+		slog.Error("capacity probe task panicked", "target_id", targetID, "error", panicErr)
+	}
+}
+
+func (s *capacityProbeState) recordPanic(target core.DeploymentCapacityTarget, generation uint64, resultErr, panicErr error, timedOut bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if hold, ok := s.panicked[target.ID]; ok {
+		if hold.generation > generation {
+			s.mu.Unlock()
+			return
+		}
+		if hold.generation == generation && target.SameScheduleIdentity(&hold.target) {
+			s.mu.Unlock()
+			return
+		}
+	}
+	s.panicked[target.ID] = capacityProbeHold{target: target, generation: generation, err: resultErr}
+	s.mu.Unlock()
+	logCapacityProbePanic(target.ID, panicErr, timedOut)
+}
+
+func (s *capacityProbeState) sample(ctx context.Context, generation uint64, target core.DeploymentCapacityTarget, collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) (core.DeploymentCapacityUsage, bool, error) {
+	if err, held := s.held(&target, generation); held {
+		return core.DeploymentCapacityUsage{}, false, err
+	}
+	usage, found, err := collect(ctx, target)
+	if err != nil {
+		if panicInfo, ok := capacityProbePanicOf(err); ok {
+			s.recordPanic(target, generation, err, panicInfo.cause, panicInfo.timedOut)
+		}
+	}
+	return usage, found, err
 }
 
 // Sample one deployment host now. The periodic poller and launch admission
@@ -69,7 +199,7 @@ func sampleCapacityTarget(ctx context.Context, target core.DeploymentCapacityTar
 	finished := func() (core.DeploymentCapacityUsage, bool, error) {
 		result, err := probe.Join(context.Background())
 		if err != nil {
-			return core.DeploymentCapacityUsage{}, false, err
+			return core.DeploymentCapacityUsage{}, false, &capacityProbeFailure{err: err, cause: err}
 		}
 		return result.usage, result.found, result.err
 	}
@@ -81,12 +211,22 @@ func sampleCapacityTarget(ctx context.Context, target core.DeploymentCapacityTar
 		// outlives this call.
 		cancel()
 		if _, _, err := finished(); err != nil {
+			if panicInfo, ok := capacityProbePanicOf(err); ok {
+				return core.DeploymentCapacityUsage{}, false, &capacityProbeFailure{
+					err:      errors.New("capacity probe timed out: deadline has elapsed"),
+					cause:    panicInfo.cause,
+					timedOut: true,
+				}
+			}
 			slog.Debug("an abandoned capacity probe ended", "target_id", target.ID, "error", err)
 		}
 		return core.DeploymentCapacityUsage{}, false, errors.New("capacity probe timed out: deadline has elapsed")
 	case <-ctx.Done():
 		cancel()
 		if _, _, err := finished(); err != nil {
+			if panicInfo, ok := capacityProbePanicOf(err); ok {
+				return core.DeploymentCapacityUsage{}, false, &capacityProbeFailure{err: ctx.Err(), cause: panicInfo.cause}
+			}
 			slog.Debug("an abandoned capacity probe ended", "target_id", target.ID, "error", err)
 		}
 		return core.DeploymentCapacityUsage{}, false, ctx.Err()
@@ -97,20 +237,24 @@ func sampleCapacityTarget(ctx context.Context, target core.DeploymentCapacityTar
 // per target, started on the interval, on a refresh trigger and on a changed
 // target, and never two at once for one target.
 func spawnCapacityPollerWith(collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) (*async.WatchSender[capacityProbeSet], async.MpscSender[struct{}], *async.MpscReceiver[capacityPollUpdate]) {
+	return spawnCapacityPollerWithState(collect, newCapacityProbeState())
+}
+
+func spawnCapacityPollerWithState(collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error), probes *capacityProbeState) (*async.WatchSender[capacityProbeSet], async.MpscSender[struct{}], *async.MpscReceiver[capacityPollUpdate]) {
 	targetsTx, targetsRx := async.NewWatch(capacityProbeSet{})
 	updatesTx, updatesRx := async.NewMpsc[capacityPollUpdate](64)
 	triggersTx, triggersRx := async.NewMpsc[struct{}](1)
 	goLogged("the capacity poller", func() {
-		runCapacityPoller(collect, targetsRx, updatesTx, triggersRx)
+		runCapacityPoller(collect, probes, targetsRx, updatesTx, triggersRx)
 	})
 	return targetsTx, triggersTx, updatesRx
 }
 
-func runCapacityPoller(collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error), targetsRx *async.WatchReceiver[capacityProbeSet], updates async.MpscSender[capacityPollUpdate], triggersRx *async.MpscReceiver[struct{}]) {
+func runCapacityPoller(collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error), probes *capacityProbeState, targetsRx *async.WatchReceiver[capacityProbeSet], updates async.MpscSender[capacityPollUpdate], triggersRx *async.MpscReceiver[struct{}]) {
 	ctx := context.Background()
 	defer targetsRx.Close()
 	var inputs capacityProbeSet
-	samples := newCapacitySamples(ctx)
+	samples := newCapacitySamples(ctx, probes)
 	// A pass slower than the interval collapses the ticks it missed instead
 	// of stacking another behind it.
 	interval := time.NewTicker(CapacityPollInterval)
@@ -140,14 +284,18 @@ loop:
 			}
 			var result async.Result[*core.DeploymentCapacityUsage]
 			if joined.Err != nil {
-				result.Err = fmt.Errorf("capacity probe task failed: %w", joined.Err)
+				result.Err = &capacityProbeFailure{
+					err:   fmt.Errorf("capacity probe task failed: %w", joined.Err),
+					cause: joined.Err,
+				}
 			} else {
 				result = joined.Value
 			}
 			running := samples.targets[joined.ID]
 			delete(samples.targets, joined.ID)
 			sampled, refreshGeneration := running.V0, running.V1
-			if result.Err != nil {
+			panicInfo, panicked := capacityProbePanicOf(result.Err)
+			if result.Err != nil && !panicked {
 				slog.Warn("capacity probe failed", "target_id", sampled.ID, "error", result.Err)
 			}
 			permit, err := updates.Reserve(ctx)
@@ -159,11 +307,21 @@ loop:
 			latest := targetsRx.Borrow()
 			index := slices.IndexFunc(latest.targets, func(target core.DeploymentCapacityTarget) bool { return target.ID == sampled.ID })
 			if index < 0 {
+				if panicked {
+					logCapacityProbePanic(sampled.ID, panicInfo.cause, panicInfo.timedOut)
+				}
 				permit.Drop()
 				continue
 			}
 			current := latest.targets[index]
 			targetChanged := !current.SameScheduleIdentity(&sampled)
+			if panicked {
+				if targetChanged || latest.refreshGeneration != refreshGeneration {
+					logCapacityProbePanic(sampled.ID, panicInfo.cause, panicInfo.timedOut)
+				} else {
+					probes.recordPanic(sampled, refreshGeneration, result.Err, panicInfo.cause, panicInfo.timedOut)
+				}
+			}
 			if !targetChanged {
 				permit.Send(capacityPollUpdate{
 					target:                sampled,
@@ -190,6 +348,7 @@ loop:
 		// target publication is ready. Schedule against that publication
 		// and consume it here so changed() cannot schedule it a second time.
 		latest := targetsRx.BorrowAndUpdate()
+		probes.reconcile(latest.targets, latest.refreshGeneration)
 		var due []core.DeploymentCapacityTarget
 		for _, target := range latest.targets {
 			if scheduleAll ||
@@ -220,8 +379,9 @@ loop:
 
 type capacitySamples struct {
 	// ctx is the parent of every probe's task.
-	ctx   context.Context
-	tasks *async.JoinSet[async.Result[*core.DeploymentCapacityUsage]]
+	ctx    context.Context
+	probes *capacityProbeState
+	tasks  *async.JoinSet[async.Result[*core.DeploymentCapacityUsage]]
 	// Each running probe's target and the refresh count taken before it began.
 	targets map[uint64]struct {
 		V0 core.DeploymentCapacityTarget
@@ -230,10 +390,11 @@ type capacitySamples struct {
 }
 
 // Rust: `CapacitySamples::new`.
-func newCapacitySamples(ctx context.Context) capacitySamples {
+func newCapacitySamples(ctx context.Context, probes *capacityProbeState) capacitySamples {
 	return capacitySamples{
-		ctx:   ctx,
-		tasks: async.NewJoinSet[async.Result[*core.DeploymentCapacityUsage]](),
+		ctx:    ctx,
+		probes: probes,
+		tasks:  async.NewJoinSet[async.Result[*core.DeploymentCapacityUsage]](),
 		targets: map[uint64]struct {
 			V0 core.DeploymentCapacityTarget
 			V1 uint64
@@ -243,6 +404,9 @@ func newCapacitySamples(ctx context.Context) capacitySamples {
 
 func (c *capacitySamples) schedule(targetsArg []core.DeploymentCapacityTarget, generation uint64, collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) {
 	for _, target := range targetsArg {
+		if _, held := c.probes.held(&target, generation); held {
+			continue
+		}
 		busy := false
 		for _, running := range c.targets {
 			if running.V0.ID == target.ID {
@@ -262,7 +426,11 @@ func (c *capacitySamples) schedule(targetsArg []core.DeploymentCapacityTarget, g
 				"elapsed_ms", uint64(time.Since(started)/time.Millisecond),
 				"success", err == nil)
 			if err != nil {
-				return async.Result[*core.DeploymentCapacityUsage]{Err: errors.New(errorChainText(err))}
+				resultErr := errors.New(errorChainText(err))
+				if panicInfo, panicked := capacityProbePanicOf(err); panicked {
+					resultErr = &capacityProbeFailure{err: resultErr, cause: panicInfo.cause, timedOut: panicInfo.timedOut}
+				}
+				return async.Result[*core.DeploymentCapacityUsage]{Err: resultErr}
 			}
 			if !found {
 				return async.Result[*core.DeploymentCapacityUsage]{}
@@ -276,7 +444,13 @@ func (c *capacitySamples) schedule(targetsArg []core.DeploymentCapacityTarget, g
 	}
 }
 
+type capacityResourceRunner func(context.Context, *core.CommandSpec) (core.CommandOutput, error)
+
 func collectCapacity(ctx context.Context, target *core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+	return collectCapacityWith(ctx, target, executeResourceCommand)
+}
+
+func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTarget, run capacityResourceRunner) (core.DeploymentCapacityUsage, bool, error) {
 	if target.ProbeError != nil {
 		return core.DeploymentCapacityUsage{}, false, fmt.Errorf("capacity probe is unavailable: %s", *target.ProbeError)
 	}
@@ -285,7 +459,7 @@ func collectCapacity(ctx context.Context, target *core.DeploymentCapacityTarget)
 		var lastError error
 		for index := range target.Probes {
 			command := &target.Probes[index]
-			output, err := executeResourceCommand(ctx, command)
+			output, err := run(ctx, command)
 			if err != nil {
 				lastError = err
 				continue
@@ -312,7 +486,7 @@ func collectCapacity(ctx context.Context, target *core.DeploymentCapacityTarget)
 		for _, probe := range target.Probes {
 			command := probe
 			tasks.Spawn(ctx, func(ctx context.Context) probed {
-				output, err := executeResourceCommand(ctx, &command)
+				output, err := run(ctx, &command)
 				if err != nil {
 					return probed{err: err}
 				}
@@ -328,7 +502,15 @@ func collectCapacity(ctx context.Context, target *core.DeploymentCapacityTarget)
 			}
 			failure := joined.Err
 			if failure != nil {
-				failure = fmt.Errorf("join EC2 capacity probe: %w", failure)
+				if errors.Is(failure, async.ErrAborted) {
+					failure = fmt.Errorf("join EC2 capacity probe: %w", failure)
+				} else {
+					cause := failure
+					failure = &capacityProbeFailure{
+						err:   fmt.Errorf("join EC2 capacity probe: %w", cause),
+						cause: cause,
+					}
+				}
 			} else {
 				failure = joined.Value.err
 			}
@@ -461,6 +643,29 @@ func collectLocalStorage(ctx context.Context, target *core.DeploymentCapacityTar
 	}
 }
 
+// joinLocalCapacitySample awaits a completed blocking sample before treating
+// caller cancellation as the winner, so a panic that finished alongside the
+// cancellation still reaches the probe's panic disposition.
+func joinLocalCapacitySample[T any](sample *core.JoinHandle[T], ctx context.Context) (T, error) {
+	select {
+	case <-sample.Done():
+		return sample.Join(context.Background())
+	default:
+	}
+	select {
+	case <-sample.Done():
+		return sample.Join(context.Background())
+	case <-ctx.Done():
+		select {
+		case <-sample.Done():
+			return sample.Join(context.Background())
+		default:
+			var zero T
+			return zero, ctx.Err()
+		}
+	}
+}
+
 func collectLocalCapacityWith(ctx context.Context, collect func() (core.DeploymentCapacityUsage, error)) (core.DeploymentCapacityUsage, error) {
 	type sampled struct {
 		usage core.DeploymentCapacityUsage
@@ -480,23 +685,43 @@ func collectLocalCapacityWith(ctx context.Context, collect func() (core.Deployme
 	defer timeout.Stop()
 	select {
 	case <-sample.Done():
-		result, err := sample.Join(ctx)
+		result, err := joinLocalCapacitySample(sample, ctx)
 		if err != nil {
-			return core.DeploymentCapacityUsage{}, fmt.Errorf("join local capacity probe: %w", err)
+			if capacityProbeExpectedStop(err) {
+				return core.DeploymentCapacityUsage{}, fmt.Errorf("join local capacity probe: %w", err)
+			}
+			return core.DeploymentCapacityUsage{}, &capacityProbeFailure{
+				err:   fmt.Errorf("join local capacity probe: %w", err),
+				cause: err,
+			}
 		}
 		return result.usage, result.err
 	case <-timeout.C:
-		if result, err := sample.Join(ctx); err != nil {
-			if errors.Is(err, context.Canceled) || core.IsRuntimeShuttingDown(err) {
+		if result, err := joinLocalCapacitySample(sample, ctx); err != nil {
+			if capacityProbeExpectedStop(err) {
 				slog.Debug("timed-out capacity probe task failed", "error", err)
 			} else {
-				slog.Error("timed-out capacity probe task failed", "error", err)
+				return core.DeploymentCapacityUsage{}, &capacityProbeFailure{
+					err:      errors.New("capacity probe timed out"),
+					cause:    err,
+					timedOut: true,
+				}
 			}
 		} else if result.err != nil {
 			slog.Warn("timed-out capacity probe failed", "error", result.err)
 		}
 		return core.DeploymentCapacityUsage{}, errors.New("capacity probe timed out")
 	case <-ctx.Done():
+		select {
+		case <-sample.Done():
+			if _, err := sample.Join(context.Background()); err != nil && !capacityProbeExpectedStop(err) {
+				return core.DeploymentCapacityUsage{}, &capacityProbeFailure{
+					err:   fmt.Errorf("join local capacity probe: %w", err),
+					cause: err,
+				}
+			}
+		default:
+		}
 		return core.DeploymentCapacityUsage{}, ctx.Err()
 	}
 }
@@ -584,7 +809,7 @@ func runResourceCommand(ctx context.Context, command *core.CommandSpec, walk *co
 		spec = &prepared.command
 		sshSession = prepared.lease
 	}
-	stdio, err := targets.SpawnSessionProxy(spec, sshSession)
+	stdio, err := targets.SpawnSessionProxy(ctx, spec, sshSession)
 	if err != nil {
 		return core.CommandOutput{}, nil, fmt.Errorf("start %s: %w", spec.Purpose, err)
 	}

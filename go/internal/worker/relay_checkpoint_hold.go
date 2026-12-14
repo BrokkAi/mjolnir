@@ -41,16 +41,19 @@ package worker
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // HeldWrite is one write that waits for the checkpoint barrier to end.
@@ -220,6 +223,54 @@ func (r *DurableRelay) liveSyncMailbox() (core.CheckpointMailboxRead, error) {
 	return core.CheckpointMailboxRead{Mailbox: mailbox, WakePrompts: wakePrompts}, nil
 }
 
+// liveSyncQueuedPrompts snapshots the worker's queued commands at the same
+// relay ordinal as liveSyncMailbox so restore can start the worker cleanly
+// from S without reconciling S-era mailbox maps against a later queue at F.
+func (r *DurableRelay) liveSyncQueuedPrompts() ([]core.CanonicalQueuedPrompt, error) {
+	queued := make([]core.CanonicalQueuedPrompt, 0, len(r.snapshot.QueuedPrompts))
+	for _, entry := range r.snapshot.QueuedPrompts {
+		dispatch, ok := r.snapshot.Dispatches[entry.CommandID]
+		if !ok {
+			continue
+		}
+		var kind core.CanonicalQueuedCommandKind
+		var content []json.RawMessage
+		if cfg, isCfg := dispatch.Command.(core.RelayCommandSetConfig); isCfg {
+			kind = core.CanonicalQueuedCommandKind{
+				Kind:  core.CanonicalQueuedCommandKindSetConfig,
+				Key:   cfg.Key,
+				Value: cfg.Value,
+			}
+			var err error
+			content, err = transcript.QueuedCommandContent(entry.CommandID, dispatch.Command)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			kind = core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}
+			prompt, ok := core.RelayCommandPromptBlocks(dispatch.Command)
+			if !ok {
+				return nil, fmt.Errorf("queued command %s is not a prompt", entry.CommandID)
+			}
+			content = make([]json.RawMessage, 0, len(prompt))
+			for index := range prompt {
+				encoded, err := core.SerdeJSON(prompt[index])
+				if err != nil {
+					return nil, err
+				}
+				content = append(content, encoded)
+			}
+		}
+		queued = append(queued, core.CanonicalQueuedPrompt{
+			CommandID:  entry.CommandID,
+			Kind:       kind,
+			Content:    content,
+			QueuedAtMs: entry.CreatedAtMs,
+		})
+	}
+	return queued, nil
+}
+
 // liveSyncFields are the worker-owned restore fields, read with the relay
 // ordinal in one look at the relay.
 func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
@@ -244,12 +295,40 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 	if err != nil {
 		return core.SyncWorkerFields{}, err
 	}
+	queuedPrompts, err := r.liveSyncQueuedPrompts()
+	if err != nil {
+		return core.SyncWorkerFields{}, err
+	}
 	notificationStack := state.NotificationStack
 	fields := core.SyncWorkerFields{
 		Ordinal:           r.snapshot.LatestOrdinal,
 		AssessmentState:   encodedAssessment,
 		NotificationStack: &notificationStack,
 		Mailbox:           mailbox,
+		QueuedPrompts:     &queuedPrompts,
+	}
+	if r.snapshot.ActivePrompt != nil {
+		activeID := r.snapshot.ActivePrompt.CommandID
+		fields.ActivePromptID = &activeID
+		// When the active turn at capture is a mailbox wake, its mail lives in
+		// the wake dispatch rather than MailboxPromptContexts and its event keys
+		// are already in DeliveredEventKeys. Carry the rendered wake mail under
+		// PromptContexts[activeID] so restore prepends it to PendingPromptContext
+		// alongside any other claimed mail for the interrupted active turn.
+		if core.CarriesMailboxWake(activeID) {
+			if dispatch, ok := r.snapshot.Dispatches[activeID]; ok {
+				if wakeText := activeMailboxWakeText(dispatch.Command); wakeText != "" {
+					if fields.Mailbox.Mailbox.PromptContexts == nil {
+						fields.Mailbox.Mailbox.PromptContexts = map[string]string{}
+					}
+					if existing, ok := fields.Mailbox.Mailbox.PromptContexts[activeID]; ok && strings.TrimSpace(existing) != "" {
+						fields.Mailbox.Mailbox.PromptContexts[activeID] = wakeText + "\n\n" + existing
+					} else {
+						fields.Mailbox.Mailbox.PromptContexts[activeID] = wakeText
+					}
+				}
+			}
+		}
 	}
 	if evidence := r.snapshot.NativeUseEvidence; evidence != nil {
 		copied := *evidence
@@ -260,6 +339,20 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 		fields.PendingPromptContext = &text
 	}
 	return fields, nil
+}
+
+func activeMailboxWakeText(command core.RelayCommand) string {
+	blocks, ok := core.RelayCommandPromptBlocks(command)
+	if !ok {
+		return ""
+	}
+	parts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		if block.Text != nil && strings.TrimSpace(block.Text.Text) != "" {
+			parts = append(parts, block.Text.Text)
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // checkpointMailboxText is the serialized CheckpointMailboxRead for one

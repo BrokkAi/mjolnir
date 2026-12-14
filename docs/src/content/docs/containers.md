@@ -6,7 +6,8 @@ description: Set up a disposable container target for Mjolnir and start your fir
 ## What container targets give you
 
 Each session on a container target runs in its own disposable, labeled
-container with one of these runtimes: Podman on Linux or WSL2, Docker with
+container with one of these runtimes: Podman on Linux, WSL2 or native Windows
+with a Podman machine, Docker with
 a reachable Linux daemon (including a VM on macOS), or Apple's `container`
 runtime on macOS 26 or newer on Apple silicon. These runtimes can run on the
 controller host or on a supported host over SSH. Container isolation always
@@ -76,6 +77,8 @@ Install each runtime you want to use as a target:
 
 - **Rootless Podman 4.0 or newer** on Linux or WSL2. See
   [Podman for Mjolnir](/podman/) for installation and verification steps.
+- **A Podman machine** on native Windows, for example from Podman Desktop. See
+  [Native Windows](/podman/#native-windows).
 - **Docker with a reachable Linux daemon**, including Colima on macOS. See
   [Docker for Mjolnir](/docker/) for its OverlayFS and lifecycle contract.
 - **Apple's `container` CLI** on macOS 26 or newer on Apple silicon.

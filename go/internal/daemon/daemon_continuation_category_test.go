@@ -20,12 +20,8 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 		return
 	}
 	root := t.TempDir()
-	checkout := filepath.Join(root, "checkout")
-	if err := os.MkdirAll(checkout, 0700); err != nil {
-		t.Fatal(err)
-	}
 	config := core.DefaultConfig()
-	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	config.Targets["local"] = posixContainerTarget()
 	for _, id := range []string{"source", "subscription", "peer"} {
 		home := filepath.Join(root, id)
 		if err := os.MkdirAll(home, 0700); err != nil {
@@ -34,8 +30,7 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindClaude, home)
 	}
 	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
-	parent.ProjectDirectory = &checkout
-	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot("parent")}
+	parent.Target = posixContainerPlacement("parent")
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +42,7 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 		child := runtimeTestSession(spec.id, core.DefaultWorkspaceID, core.SessionStateParked)
 		child.HarnessKind = core.HarnessKindClaude
 		child.LastProfile = "source"
-		child.ProjectDirectory = &checkout
-		child.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(spec.id)}
+		child.Target = posixContainerPlacement(spec.id)
 		relation := runtimeTestSubagent(spec.id, "parent")
 		if err := store.RegisterSubagentWithStartup(&child, &relation, nil, nil, spec.category, false); err != nil {
 			t.Fatal(err)

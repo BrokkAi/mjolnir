@@ -693,19 +693,19 @@ func (a *sessionActor) beginPass() bool {
 		pendingTrigger = &finalTrigger
 	}
 	resultTx, resultRx := async.NewOneshot[async.Result[*FinalSyncReceipt]]()
-	var projection *async.Unbounded[ProjectionRequest]
+	isFinal := len(a.finalPending) > 0
+	projection := a.projection
 	var selectedRepositories *[]core.SyncRepository
 	historyOnly := false
 	finalCoversLive := false
 	var caller context.Context
-	if len(a.finalPending) > 0 {
+	if isFinal {
 		caller = a.finalPending[0].ctx
-		projection = a.projection
 		selectedRepositories = a.finalPending[0].repositories
 		historyOnly = a.finalPending[0].historyOnly
 		finalCoversLive = !historyOnly && selectedRepositories == nil
 	}
-	coversLive := len(a.finalPending) == 0 || finalCoversLive
+	coversLive := !isFinal || finalCoversLive
 	if a.liveSyncReady(time.Now()) {
 		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol, caller: caller}, a.memorySlot, &a.memory, pendingTrigger,
 			func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error {
@@ -725,7 +725,7 @@ func (a *sessionActor) beginPass() bool {
 					if provided.Err != nil {
 						return nil, provided.Err
 					}
-					if projection != nil {
+					if isFinal {
 						publication, err := runFinalLiveSync(ctx, &target, guard, trigger, provided.Value, historyOnly, projection)
 						if err != nil {
 							return nil, err
@@ -737,7 +737,7 @@ func (a *sessionActor) beginPass() bool {
 							SyncExclusion:       guard,
 						}, nil
 					}
-					_, err = RunLiveSync(ctx, &target, guard, trigger, provided.Value)
+					_, err = runOrdinaryLiveSync(ctx, &target, guard, trigger, provided.Value, projection)
 					return nil, err
 				}()
 				// The receipt carries the exclusion on; every other end releases
@@ -1023,7 +1023,7 @@ func (a *sessionActor) handle(event actorEvent) (stop bool) {
 	case evAborted, evCommandClosed:
 		return true
 	case evProjection:
-		event.request.Reply.Send(a.catchUpForFinalSync(event.request.Ordinal))
+		event.request.Reply.Send(a.catchUpForLiveSync(event.request.Ordinal))
 	case evActivity:
 		return a.handleActivity(event.activity)
 	case evOwnerChanged:
@@ -1066,20 +1066,23 @@ func (a *sessionActor) handle(event actorEvent) (stop bool) {
 	return false
 }
 
-// catchUpForFinalSync catches the projection up to ordinal for a final live
-// sync, which reads the projection the actor owns.
-func (a *sessionActor) catchUpForFinalSync(ordinal uint64) error {
+// catchUpForLiveSync catches the projection up to ordinal before a live sync
+// publishes, so every published mirror satisfies capture_ordinal <= frontier.
+func (a *sessionActor) catchUpForLiveSync(ordinal uint64) error {
 	if a.lifecycle.IsLeased() {
-		return errors.New("session connection is leased during final live sync")
+		return errors.New("session connection is leased during live sync")
 	}
 	if a.connection == nil {
-		return errors.New("session connection is unavailable during final live sync")
+		return errors.New("session connection is unavailable during live sync")
+	}
+	if a.connection.Materialized.AppliedEventOrdinal >= ordinal {
+		return nil
 	}
 	if _, err := a.connection.SyncInPlace(a.ctx); err != nil {
-		return fmt.Errorf("catch up projection for final live sync: %w", err)
+		return fmt.Errorf("catch up projection for live sync: %w", err)
 	}
 	if applied := a.connection.Materialized.AppliedEventOrdinal; applied < ordinal {
-		return fmt.Errorf("projection reached ordinal %d but final live sync requires %d", applied, ordinal)
+		return fmt.Errorf("projection reached ordinal %d but live sync requires %d", applied, ordinal)
 	}
 	return nil
 }
@@ -2489,6 +2492,7 @@ func (a *sessionActor) shutdown() {
 	if a.memory.cancel != nil {
 		a.memory.cancel()
 	}
+	a.projection.Close()
 	if task := a.memory.task; task != nil {
 		live := a.liveResult
 		go func() {

@@ -233,7 +233,6 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error
 	// (Rust provides a default body.)
-	CancelWorkspaceClose(id string) error
 	// (Rust provides a default body.)
 	ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error)
 	// (Rust provides a default body.)
@@ -624,11 +623,6 @@ func (r *RuntimeState) RefreshWorkspaces(ctx context.Context) error {
 // Rust: `ExportRuntime::close_workspace`.
 func (r *RuntimeState) CloseWorkspace2(ctx context.Context, id string, admission *core.UpgradeWork) error {
 	return r.CloseWorkspaceWithAdmission(ctx, id, admission)
-}
-
-// Rust: `ExportRuntime::cancel_workspace_close`.
-func (r *RuntimeState) CancelWorkspaceClose(id string) error {
-	return r.cancelWorkspaceClose(id)
 }
 
 // Rust: `ExportRuntime::list_workspace_drafts`.
@@ -5632,15 +5626,7 @@ func (a *ApiBackend) RefreshWorkspaces(ctx context.Context) error {
 // Rust: `SubagentBackend::close_workspace`.
 func (a *ApiBackend) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
 	if err := a.exports.CloseWorkspace(ctx, id, admission); err != nil {
-		return server.ApiFailureConflict(alternateText(err))
-	}
-	return nil
-}
-
-// Rust: `SubagentBackend::cancel_workspace_close`.
-func (a *ApiBackend) CancelWorkspaceClose(id string) error {
-	if err := a.exports.CancelWorkspaceClose(id); err != nil {
-		return server.ApiFailureConflict(alternateText(err))
+		return err
 	}
 	return nil
 }

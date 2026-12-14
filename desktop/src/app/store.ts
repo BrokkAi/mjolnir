@@ -9,6 +9,17 @@ import { useUiStore } from '@/stores/useUiStore';
 export type GroupBy = 'attention' | 'project' | 'target';
 export type PanelMode = 'changes' | 'review' | 'agents' | 'info';
 
+export function openPriority(target?: { tab?: 'activity' | 'decisions' | null; decisionId?: string | null }): void {
+  const desktop = useDesktop.getState();
+  if (desktop.paletteOpen || desktop.shortcutsOpen) desktop.set({ paletteOpen: false, shortcutsOpen: false });
+  const ui = useUiStore.getState();
+  const decisionId = target?.decisionId ?? null;
+  if (decisionId) ui.setPriorityTab('decisions');
+  else if (target?.tab) ui.setPriorityTab(target.tab);
+  ui.setPendingDecisionId(decisionId);
+  ui.navigate({ name: 'priority' });
+}
+
 interface Saved {
   groupBy: GroupBy;
   sidebarOpen: boolean;

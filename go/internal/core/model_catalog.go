@@ -146,11 +146,11 @@ func MergeHarnessChoices(catalogs []HarnessCatalog) []ModelOption {
 // Unknown values remain opaque; explicit versions never follow another version.
 func ModelID(choices []SessionConfigChoice, wanted string) string {
 	wanted = strings.TrimSpace(wanted)
-	resolve := func(match func(*SessionConfigChoice) bool) (string, bool) {
+	resolveTier := func(matches func(*SessionConfigChoice) bool) (string, bool) {
 		best, found := "", false
 		for i := range choices {
 			choice := &choices[i]
-			if !match(choice) {
+			if !matches(choice) {
 				continue
 			}
 			id := ChoiceModelID(choice)
@@ -161,21 +161,15 @@ func ModelID(choices []SessionConfigChoice, wanted string) string {
 		}
 		return best, found
 	}
-	if best, found := resolve(func(choice *SessionConfigChoice) bool {
-		return modelCatalogEqualFold(choice.Value, wanted)
-	}); found {
-		return best
-	}
 	normalized := NormalizeModel(wanted)
-	if best, found := resolve(func(choice *SessionConfigChoice) bool {
-		return ChoiceModelID(choice) == normalized
-	}); found {
-		return best
-	}
-	if best, found := resolve(func(choice *SessionConfigChoice) bool {
-		return modelCatalogEqualFold(choice.Name, wanted)
-	}); found {
-		return best
+	for _, matches := range []func(*SessionConfigChoice) bool{
+		func(choice *SessionConfigChoice) bool { return modelCatalogEqualFold(choice.Value, wanted) },
+		func(choice *SessionConfigChoice) bool { return ChoiceModelID(choice) == normalized },
+		func(choice *SessionConfigChoice) bool { return modelCatalogEqualFold(choice.Name, wanted) },
+	} {
+		if best, found := resolveTier(matches); found {
+			return best
+		}
 	}
 	if isClaudeFamily(ASCIILowercase(wanted)) {
 		var bestChoice *SessionConfigChoice

@@ -920,33 +920,11 @@ func writeLauncherMetadata(metadata *client.DaemonMetadata) error {
 	if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
 		return err
 	}
-	temporary := filepath.Join(parent, fmt.Sprintf(".daemon.%d.tmp", os.Getpid()))
 	body, err := core.SerdeJSONPretty(metadata)
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return l10n.Errorf("create %s: %w", temporary, err)
-	}
-	if _, err := file.Write(body); err != nil {
-		file.Close() //nolint:errcheck // already failing; the earlier error is reported
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		file.Close() //nolint:errcheck // already failing; the earlier error is reported
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if runtime.GOOS == "windows" {
-		// Windows does not replace an existing destination with rename.
-		if err := client.RemoveFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return l10n.Errorf("replace daemon metadata %s: %w", path, err)
-		}
-	}
-	if err := os.Rename(temporary, path); err != nil {
+	if err := core.AtomicWrite(path, body); err != nil {
 		return l10n.Errorf("publish daemon metadata %s: %w", path, err)
 	}
 	return nil

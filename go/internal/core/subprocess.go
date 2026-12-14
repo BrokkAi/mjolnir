@@ -543,6 +543,33 @@ func (p *outputPipes) readBoth(stdout, stderr *boundedOutput, max int) <-chan er
 	return done
 }
 
+// ContextCancelledWhen is a context that ends with parent, or once cancelled
+// reports true, which it is asked every 25 ms until stop is called. It takes
+// a cancellation flag to work that wants a context.
+func ContextCancelledWhen(parent context.Context, cancelled func() bool) (context.Context, context.CancelFunc) {
+	derived, stop := context.WithCancel(parent)
+	if cancelled() {
+		stop()
+		return derived, stop
+	}
+	go func() {
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-derived.Done():
+				return
+			case <-ticker.C:
+				if cancelled() {
+					stop()
+					return
+				}
+			}
+		}
+	}()
+	return derived, stop
+}
+
 // Capture captures a finite command without an application-imposed deadline
 // or size limit. Cancelling ctx kills its process group; output pipes drain
 // concurrently.
@@ -567,7 +594,10 @@ func Capture(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
 		}
 		return ProcessOutput{Status: outcome.state, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}, nil
 	case <-ctx.Done():
+		// On Windows the job, not the group, holds what the command started,
+		// and a descendant that keeps an output pipe open would hold the wait.
 		group.Kill()
+		job.close()
 		_ = command.Process.Kill()
 		<-waited
 		return ProcessOutput{}, ctx.Err()
@@ -729,6 +759,7 @@ func CaptureWithStdoutFile(ctx context.Context, command *exec.Cmd) (ProcessOutpu
 		status = outcome.state
 	case <-ctx.Done():
 		group.Kill()
+		job.close()
 		_ = command.Process.Kill()
 		<-waited
 		return ProcessOutput{}, ctx.Err()
@@ -798,6 +829,7 @@ func RunForwardedWithOptionalStdoutFile(ctx context.Context, command *exec.Cmd, 
 		status = outcome.state
 	case <-ctx.Done():
 		group.Kill()
+		job.close()
 		_ = command.Process.Kill()
 		<-waited
 		return nil, ctx.Err()

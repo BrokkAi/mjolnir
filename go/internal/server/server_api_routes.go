@@ -71,6 +71,7 @@ import (
 //	/events => GET events::events
 //	/github-token => GET github_token
 //	/profiles/login-errors => GET profile_login_errors
+//	/telemetry/status => GET telemetry_status
 //	/profiles/{profile_id}/config => GET profile_config
 //	/profiles/{profile_id}/subagent-options => GET subagent_options
 //	/options => GET options
@@ -81,7 +82,7 @@ import (
 //	/workspaces/drafts => GET list_workspace_drafts
 //	/workspaces/{workspace_id} => PATCH rename_workspace
 //	/workspaces/{workspace_id}/touch => POST touch_workspace
-//	/workspaces/{workspace_id}/close => POST close_workspace, DELETE cancel_workspace_close
+//	/workspaces/{workspace_id}/close => POST close_workspace
 //	/workspaces/{workspace_id}/drafts/discard => POST discard_drafts
 //	/drafts/{draft_id} => GET recover_draft
 //	/sessions/{session_id}/terminal-draft => PUT persist_terminal_draft [named_body_limit(mj_client::daemon::MAX_FRAME_BYTES)]
@@ -198,6 +199,7 @@ func router(state *serverState) *Router {
 		Route(get, "/events", events).
 		Route(get, "/github-token", githubToken).
 		Route(get, "/profiles/login-errors", profileLoginErrors).
+		Route(get, "/telemetry/status", telemetryStatus).
 		Route(get, "/profiles/{profile_id}/config", profileConfig).
 		Route(get, "/profiles/{profile_id}/subagent-options", subagentOptions).
 		Route(get, "/subagent-options", subagentOptions).
@@ -211,7 +213,6 @@ func router(state *serverState) *Router {
 		Route(patch, "/workspaces/{workspace_id}", renameWorkspace).
 		Route(post, "/workspaces/{workspace_id}/touch", touchWorkspace).
 		Route(post, "/workspaces/{workspace_id}/close", closeWorkspace).
-		Route(delete, "/workspaces/{workspace_id}/close", cancelWorkspaceClose).
 		Route(post, "/workspaces/{workspace_id}/drafts/discard", discardDrafts).
 		Route(get, "/drafts/{draft_id}", recoverDraft).
 		Route(put, "/sessions/{session_id}/terminal-draft", persistTerminalDraft, namedBodyLimit(client.MaxFrameBytes)).

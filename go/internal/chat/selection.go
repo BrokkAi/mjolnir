@@ -254,6 +254,9 @@ type SurfaceFrame struct {
 	TopRow int
 	// TotalRows is the total content rows the surface holds.
 	TotalRows int
+	// OnSelect, when non-nil, pins the surface's content for a selection that
+	// starts on it, so the selection can finish after the surface is replaced.
+	OnSelect func()
 }
 
 // SurfaceFrameScrollable registers a scrollable surface showing totalRows
@@ -517,13 +520,19 @@ const (
 //
 // Wheel events never reach the engine; the caller routes them to scrolling.
 type SelectionState struct {
-	phase          selectionPhase
-	surface        SurfaceId
-	anchor         ContentPos
-	cursor         ContentPos
-	pressCell      uv.Position
-	pointer        uv.Position
-	visualRevision uint64
+	phase     selectionPhase
+	surface   SurfaceId
+	anchor    ContentPos
+	cursor    ContentPos
+	pressCell uv.Position
+	pointer   uv.Position
+	// pressFrame freezes the surface geometry a drag started on, so a
+	// replaced pinned row space (Priority stream text) can still track the
+	// pointer and range until release.
+	pressFrame      SurfaceFrame
+	pressFrameValid bool
+	pinned          bool
+	visualRevision  uint64
 }
 
 // NewSelectionState creates an idle state.
@@ -540,6 +549,9 @@ func (s *SelectionState) Clear() {
 	s.cursor = ContentPos{}
 	s.pressCell = uv.Position{}
 	s.pointer = uv.Position{}
+	s.pressFrame = SurfaceFrame{}
+	s.pressFrameValid = false
+	s.pinned = false
 	s.bumpVisualRevision(before)
 }
 
@@ -578,11 +590,16 @@ func (s *SelectionState) OwnsPointer() bool {
 
 // ReconcileSurfaces: a surface identity belongs to one content space.
 // Removing that surface invalidates its selection before highlighting,
-// routing or copying.
+// routing or copying, except for an active Priority stream-text drag, which
+// stays in its original row space until release.
 func (s *SelectionState) ReconcileSurfaces(surfaces *FrameSurfaces) {
-	if s.surface != nil && surfaces.Surface(s.surface) == nil {
-		s.Clear()
+	if s.surface == nil || surfaces.Surface(s.surface) != nil {
+		return
 	}
+	if s.pinned && s.OwnsPointer() && s.pressFrameValid {
+		return
+	}
+	s.Clear()
 }
 
 // Range is the normalized range while dragging or after a completed drag.
@@ -610,6 +627,12 @@ func (s *SelectionState) OnMouseDown(column int, row int, surfaces *FrameSurface
 	s.cursor = anchor
 	s.pressCell = uv.Pos(column, row)
 	s.pointer = uv.Pos(column, row)
+	s.pressFrame = *frame
+	s.pressFrameValid = true
+	s.pinned = frame.OnSelect != nil
+	if frame.OnSelect != nil {
+		frame.OnSelect()
+	}
 }
 
 // OnMouseDrag extends the selection while the button is held.
@@ -634,6 +657,7 @@ func (s *SelectionState) OnMouseUp(column int, row int, surfaces *FrameSurfaces)
 	if !s.OwnsPointer() {
 		return SelectionActionNone{}
 	}
+	currentSurface := s.surface != nil && surfaces.Surface(s.surface) != nil
 	s.track(column, row, surfaces)
 	if s.phase == selectionPhaseDragging {
 		s.phase = selectionPhaseCompleted
@@ -642,7 +666,11 @@ func (s *SelectionState) OnMouseUp(column int, row int, surfaces *FrameSurfaces)
 		}
 		return SelectionActionNone{}
 	}
+	pinnedSurfaceReplaced := s.pinned && !currentSurface
 	s.Clear()
+	if pinnedSurfaceReplaced {
+		return SelectionActionNone{}
+	}
 	return SelectionActionClick{Column: column, Row: row}
 }
 
@@ -693,7 +721,11 @@ func (s *SelectionState) track(column int, row int, surfaces *FrameSurfaces) {
 	}
 	frame := surfaces.Surface(s.surface)
 	if frame == nil {
-		return
+		if !s.pinned || !s.pressFrameValid || !s.OwnsPointer() {
+			return
+		}
+		frozen := s.pressFrame
+		frame = &frozen
 	}
 	cursor := frame.ContentPos(column, row)
 	if s.phase == selectionPhasePressed && (uv.Pos(column, row) != s.pressCell || cursor != s.anchor) {

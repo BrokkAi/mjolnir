@@ -383,3 +383,147 @@ func TestCheckpointHoldReplayedTextPrecedesEventThatEndsHold(t *testing.T) {
 		t.Fatalf("the held text is journaled at %d, after the restart at %d", text, restart)
 	}
 }
+
+func TestLiveSyncFieldsCapturesQueueAndActivePrompt(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+
+	// Empty idle state: queued_prompts round-trips as a non-nil empty slice so
+	// restore distinguishes an S-authoritative empty queue from a legacy mirror.
+	idleFields, err := relay.liveSyncFields()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedIdle, err := json.Marshal(idleFields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedIdle core.SyncWorkerFields
+	if err := json.Unmarshal(encodedIdle, &decodedIdle); err != nil {
+		t.Fatal(err)
+	}
+	if decodedIdle.QueuedPrompts == nil || len(*decodedIdle.QueuedPrompts) != 0 {
+		t.Fatalf("idle QueuedPrompts = %#v, want non-nil empty slice", decodedIdle.QueuedPrompts)
+	}
+	if decodedIdle.ActivePromptID != nil {
+		t.Fatalf("idle ActivePromptID = %v, want nil", decodedIdle.ActivePromptID)
+	}
+
+	// Active prompt with claimed mailbox context + queued prompt + queued config.
+	mailEvent := core.MailboxEvent{
+		Key:         "mail-1",
+		Source:      "peer",
+		CreatedAtMs: 1,
+		Body:        core.MailboxEventBodyOperatorAway{Request: "check this"},
+	}
+	submitRelay(relay, "deliver-mail-1", core.RelayCommandDeliverMailboxEvent{Event: mailEvent})
+	activeID := "active-prompt"
+	submitRelay(relay, activeID, core.RelayCommandPrompt{
+		Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "work"}}},
+	})
+	claimed, err := relay.ClaimPendingCommands(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 || claimed[0].CommandID != activeID {
+		t.Fatalf("claimed = %#v, want %q", claimed, activeID)
+	}
+	submitRelay(relay, "queued-prompt", core.RelayCommandPrompt{
+		Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "follow-up"}}},
+	})
+	submitRelay(relay, "queued-config", core.RelayCommandSetConfig{Key: "model", Value: "sonnet"})
+
+	busyFields, err := relay.liveSyncFields()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedBusy, err := json.Marshal(busyFields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedBusy core.SyncWorkerFields
+	if err := json.Unmarshal(encodedBusy, &decodedBusy); err != nil {
+		t.Fatal(err)
+	}
+	if decodedBusy.ActivePromptID == nil || *decodedBusy.ActivePromptID != activeID {
+		t.Fatalf("ActivePromptID = %v, want %q", decodedBusy.ActivePromptID, activeID)
+	}
+	if decodedBusy.QueuedPrompts == nil || len(*decodedBusy.QueuedPrompts) != 2 {
+		t.Fatalf("QueuedPrompts = %#v, want 2 entries", decodedBusy.QueuedPrompts)
+	}
+	if (*decodedBusy.QueuedPrompts)[0].CommandID != "queued-prompt" || len((*decodedBusy.QueuedPrompts)[0].Content) != 1 {
+		t.Fatalf("QueuedPrompts[0] = %#v", (*decodedBusy.QueuedPrompts)[0])
+	}
+	if (*decodedBusy.QueuedPrompts)[1].CommandID != "queued-config" ||
+		(*decodedBusy.QueuedPrompts)[1].Kind.Kind != core.CanonicalQueuedCommandKindSetConfig ||
+		len((*decodedBusy.QueuedPrompts)[1].Content) != 1 {
+		t.Fatalf("QueuedPrompts[1] = %#v", (*decodedBusy.QueuedPrompts)[1])
+	}
+	if _, ok := decodedBusy.Mailbox.Mailbox.PromptContexts[activeID]; !ok {
+		t.Fatalf("expected active prompt mailbox context in %#v", decodedBusy.Mailbox.Mailbox.PromptContexts)
+	}
+}
+
+func TestLiveSyncFieldsCarriesActiveMailboxWakeMail(t *testing.T) {
+	// Case 1: fresh active RelayCommandMailboxWake carries its rendered events
+	// into PromptContexts[activeID] even though keys are already delivered.
+	relay := holdConfigured(t, t.TempDir())
+	wakeEvent := core.MailboxEvent{
+		Key:         "child-finished-wake-1",
+		Source:      "subagent",
+		Wake:        true,
+		CreatedAtMs: 10,
+		Body:        core.MailboxEventBodyOperatorAway{Request: "child report payload"},
+	}
+	submitRelay(relay, "deliver-wake-1", core.RelayCommandDeliverMailboxEvent{Event: wakeEvent})
+	claimed, err := relay.ClaimPendingCommands(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 || !core.CarriesMailboxWake(claimed[0].CommandID) {
+		t.Fatalf("claimed = %#v, want active mailbox wake", claimed)
+	}
+	wakeID := claimed[0].CommandID
+	fields, err := relay.liveSyncFields()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fields.ActivePromptID == nil || *fields.ActivePromptID != wakeID {
+		t.Fatalf("ActivePromptID = %v, want %q", fields.ActivePromptID, wakeID)
+	}
+	wantText := core.RenderMailboxEvents([]core.MailboxEvent{wakeEvent})
+	if got := fields.Mailbox.Mailbox.PromptContexts[wakeID]; got != wantText {
+		t.Fatalf("PromptContexts[%q] = %q, want %q", wakeID, got, wantText)
+	}
+	if _, delivered := fields.Mailbox.Mailbox.DeliveredEventKeys[wakeEvent.Key]; !delivered {
+		t.Fatalf("expected %q in DeliveredEventKeys", wakeEvent.Key)
+	}
+	// Mutating fields must not have mutated relay's own snapshot map.
+	if _, mutated := relay.snapshot.MailboxPromptContexts[wakeID]; mutated {
+		t.Fatalf("liveSyncFields mutated relay.snapshot.MailboxPromptContexts[%q]", wakeID)
+	}
+
+	// Case 2: previously restored active wake (RelayCommandPrompt carrying a
+	// mailbox-wake ID, including under a restart continuation envelope) also
+	// carries its wake text ahead of any existing prompt context.
+	restoredRelay := holdConfigured(t, t.TempDir())
+	restoredWakeID := core.RestartContinuationID(core.GeneratedPromptMailboxWake.CommandID("restored1"))
+	submitRelay(restoredRelay, restoredWakeID, core.RelayCommandPrompt{
+		Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "restored child report"}}},
+	})
+	restoredClaimed, err := restoredRelay.ClaimPendingCommands(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(restoredClaimed) != 1 || restoredClaimed[0].CommandID != restoredWakeID {
+		t.Fatalf("restoredClaimed = %#v, want %q", restoredClaimed, restoredWakeID)
+	}
+	restoredRelay.snapshot.MailboxPromptContexts = map[string]string{restoredWakeID: "extra-mail"}
+	restoredFields, err := restoredRelay.liveSyncFields()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCombined := "restored child report\n\nextra-mail"
+	if got := restoredFields.Mailbox.Mailbox.PromptContexts[restoredWakeID]; got != wantCombined {
+		t.Fatalf("restored PromptContexts[%q] = %q, want %q", restoredWakeID, got, wantCombined)
+	}
+}

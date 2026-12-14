@@ -305,11 +305,8 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 // where.
 func sameSSHPlace(recorded, now SshConnection) bool {
 	location := func(ssh *SshConnection) ManagedWorktreeTargetSsh {
-		destination := ssh.Host
-		if ssh.User != nil {
-			destination = *ssh.User + "@" + ssh.Host
-		}
-		return ManagedWorktreeTargetSsh{Destination: destination, SSHArgs: slices.Clone(ssh.ExtraArgs)}
+		target := SshTargetFromSshConnection(ssh)
+		return ManagedWorktreeTargetSsh{Destination: target.Destination, SSHArgs: slices.Clone(ssh.ExtraArgs)}
 	}
 	return location(&recorded).SameLocation(location(&now))
 }

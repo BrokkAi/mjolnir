@@ -1618,6 +1618,14 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 		return dashboard.NotificationSelectionIsCurrent(seen.generation)
 	}
 	var previous *seenText
+	type pinnedSelection struct {
+		valid, stream bool
+		generation    uint64
+		selection     chat.SelectionRange
+		text          string
+		ok            bool
+	}
+	var pending pinnedSelection
 	compact := false
 	for stage := range 5 {
 		if compact {
@@ -1637,8 +1645,19 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 		}
 		previous = &seen
 		selection.ReconcileSurfaces(dashboard.FrameSurfaces())
-		if selection.ActiveSurface() != nil {
-			t.Fatalf("stage %d: new content invalidates the old row space", stage)
+		if active := selection.ActiveSurface(); active != nil {
+			generation, pinned := active.(chat.SurfaceIdNotificationText)
+			if !pinned || !pending.valid || !pending.stream || uint64(generation) != pending.generation {
+				t.Fatalf("stage %d: new content invalidates the old row space", stage)
+			}
+			if text, ok := dashboard.NotificationSelectionText(pending.generation, &pending.selection); ok != pending.ok || text != pending.text {
+				t.Fatalf("stage %d: pinned selection changed from %q to %q", stage, pending.text, text)
+			}
+			// A drag on the Priority stream text keeps its original row space
+			// long enough to copy it after a stream change.
+			selection.Clear()
+		} else if pending.valid && pending.stream {
+			t.Fatalf("stage %d: new content invalidates the old stream row space", stage)
 		}
 		if stage == 4 {
 			break
@@ -1649,6 +1668,22 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 		rect := surface.Rect
 		selection.OnMouseDown(rect.Min.X, rect.Min.Y, dashboard.FrameSurfaces())
 		selection.OnMouseDrag(rect.Min.X+5, rect.Min.Y, dashboard.FrameSurfaces())
+		pending = pinnedSelection{}
+		if id, ok := selection.ActiveSurface().(chat.SurfaceIdNotificationText); ok {
+			if selected, hasRange := selection.Range(); hasRange {
+				text, textOK := dashboard.NotificationSelectionText(uint64(id), &selected)
+				pending = pinnedSelection{
+					valid:      true,
+					stream:     true,
+					generation: uint64(id),
+					selection:  selected,
+					text:       text,
+					ok:         textOK,
+				}
+			}
+		} else if selection.ActiveSurface() != nil {
+			pending = pinnedSelection{valid: true}
+		}
 		switch {
 		case stage == 0:
 			active, _ := formChat("session-1", request)

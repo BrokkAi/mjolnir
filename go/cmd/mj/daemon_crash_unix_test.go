@@ -150,6 +150,65 @@ func TestDaemonTelemetryCrashCollection(t *testing.T) {
 	stop()
 }
 
+func TestDaemonStatusShowsTelemetryDecision(t *testing.T) {
+	t.Setenv("CI", "false")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MJ_TELEMETRY_DSN", "https://example.invalid/1")
+	storage := upgradeStorage(t)
+	data := filepath.Join(storage.path(), "data")
+	logs := filepath.Join(data, "logs")
+	root := filepath.Join(data, "telemetry")
+	if err := os.MkdirAll(logs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storage.path(), "config", "config.toml"), []byte("version = 1\n[phone]\nenabled = false\n[telemetry]\nenabled = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	consent := strings.Repeat("a", 32)
+	if err := os.WriteFile(filepath.Join(root, "consent"), []byte(consent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	name := "mj-daemon-20261211T000000Z-789"
+	sample := `mj-crash {"schema":1,"process":"daemon","version":"1.2.3","revision":"abcdef1234567","channel":"development","os":"linux","arch":"amd64","launch":"` + name + `","capture":"upload","consent":"` + consent + `"}` + "\npanic: runtime error: invalid memory address or nil pointer dereference\n"
+	if err := os.WriteFile(filepath.Join(logs, name+".crash"), []byte(sample), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() {
+		t.Helper()
+		result := runCaptured(t, upgradeCommand(t, storage, "daemon", "stop"))
+		if !result.Status.Success() {
+			t.Fatalf("stop: %s", result.Stderr)
+		}
+	}
+	first := startHostDaemon(t, storage)
+	waitForCrashLog(t, daemonDiagnosticLog(t, data, first.Pid), "previous daemon crashed")
+	status := runCaptured(t, upgradeCommand(t, storage, "daemon", "status"))
+	if !status.Status.Success() {
+		t.Fatalf("daemon status: %s", status.Stderr)
+	}
+	want := "Telemetry: collect: on; upload: on (development DSN); spool path " + root + "; 1 pending event"
+	if !strings.Contains(string(status.Stdout), want) {
+		t.Fatalf("daemon status did not report %q:\n%s", want, status.Stdout)
+	}
+	stop()
+
+	t.Setenv("DO_NOT_TRACK", "1")
+	second := startHostDaemon(t, storage)
+	waitForCrashLog(t, daemonDiagnosticLog(t, data, second.Pid), "the daemon is serving")
+	status = runCaptured(t, upgradeCommand(t, storage, "daemon", "status"))
+	if !status.Status.Success() {
+		t.Fatalf("daemon status: %s", status.Stderr)
+	}
+	want = "Telemetry: collect: off; upload: off (DO_NOT_TRACK); spool path " + root + "; 0 pending events"
+	if !strings.Contains(string(status.Stdout), want) {
+		t.Fatalf("daemon status did not report %q:\n%s", want, status.Stdout)
+	}
+	stop()
+}
+
 func TestDaemonCrashWaitsForUnavailableSpool(t *testing.T) {
 	t.Setenv("CI", "false")
 	t.Setenv("DO_NOT_TRACK", "0")

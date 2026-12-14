@@ -331,7 +331,7 @@ func (c *dashboardContext) routeSelection(event tea.Msg) selectionRouting {
 		}
 		return selectionRoutingConsumed{}
 	}
-	if isMouse && !c.selection.OwnsPointer() && c.dashboard.AbsorbsLiveFormBurstClick(c.chats, mouse) {
+	if isMouse && c.dashboard.AbsorbsLiveFormBurstClick(c.chats, mouse) && !c.selection.OwnsPointer() {
 		c.selection.Clear()
 		c.dashboard.CancelComponentPointer()
 		return selectionRoutingConsumed{}
@@ -381,13 +381,10 @@ func (c *dashboardContext) copySelection(surface chat.SurfaceId, selectionRange 
 	var extracted *string
 	switch surface := surface.(type) {
 	case chat.SurfaceIdNotificationText:
-		generation := uint64(surface)
-		if !c.dashboard.NotificationSelectionIsCurrent(generation) {
-			return nil
-		}
-		if text, ok := c.dashboard.NotificationSelectionText(generation, &selectionRange); ok {
+		if text, ok := c.dashboard.NotificationSelectionText(uint64(surface), &selectionRange); ok {
 			extracted = &text
 		}
+		c.dashboard.ClearPriorityTextSelection(uint64(surface))
 	case chat.SurfaceIdNotificationFormText:
 		if !c.dashboard.NotificationFormSelectionIsCurrent(uint64(surface)) {
 			return nil

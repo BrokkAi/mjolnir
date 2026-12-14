@@ -721,9 +721,20 @@ func TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight(t *testing.T) {
 		t.Fatalf("the fixture relay must start quiet: %s", quiet.Reason())
 	}
 
-	// The delegation connection reads the queue and acknowledges that read as
-	// it connects; count what the quiet session costs after that.
-	time.Sleep(time.Second)
+	// Connecting costs a burst of requests, which a loaded runner is still
+	// sending seconds later. It ends with both connections, the session's and
+	// the delegation queue's, waiting for changes; count what the quiet session
+	// costs after that.
+	for {
+		log, _ := os.ReadFile(filepath.Join(relayRoot, core.RelayRequestLog))
+		if strings.Count(string(log), "wait_for_change") >= 2 {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("the session never settled into its change waits:\n%s", log)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	before := smRelayRequestsLogged(relayRoot)
 	time.Sleep(3 * time.Second)
 	if idle := smRelayRequestsLogged(relayRoot) - before; idle > 6 {

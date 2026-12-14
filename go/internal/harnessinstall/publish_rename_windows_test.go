@@ -17,20 +17,29 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// publishFixture is a staging tree with one file, and the name it publishes
-// to.
-func publishFixture(t *testing.T) (root, staging, held, destination string) {
+// publishFixture is a staging tree with a file at its top and one to hold, in
+// bin/under, and the name it publishes to.
+func publishFixture(t *testing.T, under string) (root, staging, held, destination string) {
 	t.Helper()
 	root = t.TempDir()
 	staging = filepath.Join(root, ".install-held")
-	held = filepath.Join(staging, "bin", "held.txt")
+	held = filepath.Join(staging, "bin", under, "held.txt")
 	if err := os.MkdirAll(filepath.Dir(held), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(held, []byte("held"), 0o666); err != nil {
-		t.Fatal(err)
+	for _, file := range []string{filepath.Join(staging, "top.txt"), held} {
+		if err := os.WriteFile(file, []byte("held"), 0o666); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return root, staging, held, filepath.Join(root, "published")
+}
+
+// heldFileDepths is where a held file sits: on a path Restart Manager takes,
+// and past MAX_PATH, as deep in node_modules, beside files that are not.
+var heldFileDepths = []struct{ name, under string }{
+	{"within MAX_PATH", ""},
+	{"past MAX_PATH", strings.Repeat("deep-directory-", 16)},
 }
 
 // holdFileInAnotherProcess starts a process that keeps file open until
@@ -108,33 +117,40 @@ func captureWaitNotices(t *testing.T) waitNotices {
 // Windows refuses to rename a folder while another process has a file in it
 // open, as a scanner does just after the file is written. The publish rename
 // names that process, waits, and goes through once it closes the file.
+//
+// Hard-won: ef945790d: with a path past MAX_PATH in the staged tree the wait
+// could not ask who held a file, so the publish failed at once.
 func TestPublishRenameWaitsForAnotherProcessToCloseItsFile(t *testing.T) {
-	root, staging, held, destination := publishFixture(t)
-	notices := captureWaitNotices(t)
-	pid, release := holdFileInAnotherProcess(t, root, held)
+	for _, depth := range heldFileDepths {
+		t.Run(depth.name, func(t *testing.T) {
+			root, staging, held, destination := publishFixture(t, depth.under)
+			notices := captureWaitNotices(t)
+			pid, release := holdFileInAnotherProcess(t, root, held)
 
-	published := make(chan error, 1)
-	go func() { published <- publishRename(context.Background(), staging, destination) }()
-	select {
-	case holders := <-notices:
-		if !strings.Contains(holders, fmt.Sprintf("pid %d", pid)) {
-			t.Fatalf("the wait names %q, not the holder's pid %d", holders, pid)
-		}
-	case err := <-published:
-		t.Fatalf("the rename returned while another process held a file in the tree: %v", err)
-	}
-	release()
-	if err := <-published; err != nil {
-		t.Fatalf("rename after the holder closed its file: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(destination, "bin", "held.txt")); err != nil {
-		t.Fatal(err)
+			published := make(chan error, 1)
+			go func() { published <- publishRename(context.Background(), staging, destination) }()
+			select {
+			case holders := <-notices:
+				if !strings.Contains(holders, fmt.Sprintf("pid %d", pid)) {
+					t.Fatalf("the wait names %q, not the holder's pid %d", holders, pid)
+				}
+			case err := <-published:
+				t.Fatalf("the rename returned while another process held a file in the tree: %v", err)
+			}
+			release()
+			if err := <-published; err != nil {
+				t.Fatalf("rename after the holder closed its file: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(destination, "bin", depth.under, "held.txt")); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
 // The wait ends on cancellation and publishes nothing.
 func TestPublishRenameWaitEndsOnCancellation(t *testing.T) {
-	root, staging, held, destination := publishFixture(t)
+	root, staging, held, destination := publishFixture(t, "")
 	notices := captureWaitNotices(t)
 	_, release := holdFileInAnotherProcess(t, root, held)
 	defer release()
@@ -160,23 +176,27 @@ func TestPublishRenameWaitEndsOnCancellation(t *testing.T) {
 // A file this process holds is a defect, not something a wait can outlast:
 // the refusal comes back at once and says so.
 func TestPublishRenameRefusesAtOnceWhenThisProcessHoldsAFile(t *testing.T) {
-	_, staging, held, destination := publishFixture(t)
-	file, err := os.Open(held)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
+	for _, depth := range heldFileDepths {
+		t.Run(depth.name, func(t *testing.T) {
+			_, staging, held, destination := publishFixture(t, depth.under)
+			file, err := os.Open(held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
 
-	err = publishRename(context.Background(), staging, destination)
-	if err == nil {
-		t.Fatal("Windows renamed a folder while this process had a file in it open")
-	}
-	for _, want := range []string{
-		fmt.Sprintf("pid %d, this process", os.Getpid()),
-		"the destination does not exist",
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("refusal %q does not say %q", err, want)
-		}
+			err = publishRename(context.Background(), staging, destination)
+			if err == nil {
+				t.Fatal("Windows renamed a folder while this process had a file in it open")
+			}
+			for _, want := range []string{
+				fmt.Sprintf("pid %d, this process", os.Getpid()),
+				"the destination does not exist",
+			} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("refusal %q does not say %q", err, want)
+				}
+			}
+		})
 	}
 }

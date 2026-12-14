@@ -86,8 +86,11 @@ func TestAConversionArchiveCarriesTheCheckoutsRemoteAndTheConversation(t *testin
 	t.Cleanup(func() { requireNoError(t, captured.cleanup()) })
 
 	output := filepath.Join(directory, "converted.hel.zip")
-	converted, err := conversionCheckpoint(previous.ArchivePath, captured.repository, output)
+	converted, convertedManifest, err := conversionCheckpoint(previous.ArchivePath, captured.repository, output)
 	requireNoError(t, err)
+	if convertedManifest.Bundle.PrimaryRepository != repositoryID {
+		t.Fatalf("returned manifest primary repository = %q, want %q", convertedManifest.Bundle.PrimaryRepository, repositoryID)
+	}
 
 	// The archive provisioning will read: a real network clone of the
 	// checkout's own remote, landing where the archive says.

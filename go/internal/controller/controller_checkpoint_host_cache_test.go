@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -95,9 +96,10 @@ func (l *localSSH) shellCommand(command *core.CommandSpec) core.CommandSpec {
 	line := command.Args[len(command.Args)-1]
 	// A login starts in `$HOME`; the shims directory comes first on PATH.
 	// PATH is set in the script, where `$HOME` is already spelled as the
-	// shell spells it (on Windows, Git's MSYS shell; core.POSIXShell).
+	// shell spells it (on Windows, Git's MSYS shell; core.POSIXShell, where
+	// git is in /cmd rather than /usr/bin).
 	shell := core.NewCommandSpec(hostCacheShell(), []string{"-c",
-		"export PATH=\"$HOME/shims:/usr/bin:/bin\" && cd \"$HOME\" && " + line})
+		"export PATH=\"$HOME/shims:/usr/bin:/bin:/cmd\" && cd \"$HOME\" && " + line})
 	shell.Env = map[string]string{"HOME": l.home}
 	return shell
 }
@@ -792,7 +794,20 @@ func TestLoadPackBytesIntoBareCloneCacheAddsObjects(t *testing.T) {
 	if !strings.HasPrefix(relativeMirror, ".cache/mjolnir/git/mirrors/") || !strings.HasSuffix(relativeMirror, "/repo.git") {
 		t.Fatalf("unexpected mirror layout: %s", relativeMirror)
 	}
-	cache := filepath.Join(temp, relativeMirror)
+	home := temp
+	if runtime.GOOS == "windows" {
+		home = `\\?\` + temp
+		t.Setenv("USERPROFILE", home)
+		resolved, ok := core.UserHome()
+		if !ok || resolved != home {
+			t.Fatalf("home=%q ok=%v", resolved, ok)
+		}
+		home = resolved
+	}
+	cache := hostCacheMirrorPath(hostCacheTargetLocal{}, home, relativeMirror)
+	if runtime.GOOS == "windows" && strings.Contains(cache, "/") {
+		t.Fatalf("verbatim path contains slash: %q", cache)
+	}
 	requireNoError(t, os.MkdirAll(cache, 0o777))
 	git(cache, "init", "--bare")
 	loaded, err := loadPackReaderIntoBareRepo(hostCacheTargetLocal{}, cache, bytes.NewReader(packOutput.Stdout), core.ProcessExecutor{})
@@ -812,6 +827,84 @@ func TestLoadPackBytesIntoBareCloneCacheAddsObjects(t *testing.T) {
 	requireNoError(t, err)
 	if loadedMissing {
 		t.Fatal("a missing clone cache accepted the pack")
+	}
+}
+
+func TestLoadSnapshotPackIntoCloneCacheSkipsArchiveWorkWhenNoEligiblePack(t *testing.T) {
+	packPath := "git/project/origin-delta.pack"
+	manifest := core.ArchiveManifest{Repositories: []core.RepositoryManifest{
+		{Metadata: core.RepositoryMetadata{ID: "plain", Origin: "https://example.com/plain.git"}},
+		{Metadata: core.RepositoryMetadata{ID: "originless"}, OriginDeltaPackPath: &packPath},
+	}}
+	missing := filepath.Join(t.TempDir(), "absent.hel.zip")
+	loaded, err := LoadSnapshotPackIntoCloneCache(
+		hostCacheSSHBare(hostCacheFixtureSSH(), "/srv/app", nil),
+		missing,
+		&manifest,
+		failingSSHExecutor{},
+	)
+	requireNoError(t, err)
+	if loaded != 0 {
+		t.Fatalf("loaded = %d, want 0", loaded)
+	}
+}
+
+func TestLoadSnapshotPackIntoCloneCacheImportsPackWithoutVerifyingArchiveAgain(t *testing.T) {
+	fixture := newExportFixture(t, true)
+	repository := exportOriginDeltaRepository(t, &fixture, fixture.base)
+	input := CheckpointArchiveInput(exportSession, 0, []checkpoint.RepositorySnapshot{repository}, []core.NativeArtifact{})
+	archivePath := filepath.Join(fixture.temp, "pack-cache.hel.zip")
+	verified, err := checkpoint.WriteArchiveAtomic(archivePath, &input)
+	requireNoError(t, err)
+	if verified.Manifest.Repositories[0].OriginDeltaPackPath == nil {
+		t.Fatal("the archive has no OriginDelta pack")
+	}
+
+	home := core.ShortTempDir(t)
+	executor := newLocalSSH(home)
+	remoteHome := executor.remoteHome(t)
+	relativeMirror := buildcache.MirrorRepoRelativePath(repository.Metadata.Origin)
+	cacheRepo := executor.hostPath(t, remoteHome+"/"+relativeMirror)
+	requireNoError(t, os.MkdirAll(cacheRepo, 0o777))
+	store.TestGit(cacheRepo, []string{"init", "--bare"})
+
+	// Restore has already verified this archive. Corrupt the manifest entry
+	// so a second full verification must fail, while the pack entry remains
+	// readable through the ZIP central directory.
+	raw, err := os.ReadFile(archivePath)
+	requireNoError(t, err)
+	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	requireNoError(t, err)
+	var manifestEntry *zip.File
+	for _, file := range reader.File {
+		if file.Name == "manifest.json" {
+			manifestEntry = file
+			break
+		}
+	}
+	if manifestEntry == nil {
+		t.Fatal("the archive has no manifest.json")
+	}
+	offset, err := manifestEntry.DataOffset()
+	requireNoError(t, err)
+	raw[offset] ^= 0xff
+	requireNoError(t, os.WriteFile(archivePath, raw, 0o666))
+	if _, err := checkpoint.VerifyArchiveStreaming(archivePath); err == nil {
+		t.Fatal("the corrupted archive still verifies")
+	}
+
+	loaded, err := LoadSnapshotPackIntoCloneCache(
+		hostCacheSSHBare(hostCacheFixtureSSH(), "/srv/app", nil),
+		archivePath,
+		&verified.Manifest,
+		executor,
+	)
+	requireNoError(t, err)
+	if loaded != 1 {
+		t.Fatalf("loaded = %d, want 1", loaded)
+	}
+	if objectType := store.TestGit(cacheRepo, []string{"cat-file", "-t", repository.Metadata.HeadCommit}); objectType != "commit" {
+		t.Fatalf("object type = %q, want commit", objectType)
 	}
 }
 

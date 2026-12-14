@@ -354,7 +354,6 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 	}
 	_, err = http.PrepareMoveSession(ctx, selection)
 	requireHTTPStatus(t, err, 409)
-	requireHTTPStatus(t, http.CancelWorkspaceClose(ctx, workspace.ID), 409)
 	if err := http.CloseWorkspace(ctx, workspace.ID); err != nil {
 		t.Fatal(err)
 	}

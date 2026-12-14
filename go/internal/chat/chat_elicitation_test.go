@@ -2059,6 +2059,31 @@ func TestCancelledOptionPressDoesNotRenewTheRepeatWindow(t *testing.T) {
 	}
 }
 
+func TestBurstGuardProbeDoesNotExtendTheRepeatWindow(t *testing.T) {
+	dialog := newElicitationDialog(elPairedRequest(1, true))
+	column, row := elLabelCell(t, dialog, "Alpha")
+	start := time.Unix(1_700_000_000, 0)
+	elClickCellAt(dialog, column, row, start)
+	origin := dialog.view.lastOptionClick
+	if origin == nil || !origin.at.Equal(start) {
+		t.Fatalf("click did not arm the burst at %v: %#v", start, origin)
+	}
+	probe := start.Add(DoubleClickInterval * 3 / 4)
+	for range 3 {
+		if !dialog.view.absorbsNearbyAction(column, row, probe) {
+			t.Fatal("nearby probe did not see the burst")
+		}
+		if !origin.at.Equal(start) {
+			t.Fatalf("probe extended burst from %v to %v", start, origin.at)
+		}
+	}
+	// Past the original window the same click acts, even though probes saw it.
+	elClickCellAt(dialog, column, row, start.Add(DoubleClickInterval*6/5))
+	if picked := dialog.values[dialog.displayFields[0].field].(*fieldValueMulti).Selected.contains(0); picked {
+		t.Fatal("probe extended the burst window")
+	}
+}
+
 func TestFreeTextRowClickArmsBurstGuardForNearbyActions(t *testing.T) {
 	for _, multi := range []bool{false, true} {
 		name := "single-select alternative"

@@ -920,6 +920,37 @@ func TestAliasesResolveAcrossHarnessesAndPaidFallbacksStayFlexible(t *testing.T)
 	}
 }
 
+func TestDeepSeekValueCollisionDoesNotReserveKimiForSubtle(t *testing.T) {
+	reset := reserveTestNow + 144*3600
+	kimi := subProfile("kimi", core.HarnessKindKimi, []string{"kimi-code/k3.1-pro"},
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(100), reserveI64(reset), nil)},
+		schedulerText("hash-kimi"), reservePrice(200))
+	dsh := apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"})
+	dsh.Models = []core.SessionConfigChoice{reserveChoiceOf("deepseek-flash", "deepseek-flash")}
+	minimax := subProfile("mcode", core.HarnessKindMcode, nil,
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(100), reserveI64(reset), nil)},
+		schedulerText("hash-mcode"), reservePrice(200))
+	minimax.Models = []core.SessionConfigChoice{reserveChoiceOf("m:minimax:deepseek-flash:v:thinking", "DeepSeek-Flash")}
+	// Real config on master carries unqualified model strings (`Harness == nil`).
+	roles := []ReserveRoleInput{reserveRoleAny("subtle", "kimi-code/k3.1-pro", "deepseek-flash")}
+	buckets := spreadBuckets("subtle", "kimi", "kimi-code/k3.1-pro", 10.0, 168, nil)
+	for _, profiles := range [][]ReserveProfileInput{
+		{kimi, dsh, minimax},
+		{kimi, minimax, dsh},
+	} {
+		plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+			map[ProfilePoolKey]map[int64]bool{}, map[EmpiricalBudgetKey]float64{},
+			map[string]PinnedSession{}, 0.5, reserveTestNow)
+		if got := requireMembership(t, plan.RoleMembership, "subtle"); !got.Equal(RoleReserveFlexible) {
+			t.Fatalf("profiles=%v: subtle = %+v, want Flexible", profiles, got)
+		}
+		kimiPool := mustPoolOf(t, &plan, "kimi", nil)
+		if got := plan.ReserveAgainst(kimiPool, RoleReserveFlexible); got != 0 {
+			t.Fatalf("profiles=%v: Kimi reserve = %v, want 0", profiles, got)
+		}
+	}
+}
+
 // Hard-won: ac0842d: a usage-priced reviewer leg's turns were added to the
 // only protected reviewer leg because that leg was the sole protected key.
 func TestPaidReviewerLegsDoNotInflateProtectedReviewerReserves(t *testing.T) {
