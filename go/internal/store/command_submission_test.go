@@ -55,6 +55,7 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session','shell:heredoc',47,1,1,?1)`, string(heredocBody))
+	mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session','harness-turn:42',42,1,1,'{}')`)
 	prompt := core.RelayCommandPrompt{}
 	textPrompt := func(text string) core.RelayCommandPrompt {
 		return core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}}}
@@ -89,6 +90,8 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		{"config-error", core.RelayCommandRestoreExecutionMode{}, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"config-error", prompt, CommandSubmissionStateConflict{}},
 		{"fresh-config", core.RelayCommandSetConfig{}, CommandSubmissionStatePending{}},
+		{"42", prompt, CommandSubmissionStatePending{}},
+		{"42", core.RelayCommandSetConfig{}, CommandSubmissionStatePending{}},
 		{"historical", prompt, CommandSubmissionStateAccepted{Value: 17}},
 		{"mixed", prompt, CommandSubmissionStateAccepted{Value: 19}},
 		{"queued-legacy", prompt, CommandSubmissionStateDeliveredWithoutOrdinal{}},
@@ -448,5 +451,191 @@ func TestRolledBackTurnStaysDiscardedUntilReplayed(t *testing.T) {
 	ordinal, found, err = LoadPromptAcceptance("tombstone", "turn")
 	if err != nil || !found || ordinal != 41 {
 		t.Fatalf("replayed prompt: %d %v %v", ordinal, found, err)
+	}
+}
+
+func TestRestoredQueueWinsOverDiscardedUsage(t *testing.T) {
+	const child = "MJ_TEST_RESTORED_QUEUE_WINS"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestRestoredQueueWinsOverDiscardedUsage")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("queue-restore", "project")
+	if err := SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	text := func(s string) core.RelayCommandPrompt {
+		return core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: s}}}}
+	}
+	original := text("keep me")
+	digest, err := core.RelayCommandIdentityDigest(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailboxTestExec(t, db, `UPDATE materialized_sessions SET applied_event_ordinal=30, applied_event_digest=?1 WHERE session_id='queue-restore'`, EventDigest(30))
+	mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal_ordinal) VALUES ('queue-restore','Q',25,?1,30), ('queue-restore','suffix',25,?1,30)`, digest)
+	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('queue-restore','Q',30,'{"accepted_ordinal":25}'), ('queue-restore','suffix',30,'{"accepted_ordinal":25}')`)
+	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('queue-restore','live-user',30,'{"accepted_ordinal":25}'), ('queue-restore','live-clear',30,'{"accepted_ordinal":25}'), ('queue-restore','live-steer',30,'{"accepted_ordinal":25}'), ('queue-restore','10',30,'{"accepted_ordinal":25}')`)
+	db.Close()
+	cut := core.MaterializedSessionEmpty("queue-restore")
+	cut.AppliedEventOrdinal = 20
+	cut.AppliedEventDigest = EventDigest(20)
+	cut.Transcript = []*core.TranscriptItem{
+		{StableID: "user:live-user", Position: 11, CreatedAtMs: 1, LastChangedAtMs: 1, Body: core.TranscriptBodyUser{}},
+		{StableID: core.ContextBoundaryPrefix + "live-clear", Position: 12, CreatedAtMs: 1, LastChangedAtMs: 1, Body: core.TranscriptBodySystem{Text: "cleared"}},
+		{StableID: core.HarnessTurnItemPrefix + "live-steer", Position: 13, CreatedAtMs: 1, LastChangedAtMs: 1, Body: core.TranscriptBodySystem{Text: "steer"}},
+		{StableID: core.HarnessTurnItemPrefix + "10", Position: 10, CreatedAtMs: 1, LastChangedAtMs: 1, Body: core.TranscriptBodySystem{Text: "autonomous"}},
+	}
+	accepted := uint64(19)
+	cut.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "Q", Content: []any{map[string]any{"type": "text", "text": "keep me"}}, QueuedAtMs: 1, AcceptedOrdinal: &accepted}}
+	if err := SaveRestoredMaterializedSession(&cut, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	check := func(command core.RelayCommand, want CommandSubmissionState) {
+		t.Helper()
+		snapshot, err := ActorSubmissionCheckForCommand("queue-restore", nil, "Q", command)
+		if err != nil || snapshot.Command != want {
+			t.Fatalf("Q = %#v, %v; want %#v", snapshot.Command, err, want)
+		}
+	}
+	check(original, CommandSubmissionStateAccepted{Value: 19})
+	check(text("different"), CommandSubmissionStateConflict{})
+	db, err = open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM materialized_accepted_commands WHERE session_id='queue-restore' AND command_id='Q' AND discarded=1`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("restored queued tombstone: %d %v", count, err)
+	}
+	for _, id := range []string{"live-user", "live-clear", "live-steer"} {
+		if err := db.QueryRow(`SELECT count(*) FROM materialized_accepted_commands WHERE session_id='queue-restore' AND command_id=?1 AND discarded=1`, id).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("restored transcript %s tombstone: %d %v", id, count, err)
+		}
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM materialized_accepted_commands WHERE session_id='queue-restore' AND command_id='10' AND discarded=1`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("autonomous marker must not suppress tombstone: %d %v", count, err)
+	}
+	// A preexisting tombstone must suppress only obsolete usage, not the live queue.
+	mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,discarded) VALUES ('queue-restore','Q',30,'',1)`)
+	db.Close()
+	check(original, CommandSubmissionStateAccepted{Value: 19})
+	check(text("different"), CommandSubmissionStateConflict{})
+	current, err := LoadMaterializedSession("queue-restore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func(observation core.RelayObservation) {
+		t.Helper()
+		event := core.RelayEvent{Format: core.RelayEventFormatV1, Ordinal: current.AppliedEventOrdinal + 1, PreviousDigest: current.AppliedEventDigest, RecordedAtMs: int64(current.AppliedEventOrdinal + 1), Observation: observation}
+		var err error
+		event.Digest, err = core.RelayEventDigest(&event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projected, err := transcript.ProjectRelayEvent(current, &event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := applyProjectionEventTest(DatabasePath(), "queue-restore", event.Ordinal, event.PreviousDigest, event.Digest, &projected.Mutation); err != nil {
+			t.Fatal(err)
+		}
+		if err := transcript.ApplyCommittedProjectionEvent(current, &event, projected.Mutation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(core.RelayObservationCommandStarted{CommandID: "Q", StartedAtMs: 21})
+	check(original, CommandSubmissionStateAccepted{Value: 19})
+	check(text("different"), CommandSubmissionStateConflict{})
+	apply(core.RelayObservationCommandCompleted{CommandID: "Q", Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn"}})
+	check(original, CommandSubmissionStateAccepted{Value: 19})
+	check(text("different"), CommandSubmissionStateConflict{})
+	db, err = open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM materialized_accepted_commands WHERE session_id='queue-restore' AND command_id='Q' AND discarded=1`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("fresh completion clears tombstone: %d %v", count, err)
+	}
+	db.Close()
+	// Advance beyond the old suffix completion; it remains discarded.
+	for current.AppliedEventOrdinal < 31 {
+		next := current.AppliedEventOrdinal + 1
+		previous := current.AppliedEventDigest
+		mutation := core.MaterializedSessionMutation{}
+		digest := EventDigest(next)
+		if _, err := applyProjectionEventTest(DatabasePath(), "queue-restore", next, previous, digest, &mutation); err != nil {
+			t.Fatal(err)
+		}
+		current.AppliedEventOrdinal = next
+		current.AppliedEventDigest = digest
+	}
+	suffix, err := ActorSubmissionCheckForCommand("queue-restore", nil, "suffix", original)
+	if err != nil || suffix.Command != (CommandSubmissionStatePending{}) {
+		t.Fatalf("suffix = %#v %v", suffix.Command, err)
+	}
+	for _, command := range []core.RelayCommand{core.RelayCommandSetConfig{}, core.RelayCommandRunUserShell{}} {
+		got, err := ActorSubmissionCheckForCommand("queue-restore", nil, "suffix", command)
+		if err != nil || got.Command != (CommandSubmissionStatePending{}) {
+			t.Fatalf("discarded suffix %T = %#v %v", command, got.Command, err)
+		}
+	}
+
+}
+
+func TestRestoredQueuedConfigsClearOnlyTheirResults(t *testing.T) {
+	const child = "MJ_TEST_RESTORED_CONFIG_QUEUE"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestRestoredQueuedConfigsClearOnlyTheirResults")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("config-restore", "project")
+	if err := SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	db, err := open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailboxTestExec(t, db, `INSERT INTO api_config_results(session_id,command_id,error) VALUES ('config-restore','queued-cfg-ok',NULL),('config-restore','queued-cfg-err','rejected'),('config-restore','unrelated-cfg',NULL)`)
+	db.Close()
+	cut := core.MaterializedSessionEmpty("config-restore")
+	for _, id := range []string{"queued-cfg-ok", "queued-cfg-err"} {
+		cut.QueuedPrompts = append(cut.QueuedPrompts, core.MaterializedQueuedPrompt{CommandID: id, Kind: core.QueuedCommandKindSetConfig{Key: "model", Value: "x"}, Content: []any{}, QueuedAtMs: 1})
+	}
+	if err := SaveRestoredMaterializedSession(&cut, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"queued-cfg-ok", "queued-cfg-err"} {
+		if _, done, err := LoadConfigResult("config-restore", id); err != nil || !done {
+			t.Fatalf("preserved %s: %v %v", id, done, err)
+		}
+	}
+	if err := SaveRestoredMaterializedSession(&cut, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"queued-cfg-ok", "queued-cfg-err"} {
+		if _, done, err := LoadConfigResult("config-restore", id); err != nil || done {
+			t.Fatalf("cleared %s: %v %v", id, done, err)
+		}
+		got, err := ActorSubmissionCheckForCommand("config-restore", nil, id, core.RelayCommandSetConfig{Key: "model", Value: "x"})
+		if err != nil || got.Command != (CommandSubmissionStatePending{}) {
+			t.Fatalf("%s: %#v %v", id, got.Command, err)
+		}
+	}
+	if _, done, err := LoadConfigResult("config-restore", "unrelated-cfg"); err != nil || !done {
+		t.Fatalf("unrelated: %v %v", done, err)
+	}
+	got, err := ActorSubmissionCheckForCommand("config-restore", nil, "unrelated-cfg", core.RelayCommandSetConfig{})
+	if err != nil || got.Command != (CommandSubmissionStateDeliveredWithoutOrdinal{}) {
+		t.Fatalf("unrelated: %#v %v", got.Command, err)
 	}
 }

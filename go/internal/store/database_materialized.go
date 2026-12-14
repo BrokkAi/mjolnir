@@ -749,7 +749,7 @@ func loadPromptAcceptanceStateWith(connection Queryer, sessionID, commandID stri
 	err := connection.QueryRow("SELECT accepted_ordinal, discarded FROM materialized_accepted_commands WHERE session_id=?1 AND command_id=?2", sessionID, commandID).Scan(&acceptedOrdinal, &discarded)
 	if err == nil {
 		if discarded {
-			return CommandSubmissionStatePending{}, nil
+			return loadLegacyPromptAcceptanceStateWith(connection, sessionID, commandID, true)
 		}
 		return CommandSubmissionStateAccepted{Value: acceptedOrdinal}, nil
 	}
@@ -757,10 +757,10 @@ func loadPromptAcceptanceStateWith(connection Queryer, sessionID, commandID stri
 		return nil, err
 	}
 
-	return loadLegacyPromptAcceptanceStateWith(connection, sessionID, commandID)
+	return loadLegacyPromptAcceptanceStateWith(connection, sessionID, commandID, false)
 }
 
-func loadLegacyPromptAcceptanceStateWith(connection Queryer, sessionID, commandID string) (CommandSubmissionState, error) {
+func loadLegacyPromptAcceptanceStateWith(connection Queryer, sessionID, commandID string, ignoreUsage bool) (CommandSubmissionState, error) {
 	fields, err := readMaterializedSessionFields(connection, sessionID)
 	if err != nil {
 		return nil, err
@@ -785,8 +785,8 @@ func loadLegacyPromptAcceptanceStateWith(connection Queryer, sessionID, commandI
 	}
 	var ordinal uint64
 	err = connection.QueryRow(`SELECT accepted_ordinal FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2 AND accepted_ordinal IS NOT NULL
-		UNION ALL SELECT json_extract(body, '$.accepted_ordinal') FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND completed_ordinal <= ?4 AND json_extract(body, '$.accepted_ordinal') IS NOT NULL AND json_extract(body, '$.accepted_ordinal') <= ?4
-		UNION ALL SELECT position FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?3 LIMIT 1`, sessionID, commandID, core.ClearContextQueuedItemPrefix+commandID, frontier).Scan(&ordinal)
+		UNION ALL SELECT json_extract(body, '$.accepted_ordinal') FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND NOT ?5 AND completed_ordinal <= ?4 AND json_extract(body, '$.accepted_ordinal') IS NOT NULL AND json_extract(body, '$.accepted_ordinal') <= ?4
+		UNION ALL SELECT position FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?3 LIMIT 1`, sessionID, commandID, core.ClearContextQueuedItemPrefix+commandID, frontier, ignoreUsage).Scan(&ordinal)
 	if err == nil {
 		return CommandSubmissionStateAccepted{Value: ordinal}, nil
 	}
@@ -795,8 +795,8 @@ func loadLegacyPromptAcceptanceStateWith(connection Queryer, sessionID, commandI
 	}
 	var delivered bool
 	err = connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2
-		UNION ALL SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND completed_ordinal <= ?6
-		UNION ALL SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id IN (?3, ?4, ?5))`, sessionID, commandID, "user:"+commandID, core.HarnessTurnItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, frontier).Scan(&delivered)
+		UNION ALL SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND NOT ?7 AND completed_ordinal <= ?6
+		UNION ALL SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND (stable_id IN (?3, ?5) OR (stable_id = ?4 AND stable_id <> 'harness-turn:' || CAST(position AS TEXT))))`, sessionID, commandID, "user:"+commandID, core.HarnessTurnItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, frontier, ignoreUsage).Scan(&delivered)
 	if err != nil {
 		return nil, err
 	}
@@ -808,7 +808,7 @@ func loadLegacyPromptAcceptanceStateWith(connection Queryer, sessionID, commandI
 
 // legacyCommandEvidence uses only evidence whose original command kind or prompt
 // content is still available in pre-ledger projections.
-func legacyCommandEvidence(connection Queryer, sessionID, commandID string, command core.RelayCommand) (CommandSubmissionState, error) {
+func legacyCommandEvidence(connection Queryer, sessionID, commandID string, command core.RelayCommand, ignoreUsage bool) (CommandSubmissionState, error) {
 	var queued, queuedKind, userBody, shellBody *string
 	var clear, hasConfigResult, hasLegacyTurn bool
 	err := connection.QueryRow(`SELECT
@@ -818,8 +818,8 @@ func legacyCommandEvidence(connection Queryer, sessionID, commandID string, comm
   EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id IN (?4,?5)),
   (SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?6),
   EXISTS(SELECT 1 FROM api_config_results WHERE session_id=?1 AND command_id=?2),
-  EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?7)
-   OR EXISTS(SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND completed_ordinal <= COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1), 9223372036854775807))`, sessionID, commandID, "user:"+commandID, core.ClearContextQueuedItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, core.UserShellItemPrefix+commandID, core.HarnessTurnItemPrefix+commandID).Scan(&queued, &queuedKind, &userBody, &clear, &shellBody, &hasConfigResult, &hasLegacyTurn)
+  EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?7 AND stable_id <> 'harness-turn:' || CAST(position AS TEXT))
+   OR EXISTS(SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND NOT ?8 AND completed_ordinal <= COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1), 9223372036854775807))`, sessionID, commandID, "user:"+commandID, core.ClearContextQueuedItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, core.UserShellItemPrefix+commandID, core.HarnessTurnItemPrefix+commandID, ignoreUsage).Scan(&queued, &queuedKind, &userBody, &clear, &shellBody, &hasConfigResult, &hasLegacyTurn)
 	if err != nil {
 		return nil, err
 	}
@@ -947,25 +947,24 @@ func loadCommandAcceptanceStateWith(connection Queryer, sessionID, commandID str
 	var discarded bool
 	err := connection.QueryRow("SELECT accepted_ordinal, command_digest, terminal_ordinal, discarded FROM materialized_accepted_commands WHERE session_id=?1 AND command_id=?2", sessionID, commandID).Scan(&acceptedOrdinal, &storedDigest, &terminalOrdinal, &discarded)
 	if err == nil {
-		if discarded {
-			return CommandSubmissionStatePending{}, nil
+		if !discarded {
+			digest, err := core.RelayCommandIdentityDigest(command)
+			if err != nil {
+				return nil, err
+			}
+			if digest != storedDigest {
+				return CommandSubmissionStateConflict{}, nil
+			}
+			if terminalOrdinal == nil && core.RelayCommandNeedsRetryFinish(core.NormalizeRelayCommand(command)) {
+				return CommandSubmissionStatePending{}, nil
+			}
+			return CommandSubmissionStateAccepted{Value: acceptedOrdinal}, nil
 		}
-		digest, err := core.RelayCommandIdentityDigest(command)
-		if err != nil {
-			return nil, err
-		}
-		if digest != storedDigest {
-			return CommandSubmissionStateConflict{}, nil
-		}
-		if terminalOrdinal == nil && core.RelayCommandNeedsRetryFinish(core.NormalizeRelayCommand(command)) {
-			return CommandSubmissionStatePending{}, nil
-		}
-		return CommandSubmissionStateAccepted{Value: acceptedOrdinal}, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	legacy, err := legacyCommandEvidence(connection, sessionID, commandID, command)
+	legacy, err := legacyCommandEvidence(connection, sessionID, commandID, command, discarded)
 	if err != nil {
 		return nil, err
 	}
@@ -973,7 +972,7 @@ func loadCommandAcceptanceStateWith(connection Queryer, sessionID, commandID str
 		return legacy, nil
 	}
 	if _, ok := core.RelayCommandPromptBlocks(command); ok {
-		return loadLegacyPromptAcceptanceStateWith(connection, sessionID, commandID)
+		return loadLegacyPromptAcceptanceStateWith(connection, sessionID, commandID, discarded)
 	}
 	var id string
 	clear := false
@@ -3510,6 +3509,9 @@ func (p *ProjectionPage) Flush() error {
 	}
 	for i := range p.pendingTurns {
 		turn := &p.pendingTurns[i]
+		if _, err := tx.Exec("DELETE FROM materialized_accepted_commands WHERE session_id = ?1 AND command_id = ?2 AND discarded = 1", sessionID, turn.CommandID); err != nil {
+			return err
+		}
 		body, err := serializeTurnOutcome(turn)
 		if err != nil {
 			return err
