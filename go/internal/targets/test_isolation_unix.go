@@ -25,6 +25,7 @@ func (t *IsolatedTest) IncludeIgnored() *IsolatedTest {
 
 // Output runs the child and returns its output without judging it.
 func (t *IsolatedTest) Output() core.ProcessOutput {
+	defer t.removeConfigDir()
 	if t.storeRoot != "" {
 		// A test's temporary directory cannot be removed while the child's
 		// project memory is read-only, and Go fails a test whose TempDir
