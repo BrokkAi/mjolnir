@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SnapshotMetadata } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { metadata, mockFetch } from '../../../test-utils';
-import { noteFrameActivity, setOperatorAway, useOperatorActivity, useOperatorAway } from '../operatorPresence';
+import { noteFrameActivity, operatorAwayShown, setOperatorAway, useOperatorActivity, useOperatorAway } from '../operatorPresence';
 
 function signIn(overrides: Partial<SnapshotMetadata>) {
   useSessionStore.getState().handleSignedOut();
@@ -40,6 +40,62 @@ describe('operator presence', () => {
     expect(fetchMock.calls).toHaveLength(1);
     expect(new Headers(fetchMock.calls[0]?.init?.headers).get('x-mj-desktop-lock')).toBe('lock');
     expect(result.current).toEqual({ away: false, pending: null, error: null });
+  });
+
+  it.each([false, true])('replaces an aborted lock request before it settles (queued return: %s)', async queuedReturn => {
+    signIn({ operator_away: false, operator_away_revision: 2 });
+    const answers: (() => void)[] = [];
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Promise<Response>(resolve => answers.push(() => resolve(new Response(null, { status: 202 })))),
+    });
+    const { result } = renderHook(() => useOperatorAway());
+    const lock = new AbortController();
+    let first!: Promise<string | null>;
+    let back: Promise<string | null> | undefined;
+    let replacement!: Promise<string | null>;
+    act(() => {
+      first = setOperatorAway(true, { signal: lock.signal });
+      if (queuedReturn) back = setOperatorAway(false);
+      lock.abort();
+      expect(operatorAwayShown()).toBe(false);
+      replacement = setOperatorAway(true);
+    });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    expect(fetchMock.calls.map(call => JSON.parse(String(call.init?.body)).away)).toEqual([true, true]);
+    await act(async () => {
+      answers[0]();
+      expect(await first).toBeNull();
+      if (back) expect(await back).toBeNull();
+    });
+    expect(result.current).toEqual({ away: true, pending: true, error: null });
+    expect(fetchMock.calls).toHaveLength(2);
+    await act(async () => {
+      answers[1]();
+      expect(await replacement).toBeNull();
+    });
+    expect(result.current).toEqual({ away: true, pending: null, error: null });
+    publish({ operator_away: true, operator_away_revision: 3 });
+    let backToPresent!: Promise<string | null>;
+    act(() => { backToPresent = setOperatorAway(false); });
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    await act(async () => { answers[2](); await backToPresent; });
+    publish({ operator_away: false, operator_away_revision: 4 });
+  });
+
+  it('lets a repeated pending intent supersede a queued contrary press', async () => {
+    signIn({ operator_away: false, operator_away_revision: 10 });
+    let answer!: () => void;
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Promise<Response>(resolve => { answer = () => resolve(new Response(null, { status: 202 })); }),
+    });
+    const first = setOperatorAway(true);
+    const back = setOperatorAway(false);
+    expect(await setOperatorAway(true)).toBeNull();
+    answer();
+    expect(await first).toBeNull();
+    expect(await back).toBeNull();
+    expect(fetchMock.calls).toHaveLength(1);
+    publish({ operator_away: true, operator_away_revision: 11 });
   });
 
   it('keeps a snapshot from before the return from reopening AFK, and opens the next period', async () => {

@@ -28,6 +28,9 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 - [x] At the sixth review check-in the owner chose one Mac window that hides on Close or ⌘W and quits on ⌘Q. The Dock, a second launch or a deep link restores the same window. Hidden windows keep their feed and drafts in memory. Startup, crash recovery and signed-out windows skip screen locks.
 - [x] Replaced per-file worker listeners with one listener and a map of pending visible files. A 1,000-request test covers cancellation, duplicate results and late replies.
 
+- [x] At the ninth check-in, the owner chose immediate cancellation in shared presence. The latest request supersedes any queued return, even if a cancelled lock request has yet to settle. The desktop checks sign-in and leaves pending or confirmed presence to the shared control.
+- [x] Upgrade waits belong to the current sign-in. Recovery stays enabled when the installer returns without quitting.
+
 ## Surprises & Discoveries
 
 On Electron the renderer's upgrade readiness probe sometimes received the desktop shell. An isolated daemon test recorded repeated refused actions without a single probe reaching the daemon. The client now uses `HEAD /` for readiness and the desktop routes that method to the daemon. Normal page loads still use `GET /`.

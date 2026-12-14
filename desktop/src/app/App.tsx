@@ -466,7 +466,7 @@ function usePowerEvents(): void {
     const lock = screenLockHandler({
       eligible: () => {
         const state = useSessionStore.getState();
-        return state.auth === 'signed_in' && state.meta !== null && !operatorAwayShown();
+        return state.auth === 'signed_in' && state.meta !== null;
       },
       signedIn: () => useSessionStore.getState().auth === 'signed_in',
       request: (lockId, signal) => setOperatorAway(true, {
