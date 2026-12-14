@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,101 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+type slowArchiveReader struct {
+	entered chan struct{}
+	resume  chan struct{}
+	closed  atomic.Bool
+}
+
+func (r *slowArchiveReader) Read(p []byte) (int, error) {
+	close(r.entered)
+	<-r.resume
+	return copy(p, make([]byte, len(p))), nil
+}
+
+func (r *slowArchiveReader) Close() error { r.closed.Store(true); return nil }
+
+func TestWindowsArchiveCancellationClosesSpool(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+	t.Setenv("TEMP", dir)
+	source := filepath.Join(dir, "worker")
+	if err := os.WriteFile(source, make([]byte, 128*1024), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reader := &slowArchiveReader{entered: make(chan struct{}), resume: make(chan struct{})}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		file, err := windowsFilesArchiveUsing(ctx, []windowsArchiveFile{{source: source, name: "worker"}}, true, func(string) (io.ReadCloser, error) { return reader, nil })
+		if file != nil {
+			_ = file.Close()
+		}
+		done <- err
+	}()
+	select {
+	case <-reader.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("archive copy did not begin")
+	}
+	cancel()
+	close(reader.resume)
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("archive cancellation: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("archive did not stop")
+	}
+	if !reader.closed.Load() {
+		t.Fatal("archive reader remained open")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "worker" {
+		t.Fatalf("spool files left behind: %v, %v", entries, err)
+	}
+}
+
+func TestCancelledPublishedWorkerFinishesDirectorySync(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no directory sync")
+	}
+	dir := t.TempDir()
+	file, err := os.CreateTemp(dir, ".tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(core.WorkerBuildStamp())
+	if _, err := file.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	name := file.Name()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	synced := false
+	_, err = publishCachedWorker(ctx, file, dir, digest, func(path string) error {
+		if _, err := os.Stat(filepath.Join(path, "hel")); err != nil {
+			t.Errorf("link not published: %v", err)
+		}
+		cancel()
+		synced = true
+		return syncDirectory(path)
+	})
+	if !synced || !errors.Is(err, context.Canceled) {
+		t.Fatalf("sync=%v cancellation=%v", synced, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, digest, "hel")); err != nil {
+		t.Fatalf("published entry removed: %v", err)
+	}
+	if _, err := os.Stat(name); !os.IsNotExist(err) {
+		t.Fatalf("temporary file remains: %v", err)
+	}
+}
 
 func TestWindowsCleanupUploadCancellationDoesNotWarn(t *testing.T) {
 	const isolated = "MJ_TEST_WINDOWS_UPLOAD_CANCEL_LOG"

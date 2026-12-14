@@ -3,6 +3,7 @@
 package workerstaging
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -19,6 +20,26 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+// A running filesystem syscall may finish; cancellation stops the next chunk.
+type preparationReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r preparationReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(p) > 32*1024 {
+		p = p[:32*1024]
+	}
+	n, err := r.reader.Read(p)
+	if cancelled := r.ctx.Err(); cancelled != nil {
+		return 0, cancelled
+	}
+	return n, err
+}
 
 // Worker downloads share the cancellation owner of the executor used for
 // the surrounding staging operation, including flag-based cancellation.
@@ -343,7 +364,7 @@ func materializeWorkerSource(ctx context.Context, source WorkerBinaryAvailabilit
 	default:
 		return "", errors.New("no worker source")
 	}
-	if err := core.VerifyWorkerBuild(path); err != nil {
+	if _, err := core.VerifiedWorkerBuildDigestCancelled(path, func() bool { return ctx.Err() != nil }); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -472,7 +493,7 @@ func downloadWorker(ctx context.Context, url, expectedSHA256, triple string) (st
 		return "", rustIOError(err)
 	}
 	if isFile(destination) {
-		if err := verifyCachedWorker(destination, digest); err != nil {
+		if err := verifyCachedWorkerContext(ctx, destination, digest); err != nil {
 			return "", err
 		}
 		return destination, nil
@@ -503,8 +524,11 @@ func downloadWorker(ctx context.Context, url, expectedSHA256, triple string) (st
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(body)
-	actual := core.LowerHex(sum[:])
+	hash := sha256.New()
+	if _, err := io.Copy(hash, preparationReader{ctx: ctx, reader: bytes.NewReader(body)}); err != nil {
+		return "", err
+	}
+	actual := core.LowerHex(hash.Sum(nil))
 	if !strings.EqualFold(actual, expectedSHA256) {
 		return "", fmt.Errorf("downloaded worker checksum mismatch: expected %s, got %s", expectedSHA256, actual)
 	}
@@ -516,11 +540,18 @@ func downloadWorker(ctx context.Context, url, expectedSHA256, triple string) (st
 		return "", rustIOError(err)
 	}
 	prepare := func() error {
-		if _, err := temporary.Write(body); err != nil {
+		if _, err := io.Copy(temporary, preparationReader{ctx: ctx, reader: bytes.NewReader(body)}); err != nil {
 			return err
 		}
-		if err := temporary.Sync(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
+		}
+		syncErr := temporary.Sync()
+		if err := ctx.Err(); err != nil {
+			return errors.Join(err, syncErr)
+		}
+		if syncErr != nil {
+			return syncErr
 		}
 		if runtime.GOOS != "windows" {
 			return os.Chmod(temporary.Name(), 0o700)
@@ -532,7 +563,7 @@ func downloadWorker(ctx context.Context, url, expectedSHA256, triple string) (st
 		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		return "", rustIOError(err)
 	}
-	return PublishCachedWorker(temporary, directory, digest)
+	return publishCachedWorker(ctx, temporary, directory, digest, syncDirectory)
 }
 
 func ValidateWorkerSHA256(expectedSHA256 string) error {

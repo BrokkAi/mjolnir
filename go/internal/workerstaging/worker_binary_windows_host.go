@@ -60,18 +60,21 @@ func InstallWindowsWorkerAt(executor core.CommandExecutor, locator *core.Targets
 // start line is absent; a start without a trailer is an abnormal result and
 // must never be replayed. Strip both lines, preserving stdout and other stderr.
 func EnsureWindowsWorkerPublished(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (string, error) {
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel()
+	return ensureWindowsWorkerPublished(ctx, executor, locator, source)
+}
+
+func ensureWindowsWorkerPublished(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (string, error) {
 	ssh := WindowsHost(locator)
 	if ssh == nil {
 		return "", fmt.Errorf("worker publication requires a Windows SSH target")
 	}
-	if err := core.VerifyWorkerBuild(source); err != nil {
-		return "", err
-	}
-	digest, err := core.WorkerExecutableDigest(source)
+	digest, err := core.VerifiedWorkerBuildDigestCancelled(source, func() bool { return ctx.Err() != nil || executor.CancellationRequested() })
 	if err != nil {
 		return "", err
 	}
-	if err := installWindowsWorkerBinary(executor, ssh, locator, "", source, ""); err != nil {
+	if err := installWindowsWorkerBinaryWithDigestContext(ctx, executor, ssh, locator, "", source, "", digest); err != nil {
 		return "", err
 	}
 	return windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe"), nil
@@ -95,7 +98,7 @@ type windowsStagingSweep struct {
 }
 
 func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination string, sweep ...windowsStagingSweep) error {
-	digest, err := core.WorkerExecutableDigest(source)
+	digest, err := core.WorkerExecutableDigestCancelled(source, executor.CancellationRequested)
 	if err != nil {
 		return err
 	}
@@ -103,6 +106,12 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 }
 
 func installWindowsWorkerBinaryWithDigest(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination, digest string, sweep ...windowsStagingSweep) error {
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel()
+	return installWindowsWorkerBinaryWithDigestContext(ctx, executor, ssh, locator, sessionID, source, destination, digest, sweep...)
+}
+
+func installWindowsWorkerBinaryWithDigestContext(ctx context.Context, executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination, digest string, sweep ...windowsStagingSweep) error {
 	store := WindowsWorkerStoreRoot()
 	if sessionID != "" {
 		root, err := StoreRoot(locator, sessionID)
@@ -196,7 +205,7 @@ func installWindowsWorkerBinaryWithDigest(executor core.CommandExecutor, ssh *co
 	uploadExe := windowsJoin(upload, "hel.exe")
 	command := core.SSHWindowsSystemTarCommandInHome(core.SshTrafficClassBulk, ssh, []string{"-xzf", "-"}).WithPurpose("stage replacement Mjolnir worker")
 
-	input, err := windowsFilesArchive([]windowsArchiveFile{{source, strings.ReplaceAll(uploadExe, `\`, "/")}}, true)
+	input, err := windowsFilesArchive(ctx, []windowsArchiveFile{{source, strings.ReplaceAll(uploadExe, `\`, "/")}}, true)
 	if err != nil {
 		return fmt.Errorf("archive worker binary %s: %w", source, err)
 	}
@@ -306,7 +315,14 @@ type windowsArchiveFile struct {
 
 // windowsFilesArchive is a tar of files, gzipped when gzipped. It is a
 // temporary file, so it is complete before the first byte is sent.
-func windowsFilesArchive(files []windowsArchiveFile, gzipped bool) (*os.File, error) {
+func windowsFilesArchive(ctx context.Context, files []windowsArchiveFile, gzipped bool) (*os.File, error) {
+	return windowsFilesArchiveUsing(ctx, files, gzipped, func(path string) (io.ReadCloser, error) { return os.Open(path) })
+}
+
+func windowsFilesArchiveUsing(ctx context.Context, files []windowsArchiveFile, gzipped bool, open func(string) (io.ReadCloser, error)) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	file, err := profileArchiveSpool()
 	if err != nil {
 		return nil, fmt.Errorf("create private archive: %w", rustIOError(err))
@@ -323,17 +339,26 @@ func windowsFilesArchive(files []windowsArchiveFile, gzipped bool) (*os.File, er
 	}
 	archive := tar.NewWriter(sink)
 	for _, entry := range files {
-		if err := windowsAppendFile(archive, entry.source, entry.name); err != nil {
+		if err := windowsAppendFile(ctx, archive, entry.source, entry.name, open); err != nil {
 			return fail(fmt.Errorf("archive %s: %w", entry.source, err))
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
 	}
 	if err := archive.Close(); err != nil {
 		return fail(fmt.Errorf("finish archive: %w", rustIOError(err)))
 	}
 	if encoder != nil {
+		if err := ctx.Err(); err != nil {
+			return fail(err)
+		}
 		if err := encoder.Close(); err != nil {
 			return fail(fmt.Errorf("finish archive: %w", rustIOError(err)))
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return fail(rustIOError(err))
@@ -341,7 +366,10 @@ func windowsFilesArchive(files []windowsArchiveFile, gzipped bool) (*os.File, er
 	return file, nil
 }
 
-func windowsAppendFile(archive *tar.Writer, source, name string) error {
+func windowsAppendFile(ctx context.Context, archive *tar.Writer, source, name string, open func(string) (io.ReadCloser, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	info, err := os.Stat(source)
 	if err != nil {
 		return rustIOError(err)
@@ -360,12 +388,12 @@ func windowsAppendFile(archive *tar.Writer, source, name string) error {
 	if !info.Mode().IsRegular() {
 		return nil
 	}
-	input, err := os.Open(source)
+	input, err := open(source)
 	if err != nil {
 		return rustIOError(err)
 	}
 	defer input.Close() //nolint:errcheck // read-only handle
-	if _, err := io.Copy(archive, input); err != nil {
+	if _, err := io.Copy(archive, preparationReader{ctx: ctx, reader: input}); err != nil {
 		return rustIOError(err)
 	}
 	return nil
@@ -405,7 +433,7 @@ func windowsProfileArchive(stage string) (*os.File, error) {
 // following links.
 func windowsAppendTree(archive *tar.Writer, path, name string) error {
 	if name != "" {
-		if err := windowsAppendFile(archive, path, name); err != nil {
+		if err := windowsAppendFile(context.Background(), archive, path, name, func(path string) (io.ReadCloser, error) { return os.Open(path) }); err != nil {
 			return err
 		}
 	}
@@ -429,7 +457,7 @@ func windowsAppendTree(archive *tar.Writer, path, name string) error {
 			}
 			continue
 		}
-		if err := windowsAppendFile(archive, child, childName); err != nil {
+		if err := windowsAppendFile(context.Background(), archive, child, childName, func(path string) (io.ReadCloser, error) { return os.Open(path) }); err != nil {
 			return err
 		}
 	}

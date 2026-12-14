@@ -2,6 +2,7 @@ package workerstaging
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -78,7 +79,13 @@ type WindowsStoreRunner struct {
 // NewWindowsStoreRunner ensures the build once; later calls only ensure again
 // if the start marker proves the command did not begin.
 func NewWindowsStoreRunner(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (*WindowsStoreRunner, error) {
-	executable, err := EnsureWindowsWorkerPublished(executor, locator, source)
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel()
+	return newWindowsStoreRunner(ctx, executor, locator, source)
+}
+
+func newWindowsStoreRunner(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (*WindowsStoreRunner, error) {
+	executable, err := ensureWindowsWorkerPublished(ctx, executor, locator, source)
 	if err != nil {
 		return nil, err
 	}

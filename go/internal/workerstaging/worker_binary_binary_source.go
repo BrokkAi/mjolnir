@@ -1068,6 +1068,10 @@ func CopyWorkerSourceToCache(source, cacheRoot string) (string, error) {
 // became the artifact. The final publication is atomic and never replaces
 // an artifact another daemon may have already captured.
 func PublishCachedWorker(temporary *os.File, cacheRoot, digest string) (string, error) {
+	return publishCachedWorker(context.Background(), temporary, cacheRoot, digest, syncDirectory)
+}
+
+func publishCachedWorker(ctx context.Context, temporary *os.File, cacheRoot, digest string, sync func(string) error) (string, error) {
 	name := temporary.Name()
 	closeErr := temporary.Close()
 	// The temporary name never becomes the artifact: publication links it
@@ -1076,7 +1080,7 @@ func PublishCachedWorker(temporary *os.File, cacheRoot, digest string) (string, 
 	if closeErr != nil {
 		return "", fmt.Errorf("write pinned worker staging file %s: %w", name, rustIOError(closeErr))
 	}
-	if err := core.VerifyUnpublishedWorkerBuild(name); err != nil {
+	if _, err := core.VerifiedWorkerBuildDigestCancelled(name, func() bool { return ctx.Err() != nil }); err != nil {
 		return "", err
 	}
 	directory := pathJoin(cacheRoot, digest)
@@ -1085,29 +1089,48 @@ func PublishCachedWorker(temporary *os.File, cacheRoot, digest string) (string, 
 	}
 	destination := pathJoin(directory, "hel")
 	if isFile(destination) {
-		if err := verifyCachedWorker(destination, digest); err != nil {
+		if err := verifyCachedWorkerContext(ctx, destination, digest); err != nil {
 			return "", err
 		}
 		return destination, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	err := os.Link(name, destination)
 	switch {
 	case err == nil:
+		// A completed publication is finished, not abandoned.
+		var syncErr error
 		if runtime.GOOS != "windows" {
-			if err := syncDirectory(directory); err != nil {
-				return "", fmt.Errorf("flush pinned worker cache %s: %w", directory, rustIOError(err))
+			if err := sync(directory); err != nil {
+				syncErr = fmt.Errorf("flush pinned worker cache %s: %w", directory, rustIOError(err))
 			}
+		}
+		if err := errors.Join(ctx.Err(), syncErr); err != nil {
+			return "", err
 		}
 		return destination, nil
 	case errors.Is(err, os.ErrExist):
 		if isFile(destination) {
-			if err := verifyCachedWorker(destination, digest); err != nil {
+			if err := verifyCachedWorkerContext(ctx, destination, digest); err != nil {
 				return "", err
 			}
 			return destination, nil
 		}
 	}
 	return "", fmt.Errorf("publish pinned worker artifact %s: %w", destination, rustIOError(linkCause(err)))
+}
+
+func verifyCachedWorkerContext(ctx context.Context, path, digest string) error {
+	actual, err := core.VerifiedWorkerBuildDigestCancelled(path, func() bool { return ctx.Err() != nil })
+	if err != nil {
+		return err
+	}
+	if actual != digest {
+		return fmt.Errorf("content-addressed worker cache %s does not match %s checksum", path, digest)
+	}
+	return nil
 }
 
 // linkCause is the OS error of a failed link, as tempfile's persist error
