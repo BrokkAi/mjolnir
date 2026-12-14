@@ -8,11 +8,15 @@ name: Desktop client
 #   end-to-end test against a real `mj` (the Go build, which is the faster one
 #   to produce here; the same test passes against the Rust build).
 # - Called by release.yml before a release is published, or dispatched by
-#   hand with a tag: build the installers for that tag and keep them as the
-#   run's `desktop-*` artifacts. release.yml attaches them while the release
-#   is still a draft. Nothing here uploads to a release: a published release
-#   is immutable and takes no more assets, so a hand dispatch is for trying
-#   the packaging, not for adding installers to a release that lacks them.
+#   hand with a tag: build the Linux and Windows installers for that tag and
+#   keep them as the run's `desktop-*` artifacts. release.yml attaches them
+#   while the release is still a draft. Nothing here uploads to a release: a
+#   published release is immutable and takes no more assets, so a hand
+#   dispatch is for trying the packaging, not for adding installers to a
+#   release that lacks them.
+#
+# The macOS installers are built by release.yml's macos job, on the runner
+# that also runs the Mac tests and archives, so a release holds one Mac runner.
 
 on:
   push:
@@ -105,11 +109,6 @@ jobs:
         - name: Windows
           runner: windows-latest
           flags: --win nsis --x64
-        # One macOS job builds both architectures: the organization allows
-        # five concurrent macOS runners in total.
-        - name: macOS
-          runner: macos-latest
-          flags: --mac dmg zip --x64 --arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
