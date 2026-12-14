@@ -303,7 +303,7 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 			rejectCodeText = strconv.Itoa(*rejectCode)
 		}
 		resume := "native"
-		spec := acpFeaturesSpec("python3", []string{script}, map[string]string{
+		spec := acpFeaturesSpec(core.TestPython(), []string{script}, map[string]string{
 			"ASKING":          strconv.FormatBool(asking),
 			"OPEN_METHOD":     method,
 			"PAUSE_SUPPORTED": strconv.FormatBool(pauseSupported),
@@ -646,7 +646,7 @@ func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing
 				t.Fatal(err)
 			}
 			context := NewShared(core.GoalRecoveryContext{})
-			spec := acpFeaturesSpec("python3", []string{script}, map[string]string{
+			spec := acpFeaturesSpec(core.TestPython(), []string{script}, map[string]string{
 				"CODEX": strconv.FormatBool(harness == core.HarnessKindCodex),
 			}, root)
 			spec.GoalRecovery = context

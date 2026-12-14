@@ -65,7 +65,7 @@ for line in sys.stdin:
 		t.Fatal(err)
 	}
 	spec := silentBridgeSpec(core.StallPolicy{})
-	spec.Command = "python3"
+	spec.Command = core.TestPython()
 	spec.Args = []string{script, temp}
 	spec.Cwd = temp
 	spec.Harness = core.HarnessKindClaude

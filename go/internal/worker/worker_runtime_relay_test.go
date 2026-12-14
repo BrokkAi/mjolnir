@@ -8164,7 +8164,7 @@ func TestAcpSupervisorTerminatesDescendantsWhenParentInputEnds(t *testing.T) {
 				}
 			}()
 			spec := AcpSupervisorSpec{
-				Command: "python3",
+				Command: core.TestPython(),
 				Args: []string{
 					"-c",
 					program,
@@ -11974,7 +11974,7 @@ func TestCoalescingDeadlineFlushesWithoutAnotherEvent(t *testing.T) {
 func TestAcpSupervisorReportsBridgeThatClosesStdoutWithoutExiting(t *testing.T) {
 	root := t.TempDir()
 	spec := AcpSupervisorSpec{
-		Command:             "python3",
+		Command:             core.TestPython(),
 		Args:                []string{"-c", "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); os.close(1); time.sleep(60)"},
 		Environment:         map[string]string{},
 		ExcludedEnvironment: []string{},
@@ -11998,7 +11998,7 @@ func TestAcpSupervisorReportsBridgeThatClosesStdoutWithoutExiting(t *testing.T) 
 func TestAcpSupervisorRetiresCleanlyWhenLateOutputHitsClosedStdout(t *testing.T) {
 	root := t.TempDir()
 	spec := AcpSupervisorSpec{
-		Command: "python3",
+		Command: core.TestPython(),
 		Args: []string{
 			"-c",
 			"import signal, sys\n" +

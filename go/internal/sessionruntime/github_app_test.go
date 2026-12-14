@@ -167,7 +167,7 @@ func TestSessionPatInstallationRotatesAtomicallyWithoutExposingTheSecret(t *test
 	if err := os.Remove(filepath.Join(root, "github-token")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(other, filepath.Join(root, "github-token")); err != nil {
+	if _, err := core.InstallObstructingLink(other, filepath.Join(root, "github-token")); err != nil {
 		t.Fatal(err)
 	}
 	if err := workerstaging.InstallConfiguredSessionGithubToken(&github, observed, locator, root); err == nil {

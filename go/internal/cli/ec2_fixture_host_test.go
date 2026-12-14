@@ -66,18 +66,12 @@ var ec2SSHFixture = ec2ScriptLines(
 
 // ec2InstallPythonFake installs, under name in bin, a fake command written in
 // Python: program, saved beside it as <name>.py and run by this machine's
-// python3 under the name this machine gives the file. On Windows the fake
+// Python 3 under the name this machine gives the file. On Windows the fake
 // runs from Git's shell, which rewrites any argument of a native program that
 // looks like a POSIX path; MSYS2_ARG_CONV_EXCL keeps the arguments as given.
 func ec2InstallPythonFake(t *testing.T, bin, name, program string) {
 	t.Helper()
-	python, err := exec.LookPath("python3")
-	if err == nil {
-		python, err = filepath.Abs(python)
-	}
-	if err != nil {
-		t.Fatalf("the fake %s needs python3: %v", name, err)
-	}
+	python := core.TestPython()
 	source := filepath.Join(bin, name+".py")
 	if err := os.WriteFile(source, []byte(program), 0o666); err != nil {
 		t.Fatalf("write the fake %s: %v", name, err)

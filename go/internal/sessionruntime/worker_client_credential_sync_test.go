@@ -297,7 +297,7 @@ func retiredLoginReceipt() core.RetiredLoginSnapshot {
 }
 
 func retiredLoginPeerSpec(path string, protocol string) *core.CommandSpec {
-	spec := core.NewCommandSpec("python3", []string{"-c", retiredLoginPeer, path, protocol})
+	spec := core.NewCommandSpec(core.TestPython(), []string{"-c", retiredLoginPeer, path, protocol})
 	return &spec
 }
 
