@@ -517,7 +517,10 @@ func (r *runtimeStateOwner) installRelaySessions(sessions map[string]struct{}) b
 			}
 			changed = true
 		}
-		r.transcripts.Remove(id)
+		record := r.controllerField.State.Sessions.GetShared(id)
+		if record == nil || record.State != core.SessionStateParked || r.controllerField.State.Subagents.ContainsKey(id) {
+			r.transcripts.Remove(id)
+		}
 		delete(r.backgroundPolicies, id)
 	}
 	r.relaySessions = sessions

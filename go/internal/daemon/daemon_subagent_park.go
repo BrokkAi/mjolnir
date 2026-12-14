@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // How long a whole park may run: an idle reservation, one stop, one write.
@@ -572,6 +573,39 @@ func (r *runtimeStateOwner) subagentParkRunning(child string) bool {
 	return ok && active.kind == lifecycleKindPark && active.isRunning()
 }
 
+func (r *RuntimeState) refreshParkedTopLevelProjection(ctx context.Context, sessionID string) error {
+	snapshot, err := blocking(ctx, func() (*core.ManagedSessionSnapshot, error) {
+		materialized, window, err := store.LoadMaterializedProjectionTail(sessionID, store.ProjectionTailItems)
+		if err != nil || materialized == nil {
+			return nil, err
+		}
+		return &core.ManagedSessionSnapshot{Materialized: *materialized, Window: *window}, nil
+	})
+	if err != nil || snapshot == nil {
+		return err
+	}
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		record := owner.controller().State.Sessions.GetShared(sessionID)
+		if record != nil && record.State == core.SessionStateParked && !owner.controller().State.Subagents.ContainsKey(sessionID) {
+			materialized := &snapshot.Materialized
+			if tail := owner.transcripts.GetMut(sessionID); tail != nil {
+				tail.Publish(materialized, &snapshot.Window, store.ProjectionTailItems)
+			} else {
+				owner.transcripts.Insert(sessionID, wiretypes.SessionTailOf(materialized, &snapshot.Window, store.ProjectionTailItems))
+			}
+			owner.sessions.Insert(sessionID, materializedOnly(sessionID, core.NewSharedSnapshot(wiretypes.RuntimeMaterializedSession{
+				Execution:           materialized.Execution,
+				LastActivityAtMs:    materialized.LastActivityAtMs,
+				LastAgentTextAtMs:   materialized.LastAgentTextAtMs,
+				QueuedPrompts:       QueuedPromptProjection(materialized),
+				PendingElicitations: slices.Clone(materialized.PendingElicitations),
+			})))
+		}
+		return struct{}{}
+	})
+	return nil
+}
+
 // ParkIdleTopLevelSession serializes a housekeeping park with input and lifecycle work.
 func (r *RuntimeState) ParkIdleTopLevelSession(ctx context.Context, sessionID string, minIdleMs int64) (controller.TopLevelParkOutcome, error) {
 	result, err := r.runHousekeepingPark(ctx, sessionID, func(ctx context.Context, state *RuntimeState, id string, _ LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
@@ -610,6 +644,11 @@ func (r *RuntimeState) ParkIdleTopLevelSession(ctx context.Context, sessionID st
 		outcome, err := loaded.ParkIdleTopLevelWorker(ctx, &admission, id, max(minIdleMs, int64(minutes)*60_000), executor, &state.sessionManager)
 		if err != nil {
 			return nil, err
+		}
+		if outcome.Parked {
+			if err := state.refreshParkedTopLevelProjection(ctx, id); err != nil {
+				return nil, err
+			}
 		}
 		return daemonLifecycleResultTopLevelPark{value: outcome}, nil
 	})

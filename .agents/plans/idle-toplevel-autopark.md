@@ -104,7 +104,7 @@ Implemented automatic idle parking for top-level sessions (`[advanced].idle_park
   - **TUI & Web UI (Milestone 5):** Kept parked top-level panes open in TUI with stored SQLite transcripts, enabled standby composer, draft preservation across `Running <-> Parked`, and zero worker wakes while browsing. Updated web `ConversationHeader` (`Parked` badge instead of `Live`), `Composer` wake-on-send placeholder, l10n catalogs, and rebuilt embedded `go/internal/server/data/web/dist`.
 - **Known remaining limitations:**
   - Claude-native `CronCreate`/`ScheduleWakeup` run inside Claude Code (not via `mj-util`), so a Claude-native cron exceeding the idle threshold is not observed by `mj-worker` until it fires (same limitation as existing idle worker upgrade).
-  - Historical turns classified before this daemon upgrade (whose `RelayObservationTurnAssessmentUpdated` events were previously discarded by older daemons) have no backfilled assessment fields in `last_turn_outcome_json`; turns classified after upgrade are preserved across parking and daemon restarts.
+  - Pre-upgrade sessions whose last turn was classified before daemon upgrade now have their `NotificationStack`, `PromptImagesSupported`, and `LastTurnOutcome` assessment/open-request state seeded from the sealed worker's `RelayOperationalState` on first park (`store.SeedMaterializedParkedState`), refreshing the live projection immediately and surviving daemon restarts.
   - Full cross-target Move destination restoration on a live Podman container could not be exercised inside the read-only libpod sandbox; source capture, capture-failure rollback, and in-place Move are verified by automated tests.
 
 ## Context and Orientation

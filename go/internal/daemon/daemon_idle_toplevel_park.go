@@ -83,6 +83,9 @@ func (p *idleTopLevelParker) sweep(ctx context.Context) error {
 				continue
 			}
 			blocked := false
+			// Avoid churn, not a correctness invariant: borrowed children have
+			// independent worker roots and subagents.sock, and durable mailbox
+			// delivery wakes their parked parent when they need it.
 			for _, child := range loaded.State.BorrowedMembers(id) {
 				if r := loaded.State.Sessions.GetShared(child); r != nil && r.State.HasLiveWorker() {
 					blocked = true
@@ -159,6 +162,8 @@ func (p *idleTopLevelParker) sweep(ctx context.Context) error {
 	}
 	limit := p.maxConcurrency
 	if limit <= 0 {
+		// As in daemon_resume.go:1362-1365 (#1640), bound daemon-host fan-out
+		// of concurrent ControllerLoad copies and worker-stop subprocesses.
 		limit = max(runtime.NumCPU(), 1)
 	}
 	workers := min(len(p.queue), limit-p.activeWorkers)

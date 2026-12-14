@@ -1134,7 +1134,7 @@ func (c *Controller) ParkIdleTopLevelWorker(ctx context.Context, admission *core
 	})
 }
 
-// stopIdleSessionWorker persists the identity owned by the stopped worker.
+// stopIdleSessionWorker persists state owned by the stopped worker.
 // The caller keeps the actor lease until the manager drops the stopped actor.
 func (c *Controller) stopIdleSessionWorker(ctx context.Context, sessionID string, session *core.SessionRecord, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, operational *core.RelayOperationalState, failure *string, child bool) error {
 	if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, backend, sessionID, root); err != nil {
@@ -1150,6 +1150,11 @@ func (c *Controller) stopIdleSessionWorker(ctx context.Context, sessionID string
 		record.LastError = &cause
 	}
 	record.UpdatedAt = now()
+	if !child && failure == nil && operational != nil {
+		if err := store.SeedMaterializedParkedState(sessionID, operational); err != nil {
+			return fmt.Errorf("seed the stopped session's parked state: %w", err)
+		}
+	}
 	// The journal owns the current native ID, including a conversation
 	// started by /clear. Lifecycle saves intentionally do not own it.
 	if operational.NativeSessionID != nil {

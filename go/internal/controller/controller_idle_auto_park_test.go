@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/acp-go/schema"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -491,6 +493,97 @@ func TestParkIdleTopLevelSealsStopsAndDropsActor(t *testing.T) {
 	}
 	if _, err := channels.Control.Session(ctx, core.LatchRelaySession); err == nil {
 		t.Fatal("park returned before actor dropped")
+	}
+	shutdownLatchSessionManager(ctx, t, channels)
+}
+
+func TestParkIdleTopLevelSeedsPreUpgradeWorkerState(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv(core.LatchRelayMaxProtocol, "120")
+	ctx := context.Background()
+	root := t.TempDir()
+	controller := wakingTopLevelController(t, root)
+	session := controller.State.Sessions.GetMut(core.LatchRelaySession)
+	session.State = core.SessionStateRunning
+	requireNoError(t, store.SaveSession(session))
+	relay, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
+	requireNoError(t, err)
+	recordLatchSessionOpened(t, relay, "native")
+	_, err = relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}})
+	requireNoError(t, err)
+	supported := true
+	_, err = relay.RecordObservation(core.RelayObservationAgentInitialized{
+		Capabilities: schema.AgentCapabilities{PromptCapabilities: &schema.PromptCapabilities{Image: &supported}},
+	})
+	requireNoError(t, err)
+	answer := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "submit-pre-upgrade-turn",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestSubmit{CommandID: "pre-upgrade-turn", Command: core.RelayCommandPrompt{Prompt: textPrompt("question")}},
+	})
+	if body, ok := answer.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("submit = %+v", answer)
+	} else if _, accepted := body.Payload.(core.RelayResponsePayloadAccepted); !accepted {
+		t.Fatalf("submit = %+v", answer)
+	}
+	_, err = relay.ClaimPendingCommands(true)
+	requireNoError(t, err)
+	_, err = relay.RecordCommandCompleted("pre-upgrade-turn", core.RelayCommandOutcomePrompt{StopReason: "EndTurn"})
+	requireNoError(t, err)
+	assessment := *relay.OperationalState().Assessment
+	assessment.Status = core.StatusAssessed
+	important := core.AssessmentAttentionImportant
+	action := core.AssessmentActionAwaitInput
+	message := "agent:pre-upgrade-question"
+	assessment.Attention = &important
+	assessment.Action = &action
+	assessment.QuestionMessage = &message
+	_, err = relay.RecordObservation(core.RelayObservationTurnAssessmentUpdated{Assessment: assessment})
+	requireNoError(t, err)
+	frontier := relay.OperationalState()
+	preUpgrade := core.MaterializedSessionEmpty(core.LatchRelaySession)
+	preUpgrade.AppliedEventOrdinal = frontier.LatestOrdinal
+	preUpgrade.AppliedEventDigest = frontier.LatestDigest
+	preUpgrade.LastTurnOutcome = &core.MaterializedTurnOutcome{
+		CommandID:        "pre-upgrade-turn",
+		CompletedOrdinal: assessment.CompletedOrdinal,
+		CompletedAtMs:    assessment.CompletedAtMs,
+		Outcome:          core.TurnOutcomeKindCompleted{StopReason: "EndTurn"},
+	}
+	requireNoError(t, store.SaveMaterializedSession(&preUpgrade))
+	relay.Shutdown()
+	requireNoError(t, os.WriteFile(filepath.Join(root, "auto-park-observer"), []byte("clean"), 0600))
+	channels := spawnLatchSessionManager(ctx, t)
+	sendLatchTargets(t, channels, LatchRelayTarget(root, nil, ReleaseSupportSupported, false))
+	handle := waitForLatchSession(ctx, t, channels)
+	waitUntilTheActorIsSafeToReplace(ctx, t, handle, core.HarnessKindCodex)
+	live := handle.CurrentView().Snapshot.Operational.Get()
+	if !live.AcceptsPromptImages() || live.OpenRequest == nil {
+		t.Fatalf("live operational state = %+v", live)
+	}
+
+	executor := &topLevelWakeTarget{wakeTarget: newWakeTarget(t)}
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	outcome, err := controller.ParkIdleTopLevelWorker(ctx, &admission, core.LatchRelaySession, 0, executor, &channels.Control)
+	requireNoError(t, err)
+	if !outcome.Parked {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	parked, err := store.LoadMaterializedSession(core.LatchRelaySession)
+	requireNoError(t, err)
+	if supported := parked.Configuration.PromptImagesSupported; supported == nil || !*supported {
+		t.Fatalf("image support = %v", supported)
+	}
+	if stack := parked.Configuration.NotificationStack; stack == nil || len(stack.Entries) != 1 || stack.Entries[0].Kind != core.NotificationKindNeedsInput {
+		t.Fatalf("notification stack = %#v", stack)
+	}
+	outcomeState := parked.LastTurnOutcome
+	if outcomeState == nil || outcomeState.AssessmentAttention == nil || *outcomeState.AssessmentAttention != important ||
+		outcomeState.AssessmentAction == nil || *outcomeState.AssessmentAction != action || outcomeState.QuestionMessage == nil || *outcomeState.QuestionMessage != message {
+		t.Fatalf("outcome = %+v", outcomeState)
 	}
 	shutdownLatchSessionManager(ctx, t, channels)
 }

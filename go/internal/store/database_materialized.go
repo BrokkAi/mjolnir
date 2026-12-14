@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -2806,6 +2807,132 @@ func LoadSessionQueuedPrompts(sessionID string) ([]core.MaterializedQueuedPrompt
 	}
 	defer done()
 	return readMaterializedQueuedPrompts(connection, sessionID)
+}
+
+// SeedMaterializedParkedState carries worker-owned attention and prompt
+// capabilities into a projection whose original events predate their fields.
+func SeedMaterializedParkedState(sessionID string, operational *core.RelayOperationalState) error {
+	if operational == nil {
+		return nil
+	}
+	_, err := submitDatabaseWrite("seed_materialized_parked_state", func(connection *Connection) (unitResult, error) {
+		return unitResult{}, seedMaterializedParkedStateWith(connection, sessionID, operational)
+	})
+	return err
+}
+
+func SeedMaterializedParkedStateTo(path string, sessionID string, operational *core.RelayOperationalState) error {
+	if operational == nil {
+		return nil
+	}
+	connection, err := open(path)
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	return seedMaterializedParkedStateWith(connection, sessionID, operational)
+}
+
+func seedMaterializedParkedStateWith(connection *Connection, sessionID string, operational *core.RelayOperationalState) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var configurationJSON string
+	var outcomeJSON *string
+	err = tx.QueryRow(`SELECT configuration_json, last_turn_outcome_json
+             FROM materialized_sessions WHERE session_id = ?1`, sessionID).Scan(&configurationJSON, &outcomeJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var configuration core.SessionConfiguration
+	if err := json.Unmarshal([]byte(configurationJSON), &configuration); err != nil {
+		return fmt.Errorf("parse materialized configuration for session %s: %w", sessionID, err)
+	}
+	originalConfiguration := configuration
+	if operational.AgentCapabilities != nil {
+		supported := operational.AcceptsPromptImages()
+		configuration.PromptImagesSupported = &supported
+	}
+	if operational.SupportsNotificationStack() {
+		if len(operational.NotificationStack.Entries) == 0 {
+			configuration.NotificationStack = nil
+		} else {
+			stack := operational.NotificationStack
+			stack.Entries = slices.Clone(stack.Entries)
+			configuration.NotificationStack = &stack
+		}
+	}
+
+	var outcome *core.MaterializedTurnOutcome
+	if outcomeJSON != nil && *outcomeJSON != "" {
+		decoded, err := deserializeTurnOutcome(*outcomeJSON)
+		if err != nil {
+			return fmt.Errorf("parse last turn outcome for session %s: %w", sessionID, err)
+		}
+		outcome = &decoded
+	}
+	var originalOutcome *core.MaterializedTurnOutcome
+	if outcome != nil {
+		copied := *outcome
+		originalOutcome = &copied
+		if assessment := operational.Assessment; assessment != nil && assessment.MatchesCompletion(outcome) {
+			outcome.QuestionDismissed = assessment.QuestionDismissed()
+			switch {
+			case assessment.QuestionDismissed():
+				outcome.AssessmentAttention = nil
+				outcome.AssessmentAction = nil
+				outcome.QuestionMessage = nil
+			case assessment.Current():
+				if assessment.Attention != nil {
+					attention := *assessment.Attention
+					outcome.AssessmentAttention = &attention
+				}
+				if assessment.Action != nil {
+					action := *assessment.Action
+					outcome.AssessmentAction = &action
+				}
+				if assessment.QuestionMessage != nil {
+					message := *assessment.QuestionMessage
+					outcome.QuestionMessage = &message
+				}
+			}
+		}
+		if request := operational.OpenRequest; request != nil &&
+			request.Question.CompletedOrdinal == outcome.CompletedOrdinal && request.Question.TurnID == outcome.CommandID {
+			action := core.AssessmentActionAwaitInput
+			outcome.AssessmentAction = &action
+			outcome.QuestionDismissed = false
+			if request.QuestionMessage != nil {
+				message := *request.QuestionMessage
+				outcome.QuestionMessage = &message
+			}
+		}
+	}
+
+	if !reflect.DeepEqual(configuration, originalConfiguration) {
+		encoded, err := databaseMarshalJSON(configuration)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE materialized_sessions SET configuration_json = ?2 WHERE session_id = ?1", sessionID, string(encoded)); err != nil {
+			return err
+		}
+	}
+	if outcome != nil && !reflect.DeepEqual(outcome, originalOutcome) {
+		encoded, err := serializeTurnOutcome(outcome)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE materialized_sessions SET last_turn_outcome_json = ?2 WHERE session_id = ?1", sessionID, encoded); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // SaveMaterializedSession replaces a complete projection, primarily when

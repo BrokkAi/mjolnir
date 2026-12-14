@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/acp-go/schema"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -285,5 +287,123 @@ func TestLastCommandResultRoundTripsAndRewindClearsIt(t *testing.T) {
 	}
 	if rewound == nil || rewound.LastCommandResult != nil {
 		t.Fatalf("rewound = %+v", rewound)
+	}
+}
+
+func TestSeedMaterializedParkedStateToPreservesPreUpgradeAttention(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite")
+	const sessionID = "pre-upgrade-park"
+	record := TestSession(sessionID, "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	lastActivity := int64(1234)
+	projection := core.MaterializedSessionEmpty(sessionID)
+	projection.LastActivityAtMs = &lastActivity
+	projection.LastTurnOutcome = &core.MaterializedTurnOutcome{
+		CommandID:        "turn",
+		CompletedOrdinal: 7,
+		CompletedAtMs:    100,
+		Outcome:          core.TurnOutcomeKindCompleted{StopReason: "EndTurn"},
+	}
+	if err := SaveMaterializedSessionTo(path, &projection); err != nil {
+		t.Fatal(err)
+	}
+	protocol := core.RelayProtocolVersion
+	supported := true
+	important := core.AssessmentAttentionImportant
+	action := core.AssessmentActionAwaitInput
+	assessmentMessage := "agent:assessment"
+	requestMessage := "agent:request"
+	operational := &core.RelayOperationalState{
+		RelayProtocolVersion: &protocol,
+		AgentCapabilities:    &schema.AgentCapabilities{PromptCapabilities: &schema.PromptCapabilities{Image: &supported}},
+		NotificationStack: core.NotificationStack{Revision: 8, Entries: []core.NotificationStackEntry{
+			{CompletedOrdinal: 3, CompletedAtMs: 30, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
+			{CompletedOrdinal: 7, CompletedAtMs: 100, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageFound{Value: requestMessage}},
+		}},
+		Assessment: &core.TurnAssessment{
+			TurnID: "turn", CompletedOrdinal: 7, CompletedAtMs: 100,
+			Status: core.StatusAssessed, Attention: &important, Action: &action, QuestionMessage: &assessmentMessage,
+			Completion: core.CompletionEvidence{StopReason: "EndTurn"},
+		},
+		OpenRequest: &core.OpenRequest{
+			Question:        core.InferredQuestion{TurnID: "turn", CompletedOrdinal: 7},
+			QuestionMessage: &requestMessage,
+		},
+	}
+	if err := SeedMaterializedParkedStateTo(path, sessionID, operational); err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := LoadMaterializedSessionFrom(path, sessionID)
+	if err != nil || seeded == nil {
+		t.Fatalf("load seeded projection: %#v, %v", seeded, err)
+	}
+	if seeded.LastActivityAtMs == nil || *seeded.LastActivityAtMs != lastActivity {
+		t.Fatalf("last activity = %v, want %d", seeded.LastActivityAtMs, lastActivity)
+	}
+	if supported := seeded.Configuration.PromptImagesSupported; supported == nil || !*supported {
+		t.Fatalf("image support = %v", supported)
+	}
+	stack := seeded.Configuration.NotificationStack
+	if stack == nil || stack.Revision != 8 || !reflect.DeepEqual(stack.Entries, operational.NotificationStack.Entries) {
+		t.Fatalf("notification stack = %#v", stack)
+	}
+	outcome := seeded.LastTurnOutcome
+	if outcome == nil || outcome.AssessmentAttention == nil || *outcome.AssessmentAttention != important ||
+		outcome.AssessmentAction == nil || *outcome.AssessmentAction != action || outcome.QuestionMessage == nil || *outcome.QuestionMessage != requestMessage || outcome.QuestionDismissed {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+
+	operational.NotificationStack.Entries = nil
+	operational.NotificationStack.Revision = 9
+	operational.Assessment = nil
+	operational.OpenRequest = nil
+	if err := SeedMaterializedParkedStateTo(path, sessionID, operational); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := LoadMaterializedSessionFrom(path, sessionID)
+	if err != nil || cleared == nil {
+		t.Fatalf("load cleared projection: %#v, %v", cleared, err)
+	}
+	if cleared.Configuration.NotificationStack != nil {
+		t.Fatalf("cleared stack = %#v", cleared.Configuration.NotificationStack)
+	}
+	if cleared.LastActivityAtMs == nil || *cleared.LastActivityAtMs != lastActivity {
+		t.Fatalf("last activity after clear = %v", cleared.LastActivityAtMs)
+	}
+}
+
+func TestSeedMaterializedParkedStateToAppliesQuestionDismissal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite")
+	const sessionID = "dismissed-park"
+	record := TestSession(sessionID, "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	important := core.AssessmentAttentionImportant
+	action := core.AssessmentActionAwaitInput
+	message := "agent:question"
+	projection := core.MaterializedSessionEmpty(sessionID)
+	projection.LastTurnOutcome = &core.MaterializedTurnOutcome{
+		CommandID: "turn", CompletedOrdinal: 7, Outcome: core.TurnOutcomeKindCompleted{StopReason: "EndTurn"},
+		AssessmentAttention: &important, AssessmentAction: &action, QuestionMessage: &message,
+	}
+	if err := SaveMaterializedSessionTo(path, &projection); err != nil {
+		t.Fatal(err)
+	}
+	assessment := core.TurnAssessmentPending("turn", 7, 100, core.CompletionEvidence{StopReason: "EndTurn"})
+	assessment.Status = core.StatusSuperseded
+	assessment.Reason = "question_dismissed"
+	if err := SeedMaterializedParkedStateTo(path, sessionID, &core.RelayOperationalState{Assessment: &assessment}); err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := LoadMaterializedSessionFrom(path, sessionID)
+	if err != nil || seeded == nil || seeded.LastTurnOutcome == nil {
+		t.Fatalf("load dismissed projection: %#v, %v", seeded, err)
+	}
+	outcome := seeded.LastTurnOutcome
+	if !outcome.QuestionDismissed || outcome.AssessmentAttention != nil || outcome.AssessmentAction != nil || outcome.QuestionMessage != nil {
+		t.Fatalf("dismissed outcome = %+v", outcome)
 	}
 }
