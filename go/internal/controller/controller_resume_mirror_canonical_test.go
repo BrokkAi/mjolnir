@@ -283,6 +283,279 @@ func TestMirrorCanonicalRestoreSettlementAndFields(t *testing.T) {
 	}
 }
 
+// Hard-won: #2133: a live mirror captured mid-turn retains per-command mailbox
+// contexts for the active turn (and prompts settled between S and F), plus
+// worker-ahead notification/native-use ordinals when S > F.
+func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *testing.T) {
+	const child = "MJ_MIRROR_CANONICAL_MAILBOX_TEST_CHILD"
+	if !checkpointTestsInChild(t, child, func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+
+	rawBlock := func(text string) json.RawMessage {
+		data, err := core.SerdeJSON(mirrorCanonicalText(text))
+		requireNoError(t, err)
+		return data
+	}
+
+	// Case 1: exact #2133 active-turn prompt_contexts + all four maps across
+	// active, still-queued, completed/stale, and set_config entries, plus retry.
+	{
+		const id = "active-mailbox-2133"
+		session := store.CheckpointTestSession(id)
+		state := core.NewStateState()
+		state.Sessions.Insert(id, session)
+		requireNoError(t, store.SaveState(&state))
+
+		projection := core.MaterializedSessionEmpty(id)
+		const activeID = "api-startup-f161-prompt"
+		const queuedID = "queued-prompt-2"
+		const setConfigID = "queued-config-3"
+		const staleID = "completed-prompt-0"
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID:   activeID,
+			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}},
+			CreatedAtMs: 100,
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: activeID, StartedAtMs: 100})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID:   queuedID,
+			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("follow-up")}},
+			CreatedAtMs: 110,
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID:   setConfigID,
+			Command:     core.RelayCommandSetConfig{Key: "model", Value: "sonnet"},
+			CreatedAtMs: 120,
+		})
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+
+		existingPending := "existing pending context"
+		fields := core.SyncWorkerFields{
+			Ordinal: projection.AppliedEventOrdinal,
+			Mailbox: core.CheckpointMailboxRead{
+				Mailbox: core.CanonicalMailbox{
+					DeliveredEventKeys: map[string]uint64{
+						"project-tools-1-started":  31,
+						"project-tools-1-finished": 31,
+					},
+					PromptContexts: map[string]string{
+						activeID:    "<untrusted-mailbox-events>tools installed</untrusted-mailbox-events>",
+						queuedID:    "<untrusted-mailbox-events>queued mail</untrusted-mailbox-events>",
+						staleID:     "stale mail",
+						setConfigID: "config mail",
+					},
+					QuotaInput: core.CanonicalQuotaInput{
+						Pending: []json.RawMessage{rawBlock("already-pending")},
+						Claimed: map[string][]json.RawMessage{
+							activeID:    {rawBlock("active-claimed")},
+							queuedID:    {rawBlock("queued-claimed")},
+							staleID:     {rawBlock("stale-claimed")},
+							setConfigID: {rawBlock("config-claimed")},
+						},
+						Steered: map[string][]json.RawMessage{
+							activeID: {rawBlock("active-steered")},
+							queuedID: {rawBlock("queued-steered")},
+							staleID:  {rawBlock("stale-steered")},
+						},
+						FrozenPromptContexts: map[string]string{
+							activeID: "active-frozen",
+							queuedID: "queued-frozen",
+							staleID:  "stale-frozen",
+						},
+					},
+				},
+				WakePrompts: map[string][]json.RawMessage{},
+			},
+			PendingPromptContext: &existingPending,
+		}
+
+		result, err := prepareMirrorCanonicalWithFields(id, fields)
+		requireNoError(t, err)
+		requireNoError(t, result.Canonical.Validate())
+		seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+		requireNoError(t, err)
+		requireNoError(t, seed.Validate())
+
+		if !result.SettledInterruptedTurn {
+			t.Fatalf("expected SettledInterruptedTurn=true")
+		}
+		if result.Canonical.Mailbox == nil {
+			t.Fatalf("expected non-nil canonical mailbox")
+		}
+		mb := result.Canonical.Mailbox
+		if len(mb.PromptContexts) != 1 || mb.PromptContexts[queuedID] != "<untrusted-mailbox-events>queued mail</untrusted-mailbox-events>" {
+			t.Fatalf("PromptContexts = %#v, want only %q", mb.PromptContexts, queuedID)
+		}
+		if len(mb.QuotaInput.Claimed) != 1 || len(mb.QuotaInput.Claimed[queuedID]) != 1 {
+			t.Fatalf("Claimed = %#v, want only %q", mb.QuotaInput.Claimed, queuedID)
+		}
+		if len(mb.QuotaInput.Steered) != 1 || len(mb.QuotaInput.Steered[queuedID]) != 1 {
+			t.Fatalf("Steered = %#v, want only %q", mb.QuotaInput.Steered, queuedID)
+		}
+		if len(mb.QuotaInput.FrozenPromptContexts) != 1 || mb.QuotaInput.FrozenPromptContexts[queuedID] != "queued-frozen" {
+			t.Fatalf("FrozenPromptContexts = %#v, want only %q", mb.QuotaInput.FrozenPromptContexts, queuedID)
+		}
+		wantPending := []json.RawMessage{rawBlock("active-claimed"), rawBlock("active-steered"), rawBlock("already-pending")}
+		if len(mb.QuotaInput.Pending) != len(wantPending) {
+			t.Fatalf("Pending len = %d, want %d: %s", len(mb.QuotaInput.Pending), len(wantPending), mb.QuotaInput.Pending)
+		}
+		for i := range wantPending {
+			if string(mb.QuotaInput.Pending[i]) != string(wantPending[i]) {
+				t.Fatalf("Pending[%d] = %s, want %s", i, mb.QuotaInput.Pending[i], wantPending[i])
+			}
+		}
+		wantCtx := "active-frozen\n\nexisting pending context"
+		if result.Canonical.PendingPromptContext == nil || *result.Canonical.PendingPromptContext != wantCtx {
+			t.Fatalf("PendingPromptContext = %v, want %q", result.Canonical.PendingPromptContext, wantCtx)
+		}
+		if !mirrorMailboxEqual(result.SeedMailbox, *mb) {
+			t.Fatalf("SeedMailbox diverged from Canonical.Mailbox")
+		}
+		// Caller's fields must not be mutated.
+		if _, ok := fields.Mailbox.Mailbox.PromptContexts[activeID]; !ok {
+			t.Fatalf("fields.Mailbox.Mailbox.PromptContexts was mutated")
+		}
+
+		// Retry after a failed provisioning attempt must stay valid and identical.
+		retry, err := prepareMirrorCanonicalWithFields(id, fields)
+		requireNoError(t, err)
+		requireNoError(t, retry.Canonical.Validate())
+		if !mirrorMailboxEqual(retry.SeedMailbox, result.SeedMailbox) {
+			t.Fatalf("retry SeedMailbox = %+v, want %+v", retry.SeedMailbox, result.SeedMailbox)
+		}
+		if retry.Canonical.PendingPromptContext == nil || *retry.Canonical.PendingPromptContext != wantCtx {
+			t.Fatalf("retry PendingPromptContext = %v, want %q", retry.Canonical.PendingPromptContext, wantCtx)
+		}
+	}
+
+	// Case 2: exact #2133 empty-queue active prompt where pruning leaves only
+	// DeliveredEventKeys (and steered active turn settling original prompt ID).
+	{
+		const id = "steered-active-2133"
+		session := store.CheckpointTestSession(id)
+		state := core.NewStateState()
+		state.Sessions.Insert(id, session)
+		requireNoError(t, store.SaveState(&state))
+
+		projection := core.MaterializedSessionEmpty(id)
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID:   "prompt-1",
+			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("first")}},
+			CreatedAtMs: 100,
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: "prompt-1", StartedAtMs: 100})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID:   "prompt-2",
+			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("steer")}},
+			CreatedAtMs: 110,
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandCompleted{
+			CommandID: "steer-cmd",
+			Outcome:   core.RelayCommandOutcomeSteered{QueuedCommandID: "prompt-2"},
+		})
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+
+		fields := core.SyncWorkerFields{
+			Ordinal: projection.AppliedEventOrdinal,
+			Mailbox: core.CheckpointMailboxRead{
+				Mailbox: core.CanonicalMailbox{
+					PromptContexts: map[string]string{
+						"prompt-1": "delivered to active",
+						"prompt-2": "delivered to steered",
+					},
+					QuotaInput: core.CanonicalQuotaInput{
+						Steered: map[string][]json.RawMessage{
+							"prompt-1": {rawBlock("steered-block")},
+						},
+					},
+				},
+				WakePrompts: map[string][]json.RawMessage{},
+			},
+		}
+
+		result, err := prepareMirrorCanonicalWithFields(id, fields)
+		requireNoError(t, err)
+		requireNoError(t, result.Canonical.Validate())
+		if result.Canonical.Mailbox == nil || len(result.Canonical.Mailbox.PromptContexts) != 0 || len(result.Canonical.Mailbox.QuotaInput.Steered) != 0 {
+			t.Fatalf("steered active turn left stale contexts: %+v", result.Canonical.Mailbox)
+		}
+		if len(result.Canonical.Mailbox.QuotaInput.Pending) != 1 || string(result.Canonical.Mailbox.QuotaInput.Pending[0]) != string(rawBlock("steered-block")) {
+			t.Fatalf("steered block not retained in Pending: %s", result.Canonical.Mailbox.QuotaInput.Pending)
+		}
+
+		retry, err := prepareMirrorCanonicalWithFields(id, fields)
+		requireNoError(t, err)
+		requireNoError(t, retry.Canonical.Validate())
+		if !mirrorMailboxEqual(retry.SeedMailbox, result.SeedMailbox) {
+			t.Fatalf("steered retry SeedMailbox mismatch")
+		}
+	}
+
+	// Case 3: S > F (worker live-sync fields ahead of daemon projection):
+	// NotificationStack and NativeUseEvidence ordinals beyond frontier are clamped.
+	{
+		const id = "worker-ahead-of-projection"
+		session := store.CheckpointTestSession(id)
+		state := core.NewStateState()
+		state.Sessions.Insert(id, session)
+		requireNoError(t, store.SaveState(&state))
+
+		projection := core.MaterializedSessionEmpty(id)
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID:   "prompt-ahead",
+			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}},
+			CreatedAtMs: 100,
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: "prompt-ahead", StartedAtMs: 100})
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+
+		aheadOrdinal := projection.AppliedEventOrdinal + 50
+		openedAhead := projection.AppliedEventOrdinal + 10
+		fields := core.SyncWorkerFields{
+			Ordinal: aheadOrdinal,
+			NotificationStack: &core.NotificationStack{
+				Revision: aheadOrdinal,
+				Entries: []core.NotificationStackEntry{
+					{CompletedOrdinal: 1, CompletedAtMs: 100, Kind: core.NotificationKindImportant},
+					{CompletedOrdinal: aheadOrdinal, CompletedAtMs: 200, Kind: core.NotificationKindImportant},
+				},
+			},
+			NativeUseEvidence: &core.NativeSessionUseEvidence{
+				Version:         1,
+				NativeSessionID: "native-ahead",
+				OpenedOrdinal:   &openedAhead,
+				Usage:           core.NativeSessionUseUnused,
+			},
+			Mailbox: core.CheckpointMailboxRead{
+				Mailbox: core.CanonicalMailbox{
+					PromptContexts: map[string]string{"prompt-ahead": "mail"},
+				},
+				WakePrompts: map[string][]json.RawMessage{},
+			},
+		}
+
+		result, err := prepareMirrorCanonicalWithFields(id, fields)
+		requireNoError(t, err)
+		requireNoError(t, result.Canonical.Validate())
+		seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+		requireNoError(t, err)
+		requireNoError(t, seed.Validate())
+		if result.Canonical.NotificationStack == nil || result.Canonical.NotificationStack.Revision != result.Canonical.EventFrontier || len(result.Canonical.NotificationStack.Entries) != 1 {
+			t.Fatalf("NotificationStack = %+v, want revision %d with 1 entry", result.Canonical.NotificationStack, result.Canonical.EventFrontier)
+		}
+		if result.Canonical.NativeUseEvidence == nil || result.Canonical.NativeUseEvidence.OpenedOrdinal != nil || result.Canonical.NativeUseEvidence.Usage != core.NativeSessionUseUnknown {
+			t.Fatalf("NativeUseEvidence = %+v, want nil OpenedOrdinal and Unknown usage", result.Canonical.NativeUseEvidence)
+		}
+		if result.Canonical.Mailbox != nil {
+			t.Fatalf("expected empty mailbox to become nil after pruning sole active prompt context, got %+v", result.Canonical.Mailbox)
+		}
+	}
+}
+
 // mirrorMailboxEqual is the `==` of Rust's `CanonicalMailbox`: maps and
 // vectors compare by content, whether empty or absent.
 func mirrorMailboxEqual(left, right core.CanonicalMailbox) bool {

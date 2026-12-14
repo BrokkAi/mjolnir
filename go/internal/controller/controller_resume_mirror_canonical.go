@@ -108,12 +108,14 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 			break
 		}
 	}
+	var settledCommandID string
 	var observation core.RelayObservation
 	if active != nil {
 		commandID := active.CommandID
 		if active.SteeredInto != nil {
 			commandID = *active.SteeredInto
 		}
+		settledCommandID = commandID
 		reason := core.OutcomeReasonWorkerRestarted
 		observation = core.RelayObservationCommandInterrupted{
 			CommandID:      commandID,
@@ -124,6 +126,12 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		}
 	} else if _, running := projection.Execution.(core.MaterializedExecutionStateRunning); running || orphaned {
 		observation = core.RelayObservationSessionRestarted{}
+	}
+	if settledCommandID == "" && projection.LastTurnOutcome != nil {
+		if intOut, ok := projection.LastTurnOutcome.Outcome.(core.TurnOutcomeKindInterrupted); ok &&
+			intOut.Reason != nil && *intOut.Reason == core.OutcomeReasonWorkerRestarted {
+			settledCommandID = projection.LastTurnOutcome.CommandID
+		}
 	}
 	if observation != nil {
 		recordedAtMs := time.Now().UnixMilli()
@@ -165,14 +173,30 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		return MirrorCanonical{}, err
 	}
 	canonical.AssessmentState = fields.AssessmentState
-	canonical.NotificationStack = fields.NotificationStack
-	canonical.NativeUseEvidence = fields.NativeUseEvidence
-	if evidenceDowngraded && canonical.NativeUseEvidence != nil {
-		canonical.NativeUseEvidence.Usage = core.NativeSessionUseUnknown
+	canonical.NotificationStack = clampMirrorNotificationStack(fields.NotificationStack, canonical.EventFrontier)
+	if fields.NativeUseEvidence != nil {
+		copied := *fields.NativeUseEvidence
+		if fields.NativeUseEvidence.OpenedOrdinal != nil {
+			opened := *fields.NativeUseEvidence.OpenedOrdinal
+			if opened > canonical.EventFrontier {
+				copied.OpenedOrdinal = nil
+				copied.Usage = core.NativeSessionUseUnknown
+			} else {
+				copied.OpenedOrdinal = &opened
+			}
+		}
+		if evidenceDowngraded {
+			copied.Usage = core.NativeSessionUseUnknown
+		}
+		canonical.NativeUseEvidence = &copied
 	}
-	canonical.PendingPromptContext = fields.PendingPromptContext
+	if fields.PendingPromptContext != nil {
+		text := *fields.PendingPromptContext
+		canonical.PendingPromptContext = &text
+	}
 	droppedWakes := restoreQueue(&canonical.QueuedPrompts, fields.Mailbox.WakePrompts)
-	seedMailbox := fields.Mailbox.Mailbox
+	seedMailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
+	reconcileMirrorMailbox(&seedMailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, settledCommandID)
 	droppedMailboxKeys := []string{}
 	if len(droppedWakes) != 0 {
 		deliveries, err := store.ProjectedMailboxDeliveries(sessionID)
@@ -197,12 +221,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	}
 	canonical.Mailbox = nil
 	if !seedMailbox.IsEmpty() {
-		cloned := seedMailbox
-		cloned.PendingEvents = slices.Clone(seedMailbox.PendingEvents)
-		cloned.DeliveredEventKeys = maps.Clone(seedMailbox.DeliveredEventKeys)
-		cloned.ReleasedFinishedKeys = slices.Clone(seedMailbox.ReleasedFinishedKeys)
-		cloned.FinishedKeyPins = maps.Clone(seedMailbox.FinishedKeyPins)
-		cloned.PromptContexts = maps.Clone(seedMailbox.PromptContexts)
+		cloned := cloneCanonicalMailbox(seedMailbox)
 		canonical.Mailbox = &cloned
 	}
 	return MirrorCanonical{
@@ -212,4 +231,106 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		SeedMailbox:            seedMailbox,
 		DroppedMailboxKeys:     droppedMailboxKeys,
 	}, nil
+}
+
+func clampMirrorNotificationStack(stack *core.NotificationStack, frontier uint64) *core.NotificationStack {
+	if stack == nil {
+		return nil
+	}
+	cloned := *stack
+	cloned.Entries = slices.Clone(stack.Entries)
+	if cloned.Revision > frontier {
+		cloned.Revision = frontier
+		cloned.Entries = slices.DeleteFunc(cloned.Entries, func(entry core.NotificationStackEntry) bool {
+			return entry.CompletedOrdinal > frontier
+		})
+	}
+	return &cloned
+}
+
+func cloneCanonicalMailbox(mailbox core.CanonicalMailbox) core.CanonicalMailbox {
+	cloned := core.CanonicalMailbox{
+		PendingEvents:        slices.Clone(mailbox.PendingEvents),
+		DeliveredEventKeys:   maps.Clone(mailbox.DeliveredEventKeys),
+		ReleasedFinishedKeys: slices.Clone(mailbox.ReleasedFinishedKeys),
+		FinishedKeyPins:      maps.Clone(mailbox.FinishedKeyPins),
+		PromptContexts:       maps.Clone(mailbox.PromptContexts),
+		QuotaInput: core.CanonicalQuotaInput{
+			Pending:              slices.Clone(mailbox.QuotaInput.Pending),
+			FrozenPromptContexts: maps.Clone(mailbox.QuotaInput.FrozenPromptContexts),
+		},
+	}
+	if len(mailbox.QuotaInput.Claimed) > 0 {
+		cloned.QuotaInput.Claimed = make(map[string][]json.RawMessage, len(mailbox.QuotaInput.Claimed))
+		for id, blocks := range mailbox.QuotaInput.Claimed {
+			cloned.QuotaInput.Claimed[id] = slices.Clone(blocks)
+		}
+	}
+	if len(mailbox.QuotaInput.Steered) > 0 {
+		cloned.QuotaInput.Steered = make(map[string][]json.RawMessage, len(mailbox.QuotaInput.Steered))
+		for id, blocks := range mailbox.QuotaInput.Steered {
+			cloned.QuotaInput.Steered[id] = slices.Clone(blocks)
+		}
+	}
+	return cloned
+}
+
+// reconcileMirrorMailbox aligns per-command mailbox maps from an unquiesced
+// live-sync snapshot with the settled canonical queue. An interrupted active
+// turn retains its quota/steered/frozen input the way ApplyCommandInterrupted
+// without a continuation does, while non-queued entries (active or already
+// settled prompts) are pruned so canonical validation and the restored relay
+// seed hold contexts only for queued prompts.
+func reconcileMirrorMailbox(mailbox *core.CanonicalMailbox, pendingContext **string, queuedPrompts []core.CanonicalQueuedPrompt, interruptedCommandID string) {
+	queued := make(map[string]struct{}, len(queuedPrompts))
+	for i := range queuedPrompts {
+		if queuedPrompts[i].Kind.Kind != core.CanonicalQueuedCommandKindSetConfig {
+			queued[queuedPrompts[i].CommandID] = struct{}{}
+		}
+	}
+	if interruptedCommandID != "" {
+		if _, stillQueued := queued[interruptedCommandID]; !stillQueued {
+			var retained []json.RawMessage
+			retained = append(retained, mailbox.QuotaInput.Claimed[interruptedCommandID]...)
+			retained = append(retained, mailbox.QuotaInput.Steered[interruptedCommandID]...)
+			if len(retained) > 0 {
+				mailbox.QuotaInput.Pending = append(retained, mailbox.QuotaInput.Pending...)
+			}
+			if frozen, ok := mailbox.QuotaInput.FrozenPromptContexts[interruptedCommandID]; ok {
+				var pending *core.PendingPromptContext
+				if *pendingContext != nil {
+					pending = &core.PendingPromptContext{Text: **pendingContext}
+				}
+				core.PrependPendingPromptContext(&pending, frozen)
+				if pending != nil {
+					text := pending.Text
+					*pendingContext = &text
+				}
+			}
+		}
+	}
+	pruneStringMap := func(values *map[string]string) {
+		for commandID := range *values {
+			if _, ok := queued[commandID]; !ok {
+				delete(*values, commandID)
+			}
+		}
+		if len(*values) == 0 {
+			*values = nil
+		}
+	}
+	pruneBlockMap := func(values *map[string][]json.RawMessage) {
+		for commandID := range *values {
+			if _, ok := queued[commandID]; !ok {
+				delete(*values, commandID)
+			}
+		}
+		if len(*values) == 0 {
+			*values = nil
+		}
+	}
+	pruneStringMap(&mailbox.PromptContexts)
+	pruneStringMap(&mailbox.QuotaInput.FrozenPromptContexts)
+	pruneBlockMap(&mailbox.QuotaInput.Claimed)
+	pruneBlockMap(&mailbox.QuotaInput.Steered)
 }
