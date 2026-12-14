@@ -5,7 +5,7 @@ name: Checks
 # packaging, the web viewer, and the reliability smoke, which drives a built
 # `mj` with two dashboards and a web client. The Go build's own checks are
 # go.yml (Linux) and go-windows.yml (Windows), both on check-in and called by
-# nightly and release, and go-macos.yml (nightly and on release).
+# release, and go-macos.yml (nightly and on release).
 #
 # It runs on every check-in, and release.yml calls it for the commit it
 # releases and publishes only when it passes.

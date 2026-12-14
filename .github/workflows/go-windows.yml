@@ -1,7 +1,7 @@
 name: Go Windows
 
-# The Go build's Windows lane: check-ins run it for changes under go/ and to
-# this workflow, nightly.yml calls it every night, release.yml calls it for
+# The Go build's Windows lane: check-ins run it for changes under go/, to the
+# Windows installer or its test, and to this workflow. release.yml calls it for
 # the commit it releases, and it can be dispatched alone
 # (`gh workflow run go-windows.yml --ref master`).
 #
@@ -15,10 +15,14 @@ on:
     branches: [ 'master', 'ci/**' ]
     paths:
     - 'go/**'
+    - 'install.ps1'
+    - 'scripts/install-ps1.test.mjs'
     - '.github/workflows/go-windows.yml'
   pull_request:
     paths:
     - 'go/**'
+    - 'install.ps1'
+    - 'scripts/install-ps1.test.mjs'
     - '.github/workflows/go-windows.yml'
   workflow_call:
     inputs:
