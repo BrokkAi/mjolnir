@@ -1,0 +1,65 @@
+# Use provider selection for Move destinations
+
+Maintain this ExecPlan in accordance with `.agents/PLANS.md` as the work progresses.
+
+## Purpose / Big Picture
+
+When moving a session, choose an account the same way as in Create. Pick a provider to let its quota scheduler choose an account, or expand the provider and choose an account by name. Open Move from a session in the terminal dashboard, browser viewer, or desktop app to see the provider choices and review the resolved destination.
+
+## Progress
+
+- [x] (2026-12-14) Mapped Create and Move in the terminal, browser, and desktop app and verified the existing provider and Move API contracts.
+- [x] (2026-12-14) Shared the terminal Create picker with Move and passed focused Go tests covering provider navigation, stale replies, and destination preparation.
+- [x] (2026-12-14) Shared the browser Create picker with Move and rebuilt the embedded web bundle. Focused React and Chromium tests and desktop type checking passed.
+- [ ] Complete integrated validation and review, then push the current branch to `origin/master`.
+
+## Surprises & Discoveries
+
+The desktop app imports the browser Create and Move pages directly through `desktop/src/app/Pages.tsx`. The `mj move` command accepts a destination profile flag and has no profile picker.
+
+The existing provider resolver releases its quota reservation after returning a profile. Its optional target field checks that a target is configured. The Move controller validates the concrete destination when it prepares the operation.
+
+## Decision Log
+
+- Keep automatic selection scoped to a chosen provider. Create's Auto (Primary) operates across configured primary models. A Move starts from an existing session and defaults to its current profile when available. This keeps the default predictable and lets users opt into automatic selection by choosing a provider. 2026-12-14, Codex.
+- Resolve an automatic choice through the existing scheduler before preparing the Move. Prepare and confirmation use the same account ID so users can review the concrete destination and its continuity implications. 2026-12-14, Codex.
+
+## Outcomes & Retrospective
+
+The three interfaces now offer provider and named account selection. Focused validation passed, including a browser check that selects a provider and exercises Move preparation and confirmation. Broader checks and review are in progress.
+
+## Context and Orientation
+
+The terminal dashboard renders the Create and Move picker steps in `go/internal/tui/wizards_render.go`. Create builds provider rows through `go/internal/tui/wizards.go` and manages expansion and selection in `go/internal/tui/wizards_draft.go`. Move starts as a `ResumeWizard` in `go/internal/tui/wizards_dashboard_begin.go` and prepares the destination in `go/internal/tui/wizards_dashboard_resume.go`.
+
+Browser Create lives in `web/src/features/new-session/NewSessionView.tsx` and browser Move in `web/src/features/move/MoveView.tsx`. The desktop app uses those pages. The browser build writes the tracked bundle under `go/internal/server/data/web/dist` so the Go program can serve it.
+
+The background service implements `/api/v1/profiles/providers` and `/api/v1/profiles/select` in `go/internal/daemon/daemon_dashboard_api.go`. The first maps enabled account IDs to providers. The second can choose an enabled account based on the provider's quota. A Move preparation accepts an account ID and seals the destination for confirmation in `go/internal/controller/controller_move_session_prepare.go`.
+
+## Plan of Work
+
+Share the Create provider grouping, expand and collapse behavior, and automatic provider selection with Move in each UI implementation. Preserve each wizard's default account and Move's destination preparation, including the ability to select profiles explicitly. In the terminal, send provider selection through the existing background action and apply a completion only to the request and wizard that produced it. Keep cross-harness warnings based on the resolved account. In the browser and desktop, invalidate Move preparation when the destination selection changes and use the current provider result only when it belongs to the current selection. Keep existing Create behavior and reuse translated picker text.
+
+## Milestones
+
+The terminal milestone is complete when an automatic or explicit selection advances to a Move review using its concrete account, and stale replies cannot change that choice. The browser milestone is complete when the shared React pages offer the same choices and a Move preparation is available only after the currently selected provider resolves. The publication milestone includes regenerating the embedded browser bundle, passing focused and broader checks, and receiving a clean review.
+
+## Concrete Steps
+
+From the repository root, run `npm --prefix web ci --ignore-scripts --no-audit --no-fund`, `npm --prefix web run typecheck`, `npm --prefix web run l10n`, `npm --prefix web test`, and `npm --prefix web run build`. Run `npm --prefix desktop ci --ignore-scripts --no-audit --no-fund` and `npm --prefix desktop run typecheck` to check the desktop consumer. From `go/`, run `./scripts/go-dev test ./internal/tui ./internal/cli` outside the restricted sandbox, and run the golangci-lint version pinned in `mise.lock` with `run ./...`. Expect successful compilation, passing tests and translation checks, and a regenerated browser bundle.
+
+## Validation and Acceptance
+
+On a configuration with two available accounts under one provider, opening Move shows that provider. Expanding it makes both accounts individually selectable. Choosing the provider automatically resolves an account, and proceeding to review uses that account. Selecting another account while automatic selection is pending prevents the old completion from advancing the dialog or changing the destination. Existing Create coverage validates the shared picker, and Move coverage exercises the asynchronous boundary and preparation. Any live verification uses a separate named instance.
+
+## Idempotence and Recovery
+
+Canceling or retrying a provider lookup leaves the session intact. The lookup only previews an account and can safely be repeated. The generated browser build can be rerun from the locked dependencies. Commit only task files.
+
+## Artifacts and Notes
+
+Focused terminal tests passed with `go/scripts/go-dev test ./internal/tui -run 'Test.*(Move|Wizard|ProfilePicker)' -count=1`. The focused browser and Create/Move React suites passed with two and twenty tests respectively. The browser test uses Chromium against the fixture server and checks the concrete destination through the preparation handed to confirmation.
+
+## Interfaces and Dependencies
+
+Reuse `client.ProviderProfileSelectionRequest` and the browser API functions `getProfileProviders` and `selectProviderProfile`. The existing `MoveSelection.ProfileID` carries the resolved account. Go's terminal dashboard and the React renderer keep their respective UI implementations, with Create and Move sharing picker behavior within each.

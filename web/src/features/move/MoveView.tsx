@@ -18,6 +18,7 @@ import { t, tc, tf, tfc, tn } from '../../l10n';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
+import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
 import { GIB, displayGiB, formatGiB, parseGiB } from '../gib';
 
@@ -99,6 +100,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const [profileId, setProfileId] = useState('');
   const [targetId, setTargetId] = useState('');
+  const profiles = useMemo(() => (meta?.profiles ?? []).map(profile => ({ id: profile.id, harness: profile.harness_kind })), [meta?.profiles]);
+  const picker = useProfilePicker(profiles, profileId, setProfileId, targetId);
   const [clearAllocation, setClearAllocation] = useState(false);
   const [cpuText, setCpuText] = useState('');
   const [memoryText, setMemoryText] = useState('');
@@ -136,7 +139,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setTargetId(
       compatible.includes(detail.target_id) ? detail.target_id : (compatible[0] ?? detail.target_id),
     );
-    setProfileId(
+    picker.chooseProfile(
       meta?.profiles.some(profile => profile.id === detail.profile_id)
         ? detail.profile_id
         : (meta?.profiles[0]?.id ?? ''),
@@ -215,6 +218,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setAcknowledge(false);
   }, []);
 
+  useEffect(() => {
+    if (picker.pending) invalidate();
+  }, [picker.pending, invalidate]);
+
   const buildSelection = useCallback(
     (skip: string[]): MoveSelection => {
       let subagents: SubagentPolicy;
@@ -260,7 +267,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const runPrepare = useCallback(
     async (skip: string[]) => {
       if (!detail) return;
-      if (!targetId || !profileId) {
+      if (!targetId || !profileId || picker.pending) {
         setPrepareError(t('Choose a destination profile and target.'));
         return;
       }
@@ -292,7 +299,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         }
       }
     },
-    [detail, targetId, profileId, allocationError, mountsIncomplete, buildSelection],
+    [detail, targetId, profileId, picker.pending, allocationError, mountsIncomplete, buildSelection],
   );
 
   const toggleSkip = useCallback(
@@ -316,7 +323,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [skipInput, skipKeepPaths, runPrepare]);
 
   const confirm = useCallback(async () => {
-    if (!preparation || moving) return;
+    if (!preparation || moving || picker.pending) return;
     if (preparation.active && !acknowledge) return;
     setMoving(true);
     setMoveError('');
@@ -342,6 +349,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [
     preparation,
     moving,
+    picker.pending,
     acknowledge,
     queueChoice,
     dispatchAction,
@@ -355,10 +363,11 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     Boolean(detail) &&
     Boolean(targetId) &&
     Boolean(profileId) &&
+    !picker.pending &&
     !preparing &&
     !allocationError &&
     !mountsIncomplete;
-  const canConfirm = Boolean(preparation) && !preparing && !moving && (!preparation?.active || acknowledge);
+  const canConfirm = Boolean(preparation) && !picker.pending && !preparing && !moving && (!preparation?.active || acknowledge);
 
   const compatibleTargets = useMemo(() => {
     const ids = [
@@ -445,29 +454,17 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
           <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
             <h2 className="text-sm font-semibold text-fg">{t('Destination')}</h2>
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1 text-xs text-muted">
+              <div className="flex flex-col gap-1 text-xs text-muted">
                 <span>{t('Profile')}</span>
-                <select
-                  value={profileId}
-                  onChange={event => {
-                    setProfileId(event.target.value);
-                    invalidate();
-                  }}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                >
-                  {!meta?.profiles.length && <option value="">{t('No profiles configured')}</option>}
-                  {meta?.profiles.map(profile => (
-                    <option key={profile.id} value={profile.id}>
-                      {profile.id} ({profile.harness_kind})
-                    </option>
-                  ))}
-                </select>
-              </label>
+                {profiles.length === 0 && <p>{t('No profiles configured')}</p>}
+                <ProfilePicker picker={picker} profileId={profileId} onChange={invalidate} />
+              </div>
               <label className="flex flex-col gap-1 text-xs text-muted">
                 <span>{t('Target')}</span>
                 <select
                   value={targetId}
                   onChange={event => {
+                    picker.targetChanging();
                     setTargetId(event.target.value);
                     invalidate();
                   }}

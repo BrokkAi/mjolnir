@@ -173,18 +173,17 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 	}
 	picker := defaultProjectPicker()
 	d.mode = ModeNew{&NewWizard{
-		subagents:         &delegation,
-		workspaceID:       workspaceID,
-		step:              WizardStepProfile,
-		profile:           profile,
-		expandedProviders: expandedProviders,
-		bundle:            bundle,
-		target:            target,
-		mounts:            newMountWizard(nil),
-		projectPicker:     &picker,
-		newBundleSource:   chat.NewPathInput(),
-		projectDirectory:  chat.NewPathInput(),
-		form:              chat.NewDialog[WizardControl](),
+		subagents:        &delegation,
+		workspaceID:      workspaceID,
+		step:             WizardStepProfile,
+		profilePicker:    profilePicker{profile: profile, expandedProviders: expandedProviders},
+		bundle:           bundle,
+		target:           target,
+		mounts:           newMountWizard(nil),
+		projectPicker:    &picker,
+		newBundleSource:  chat.NewPathInput(),
+		projectDirectory: chat.NewPathInput(),
+		form:             chat.NewDialog[WizardControl](),
 	}}
 	d.mountHistoryRefreshPending = true
 	return d.skipInitialProfile()

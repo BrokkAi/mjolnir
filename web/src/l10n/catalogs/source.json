@@ -447,7 +447,7 @@
     },
     "%d account": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ],
       "other": "%d accounts"
     },
@@ -1407,22 +1407,22 @@
     },
     "Auto (%s)": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Auto (%s) · Resolving…": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Auto (%s) → %s": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Auto (Primary)": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Automatic review: before every push": {
@@ -1897,7 +1897,7 @@
     },
     "Collapse %s accounts": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Collapse preview": {
@@ -2198,7 +2198,7 @@
     },
     "Could not load provider groups: %s": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Could not load settings: %s": {
@@ -2306,7 +2306,7 @@
     },
     "Could not select an account: %s": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Could not sign out: %s": {
@@ -2814,7 +2814,7 @@
     },
     "Expand %s accounts": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "Expand preview": {
@@ -4048,7 +4048,7 @@
     },
     "No provider returned for %s.": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "No quota has been reported for this profile.": {
@@ -4572,7 +4572,7 @@
         "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/profile-picker/ProfilePicker.tsx",
         "web/src/features/resume/SuspendedSessions.tsx",
         "web/src/features/resume/WikiPanel.tsx",
         "web/src/features/usage/UsageView.tsx"
@@ -5148,6 +5148,7 @@
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx",
+        "web/src/features/profile-picker/ProfilePicker.tsx",
         "web/src/features/push/PushBanner.tsx",
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
@@ -6237,6 +6238,16 @@
     "The recording failed.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "The selected account is no longer available.": {
+      "in": [
+        "web/src/features/profile-picker/ProfilePicker.tsx"
+      ]
+    },
+    "The selected provider is no longer available.": {
+      "in": [
+        "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
     "The server reports that this replacement is not currently available.": {

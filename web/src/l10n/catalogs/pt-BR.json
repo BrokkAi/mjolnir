@@ -1430,6 +1430,8 @@
     "The keep directory holds %s that will not be saved on suspend.": "O diretório de conservação contém %s que não serão salvos ao suspender.",
     "The quickest way is Tailscale: with MagicDNS and HTTPS certificates turned on for your tailnet, Mjolnir serves the Web UI to your other devices by itself, and this window shows a code to scan.": "O jeito mais rápido é o Tailscale: com MagicDNS e certificados HTTPS ativados na sua tailnet, o Mjolnir serve a interface web para seus outros dispositivos sozinho, e esta janela mostra um código para escanear.",
     "The recording failed.": "A gravação falhou.",
+    "The selected account is no longer available.": "A conta selecionada não está mais disponível.",
+    "The selected provider is no longer available.": "O provedor selecionado não está mais disponível.",
     "The server reports that this replacement is not currently available.": "O servidor informa que esta substituição não está disponível no momento.",
     "The server returned an invalid session detail row": "O servidor retornou uma linha de detalhes da sessão inválida",
     "The session failed.": "A sessão falhou.",

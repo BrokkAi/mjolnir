@@ -8,10 +8,15 @@ import type {
 } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
-import { jsonResponse, liveRow, mockFetch, snapshot } from '../../../test-utils';
+import { jsonResponse, liveRow, mockFetch as setupFetch, snapshot } from '../../../test-utils';
 import MoveView from '../MoveView';
 
 const GIB = 1024 ** 3;
+
+const mockFetch: typeof setupFetch = routes => setupFetch({
+  '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+  ...routes,
+});
 
 function viewerProfile(id: string): ViewerProfile {
   return {
@@ -131,6 +136,74 @@ afterEach(() => {
 });
 
 describe('move session', () => {
+  it('ignores a stale provider selection after a target change and pins the new result', async () => {
+    useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles: [viewerProfile('p1'), viewerProfile('p2')],
+      targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
+    } }));
+    const pending: Array<(response: Response) => void> = [];
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic', p2: 'Anthropic' } }),
+      '/api/v1/profiles/select': () => new Promise<Response>(resolve => pending.push(resolve)),
+      '/api/v1/moves/prepare': (_url, init) => {
+        selections.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    await act(async () => pending[1](jsonResponse('p2')));
+    expect(await screen.findByRole('button', { name: 'Auto (Anthropic) → p2' })).toBeInTheDocument();
+    await act(async () => pending[0](jsonResponse('p1')));
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(selections).toHaveLength(1));
+    expect(selections[0]).toMatchObject({ profile_id: 'p2', target_template_id: 't1' });
+  });
+
+  it('requires a new choice when an automatic account is no longer offered', async () => {
+    const profiles = [viewerProfile('p1'), viewerProfile('p2')];
+    useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles, targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
+    } }));
+    mockFetch({
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic', p2: 'Anthropic' } }),
+      '/api/v1/profiles/select': () => jsonResponse('removed'),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
+    expect(await screen.findByText(/selected account is no longer available/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'p2 (claude)' }));
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled();
+  });
+
+  it('does not substitute the old account when the selected provider disappears', async () => {
+    let finish: (response: Response) => void = () => {};
+    useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles: [viewerProfile('p1'), viewerProfile('p2')],
+      targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
+    } }));
+    mockFetch({
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+      '/api/v1/profiles/select': () => new Promise<Response>(resolve => { finish = resolve; }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
+    useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles: [viewerProfile('p2')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
+    } }));
+    expect(await screen.findByText('The selected provider is no longer available.')).toBeInTheDocument();
+    await act(async () => finish(jsonResponse('p1')));
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'p2 (claude)' }));
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled();
+  });
+
   it('shows a fractional GiB allocation as a decimal, not a digit string', () => {
     const fractional = liveRow('s1', {
       ...SESSION,

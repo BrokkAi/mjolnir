@@ -160,21 +160,8 @@ type NewWizard struct {
 	workspaceID string
 	step        WizardStep
 
-	// profile is the chosen profile row, by identity. Row positions come
-	// from the picker's current contents, so a configuration reload cannot
-	// shift the choice onto another profile.
-	profile           ProfileChoice
-	expandedProviders map[core.QuotaProvider]struct{}
-	// focusedProvider is nil when no provider header has focus.
-	focusedProvider core.QuotaProvider
-	// profileSelectionRequest: only this background selection may advance
-	// the profile page, and only while it still describes the draft and the
-	// configuration it was made on.
-	profileSelectionRequest *ProviderSelection
-	// resolvedProfile: provider placement still validates and accounts for
-	// this named choice at Create.
-	resolvedProfile *newWizardResolvedProfile
-	bundle          int
+	profilePicker
+	bundle int
 	// target is the chosen target template, by id.
 	target string
 	// targetStepSkipped says the draft passed the target step without
@@ -214,6 +201,25 @@ type NewWizard struct {
 	remotePreflightInFlight bool
 	remotePreflightError    *string
 	form                    chat.Dialog[WizardControl]
+}
+
+// profilePicker owns the provider and account choice shared by Create and Move.
+type profilePicker struct {
+	// profile is the chosen profile row, by identity. Row positions come
+	// from the picker's current contents, so a configuration reload cannot
+	// shift the choice onto another profile.
+	profile           ProfileChoice
+	hideAuto          bool
+	expandedProviders map[core.QuotaProvider]struct{}
+	// focusedProvider is nil when no provider header has focus.
+	focusedProvider core.QuotaProvider
+	// profileSelectionRequest: only this background selection may advance
+	// the profile page, and only while it still describes the draft and the
+	// configuration it was made on.
+	profileSelectionRequest *ProviderSelection
+	// resolvedProfile: provider placement still validates and accounts for
+	// this named choice at Create.
+	resolvedProfile *newWizardResolvedProfile
 }
 
 // ProfileChoice is what the profile page has chosen, apart from a provider
@@ -271,8 +277,8 @@ func (ProfilePickerItemAuto) isProfilePickerItem()     {}
 func (ProfilePickerItemProvider) isProfilePickerItem() {}
 func (ProfilePickerItemProfile) isProfilePickerItem()  {}
 
-func newWizardProfileItems(dashboard *DashboardState, expanded map[core.QuotaProvider]struct{}) []ProfilePickerItem {
-	hasAuto := dashboard.newWizardHasAutoPrimary()
+func newWizardProfileItems(dashboard *DashboardState, expanded map[core.QuotaProvider]struct{}, hideAuto bool) []ProfilePickerItem {
+	hasAuto := dashboard.newWizardHasAutoPrimary() && !hideAuto
 	var items []ProfilePickerItem
 	if hasAuto {
 		items = append(items, ProfilePickerItemAuto{})
@@ -299,7 +305,7 @@ func newWizardProfileItems(dashboard *DashboardState, expanded map[core.QuotaPro
 	return items
 }
 
-func (w *NewWizard) toggleProvider(provider core.QuotaProvider) {
+func (w *profilePicker) toggleProvider(provider core.QuotaProvider) {
 	if _, expanded := w.expandedProviders[provider]; expanded {
 		delete(w.expandedProviders, provider)
 		return
@@ -324,7 +330,7 @@ func newWizardProviderForProfile(dashboard *DashboardState, profileID string) co
 
 // setProfileChoice chooses a profile row; whatever hung from the previous
 // choice goes.
-func (w *NewWizard) setProfileChoice(choice ProfileChoice) {
+func (w *profilePicker) setProfileChoice(choice ProfileChoice) {
 	w.profile = choice
 	w.focusedProvider = nil
 	w.profileSelectionRequest = nil
@@ -333,7 +339,7 @@ func (w *NewWizard) setProfileChoice(choice ProfileChoice) {
 
 // providerOfChoice is the provider group of the chosen profile, if it names
 // one.
-func (w *NewWizard) providerOfChoice(dashboard *DashboardState) core.QuotaProvider {
+func (w *profilePicker) providerOfChoice(dashboard *DashboardState) core.QuotaProvider {
 	if w.profile.AutoPrimary {
 		return nil
 	}
@@ -366,7 +372,7 @@ func (w *NewWizard) providerSelectionRequest(dashboard *DashboardState) *client.
 // exists among offered profiles. Asynchronous provider discovery can
 // replace a `(resolving)` group with the resolved provider; clearing a stale
 // focus keeps the picker in sync.
-func (w *NewWizard) effectiveFocusedProvider(dashboard *DashboardState) core.QuotaProvider {
+func (w *profilePicker) effectiveFocusedProvider(dashboard *DashboardState) core.QuotaProvider {
 	focused := w.focusedProvider
 	if focused == nil {
 		return nil
@@ -435,7 +441,7 @@ type newWizardResolvedProfile struct {
 // effectiveExpandedProviders moves explicitly expanded resolving groups to
 // their resolved providers. A collapsed group stays collapsed during
 // discovery.
-func (w *NewWizard) effectiveExpandedProviders(dashboard *DashboardState) map[core.QuotaProvider]struct{} {
+func (w *profilePicker) effectiveExpandedProviders(dashboard *DashboardState) map[core.QuotaProvider]struct{} {
 	expanded := maps.Clone(w.expandedProviders)
 	if expanded == nil {
 		expanded = map[core.QuotaProvider]struct{}{}
@@ -806,8 +812,9 @@ type ResumeWizard struct {
 	preflightError   *string
 	step             WizardStep
 
-	profile int
-	target  int
+	profile    int
+	movePicker *profilePicker
+	target     int
 	// targetStepSkipped says the draft passed the target step without
 	// showing it, because that step offered one target and nothing else to
 	// decide. Back and the step numbers in the title then leave that step
@@ -838,6 +845,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		w.preparationError == other.preparationError &&
 		w.step == other.step &&
 		w.profile == other.profile &&
+		movePickersEqual(w.movePicker, other.movePicker) &&
 		w.target == other.target &&
 		w.profileStepSkipped == other.profileStepSkipped &&
 		w.targetStepSkipped == other.targetStepSkipped &&
@@ -846,6 +854,13 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		wizardOptionalStringsEqual(w.sizingError, other.sizingError) &&
 		w.resourceEditor.Equal(&other.resourceEditor) &&
 		w.discardQueue == other.discardQueue
+}
+
+func movePickersEqual(left, right *profilePicker) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return left.profile == right.profile && left.hideAuto == right.hideAuto && maps.Equal(left.expandedProviders, right.expandedProviders) && left.focusedProvider == right.focusedProvider && wizardProviderSelectionsEqual(left.profileSelectionRequest, right.profileSelectionRequest) && wizardOptionalEqual(left.resolvedProfile, right.resolvedProfile)
 }
 
 func removeSelectedMount(mounts *MountWizard) {

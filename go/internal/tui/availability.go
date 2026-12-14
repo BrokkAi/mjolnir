@@ -309,6 +309,9 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 		}
 	} else {
 		mode.profile = max(profile, 0)
+		if mode.moving && mode.movePicker != nil && profile < 0 && len(profiles) > 0 {
+			mode.movePicker.setProfileChoice(profileChoiceProfile(profiles[mode.profile]))
+		}
 		switch {
 		case target >= 0:
 			mode.target = target

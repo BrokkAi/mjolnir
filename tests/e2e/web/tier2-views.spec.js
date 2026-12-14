@@ -360,6 +360,8 @@ test('move prepares against a destination and confirms with the preparation', as
     await expect(page.getByRole('heading', { name: 'Move session' }).first()).toBeVisible();
 
     await page.getByLabel('Target').selectOption('pod');
+    await page.getByRole('button', { name: 'Auto (fake)', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Auto (fake) → p1' })).toBeVisible();
     await page.getByRole('button', { name: 'Prepare move' }).click();
     await expect(page.getByText('Checked before the move')).toBeVisible();
     await expect(page.getByText('Same host — no network transfer')).toBeVisible();
@@ -375,6 +377,7 @@ test('move prepares against a destination and confirms with the preparation', as
     await expect.poll(() => postedActions(server).filter(body => body.action === 'move').length).toBe(1);
     const move = postedActions(server).find(body => body.action === 'move');
     expect(move.request.preparation.fingerprint).toBe('fp-1');
+    expect(move.request.preparation.selection.profile_id).toBe('p1');
     expect(move.request.acknowledge_interruption).toBe(false);
     await guards.assertClean();
   } finally {

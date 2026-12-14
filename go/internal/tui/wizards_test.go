@@ -1979,7 +1979,7 @@ func TestAConfigReloadKeepsTheResolvedProfileHighlightedWhenProfilesAreInsertedB
 	}
 	newWizard(dashboard).expandedProviders[core.QuotaProviderAnthropic{}] = struct{}{}
 	wizard := newWizard(dashboard)
-	items := newWizardProfileItems(dashboard, wizard.effectiveExpandedProviders(dashboard))
+	items := newWizardProfileItems(dashboard, wizard.effectiveExpandedProviders(dashboard), false)
 	selected := wizard.ProfileListSelected(dashboard)
 	if selected < 0 || selected >= len(items) {
 		t.Fatalf("a profile row is highlighted: row %d of %d", selected, len(items))
@@ -6876,5 +6876,104 @@ func TestNewSessionLikeIgnoresProviderDiscovery(t *testing.T) {
 				t.Fatalf("placement: %+v", create)
 			}
 		})
+	}
+}
+
+func TestMoveProviderSelectionStaysPinnedAndRejectsStaleReplies(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.config.Mut().Targets["localhost"] = core.TargetTemplateLocalBare{}
+	dashboard.FocusSessions()
+	wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+	wizard := resumeWizard(dashboard)
+	picker := wizard.moveProfilePicker(dashboard)
+	if got := wizard.destinationProfile(dashboard); got != "codex-1" {
+		t.Fatalf("default profile %q", got)
+	}
+	items := newWizardProfileItems(dashboard, picker.effectiveExpandedProviders(dashboard), true)
+	row := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
+		p, ok := item.(ProfilePickerItemProvider)
+		return ok && p.Provider == (core.QuotaProviderOpenAI{})
+	})
+	if row < 0 {
+		t.Fatal("OpenAI provider missing")
+	}
+	wizard.SelectProfileRow(dashboard, row, false)
+	first, ok := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("provider choice must resolve in background")
+	}
+	if wizard.ProfileAdvanceEnabled(dashboard) {
+		t.Fatal("selection remains pending")
+	}
+	wizard.SelectProfileRow(dashboard, row, false)
+	second, ok := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("changed selection must be retryable")
+	}
+	dashboard.ApplyProviderProfileSelection(first.Generation, "codex-1", nil)
+	if wizard.step != WizardStepProfile || wizard.movePicker.profileSelectionRequest == nil {
+		t.Fatal("stale reply advanced or cleared current selection")
+	}
+	dashboard.ApplyProviderProfileSelection(second.Generation, "codex-2", nil)
+	if wizard.step != WizardStepTarget || wizard.destinationProfile(dashboard) != "codex-2" {
+		t.Fatalf("step %v profile %s", wizard.step, wizard.destinationProfile(dashboard))
+	}
+	action := dashboard.advanceResumeWizard(wizard)
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok || move.ProfileID != "codex-2" {
+		t.Fatalf("preparation must use resolved profile: %#v", action)
+	}
+}
+
+func TestMoveProviderSelectionFailureCanRetry(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.FocusSessions()
+	wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+	wizard := resumeWizard(dashboard)
+	picker := wizard.moveProfilePicker(dashboard)
+	items := newWizardProfileItems(dashboard, picker.effectiveExpandedProviders(dashboard), true)
+	row := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
+		p, ok := item.(ProfilePickerItemProvider)
+		return ok && p.Provider == (core.QuotaProviderOpenAI{})
+	})
+	if row < 0 {
+		t.Fatal("OpenAI provider missing")
+	}
+	wizard.SelectProfileRow(dashboard, row, false)
+	selection := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile)
+	dashboard.ApplyProviderProfileSelection(selection.Generation, "", errors.New("unavailable"))
+	if wizard.step != WizardStepProfile || !wizard.ProfileAdvanceEnabled(dashboard) {
+		t.Fatal("failure should leave picker ready to retry")
+	}
+	notice, _ := dashboard.notices.Current()
+	wzContains(t, notice, "unavailable")
+	if _, ok := dashboard.advanceResumeWizard(wizard).(DashboardActionSelectProviderProfile); !ok {
+		t.Fatal("retry did not select provider")
+	}
+}
+
+func TestMoveProviderPickerNavigationAndLossyAccount(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.FocusSessions()
+	wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+	terminal := newWizardsTerminal(120, 30)
+	terminal.draw(dashboard)
+	rendered := strings.Join(terminal.lines(), "\n")
+	wzContains(t, rendered, "PROVIDER")
+	wzNotContains(t, rendered, "Auto (Primary)")
+	readyKey(dashboard, key(tea.KeyUp))
+	readyKey(dashboard, key(tea.KeyRight))
+	terminal.draw(dashboard)
+	rendered = strings.Join(terminal.lines(), "\n")
+	wzContains(t, rendered, "(lossy: text-only transcript)")
+	readyKey(dashboard, key(tea.KeyRight))
+	wizard := resumeWizard(dashboard)
+	if got := wizard.destinationProfile(dashboard); got != "claude-1" {
+		t.Fatalf("explicit profile = %q", got)
+	}
+	terminal.draw(dashboard)
+	wzContains(t, strings.Join(terminal.lines(), "\n"), "Lossy: text only")
+	if _, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile); ok {
+		t.Fatal("explicit account must stay pinned")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -27,6 +28,22 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 	targets := d.config.Get().Targets
 	switch wizard.step {
 	case WizardStepProfile:
+		if wizard.moving {
+			picker := wizard.moveProfilePicker(d)
+			if provider := picker.effectiveFocusedProvider(d); provider != nil {
+				if picker.profileSelectionRequest != nil {
+					d.mode = ModeResume{wizard}
+					return DashboardActionNone{}
+				}
+				d.invalidateSessionPreflight()
+				generation := d.SessionPreflightGeneration()
+				request := client.ProviderProfileSelectionRequest{Provider: provider}
+				picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request}
+				d.notices.Set(l10n.T("Selecting profile…"))
+				d.mode = ModeResume{wizard}
+				return DashboardActionSelectProviderProfile{Request: request, Generation: generation}
+			}
+		}
 		if wizard.moving && d.state.Get().Subagents.ContainsKey(wizard.sessionID) {
 			target := -1
 			if session := d.SessionRecord(wizard.sessionID); session != nil {

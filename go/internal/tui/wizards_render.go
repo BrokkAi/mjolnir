@@ -181,9 +181,9 @@ func missingProfileHelp(dashboard *DashboardState) []chat.Line {
 	return lines
 }
 
-func newWizardProfileRows(dashboard *DashboardState, wizard *NewWizard) []PickerChoice {
+func newWizardProfileRows(dashboard *DashboardState, wizard *profilePicker, sessionHarness ...core.HarnessKind) []PickerChoice {
 	expandedProviders := wizard.effectiveExpandedProviders(dashboard)
-	items := newWizardProfileItems(dashboard, expandedProviders)
+	items := newWizardProfileItems(dashboard, expandedProviders, wizard.hideAuto)
 	predictedCells := func(id string, predicted bool) (PickerCell, PickerCell, PickerCell) {
 		if !predicted {
 			return pickerCellStyled(chat.ThemeGlyphs().None, chat.Muted()), pickerCellBlank(), pickerCellBlank()
@@ -230,7 +230,11 @@ func newWizardProfileRows(dashboard *DashboardState, wizard *NewWizard) []Picker
 				fiveHour,
 			}))
 		case ProfilePickerItemProfile:
-			rows = append(rows, dashboard.newWizardProfileChoice(item.ID))
+			choice := dashboard.newWizardProfileChoice(item.ID)
+			if len(sessionHarness) > 0 && dashboard.config.Get().Profiles[item.ID].Kind != sessionHarness[0] {
+				choice = choice.withNote(l10n.T("(lossy: text-only transcript)"))
+			}
+			rows = append(rows, choice)
 		}
 	}
 	return newWizardProfileTable(rows)
@@ -439,7 +443,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	switch wizard.step {
 	case WizardStepProfile:
 		title = l10n.F(" New session · %s profile ", stepCounter(1, 4, targetHidden, wizard))
-		choices = newWizardProfileRows(dashboard, wizard)
+		choices = newWizardProfileRows(dashboard, &wizard.profilePicker)
 		selected = wizard.ProfileListSelected(dashboard)
 		control = WizardControlProfileList
 	case WizardStepBundle:
@@ -1586,9 +1590,10 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		// is not warned about a loss it does not have.
 		selectedIsLossy := wizard.profile >= 0 && wizard.profile < len(profiles) &&
 			sessionHarness != nil && *sessionHarness != profiles[wizard.profile].Kind
-		if selectedIsLossy {
+		providerFocused := wizard.moving && wizard.moveProfilePicker(dashboard).effectiveFocusedProvider(dashboard) != nil
+		if selectedIsLossy && !providerFocused {
 			help = append(help, pickerHelp(l10n.T("Lossy: text only; tool calls + reasoning dropped.")))
-		} else if sessionHarness != nil {
+		} else if sessionHarness != nil && !providerFocused {
 			help = append(help, pickerHelp(l10n.T("Same agent: the conversation continues natively.")))
 		}
 		help = append(help, missingProfileHelp(dashboard)...)
@@ -1596,6 +1601,14 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		title = resumeWizardTitle(wizard, step, step)
 		choices = profileTable(rows)
 		selected = wizard.profile
+		if wizard.moving {
+			if sessionHarness != nil {
+				choices = newWizardProfileRows(dashboard, wizard.moveProfilePicker(dashboard), *sessionHarness)
+			} else {
+				choices = newWizardProfileRows(dashboard, wizard.moveProfilePicker(dashboard))
+			}
+			selected = wizard.ProfileListSelected(dashboard)
+		}
 		control = WizardControlProfileList
 	case WizardStepTarget:
 		choices, help, selected = targetStepChoices(dashboard, wizard, wizard.sizingError)
