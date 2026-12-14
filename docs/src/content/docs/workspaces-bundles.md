@@ -43,7 +43,9 @@ The manager can create, rename, and delete workspaces and recover drafts. Names
 are trimmed, must be 1–64 Unicode characters, cannot contain control characters,
 and are unique case-insensitively. `Release work` and `release work` therefore
 name the same workspace. Deleting the last workspace leaves the manager open;
-Mjolnir does not create a session automatically.
+Mjolnir does not create a session automatically. Suspend or close all open
+sessions before deleting their workspace. Deletion discards its saved drafts
+and preserves resumable session history.
 
 ### Workspaces without a terminal
 
@@ -86,16 +88,11 @@ session history.
 
 ### Delete safely
 
-Deleting a workspace first suspends its active sessions, preserving verified
-recovery copies and stopping their Mjolnir sub-agents. The confirmation also
-discards detached drafts and unsent composer text. Only after every suspension
-succeeds does Mjolnir remove the workspace and its drafts.
-
-If a suspension fails or deletion is cancelled, the workspace and drafts stay;
-sessions already suspended remain suspended. Retry after resolving the failure.
-Retained session histories remain available in the global resume picker and can
-be resumed into another workspace. See [Durability and recovery](/durability/)
-for session-level destruction and recovery guarantees.
+Deleting a workspace requires all of its open sessions to be suspended or
+closed first. The confirmation discards detached drafts and unsent composer
+text. Retained session histories remain available in the global resume picker
+and can be resumed into another workspace. See
+[Durability and recovery](/durability/) for session-level recovery guarantees.
 
 Workspaces are stored in `mj.sqlite3`, not `config.toml`. Do not add a
 `[workspaces]` table to the configuration file.

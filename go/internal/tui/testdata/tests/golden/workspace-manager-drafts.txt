@@ -211,6 +211,176 @@ action: DiscardWorkspaceDrafts { generation: 1, workspace_id: "beta", draft_id: 
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
+=== delete workspace confirmation (110x32) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────╮
+│ Default  Echo  Foxtrot             ≡ ││                                                                    │
+╰────────────                                                                                                │
+╭ Sessions ──                                                                                                │
+│ Create   Op  ╭ × Workspaces · Delete ──────────────────────────────────────────────────────╮               │
+│              │Confirm deleting the workspace · Esc cancels                                 │               │
+│  Priority —  │Delete "Beta"?                                             Cancel            │               │
+│              │                                                           Delete workspace  │               │
+│No sessions   │Suspend or close open sessions first.                                        │               │
+│Create new w  │Resumable histories are preserved.                                           │               │
+│              │Discard 0 saved drafts and any unsent composer text.                         │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │  ─────────────╯
+│              │                                                                             │  ─────────────╮
+│              │                                                                             │               │
+│              │                                                                             │  one.         │
+╰────────────  │                                                                             │  ─────────────╯
+╭ Targets ▾ ─  │                                                                             │  ────── ▁   ▄ ╮
+│  Host / fle  │                                                                             │   Add machine │
+╰────────────  │                                                                             │  ─────────────╯
+╭ Profiles ▾   │                                                                             │  ────── ▁   ▄ ╮
+│ANTHROPIC     │                                                                             │               │
+│ + refreshin  ╰─────────────────────────────────────────────────────────────────────────────╯               │
+│OPENAI                                                                                                      │
+│ + 2 refresh                                                                                                │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
+
+=== delete workspace pending (110x32) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────╮
+│ Default  Echo  Foxtrot             ≡ ││                                                                    │
+╰────────────                                                                                                │
+╭ Sessions ──                                                                                                │
+│ Create   Op  ╭ × Workspaces · Delete ──────────────────────────────────────────────────────╮               │
+│              │Deleting workspace…                                                          │               │
+│  Priority —  │Delete "Beta"?                                             Cancel            │               │
+│              │                                                           Delete workspace  │               │
+│No sessions   │Suspend or close open sessions first.                                        │               │
+│Create new w  │Resumable histories are preserved.                                           │               │
+│              │Discard 0 saved drafts and any unsent composer text.                         │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │  ─────────────╯
+│              │                                                                             │  ─────────────╮
+│              │                                                                             │               │
+│              │                                                                             │  one.         │
+╰────────────  │                                                                             │  ─────────────╯
+╭ Targets ▾ ─  │                                                                             │  ────── ▁   ▄ ╮
+│  Host / fle  │                                                                             │   Add machine │
+╰────────────  │                                                                             │  ─────────────╯
+╭ Profiles ▾   │                                                                             │  ────── ▁   ▄ ╮
+│ANTHROPIC     │                                                                             │               │
+│ + refreshin  ╰─────────────────────────────────────────────────────────────────────────────╯               │
+│OPENAI                                                                                                      │
+│ + 2 refresh                                                                                                │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
+
+=== delete workspace refusal (110x32) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────╮
+│ Default  Echo  Foxtrot             ≡ ││                                                                    │
+╰────────────                                                                                                │
+╭ Sessions ──                                                                                                │
+│ Create   Op  ╭ × Workspaces · Delete ──────────────────────────────────────────────────────╮               │
+│              │PgUp/PgDn scroll the full details. Esc dismisses.                            │               │
+│  Priority —  │This workspace still has open sessions:                    Cancel            │               │
+│              │Example session                                            Delete workspace  │               │
+│No sessions   │Suspend or close them first, then delete the workspace.                      │               │
+│Create new w  │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │  ─────────────╯
+│              │                                                                             │  ─────────────╮
+│              │                                                                             │               │
+│              │                                                                             │  one.         │
+╰────────────  │                                                                             │  ─────────────╯
+╭ Targets ▾ ─  │                                                                             │  ────── ▁   ▄ ╮
+│  Host / fle  │                                                                             │   Add machine │
+╰────────────  │                                                                             │  ─────────────╯
+╭ Profiles ▾   │                                                                             │  ────── ▁   ▄ ╮
+│ANTHROPIC     │                                                                             │               │
+│ + refreshin  ╰─────────────────────────────────────────────────────────────────────────────╯               │
+│OPENAI                                                                                                      │
+│ + 2 refresh                                                                                                │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
+
+=== long refusal at the start (110x32) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────╮
+│ Default  Echo  Foxtrot             ≡ ││                                                                    │
+╰────────────                                                                                                │
+╭ Sessions ──                                                                                                │
+│ Create   Op  ╭ × Workspaces · Delete ──────────────────────────────────────────────────────╮               │
+│              │PgUp/PgDn scroll the full details. Esc dismisses.                            │               │
+│  Priority —  │This workspace still has open sessions:                    Cancel            │               │
+│              │Session 01                                                 Delete workspace  │               │
+│No sessions   │Session 02                                                                   │               │
+│Create new w  │Session 03                                                                   │               │
+│              │Session 04                                                                   │               │
+│              │Session 05                                                                   │               │
+│              │Session 06                                                                   │               │
+│              │Session 07                                                                   │               │
+│              │Session 08                                                                   │               │
+│              │Session 09                                                                   │               │
+│              │Session 10                                                                   │               │
+│              │Session 11                                                                   │  ─────────────╯
+│              │Session 12                                                                   │  ─────────────╮
+│              │Session 13                                                                   │               │
+│              │Session 14                                                                   │  one.         │
+╰────────────  │Session 15                                                                   │  ─────────────╯
+╭ Targets ▾ ─  │Session 16                                                                   │  ────── ▁   ▄ ╮
+│  Host / fle  │Session 17                                                                   │   Add machine │
+╰────────────  │Session 18                                                                   │  ─────────────╯
+╭ Profiles ▾   │Session 19                                                                   │  ────── ▁   ▄ ╮
+│ANTHROPIC     │                                                                             │               │
+│ + refreshin  ╰─────────────────────────────────────────────────────────────────────────────╯               │
+│OPENAI                                                                                                      │
+│ + 2 refresh                                                                                                │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
+
+=== long refusal at the end (110x32) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────╮
+│ Default  Echo  Foxtrot             ≡ ││                                                                    │
+╰────────────                                                                                                │
+╭ Sessions ──                                                                                                │
+│ Create   Op  ╭ × Workspaces · Delete ──────────────────────────────────────────────────────╮               │
+│              │PgUp/PgDn scroll the full details. Esc dismisses.                            │               │
+│  Priority —  │Session 12                                                 Cancel            │               │
+│              │Session 13                                                 Delete workspace  │               │
+│No sessions   │Session 14                                                                   │               │
+│Create new w  │Session 15                                                                   │               │
+│              │Session 16                                                                   │               │
+│              │Session 17                                                                   │               │
+│              │Session 18                                                                   │               │
+│              │Session 19                                                                   │               │
+│              │Session 20                                                                   │               │
+│              │Session 21                                                                   │               │
+│              │Session 22                                                                   │               │
+│              │Session 23                                                                   │  ─────────────╯
+│              │Session 24                                                                   │  ─────────────╮
+│              │Session 25                                                                   │               │
+│              │Session 26                                                                   │  one.         │
+╰────────────  │Session 27                                                                   │  ─────────────╯
+╭ Targets ▾ ─  │Session 28                                                                   │  ────── ▁   ▄ ╮
+│  Host / fle  │Session 29                                                                   │   Add machine │
+╰────────────  │Session 30                                                                   │  ─────────────╯
+╭ Profiles ▾   │Suspend or close them first, then delete the workspace.                      │  ────── ▁   ▄ ╮
+│ANTHROPIC     │                                                                             │               │
+│ + refreshin  ╰─────────────────────────────────────────────────────────────────────────────╯               │
+│OPENAI                                                                                                      │
+│ + 2 refresh                                                                                                │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
+
 === seven workspace rows in Standard sidebar (110x32) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────╮
 │ Project 00 界   Project 01 界      ▐ ≡ ││                                                                    │

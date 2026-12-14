@@ -1239,7 +1239,7 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdCloseWorkspace,
 			label:       "Delete workspace…",
-			description: "Confirm suspending workspace sessions, preserving history, and discarding drafts.",
+			description: "Delete a workspace after its sessions are suspended or closed, preserving history and discarding drafts.",
 			scope:       ScopeGlobal,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionCloseWorkspace),

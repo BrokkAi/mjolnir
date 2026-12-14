@@ -149,14 +149,6 @@ func (c *HttpDaemonClient) CloseWorkspace(ctx context.Context, workspaceID strin
 	return c.PostEmptyNoContent(ctx, path)
 }
 
-func (c *HttpDaemonClient) CancelWorkspaceClose(ctx context.Context, workspaceID string) error {
-	path, err := workspacePath(workspaceID, "/close")
-	if err != nil {
-		return err
-	}
-	return c.DeleteNoContent(ctx, path)
-}
-
 // RecoverDraft reads the source. The destination terminal save retires it
 // atomically.
 func (c *HttpDaemonClient) RecoverDraft(ctx context.Context, draftID string) (RecoveredDraft, error) {

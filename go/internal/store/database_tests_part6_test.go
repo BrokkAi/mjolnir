@@ -4,6 +4,8 @@
 package store
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -302,7 +304,9 @@ func TestCloseWorkspaceRefusesRemainingActiveSessions(t *testing.T) {
 	dtMust(seedLegacyDetachedDraft(database, workspace.ID, nil, "terminal", dtPtr(uint32(42)), "unfinished"))
 
 	err := dtErr(t, CloseWorkspaceAt(database, workspace.ID))
-	dtTrue(t, strings.Contains(err.Error(), "1 active sessions remain"), err)
+	var refusal *WorkspaceOpenSessionsError
+	dtTrue(t, errors.As(err, &refusal), err)
+	dtTrue(t, slices.Equal(refusal.SessionIDs, []string{active.ID}), refusal.SessionIDs)
 	dtEqual(t, len(dtMust(listDetachedDraftsAt(database, workspace.ID))), 1,
 		"a refused deletion must not drop the workspace's drafts")
 }
