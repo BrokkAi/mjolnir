@@ -2644,9 +2644,6 @@ func TestSafeSuspendRemediationPreservesSparseAndMissingPaths(t *testing.T) {
 
 func TestSafeSuspendRemediationSkipsWorktreesWhenManagedDestinationEscapes(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks need privileges on Windows")
-	}
 	for _, symlinkDotMj := range []bool{false, true} {
 		repo := newSnapRepo(t)
 		// Git reports canonical worktree paths, including macOS /private/var.
@@ -2657,10 +2654,10 @@ func TestSafeSuspendRemediationSkipsWorktreesWhenManagedDestinationEscapes(t *te
 		snapMustDo(os.MkdirAll(filepath.Dir(external), 0o777))
 		snapGit(repo.checkout, "worktree", "add", "--detach", external, "HEAD")
 		if symlinkDotMj {
-			snapMustDo(os.Symlink(outside, filepath.Join(repo.checkout, ".mj")))
+			snapMustDo(core.InstallDirectoryLink(outside, filepath.Join(repo.checkout, ".mj")))
 		} else {
 			snapMustDo(os.Mkdir(filepath.Join(repo.checkout, ".mj"), 0o777))
-			snapMustDo(os.Symlink(outside, filepath.Join(repo.checkout, ".mj/worktrees")))
+			snapMustDo(core.InstallDirectoryLink(outside, filepath.Join(repo.checkout, ".mj/worktrees")))
 		}
 
 		input := snapMust(ManagedCloneSnapshotInput("project", repo.checkout, nil, "", nil))

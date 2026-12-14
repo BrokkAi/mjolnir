@@ -6,6 +6,7 @@
 package workerstaging
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,12 +23,14 @@ import (
 
 // PrestageHostContainerWorker warms the host store used by subsequent
 // container launches.
-func PrestageHostContainerWorker(executor core.CommandExecutor, ssh *core.SshTarget, platform targets.TargetPlatform) error {
+func PrestageHostContainerWorker(executor core.CommandExecutor, ssh *core.SshTarget, platform targets.TargetPlatform) (err error) {
 	availability, err := WorkerBinaryForArch(platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
 	if err != nil {
 		return err
 	}
-	source, err := materializeWorkerSource(availability)
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel(&err)
+	source, err := materializeWorkerSource(ctx, availability)
 	if err != nil {
 		return err
 	}

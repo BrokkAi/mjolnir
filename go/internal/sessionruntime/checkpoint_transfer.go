@@ -33,42 +33,6 @@ func ExportStdinCommand(locator *core.TargetsTargetLocator, sessionID string) (c
 	return command.GzipSSHStdin(), nil
 }
 
-func SuspendPreflightStdinCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
-	return SuspendPreflightStdinCommandWithBinary(locator, sessionID, "hel")
-}
-
-func SuspendPreflightStdinCommandWithBinary(locator *core.TargetsTargetLocator, sessionID string, binaryName string) (core.CommandSpec, error) {
-	return workerBinaryStdinCommand(locator, sessionID, binaryName, "suspend-preflight", "suspend preflight target")
-}
-
-func ResolveSuspendBlockersStdinCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
-	return ResolveSuspendBlockersStdinCommandWithBinary(locator, sessionID, "hel")
-}
-
-func ResolveSuspendBlockersStdinCommandWithBinary(locator *core.TargetsTargetLocator, sessionID string, binaryName string) (core.CommandSpec, error) {
-	return workerBinaryStdinCommand(locator, sessionID, binaryName, "resolve-suspend-blockers", "resolve suspend blockers target")
-}
-
-// workerBinaryStdinCommand is the shared body of the two commands that name
-// the worker binary and read the spec from standard input.
-func workerBinaryStdinCommand(locator *core.TargetsTargetLocator, sessionID string, binaryName string, subcommand string, purpose string) (core.CommandSpec, error) {
-	if binaryName == "" || strings.Contains(binaryName, "/") || strings.Contains(binaryName, "..") {
-		return core.CommandSpec{}, fmt.Errorf("invalid worker binary name %s", core.RustDebugString(binaryName))
-	}
-	root, err := core.WorkerRoot(locator, sessionID)
-	if err != nil {
-		return core.CommandSpec{}, err
-	}
-	args := []string{
-		root + "/" + binaryName,
-		"worker",
-		subcommand,
-		"--spec",
-		checkpoint.ExportSpecStdin,
-	}
-	return core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, args, purpose)
-}
-
 func CaptureStdinCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
 	return checkpointStdinCommand(locator, sessionID, "capture-checkpoint", "capture target checkpoint")
 }
@@ -109,28 +73,6 @@ func ExportCommand(locator *core.TargetsTargetLocator, sessionID string, specPat
 		specPath,
 	}
 	return core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, args, "export target checkpoint")
-}
-
-// RestoreStdinCommand restores by streaming the spec to the worker's standard
-// input, gzipped over SSH. The worker must be this controller's build: an older
-// `restore-checkpoint` would read `-` as a file name.
-func RestoreStdinCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
-	root, err := core.WorkerRoot(locator, sessionID)
-	if err != nil {
-		return core.CommandSpec{}, err
-	}
-	args := []string{
-		root + "/hel",
-		"worker",
-		"restore-checkpoint",
-		"--spec",
-		checkpoint.ExportSpecStdin,
-	}
-	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, args, "restore target checkpoint")
-	if err != nil {
-		return core.CommandSpec{}, err
-	}
-	return command.GzipSSHStdin(), nil
 }
 
 type CheckpointTransfer struct {

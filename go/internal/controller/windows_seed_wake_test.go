@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
@@ -35,6 +38,13 @@ func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
 	state := core.NewStateState()
 	state.Sessions.Insert(id, session)
 	controller := Controller{Config: config, State: state}
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
 	owner, err := store.WorkerTestPermit(context.Background(), id, "hold session permit")
 	if err != nil || owner == nil {
 		t.Fatalf("hold permit: %v", err)
@@ -47,10 +57,12 @@ func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	admission := store.SessionAdmission(id)
-	defer admission.Release()
 	finished := make(chan error, 1)
-	go func() { finished <- controller.UnparkSubagentWorker(ctx, &admission, id, nil, executor) }()
+	go func() {
+		prepared, err := controller.PrepareWindowsWake(ctx, id, executor)
+		prepared.Close()
+		finished <- err
+	}()
 	select {
 	case <-probe:
 	case <-ctx.Done():
@@ -58,5 +70,16 @@ func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
 	}
 	if err := <-finished; err == nil {
 		t.Fatal("preparation error was lost")
+	}
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	err = controller.UnparkSubagentWorker(ctx, &admission, id, nil, executor, nil)
+	if err == nil || !strings.Contains(err.Error(), "not prepared") {
+		t.Fatalf("unprepared Windows wake: %v", err)
+	}
+	select {
+	case <-probe:
+		t.Fatal("unprepared wake attempted target work")
+	default:
 	}
 }

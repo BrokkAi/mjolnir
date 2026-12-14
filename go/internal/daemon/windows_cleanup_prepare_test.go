@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -92,6 +94,55 @@ type pausedWindowsCleanupProbe struct {
 	core.ProcessExecutor
 	entered chan struct{}
 	release chan struct{}
+}
+
+type failedWindowsCleanupProbe struct {
+	core.ProcessExecutor
+	err       error
+	cancelled bool
+}
+
+func (e *failedWindowsCleanupProbe) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	return core.CommandOutput{}, e.err
+}
+
+func (e *failedWindowsCleanupProbe) CancellationRequested() bool { return e.cancelled }
+
+func TestWindowsCleanupPreparationLogsOnlyUnexpectedFailure(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	for _, tc := range []struct {
+		name      string
+		failure   error
+		want      error
+		cancelled bool
+		warn      bool
+	}{
+		{"context", context.Canceled, context.Canceled, false, false},
+		{"executor", core.ErrOperationCancelled, core.ErrOperationCancelled, false, false},
+		{"flag", errors.New("interrupted command"), core.ErrOperationCancelled, true, false},
+		{"unreachable", errors.New("host unreachable"), nil, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			err := prepareWindowsCleanupHostsUsing(t.Context(), []core.TargetsTargetLocator{locator}, &failedWindowsCleanupProbe{err: tc.failure, cancelled: tc.cancelled})
+			if tc.warn && err != nil {
+				t.Fatalf("best-effort host failure: %v", err)
+			}
+			if !tc.warn && !errors.Is(err, tc.want) {
+				t.Fatalf("cancellation: %v", err)
+			}
+			if got := strings.Contains(logs.String(), "level=WARN"); got != tc.warn {
+				t.Fatalf("warnings: %s", logs.String())
+			}
+		})
+	}
 }
 
 func TestWindowsCleanupInventoryUsesRecordedHost(t *testing.T) {
@@ -203,6 +254,28 @@ func TestWindowsSuspendRefusedBeforeHostPreparation(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("suspend contacted the host: %v", err)
+	}
+}
+
+func TestSuspendReportsMissingTargetTemplate(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("missing target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("missing-template-suspend", workspace.ID, core.SessionStateRunning)
+	session.TargetTemplateID = "removed-ssh-target"
+	session.Target = core.TargetLocatorSshBare{Host: "posix.test", Workspace: "/tmp/workspaces/" + session.ID}
+	session.TargetRuntime = nil
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	err = state.SuspendSession(t.Context(), session.ID)
+	if err == nil || !strings.Contains(err.Error(), "no recorded target access settings") || strings.Contains(err.Error(), "Windows targets") || strings.Contains(err.Error(), "mj destroy") {
+		t.Fatalf("suspend resolution error = %v", err)
 	}
 }
 

@@ -893,14 +893,42 @@ func ControllerLoad() (Controller, error) {
 	return Controller{Config: config, State: state}, nil
 }
 
+// RequireManagedCloneTarget checks the target before recording a managed clone.
+func RequireManagedCloneTarget(template core.TargetTemplate) error {
+	if template.HostOS().IsWindows() {
+		return core.RefusalUnusablef("a managed clone is not yet supported on Windows targets (#1791); omit `create_managed_worktree` to run in the selected checkout")
+	}
+	return nil
+}
+
+// windowsTargetUnsupported marks the confirmed Windows policy refusal while
+// preserving its underlying refusal for callers and error reporting.
+type windowsTargetUnsupported struct{ error }
+
+func (e windowsTargetUnsupported) Unwrap() error { return e.error }
+
+func IsWindowsTargetUnsupported(err error) bool {
+	var unsupported windowsTargetUnsupported
+	return errors.As(err, &unsupported)
+}
+
 // EnsureSupportedOnWindowsTarget refuses operation for a session that runs on
 // a Windows host, or for a move or resume toward one (destination), before
 // anything is mutated or probed. A Windows worker cannot yet checkpoint,
 // suspend, resume or move, and their POSIX commands would only fail later.
 func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destination *string, operation string) error {
 	sourceIsWindows := false
-	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.TargetRuntime != nil {
-		sourceIsWindows = session.TargetRuntime.HostOS().IsWindows()
+	if session := c.State.Sessions.GetShared(sessionID); session != nil {
+		if session.TargetRuntime != nil {
+			sourceIsWindows = session.TargetRuntime.HostOS().IsWindows()
+		}
+		if session.Target != nil {
+			// Unknown target access is not evidence of Windows. Operations
+			// that need the source resolve it in their own path.
+			if backend, err := targets.BackendLocator(session.Target, session, &c.Config); err == nil {
+				sourceIsWindows = sourceIsWindows || backend.HostOS().IsWindows()
+			}
+		}
 	}
 	destinationIsWindows := false
 	if destination != nil {
@@ -910,7 +938,7 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 	}
 	if sourceIsWindows || destinationIsWindows {
 		// The person asked for it, so they are told why it cannot run.
-		return core.RefusalUnusablef("%s is not yet supported on Windows targets", operation)
+		return windowsTargetUnsupported{core.RefusalUnusablef("%s is not yet supported on Windows targets", operation)}
 	}
 	return nil
 }
@@ -1156,10 +1184,10 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			"a Windows target runs in the selected checkout (managed clones are not yet " +
 				"supported, #1791), so `branch` and `base` cannot choose its starting revision")
 	}
-	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && template.HostOS().IsWindows() {
-		return SessionRegistration{}, core.RefusalUnusablef(
-			"a managed clone is not yet supported on Windows targets (#1791); " +
-				"omit `create_managed_worktree` to run in the selected checkout")
+	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree {
+		if err := RequireManagedCloneTarget(template); err != nil {
+			return SessionRegistration{}, err
+		}
 	}
 	if (options.ProjectDirectory != nil) != core.IsBareProjectTarget(template) {
 		return SessionRegistration{}, errors.New("raw project directories require a bare target, and bare targets require one")

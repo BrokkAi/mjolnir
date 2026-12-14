@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"sync/atomic"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -14,6 +15,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+// waitWindowsPreparation keeps the blocking task owned until its target work
+// has stopped and reaped its subprocesses, even if the caller cancels.
+func waitWindowsPreparation[T any](ctx context.Context, work func() T) (T, error) {
+	return core.SpawnBlockingIn(ctx, work).Join(context.WithoutCancel(ctx))
+}
 
 // windowsCreateHosts includes both the old placements to retire and the
 // destination that a recovering owned create will reserve.
@@ -70,21 +77,24 @@ func prepareWindowsCreateHosts(ctx context.Context, hosts windowsCreateHostInven
 		return err
 	}
 	if executor.CancellationRequested() {
-		return errors.New("operation cancelled while preparing Windows cleanup")
+		return fmt.Errorf("%w while preparing Windows cleanup", core.ErrOperationCancelled)
 	}
 	if hosts.prospective != nil {
-		result, err := core.SpawnBlockingIn(ctx, func() error {
-			return workerstaging.PrepareWindowsCleanupWorker(executor, hosts.prospective)
-		}).Join(ctx)
+		result, err := waitWindowsPreparation(ctx, func() error {
+			return workerstaging.PrepareWindowsCleanupWorker(ctx, executor, hosts.prospective)
+		})
 		if err != nil {
 			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if result != nil {
 			return fmt.Errorf("prepare Windows launch destination: %w", result)
 		}
 	}
 	if executor.CancellationRequested() {
-		return errors.New("operation cancelled while preparing Windows launch")
+		return fmt.Errorf("%w while preparing Windows launch", core.ErrOperationCancelled)
 	}
 	return nil
 }
@@ -114,7 +124,7 @@ func prepareRecoveringCreateHosts(ctx context.Context, session *core.SessionReco
 			return hosts, ctx.Err()
 		}
 		if control.executor().CancellationRequested() {
-			return hosts, errors.New("operation cancelled while preparing Windows launch")
+			return hosts, fmt.Errorf("%w while preparing Windows launch", core.ErrOperationCancelled)
 		}
 		current, err := windowsCreateHosts(ctx, sessionID)
 		if err != nil {
@@ -145,6 +155,53 @@ func loadPreparedCreateController(ctx context.Context, sessionID string, hosts w
 		return nil, errWindowsCreateDestinationChanged
 	}
 	return &loaded, nil
+}
+
+type windowsPreparationResult[T any] struct {
+	value T
+	err   error
+}
+
+// prepareWindowsBeforeAdmission owns restartable target work until its subprocesses exit.
+func prepareWindowsBeforeAdmission[T any](ctx context.Context, shutdown context.Context, cancelled *atomic.Bool, timeout time.Duration, bestEffort bool, step func(context.Context, core.CancellableProcessExecutor) (T, error)) (T, error) {
+	prepCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if shutdown != nil {
+		defer context.AfterFunc(shutdown, cancel)()
+	}
+	draining, stop := cancelOnDrain(prepCtx, cancel)
+	defer stop()
+	if cancelled == nil {
+		cancelled = new(atomic.Bool)
+	}
+	executor := core.NewCancellableProcessExecutor(cancelled).WithCancellation(prepCtx).WithShutdownCancellation(shutdown)
+	if timeout > 0 {
+		executor = executor.WithDeadline(timeout)
+	}
+	result, joinErr := waitWindowsPreparation(prepCtx, func() windowsPreparationResult[T] {
+		value, err := step(prepCtx, executor)
+		return windowsPreparationResult[T]{value: value, err: err}
+	})
+	handoff := core.UpgradeIsDraining()
+	select {
+	case <-draining:
+		handoff = true
+	default:
+	}
+	if handoff {
+		return result.value, core.UpgradeHandoffWaitingRefusal()
+	}
+	if joinErr != nil {
+		return result.value, joinErr
+	}
+	if prepCtx.Err() != nil {
+		return result.value, prepCtx.Err()
+	}
+	if result.err != nil && bestEffort && !errors.Is(result.err, context.Canceled) && !errors.Is(result.err, context.DeadlineExceeded) && !errors.Is(result.err, core.ErrOperationCancelled) && !core.IsRuntimeShuttingDown(result.err) {
+		slog.Warn("could not prepare Windows cleanup worker", "error", result.err)
+		return result.value, nil
+	}
+	return result.value, result.err
 }
 
 // prepareWindowsCleanupTree inventories hosts under short database admission,
@@ -247,20 +304,42 @@ func prepareWindowsCleanupHosts(ctx context.Context, locators []core.TargetsTarg
 }
 
 func prepareWindowsCleanupHostsUsing(ctx context.Context, locators []core.TargetsTargetLocator, executor core.CommandExecutor) error {
-	_, err := core.SpawnBlockingIn(ctx, func() struct{} {
+	// Wait for cancellation to terminate and reap the executor’s subprocesses.
+	// A cancel may wait for one in-progress read of the local worker file, or
+	// for another launch’s first read of it; the network download, cache lock
+	// and SSH upload stop promptly.
+	result, err := waitWindowsPreparation(ctx, func() error {
 		for i := range locators {
-			if err := workerstaging.PrepareWindowsCleanupWorker(executor, &locators[i]); err != nil {
+			if err := workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &locators[i]); err != nil {
+				if cancelled := ctx.Err(); cancelled != nil {
+					return cancelled
+				}
+				if executor.CancellationRequested() {
+					return core.ErrOperationCancelled
+				}
+				if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) {
+					return err
+				}
 				// The target-loss and cleanup policies decide what an unreachable host
 				// means. Preparation must not prevent destroying a lost target.
 				slog.Warn("could not prepare Windows cleanup worker", "error", err)
 			}
 			if ctx.Err() != nil || executor.CancellationRequested() {
-				break
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return core.ErrOperationCancelled
 			}
 		}
-		return struct{}{}
-	}).Join(ctx)
-	return err
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return result
 }
 
 // afterStartupWindowsCleanupRecovery waits without admission and abandons

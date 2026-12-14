@@ -755,6 +755,10 @@ func (l *delegationLoop) runJob(ctx context.Context, parent string, work job, de
 		result, err := l.backend.executeSubagentToolDurableWithPeer(ctx, parent, request, peerEvidence, peerEventKey)
 		if err != nil {
 			admission.Release()
+			var retryable *retryableDelegationError
+			if errors.As(err, &retryable) && isUpgradeHandoffRefusal(err) {
+				return completedUnaccepted{}, nil
+			}
 			return nil, err
 		}
 		// The requester is the session whose ended turn may

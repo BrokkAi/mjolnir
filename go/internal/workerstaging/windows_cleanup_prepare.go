@@ -1,6 +1,7 @@
 package workerstaging
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -11,9 +12,14 @@ import (
 
 // PrepareWindowsCleanupWorker ensures the daemon's build is available for
 // subsequent read-only cleanup. Call before lifecycle admission or permits.
-func PrepareWindowsCleanupWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator) error {
-	source, digest, err := windowsPinnedCleanupSource(executor, locator)
+func PrepareWindowsCleanupWorker(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator) (err error) {
+	ctx, cancel := workerDownloadContext(ctx, executor)
+	defer cancel(&err)
+	source, digest, err := windowsPinnedCleanupSource(ctx, executor, locator)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	ssh := WindowsHost(locator)
@@ -37,17 +43,17 @@ func PrepareWindowsCleanupWorker(executor core.CommandExecutor, locator *core.Ta
 	if err == nil && output.Status != workerstore.WindowsStoreDigestMismatchExitCode {
 		return fmt.Errorf("verify shared Windows worker exited with status %d: %s", output.Status, output.Stderr)
 	}
-	path, err := materializeWorkerSource(source)
+	path, err := materializeWorkerSource(ctx, source)
 	if err != nil {
 		return err
 	}
-	_, err = NewWindowsStoreRunner(executor, locator, path)
+	_, err = newWindowsStoreRunner(ctx, executor, locator, path)
 	return err
 }
 
 var errWindowsWorkerPinUnavailable = fmt.Errorf("Windows worker pin unavailable: %w", ErrWindowsWorkerNeedsPreparation)
 
 func windowsWorkerPinFailure(cause error) error {
-	refusal := core.RefusalPreconditionf("This daemon has no usable pinned Windows worker for this host. Install the matching worker and restart the daemon, then retry destroy.").Wrap(errWindowsWorkerPinUnavailable)
+	refusal := core.RefusalPreconditionf("This daemon has no usable pinned Windows worker for this host. Install the matching worker, restart the Mjolnir daemon, then try again.").Wrap(errWindowsWorkerPinUnavailable)
 	return fmt.Errorf("%w: %w", cause, refusal)
 }

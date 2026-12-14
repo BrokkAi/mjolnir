@@ -210,6 +210,8 @@ func HasParentDirForSSH(os SshHostOs, path string) bool {
 }
 
 // IsAbsoluteForSSH is IsAbsolute for a target of the given operating system.
+// On Windows it accepts drive-absolute paths only; project admission and
+// cross-platform fetch rely on this restriction.
 func IsAbsoluteForSSH(os SshHostOs, path string) bool {
 	switch os {
 	case SshHostOsPosix:
@@ -218,6 +220,14 @@ func IsAbsoluteForSSH(os SshHostOs, path string) bool {
 		return IsWindowsAbsolute(path)
 	}
 	panic("unclassified SSH host os " + string(os))
+}
+
+// IsAbsoluteIncludingUNCForSSH also accepts Windows UNC paths for checkpoint restore.
+func IsAbsoluteIncludingUNCForSSH(os SshHostOs, path string) bool {
+	if os == SshHostOsWindows {
+		return windowsPathIsAbsolute(path)
+	}
+	return IsAbsoluteForSSH(os, path)
 }
 
 // TextForSSH is Text for a target of the given operating system: a Windows
@@ -230,6 +240,19 @@ func TextForSSH(os SshHostOs, path string) string {
 		return strings.ReplaceAll(path, "/", `\`)
 	}
 	panic("unclassified SSH host os " + string(os))
+}
+
+// ComponentsForSSH splits a target path without discarding dot components.
+// Empty components from roots and repeated separators are omitted.
+func ComponentsForSSH(os SshHostOs, path string) []string {
+	switch os {
+	case SshHostOsPosix:
+		return strings.FieldsFunc(path, func(r rune) bool { return r == '/' })
+	case SshHostOsWindows:
+		return strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
+	default:
+		panic("unclassified SSH host os " + string(os))
+	}
 }
 
 // ParentForSSH returns the target-side parent using the target's separators.

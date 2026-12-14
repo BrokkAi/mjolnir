@@ -585,13 +585,12 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 		return inPlaceRestorePlan{}, err
 	}
 	if !isLegacy {
-		command, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, sessionID,
-			[]string{"test", "-d", workerRoot}, "verify retained worker root")
+		exists, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).DirectoryExists(executor, sessionID, workerRoot)
 		if err != nil {
 			return inPlaceRestorePlan{}, err
 		}
-		if _, err := targets.ExecuteChecked(executor, command); err != nil {
-			return inPlaceRestorePlan{}, err
+		if !exists {
+			return inPlaceRestorePlan{}, errors.New("retained worker root is missing")
 		}
 	}
 	restoreRepositories := isLegacy && legacy.restoreRepositories

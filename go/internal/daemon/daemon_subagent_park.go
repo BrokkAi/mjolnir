@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // How long a whole park may run: an idle reservation, one stop, one write.
@@ -311,6 +312,69 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	return parked.value, nil
 }
 
+// prepareUnparkWorker runs on the joinable lifecycle before foreground admission.
+func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Duration) (*controller.PreparedWindowsWake, error) {
+	type placement struct {
+		windows bool
+		err     error
+	}
+	target := withOwner(t.state, func(owner *runtimeStateOwner) placement {
+		loaded := owner.controller()
+		session := loaded.State.Sessions.GetShared(t.sessionID)
+		if session == nil || session.Target == nil {
+			return placement{}
+		}
+		backend, err := targets.BackendLocator(session.Target, session, &loaded.Config)
+		if err != nil {
+			return placement{err: err}
+		}
+		windows, ok := targets.WindowsTargetOf(&backend)
+		return placement{windows: ok && !windows.Local()}
+	})
+	if target.err != nil {
+		return nil, target.err
+	}
+	if !target.windows {
+		return nil, nil
+	}
+	attempt, refusal := t.state.sessionGate().TryStart(t.sessionID, core.BackgroundWorkWorkerPreparation)
+	if refusal != nil {
+		if refusal.Cause == core.RefusalCauseDaemonDraining || core.UpgradeIsDraining() {
+			return nil, core.UpgradeHandoffWaitingRefusal()
+		}
+		return nil, fmt.Errorf("cannot prepare parked worker while session is busy: %v", refusal.Holders)
+	}
+	defer attempt.Release()
+	prepCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancelled, stopCancelled := watchCancelled(prepCtx, &t.operationControl)
+	defer stopCancelled()
+	go func() {
+		select {
+		case <-cancelled:
+			cancel()
+		case <-prepCtx.Done():
+		}
+	}()
+	loaded, err := blocking(prepCtx, controller.ControllerLoad)
+	if err != nil {
+		return nil, err
+	}
+	// The deadline covers preparation commands, while transfers remain untimed (#1571), as in the wake callback.
+	prepared, err := prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, attempt.Cancellation(), timeout, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (*controller.PreparedWindowsWake, error) {
+		return loaded.PrepareWindowsWake(ctx, t.sessionID, executor)
+	})
+	if err != nil {
+		prepared.Close()
+		return nil, err
+	}
+	if attempt.Cancelled() || t.cancelled.Load() || prepCtx.Err() != nil {
+		prepared.Close()
+		return nil, core.OperationCancelled("parked worker preparation interrupted")
+	}
+	return prepared, nil
+}
+
 // Accept a durable wake and launch the worker. Its actor observes startup
 // independently, including after daemon replacement.
 func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string) error {
@@ -323,28 +387,27 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 		return err
 	}
 	if _, life, _, found := r.ChildParkSnapshot(childSessionID); found && life == core.ChildLifeParked {
-		if err := withOwner(r, func(owner *runtimeStateOwner) error {
-			return owner.controller().RequireChildReportSession(childSessionID)
-		}); err != nil {
-			return err
-		}
-		if _, err := r.runLifecycle(ctx, childSessionID, lifecycleKindUnpark,
+		watch, err := r.startOrJoinLifecycleControlledWork(ctx, childSessionID, lifecycleKindUnpark, nil, nil, nil,
 			// A close cancels preparation or readiness observation, then
 			// settles the child through its ordinary lifecycle.
-			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWindowsWake) (daemonLifecycleResult, error) {
 				executor := newDaemonStageReportingExecutor(control.executor().WithDeadline(unparkTimeout), state, sessionID)
 				loaded, err := blocking(ctx, controller.ControllerLoad)
 				if err != nil {
 					return nil, err
 				}
-				if err := loaded.RequireChildReportSession(sessionID); err != nil {
-					return nil, err
-				}
-				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor); err != nil {
+				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor, prepared); err != nil {
 					return nil, err
 				}
 				return daemonLifecycleResultDone{}, nil
-			}); err != nil {
+			})
+		if err != nil {
+			return err
+		}
+		defer watch.Close()
+		_, err = runtimeStateWaitLifecycleResult(ctx, watch)
+		r.removeCompletedLifecycle(watch)
+		if err != nil {
 			return err
 		}
 		r.publishRevision()

@@ -875,3 +875,37 @@ func taSubagentRegistrationJSON(childID string, parentID string, createdAt strin
 	}
 	return encoded
 }
+
+func TestParkedWindowsSSHChildInPlaceMoveIsRefusedBeforeMutation(t *testing.T) {
+	if !taInChild(t, "MJ_PARKED_WINDOWS_MOVE_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "0123456789abcdef0123456789abcdef"
+	const parentID = "1123456789abcdef0123456789abcdef"
+	config := core.DefaultConfig()
+	config.Targets["windows"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian}
+	session := store.CheckpointTestSession(id)
+	session.State = core.SessionStateParked
+	session.TargetTemplateID = "windows"
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: "workspaces/" + parentID, WorkerID: ctlStr(id)}
+	session.TargetRuntime = nil
+	parent := store.CheckpointTestSession(parentID)
+	parent.State = core.SessionStateRunning
+	requireNoError(t, store.SaveSession(&parent))
+	relation := core.SubagentRecord{Kind: core.SubagentKindWorker, ChildSessionID: id, ParentSessionID: parent.ID, TaskName: "child", ProfileID: "codex", RequestKey: "child", InitialPrompt: "work"}
+	requireNoError(t, store.SaveSubagentSession(&session, &relation))
+	state := core.NewStateState()
+	state.Sessions.Insert(id, session)
+	state.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
+	controller := Controller{Config: config, State: state}
+	profile := "other"
+	_, err := controller.PrepareMoveSessionControlled(context.Background(), nil, core.MoveSelection{SessionID: id, ProfileID: &profile}, core.ProcessExecutor{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "not yet supported on Windows") {
+		t.Fatalf("parked Windows in-place Move: %v", err)
+	}
+	operation, err := store.LoadMoveOperation(id)
+	if err != nil || operation != nil {
+		t.Fatalf("Move intent after refusal = %+v, %v", operation, err)
+	}
+}

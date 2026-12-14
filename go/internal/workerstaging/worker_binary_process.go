@@ -120,6 +120,9 @@ func (ControlWorker) ResolveWindowsControlFailure(executor core.CommandExecutor,
 
 func (ControlWorker) RunWindowsStoreOperation(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string) (core.CommandOutput, error) {
 	output, err := RunWindowsWorkerOperationForRecovery(executor, locator, args)
+	if errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		return output, fmt.Errorf("%w: %w", targets.ErrWindowsHelperUnavailable, err)
+	}
 	return output, err
 }
 
@@ -1375,7 +1378,7 @@ func runWindowsWorkerOperation(executor core.CommandExecutor, locator *core.Targ
 // NewPinnedWindowsStoreRunnerReadOnly uses the daemon's pinned digest without
 // downloading, publishing or waiting on the target store lock.
 func NewPinnedWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (*WindowsStoreRunner, error) {
-	_, digest, err := windowsPinnedCleanupSource(executor, locator)
+	_, digest, err := windowsPinnedCleanupSource(context.Background(), executor, locator)
 	if err != nil {
 		return nil, err
 	}
@@ -1384,7 +1387,7 @@ func NewPinnedWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator 
 
 // windowsPinnedCleanupSource chooses the same startup-pinned source and digest
 // for preparation and read-only cleanup.
-func windowsPinnedCleanupSource(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (WorkerBinaryAvailability, string, error) {
+func windowsPinnedCleanupSource(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator) (WorkerBinaryAvailability, string, error) {
 	platform, err := TargetPlatform(locator, executor)
 	if err != nil {
 		return nil, "", err
@@ -1411,6 +1414,9 @@ func windowsPinnedCleanupSource(executor core.CommandExecutor, locator *core.Tar
 		if snapshot.cacheRoot != "" && filepath.Clean(filepath.Dir(parent)) == filepath.Clean(snapshot.cacheRoot) && filepath.Base(value.Path) == "hel" && ValidateWorkerSHA256(filepath.Base(parent)) == nil {
 			digest = strings.ToLower(filepath.Base(parent))
 		} else {
+			if err := ctx.Err(); err != nil {
+				return nil, "", err
+			}
 			digest, err = core.WorkerExecutableDigest(value.Path)
 			if err != nil {
 				return nil, "", windowsWorkerPinFailure(err)
@@ -1420,4 +1426,17 @@ func windowsPinnedCleanupSource(executor core.CommandExecutor, locator *core.Tar
 		return nil, "", windowsWorkerPinFailure(errors.New("unrecognized pinned worker source"))
 	}
 	return source, digest, nil
+}
+
+// RunWindowsStoreOperationWithInput runs the already prepared helper with input.
+func (ControlWorker) RunWindowsStoreOperationWithInput(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string, input []byte) (core.CommandOutput, error) {
+	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	output, err := runner.RunWithBytes(args, input)
+	if errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		return output, fmt.Errorf("%w: %w", targets.ErrWindowsHelperUnavailable, err)
+	}
+	return output, err
 }

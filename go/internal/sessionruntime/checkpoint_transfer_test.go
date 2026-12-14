@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 const (
@@ -990,7 +991,7 @@ func TestExportAndRestoreStreamTheirSpecGzippedOverSsh(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		restore, err := RestoreStdinCommand(locator, ctSession)
+		restore, err := targets.OperationsFor(locator, nil).WorkerStdinCommand(ctSession, "hel", "restore-checkpoint", true)
 		if err != nil {
 			t.Fatal(err)
 		}

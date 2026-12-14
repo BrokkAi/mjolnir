@@ -3,10 +3,8 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -139,24 +137,11 @@ func requireDirectory(t *testing.T, path string) {
 
 func runPrepareScript(t *testing.T, directory string, excludeIn *string) string {
 	t.Helper()
-	argv := prepareReportDirArgv(directory, excludeIn)
-	// The script runs on the session's POSIX target; here a POSIX shell on
-	// this machine plays it.
-	if argv[0] == "sh" {
-		shell, err := core.POSIXShell()
-		requireNoError(t, err)
-		argv[0] = shell
-	}
-	command := exec.Command(argv[0], argv[1:]...)
-	var stdout, stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	if err := command.Run(); err != nil {
-		t.Fatalf("%v\n%s", err, stderr.String())
-	}
-	printed, err := core.POSIXShellPathOnHost(strings.TrimRight(stdout.String(), " \t\n\r"))
+	const id = "0123456789abcdef0123456789abcdef"
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(t.TempDir(), id)}
+	result, err := targets.OperationsFor(&locator, workerstaging.ControlWorker{}).EnsurePrivateDirectory(core.ProcessExecutor{}, id, directory, excludeIn)
 	requireNoError(t, err)
-	return printed
+	return result
 }
 
 // A bare project's report root is inside the project, so the script
@@ -730,5 +715,33 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 	// Depth-2 worker refuses depth-3 worker.
 	if _, err := controller.RegisterSubagent(makeRequest(d2.ChildSessionID, "d3-denied", core.SubagentKindWorker, false)); err == nil {
 		t.Fatal("a depth-3 worker was accepted")
+	}
+}
+
+func TestOrchestratorRegistrationRejectsCurrentWindowsTemplate(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_ORCHESTRATOR_WINDOWS_TARGET") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	config.Targets["destination"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian}
+	controller := registrationController(config)
+	parent := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	parent.State = core.SessionStateRunning
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), parent.ID)}
+	parent.TargetTemplateID = "local"
+	parent.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
+	controller.State.Sessions.Insert(parent.ID, parent)
+	saveFixtureState(t, controller)
+	request := workerRequest(parent.ID, "orchestrator", "current-template", "work")
+	request.Orchestrator = true
+	_, err := controller.RegisterOrchestratorWithManager(request, OrchestratorPlacement{TargetID: "destination"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "#1791") {
+		t.Fatalf("registration error = %v", err)
+	}
+	ids, err := store.ListSubagentIDs(parent.ID)
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("registered children = %v, %v", ids, err)
 	}
 }

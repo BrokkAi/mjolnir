@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -450,8 +451,9 @@ func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2
 		fmt.Fprintln(os.Stderr, l10n.F("Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.", err))
 	} else {
 		engineReady := true
+		warmingExecutor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
 		if args.runtime == ec2RuntimeNitro {
-			if err := workerstaging.EnsureMicrovmEngine(&sshTarget, core.ProcessExecutor{}); err != nil {
+			if err := workerstaging.EnsureMicrovmEngine(&sshTarget, warmingExecutor); err != nil {
 				fmt.Fprintln(os.Stderr, l10n.F("Warning: Nitro engine preparation failed: %s. The host is registered.", err))
 				engineReady = false
 			}
@@ -466,7 +468,7 @@ func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2
 					architecture = "x86_64"
 				}
 				targetPlatform := targets.TargetPlatform{Os: targets.TargetOsLinux, Architecture: architecture}
-				if err := workerstaging.PrestageHostContainerWorker(core.ProcessExecutor{}, &sshTarget, targetPlatform); err != nil {
+				if err := workerstaging.PrestageHostContainerWorker(warmingExecutor, &sshTarget, targetPlatform); err != nil {
 					fmt.Fprintln(os.Stderr, l10n.F("Warning: worker pre-stage failed: %s. The host is registered.", err))
 				}
 			}()

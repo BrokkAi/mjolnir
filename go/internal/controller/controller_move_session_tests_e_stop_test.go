@@ -217,6 +217,20 @@ func teRestartScript(liveness string, run string, proxy string) string {
 		liveness, run, proxy)
 }
 
+// The proxy cannot serve until the accepted launch has run its script. The
+// cancellation case releases the same gate only after recording cancellation.
+func teRestartGate(t *testing.T, root, proxy string, cancel bool) (string, string) {
+	t.Helper()
+	gate := filepath.Join(root, "restart-gate")
+	marker := core.PosixQuote(filepath.Join(root, "source-restarted"))
+	gatePath := core.PosixQuote(gate)
+	run := "touch " + marker
+	if !cancel {
+		run += "; touch " + gatePath
+	}
+	return run, "until [ -e " + gatePath + " ]; do sleep 0.01; done; " + proxy
+}
+
 func teRecoverMoveSourceStopMode(t *testing.T, mode string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -439,9 +453,10 @@ func (s *teSourceStop) run() {
 		controller.Config.Targets["removed-local"] = core.TargetTemplateLocalBare{}
 		marker := filepath.Join(root, "source-restarted")
 		proxy := LatchRelayProxyCommand(filepath.Join(s.dataDirectory(), "relay"))
+		run, proxy := teRestartGate(t, root, proxy, false)
 		core.InstallFakeWorker(root, "hel", fmt.Sprintf(
-			"case \"$1 $2\" in\n'worker run') touch '%s';;\n'worker proxy') %s;;\n*) exit 1;;\nesac\n",
-			marker, proxy))
+			"case \"$1 $2\" in\n'worker run') %s;;\n'worker proxy') %s;;\n*) exit 1;;\nesac\n",
+			run, proxy))
 		previous := *controller.State.Sessions.Index(id)
 		restarted, err := store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (bool, error) {
 			return controller.restartRetainedMoveSource(ctx, admission, id, &previous, executor)

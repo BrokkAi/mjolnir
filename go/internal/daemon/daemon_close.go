@@ -22,6 +22,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type suspendInvocation string
@@ -48,6 +50,7 @@ var (
 	suspendAfterAcceptanceTestHook atomic.Pointer[func(context.Context)]
 	// The hooks of the close of a child, held before and after its durable
 	// close intent commits.
+	childClosePreparedTestHook     atomic.Pointer[func(context.Context)]
 	childCloseBeforeCommitTestHook atomic.Pointer[func(context.Context)]
 	childCloseAfterCommitTestHook  atomic.Pointer[func(context.Context)]
 )
@@ -543,7 +546,10 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 		return startedLifecycle{}, err
 	}
 	if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
-		return startedLifecycle{}, core.RefusalUnusablef("suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session", sessionID)
+		if controller.IsWindowsTargetUnsupported(err) {
+			return startedLifecycle{}, core.RefusalUnusablef("suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session", sessionID)
+		}
+		return startedLifecycle{}, err
 	}
 	origin := core.LifecycleOriginPerson
 	if invocation == suspendInvocationRecovery || invocation == suspendInvocationIdleParked {
@@ -744,6 +750,11 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		needsWorker := record.Target != nil && (recordState == core.SessionStateRunning || recordState == core.SessionStateDisconnected ||
 			recordState == core.SessionStateCheckpointing || recordState == core.SessionStateError)
 		if needsWorker {
+			// This path needs the existing worker; resolve its target before
+			// waiting for an actor that cannot be contacted.
+			if _, err := targets.BackendLocator(record.Target, record, &loaded.Config); err != nil {
+				return nil, err
+			}
 			reservation, err := controller.ReserveSuspendIdle(ctx, sessionAdmission, &state.sessionManager, sessionID,
 				recordState == core.SessionStateDisconnected || recordState == core.SessionStateError)
 			if err == nil {
@@ -1460,9 +1471,35 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	joined, err := r.joinAcceptedChildClose(sessionID, string(encoded))
+	if err != nil {
+		return err
+	}
+	if joined != nil {
+		return r.waitChildClose(ctx, *joined)
+	}
+	hosts, err := windowsCleanupHosts(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	for i := range hosts {
+		_, err = prepareWindowsBeforeAdmission(ctx, nil, nil, 0, true, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+			return struct{}{}, workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &hosts[i])
+		})
+		if err != nil {
+			return err
+		}
+	}
+	runSuspendTestHook(ctx, &childClosePreparedTestHook)
 	control := NewLifecycleControl()
+	start := lifecycleStartRequest(string(encoded), nil, &control).automatic()
+	label := "subagent close admission"
+	start.deferrableAdmission = &label
 	started, err := r.admitPermanentCloseLifecycle(ctx, sessionID, lifecycleKindSuspend,
-		lifecycleStartRequest(string(encoded), nil, &control).automatic(),
+		start,
 		nil,
 		true,
 		func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
@@ -1492,6 +1529,10 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 	if err != nil {
 		return err
 	}
+	return r.waitChildClose(ctx, started)
+}
+
+func (r *RuntimeState) waitChildClose(ctx context.Context, started startedLifecycle) error {
 	completed := started.result.Clone()
 	defer completed.Close()
 	_, outcomeErr := waitStartedLifecycle(ctx, started)
@@ -1781,7 +1822,7 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 				attempt.Release()
 				return r.startStartupCleanup(recoveryCtx, sessionID)
 			})
-			if err != nil && !errors.Is(err, context.Canceled) {
+			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrOperationCancelled) && !attempt.Cancelled() && shutdown.Err() == nil {
 				slog.Warn("Windows startup cleanup preparation failed; retry in 30s", "session_id", sessionID, "error", err)
 			}
 		})

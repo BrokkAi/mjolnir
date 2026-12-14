@@ -404,7 +404,6 @@ func TestStartupFailureStopsTheLiveWorkerOfAnErrorChild(t *testing.T) {
 		want := []string{
 			"probe Mjolnir worker daemon liveness",
 			"stop Mjolnir worker daemon",
-			"remove a parked sub-agent's daemon-return notice",
 		}
 		if purposes := target.recordedPurposes(); !slices.Equal(purposes, want) {
 			t.Fatalf("%v != %v", purposes, want)

@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -143,28 +144,36 @@ type codexGoalQueryer interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-// codexGoalSchemaVersion returns the last supported migration. Unknown
-// schemas fail before mutation.
-func codexGoalSchemaVersion(connection codexGoalQueryer) (int, error) {
+// codexGoalMigrationDigest computes the checksum of the embedded migration bytes.
+func codexGoalMigrationDigest(statement string, crlf bool) [48]byte {
+	if crlf {
+		statement = strings.ReplaceAll(statement, "\n", "\r\n")
+	}
+	return sha512.Sum384([]byte(statement))
+}
+
+// codexGoalSchemaVersion validates the schema and chooses its line endings.
+// An empty database uses the target platform's convention.
+func codexGoalSchemaVersion(connection codexGoalQueryer, crlf bool) (int, bool, error) {
 	var exists bool
 	if err := connection.QueryRow(
 		"SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations')",
 	).Scan(&exists); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if !exists {
 		var tables int64
 		if err := connection.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table'").Scan(&tables); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if tables != 0 {
-			return 0, errors.New("unrecognized Codex goal database schema")
+			return 0, false, errors.New("unrecognized Codex goal database schema")
 		}
-		return 0, nil
+		return 0, crlf, nil
 	}
 	rows, err := connection.Query("SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version")
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer rows.Close()
 	count := 0
@@ -172,25 +181,36 @@ func codexGoalSchemaVersion(connection codexGoalQueryer) (int, error) {
 		var version, success int64
 		var checksum []byte
 		if err := rows.Scan(&version, &success, &checksum); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if version != int64(count)+1 || count >= len(codexGoalMigrations) || success == 0 {
-			return 0, fmt.Errorf("unsupported Codex goal migration %d", version)
+			return 0, false, fmt.Errorf("unsupported Codex goal migration %d", version)
 		}
-		digest := sha512.Sum384([]byte(codexGoalMigrations[count][1]))
-		if !bytes.Equal(checksum, digest[:]) {
-			return 0, fmt.Errorf("Codex goal migration %d does not match the supported schema", version)
+		statement := codexGoalMigrations[count][1]
+		lf := codexGoalMigrationDigest(statement, false)
+		windows := codexGoalMigrationDigest(statement, true)
+		var rowCRLF bool
+		switch {
+		case bytes.Equal(checksum, lf[:]):
+		case bytes.Equal(checksum, windows[:]):
+			rowCRLF = true
+		default:
+			return 0, false, fmt.Errorf("Codex goal migration %d does not match the supported schema", version)
 		}
+		if count > 0 && crlf != rowCRLF {
+			return 0, false, fmt.Errorf("Codex goal migration %d has inconsistent line endings", version)
+		}
+		crlf = rowCRLF
 		count++
 	}
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return count, nil
+	return count, crlf, nil
 }
 
-func codexGoalInitializeSchema(connection codexGoalQueryer) error {
-	version, err := codexGoalSchemaVersion(connection)
+func codexGoalInitializeSchema(connection codexGoalQueryer, crlf bool) error {
+	version, crlf, err := codexGoalSchemaVersion(connection, crlf)
 	if err != nil {
 		return err
 	}
@@ -206,7 +226,7 @@ func codexGoalInitializeSchema(connection codexGoalQueryer) error {
 		if _, err := connection.Exec(statement); err != nil {
 			return err
 		}
-		digest := sha512.Sum384([]byte(statement))
+		digest := codexGoalMigrationDigest(statement, crlf)
 		if _, err := connection.Exec(
 			"INSERT INTO _sqlx_migrations(version, description, success, checksum, execution_time) VALUES (?, ?, 1, ?, 0)",
 			int64(index)+1, description, digest[:],
@@ -293,7 +313,7 @@ func codexGoalCollect(home string, threadID string) (core.NativeArtifact, bool, 
 		return core.NativeArtifact{}, false, err
 	}
 	defer transaction.Rollback()
-	version, err := codexGoalSchemaVersion(transaction)
+	version, _, err := codexGoalSchemaVersion(transaction, false)
 	if err != nil {
 		return core.NativeArtifact{}, false, err
 	}
@@ -348,6 +368,11 @@ func codexGoalRestoreMissing(home string, threadID string, path string, data []b
 // codexGoalRestore replaces threadID's goal and continuation deferral with
 // the artifact's, leaving other threads' goals alone.
 func codexGoalRestore(home string, threadID string, path string, data []byte) error {
+	// Windows Codex builds embed migrations with CRLF.
+	return codexGoalRestoreWithLineEndings(home, threadID, path, data, runtime.GOOS == "windows")
+}
+
+func codexGoalRestoreWithLineEndings(home string, threadID string, path string, data []byte, crlf bool) error {
 	if err := checkpoint.ValidateComponent(threadID, "native goal thread ID"); err != nil {
 		return err
 	}
@@ -413,7 +438,7 @@ func codexGoalRestore(home string, threadID string, path string, data []byte) er
 		return err
 	}
 	defer transaction.Rollback()
-	if err := codexGoalInitializeSchema(transaction); err != nil {
+	if err := codexGoalInitializeSchema(transaction, crlf); err != nil {
 		return err
 	}
 	if _, err := transaction.Exec("DELETE FROM thread_goal_continuation_deferrals WHERE thread_id = ?", threadID); err != nil {

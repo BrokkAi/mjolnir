@@ -6,22 +6,9 @@
 package workerstaging
 
 import (
-	"errors"
 	"os"
 	"syscall"
 )
-
-// lockSharedBlocking takes a shared lock on file, waiting for an exclusive
-// holder (Rust's File::lock_shared, flock(LOCK_SH)).
-func lockSharedBlocking(file *os.File) error {
-	for {
-		err := syscall.Flock(int(file.Fd()), syscall.LOCK_SH)
-		if errors.Is(err, syscall.EINTR) {
-			continue
-		}
-		return err
-	}
-}
 
 // linkedElsewhere reports whether a regular file has more than one hard link
 // (Rust's `metadata.is_file() && metadata.nlink() > 1`; link counts are read

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func dshFixture(t *testing.T, id string) (tmp, dir string, header cdaObject) {
@@ -602,14 +604,11 @@ func TestWindowedReadsStreamCompleteMiddleEditProvenanceAndFailures(t *testing.T
 }
 
 func TestSymlinkedProjectsSessionsAndGenerationsNeverEscapeTheStore(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks need privileges on Windows")
-	}
 	tmp, dir, header := dshFixture(t, "safe")
 	outside := t.TempDir()
 	log := filepath.Join(outside, "session.v2.jsonl")
 	dshWriteRows(t, log, header)
-	if err := os.Symlink(log, filepath.Join(dir, "session.v2.jsonl")); err != nil {
+	if _, err := core.InstallObstructingLink(log, filepath.Join(dir, "session.v2.jsonl")); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(tmp, "sessions")
@@ -625,10 +624,10 @@ func TestSymlinkedProjectsSessionsAndGenerationsNeverEscapeTheStore(t *testing.T
 	if err := os.Remove(filepath.Join(dir, "session.v2.jsonl")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(filepath.Dir(dir), "escaped-session")); err != nil {
+	if err := core.InstallDirectoryLink(outside, filepath.Join(filepath.Dir(dir), "escaped-session")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(root, "escaped-project")); err != nil {
+	if err := core.InstallDirectoryLink(outside, filepath.Join(root, "escaped-project")); err != nil {
 		t.Fatal(err)
 	}
 	if !dshSources(root).HadError {
@@ -641,7 +640,7 @@ func TestSymlinkedProjectsSessionsAndGenerationsNeverEscapeTheStore(t *testing.T
 		t.Fatal("a symlinked session parsed")
 	}
 	rootLink := filepath.Join(tmp, "root-link")
-	if err := os.Symlink(root, rootLink); err != nil {
+	if err := core.InstallDirectoryLink(root, rootLink); err != nil {
 		t.Fatal(err)
 	}
 	if !dshSources(rootLink).HadError {

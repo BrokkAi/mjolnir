@@ -205,7 +205,7 @@ done`);
 // release moves to the new Linux archive. The Rust side is a published
 // release, pinned, and is unpacked apart from the new archive because a
 // preflight may carry the same tag as that release.
-const gate = jobs['switch-from-rust'];
+const gate = jobs['upgrade-from-3-1-0'];
 const lastRustRelease = gate.match(/^      LAST_RUST_RELEASE: (v\d+\.\d+\.\d+)$/m)?.[1];
 function archive(dir, name, marker) {
   mkdirSync(join(dir, 'build', name), { recursive: true });
@@ -252,15 +252,15 @@ done`);
       ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FIXTURE: dir,
       RELEASE_TAG: tag, LAST_RUST_RELEASE: lastRustRelease, MJ_RELIABILITY_ARTIFACTS: join(dir, 'evidence'),
     };
-    const fetched = bash(runStep(gate, "Download the last Rust release's x86_64 Linux archive"), { cwd: dir, env });
+    const fetched = bash(runStep(gate, "Download the 3.1.0 x86_64 Linux archive"), { cwd: dir, env });
     assert.equal(fetched.status, 0, fetched.stderr);
     assert.equal(
       readFileSync(join(dir, 'gh-arguments'), 'utf8').trim(),
       `release download ${lastRustRelease} --repo BrokkAi/mjolnir --dir switch/rust --pattern ${rust}.tar.gz --pattern ${rust}.tar.gz.sha256`,
     );
-    const step = gate.split('      - name: Hand one store from the Rust release to this release, one way\n')[1].split('\n      - ')[0];
+    const step = gate.split('      - name: Upgrade a 3.1.0 install to this release\n')[1].split('\n      - ')[0];
     assert.match(step, /^        working-directory: switch$/m);
-    const result = bash(runStep(gate, 'Hand one store from the Rust release to this release, one way'), { cwd: work, env });
+    const result = bash(runStep(gate, 'Upgrade a 3.1.0 install to this release'), { cwd: work, env });
     if (corrupt) {
       assert.notEqual(result.status, 0);
       assert.ok(!existsSync(join(dir, 'python-arguments')), 'the switch ran on an archive that failed its checksum');
@@ -283,8 +283,8 @@ test('the gate decides the release', () => {
   const announcement = jobs.release.split('      - name: Announce release on Discord\n')[1];
   assert.match(announcement, /^        continue-on-error: true$/m);
   const needs = jobs.release.match(/^    needs: \[(.+)\]$/m)[1].split(', ');
-  assert.ok(needs.includes('switch-from-rust'));
-  assert.ok(jobs.release.includes("(needs.switch-from-rust.result == 'success' || needs.verify-version.outputs.gate != 'true') &&"));
+  assert.ok(needs.includes('upgrade-from-3-1-0'));
+  assert.ok(jobs.release.includes("(needs.upgrade-from-3-1-0.result == 'success' || needs.verify-version.outputs.gate != 'true') &&"));
   assert.ok(gate.includes("needs.verify-version.outputs.gate == 'true'"));
   assert.match(gate, /^    needs: \[verify-version, import, build-linux\]$/m);
 });

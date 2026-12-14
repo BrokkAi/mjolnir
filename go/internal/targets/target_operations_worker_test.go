@@ -1,0 +1,82 @@
+package targets
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func TestWorkerOperationsPOSIX(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	root := filepath.Join(t.TempDir(), id)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	ops := OperationsFor(locator, nil)
+	for _, tc := range []struct {
+		sub, purpose string
+		gzip         bool
+	}{{"suspend-preflight", "suspend preflight target", false}, {"resolve-suspend-blockers", "resolve suspend blockers target", false}, {"restore-checkpoint", "restore target checkpoint", true}} {
+		got, err := ops.WorkerStdinCommand(id, "hel", tc.sub, tc.gzip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := core.CommandOnLocator(core.SshTrafficClassBulk, locator, id, []string{root + "/hel", "worker", tc.sub, "--spec", "-"}, tc.purpose)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.gzip {
+			want = want.GzipSSHStdin()
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got %#v want %#v", tc.sub, got, want)
+		}
+	}
+	exec := &recordingOperationsExecutor{}
+	exists, err := ops.DirectoryExists(exec, id, root)
+	if err != nil || !exists {
+		t.Fatalf("exists=%v err=%v", exists, err)
+	}
+	want, err := core.CommandOnLocator(core.SshTrafficClassControl, locator, id, []string{"test", "-d", root}, "verify retained worker root")
+	if err != nil || !reflect.DeepEqual(exec.command, want) {
+		t.Fatalf("got %#v want %#v err %v", exec.command, want, err)
+	}
+}
+
+func TestWorkerOperationsWindowsCommand(t *testing.T) {
+	const id = windowsWorkerSession
+	locator := windowsLocator()
+	root, err := core.WorkerRoot(locator, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := OperationsFor(locator, nil).WorkerStdinCommand(id, "hel", "restore-checkpoint", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := core.SSHWindowsDirectCommandInHome(core.SshTrafficClassBulk, locator.SSH, []string{WindowsWorkerFile(root, "hel.exe"), "worker", "restore-checkpoint", "--spec", "-"})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v want %#v", got, want)
+	}
+}
+
+func TestDirectoryExistsWindowsProbe(t *testing.T) {
+	locator := windowsLocator()
+	fixture := &windowsCleanupFixture{output: core.CommandOutput{Stdout: []byte("present\n")}}
+	exists, err := OperationsFor(locator, fixture).DirectoryExists(&testExecutor{}, windowsWorkerSession, `C:\worker root`)
+	if err != nil || !exists {
+		t.Fatalf("exists=%v err=%v", exists, err)
+	}
+	want := []string{"windows-probe", "--root", `C:\worker root`, "--mode", "directory"}
+	if !reflect.DeepEqual(fixture.args, want) {
+		t.Fatalf("got %q want %q", fixture.args, want)
+	}
+}

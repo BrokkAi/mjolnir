@@ -20,6 +20,20 @@ type windowsProbeRecords struct {
 }
 
 func runWindowsProbe(command workerCommandWindowsProbe) error {
+	if command.mode == "directory" {
+		info, err := os.Stat(command.root)
+		if errors.Is(err, fs.ErrNotExist) {
+			return writeStdout([]byte("absent\n"))
+		}
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return writeStdout([]byte("present\n"))
+		}
+		return writeStdout([]byte("absent\n"))
+	}
+
 	if command.mode == "settings" || command.mode == "settings-legacy" || command.mode == "settings-fenced" {
 		if err := worker.SettleStandaloneRoot(command.root); err != nil {
 			return err

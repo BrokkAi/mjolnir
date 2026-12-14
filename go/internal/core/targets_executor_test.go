@@ -346,7 +346,8 @@ func TestCleanupTimeoutReplacesAnExpiredDeadlineAndKeepsSharedCancellation(t *te
 // deadline that kills the script mid-write never leaves an empty counter.
 func flakySSHScript(t *testing.T, directory string, refusals uint32) CommandSpec {
 	t.Helper()
-	counter := posixPath(t, filepath.Join(directory, "attempts"))
+	// Quoted: a Windows temp directory can hold a user name with a space.
+	counter := "'" + posixPath(t, filepath.Join(directory, "attempts")) + "'"
 	script := fmt.Sprintf("count=$(cat %[1]s 2>/dev/null || echo 0)\n"+
 		"echo $((count + 1)) > %[1]s.tmp && mv %[1]s.tmp %[1]s\n"+
 		"if [ \"$count\" -lt %[2]d ]; then\n"+

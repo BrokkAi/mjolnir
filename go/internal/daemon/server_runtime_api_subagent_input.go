@@ -318,7 +318,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 		}
 		if !auth.moving {
 			if _, err := a.unparkChild(ctx, targetSessionID); err != nil {
-				return server.SessionMessageResponse{}, err
+				return server.SessionMessageResponse{}, retryDelegationAfterHandoff(err)
 			}
 		}
 	}

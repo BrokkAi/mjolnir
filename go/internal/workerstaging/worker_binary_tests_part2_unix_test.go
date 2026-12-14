@@ -9,6 +9,7 @@ package workerstaging
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -619,7 +620,7 @@ func TestPinnedWorkerCollectionWaitsForUsersAndKeepsSharedPins(t *testing.T) {
 	}
 	keep := map[string]struct{}{kept: {}}
 
-	user, err := pinnedCacheUseShared(cacheRoot)
+	user, err := pinnedCacheUseShared(context.Background(), cacheRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
