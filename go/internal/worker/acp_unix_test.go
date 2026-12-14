@@ -611,8 +611,13 @@ def read():
     return json.loads(line) if line else None
 
 def write(payload):
-    sys.stdout.write(json.dumps(payload) + "\n")
-    sys.stdout.flush()
+    try:
+        sys.stdout.write(json.dumps(payload) + "\n")
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The worker closed its end while stopping this bridge; exit cleanly
+        # rather than letting Python report an interpreter-shutdown failure.
+        os._exit(0)
 
 second = os.path.exists(marker)
 while True:
