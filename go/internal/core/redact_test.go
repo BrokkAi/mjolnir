@@ -44,3 +44,29 @@ func TestRedactStructuredCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactQuotedCredentialValues(t *testing.T) {
+	for input, want := range map[string]string{
+		`output {"password":"abc(def)ghi"} done`:                  `output {"password":"[redacted:secret]"} done`,
+		`{"api\u005fkey":"abc\"def\\ghi"}`:                        `{"api\u005fkey":"[redacted:secret]"}`,
+		`PASSWORD="abc\"def(ghi)" next`:                           `PASSWORD="[redacted:secret]" next`,
+		`--token "-secret"`:                                       `--token "[redacted:secret]"`,
+		`--user "user:pass(word)"`:                                `--user "user:[redacted:credential]"`,
+		`--token 'abc\'def(ghi)' next`:                            `--token '[redacted:secret]' next`,
+		`{"token":"sk-abcdef012345678901234567890123-rest!tail"}`: `{"token":"[redacted:secret]"}`,
+		`{"message":"ordinary (text)"}`:                           `{"message":"ordinary (text)"}`,
+		`{"password":"a\/b\ud83d\ude00"}`:                         `{"password":"[redacted:secret]"}`,
+		`{"password":"$money and more"}`:                          `{"password":"[redacted:secret]"}`,
+		`{"token":"$ENV"}`:                                        `{"token":"$ENV"}`,
+	} {
+		if got := RedactSecrets(input); got != want {
+			t.Errorf("%q => %q, want %q", input, got, want)
+		}
+	}
+	for _, value := range []string{`abc(def)ghi`, `abc"def\ghi`, `sk-abcdef012345678901234567890123-rest!tail`} {
+		got := RedactJSONValue(map[string]any{"password": value}).(map[string]any)["password"]
+		if got != "[redacted:secret]" {
+			t.Errorf("parsed value %q => %q", value, got)
+		}
+	}
+}

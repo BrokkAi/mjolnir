@@ -163,7 +163,14 @@ func historyReadAggregate(conn store.Queryer, deps *HistoryDeps, ownership *topL
 			if err != nil {
 				return nil, err
 			}
-			sample := jsonvalue.Object{{Key: "i", Value: a.i}, {Key: "action_id", Value: encoded}, {Key: "tool", Value: a.tool}, {Key: "preview", Value: a.preview}}
+			preview := core.RedactSecrets(a.preview)
+			tool := a.tool
+			_, _, protected := isProtectedAction(tool, nil)
+			if protected {
+				tool = historyProtectedToolName(tool)
+				preview = ""
+			}
+			sample := jsonvalue.Object{{Key: "i", Value: a.i}, {Key: "action_id", Value: encoded}, {Key: "tool", Value: tool}, {Key: "preview", Value: preview}}
 			if a.exit.Valid {
 				sample.Set("exit_code", a.exit.Int64)
 			}
@@ -173,8 +180,8 @@ func historyReadAggregate(conn store.Queryer, deps *HistoryDeps, ownership *topL
 			if a.duration.Valid {
 				sample.Set("duration_ms", a.duration.Int64)
 			}
-			if a.snippet.Valid {
-				sample.Set("error_snippet", a.snippet.String)
+			if a.snippet.Valid && !protected {
+				sample.Set("error_snippet", core.RedactSecrets(a.snippet.String))
 			}
 			samples = append(samples, sample)
 		}

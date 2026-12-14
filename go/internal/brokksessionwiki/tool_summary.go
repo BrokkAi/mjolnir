@@ -169,11 +169,11 @@ func summaryForCall(call ToolCall, started *time.Time, result *timedResult) Tool
 		summary.StartedAtMs = &ms
 	}
 	if tool, _, ok := core.ParseMjolnirMCPToolTitle(call.Name); ok && core.IsProtectedMjolnirMCPServer(tool.Server) {
-		summary.CommandPreview = core.MjolnirSummaryArg(tool, call.Args, "")
+		summary.CommandPreview = core.MjolnirSummaryArg(tool, core.RedactJSONValue(call.Args), "")
 	} else if core.IsProtectedMjolnirMCPToolName(call.Name) {
 		summary.CommandPreview = ""
 	} else {
-		summary.CommandPreview = oneLine(primaryArg(call.Name, call.Args), 256)
+		summary.CommandPreview = primaryArg(call.Name, call.Args)
 	}
 	if result == nil {
 		return summary
@@ -219,6 +219,9 @@ func lineCount(text string) int {
 func RenderSummary(summary *ToolSummary) string {
 	name := oneLine(summary.Name, primaryArgMax)
 	arg := primaryArg(summary.Name, summary.Args)
+	if arg == "" {
+		arg = renderArgFallback(summary.Args)
+	}
 	if tool, ok := mjolnirSummaryTool(summary.Name); ok {
 		name = tool.Server + "." + tool.Tool
 		arg = mjolnirToolArg(tool, summary)
@@ -245,7 +248,7 @@ func RenderSummary(summary *ToolSummary) string {
 	first := ""
 	switch {
 	case summary.ErrorSnippet != nil:
-		first = *summary.ErrorSnippet
+		first = core.RedactSecrets(*summary.ErrorSnippet)
 	case summary.Output != nil:
 		if snippet, ok := transcript.ToolErrorSnippet(*summary.Output); ok {
 			first = snippet
@@ -257,87 +260,77 @@ func RenderSummary(summary *ToolSummary) string {
 	return fmt.Sprintf("%s ⇒ error · %s — %s", head, count, first)
 }
 
-func primaryArg(name string, args any) string {
-	object, ok := jsObject(args)
-	if !ok {
-		if jsonvalue.IsNull(args) {
-			return "{}"
-		}
-		return oneLine(valueString(args), primaryArgMax)
-	}
-	if len(object) == 0 {
+// renderArgFallback preserves searchable prose in compact transcript summaries.
+// Durable action previews use only primaryArg.
+func renderArgFallback(args any) string {
+	if jsonvalue.IsNull(args) {
 		return "{}"
 	}
-
-	normalizedName := toolNameAsciiLower(name)
-	if normalizedName == "grep" || normalizedName == "glob" {
-		var pattern, path *string
-		if value, ok := object.Get("pattern"); ok {
-			if text, ok := valueText(value); ok {
-				pattern = &text
+	object, ok := jsObject(args)
+	if ok {
+		for _, key := range []string{"url", "query", "prompt", "description", "assignment", "note", "message", "op", "name", "id", "base"} {
+			if value, found := object.Get(key); found {
+				if text, valid := valueText(value); valid {
+					return oneLine(core.RedactSecrets(text), primaryArgMax)
+				}
 			}
+		}
+	}
+	encoded, err := jsonvalue.Marshal(core.RedactJSONValue(args))
+	if err != nil {
+		panic(fmt.Sprintf("encode tool arguments: %v", err))
+	}
+	return oneLine(string(encoded), primaryArgMax)
+}
+
+func primaryArg(name string, args any) string {
+	name = toolNameAsciiLower(name)
+	if name == "apply_patch" {
+		if paths, ok := patchPaths(args); ok {
+			return oneLine(core.RedactSecrets(paths), primaryArgMax)
+		}
+	}
+	object, ok := jsObject(args)
+	if !ok {
+		return ""
+	}
+	if name == "grep" || name == "glob" {
+		var pattern, path string
+		if value, ok := object.Get("pattern"); ok {
+			pattern, _ = valueText(value)
 		}
 		for _, key := range []string{"path", "paths", "include"} {
 			if value, ok := object.Get(key); ok {
-				if text, ok := valueText(value); ok {
-					path = &text
+				if path, ok = valueText(value); ok {
 					break
 				}
 			}
 		}
-		switch {
-		case pattern != nil && path != nil:
-			return oneLine(*pattern+" @ "+*path, primaryArgMax)
-		case pattern != nil:
-			return oneLine(*pattern, primaryArgMax)
-		case path != nil:
-			return oneLine(*path, primaryArgMax)
+		if pattern != "" && path != "" {
+			return oneLine(core.RedactSecrets(pattern+" @ "+path), primaryArgMax)
 		}
-		return primaryArgFallback(object, args)
-	}
-
-	if normalizedName == "apply_patch" {
-		if paths, ok := patchPaths(args); ok {
-			return oneLine(paths, primaryArgMax)
+		if pattern != "" {
+			return oneLine(core.RedactSecrets(pattern), primaryArgMax)
 		}
+		return oneLine(core.RedactSecrets(path), primaryArgMax)
 	}
-
-	if normalizedName == "shell" || normalizedName == "exec_command" || normalizedName == "bash" {
-		for _, key := range []string{"command", "cmd"} {
-			if value, ok := object.Get(key); ok {
-				if command, ok := valueTextWithSep(value, " "); ok {
-					return oneLine(command, primaryArgMax)
-				}
-			}
-		}
+	keys := []string{"path", "file_path", "filePath", "filepath", "command", "cmd", "pattern"}
+	shell := name == "shell" || name == "exec_command" || name == "bash"
+	if shell {
+		keys = []string{"command", "cmd", "path", "file_path", "filePath", "filepath", "pattern"}
 	}
-
-	for _, key := range []string{
-		"path",
-		"file_path",
-		"filePath",
-		"filepath",
-		"command",
-		"cmd",
-		"pattern",
-		"url",
-		"query",
-		"prompt",
-		"description",
-		"assignment",
-		"note",
-		"message",
-		"op",
-		"name",
-		"id",
-	} {
+	for _, key := range keys {
 		if value, ok := object.Get(key); ok {
-			if text, ok := valueText(value); ok {
-				return oneLine(text, primaryArgMax)
+			sep := ", "
+			if shell && (key == "command" || key == "cmd") {
+				sep = " "
+			}
+			if text, ok := valueTextWithSep(value, sep); ok {
+				return oneLine(core.RedactSecrets(text), primaryArgMax)
 			}
 		}
 	}
-	return primaryArgFallback(object, args)
+	return ""
 }
 
 // toolNameAsciiLower is str::to_ascii_lowercase.
@@ -348,30 +341,6 @@ func toolNameAsciiLower(text string) string {
 		}
 		return r
 	}, text)
-}
-
-// valueString is `Value::to_string`: the compact JSON text.
-func valueString(value any) string {
-	encoded, err := jsonvalue.Marshal(value)
-	if err != nil {
-		// Every Value the adapters build encodes; Display cannot fail in
-		// Rust.
-		panic(fmt.Sprintf("encode tool arguments: %v", err))
-	}
-	return string(encoded)
-}
-
-func primaryArgFallback(object jsonvalue.Object, args any) string {
-	for _, member := range object {
-		if text, ok := member.Value.(string); ok {
-			if strings.TrimSpace(text) != "" {
-				return oneLine(text, primaryArgMax)
-			}
-			// find_map returns the first string; a blank one ends the search.
-			break
-		}
-	}
-	return oneLine(valueString(args), primaryArgMax)
 }
 
 func valueText(value any) (string, bool) {

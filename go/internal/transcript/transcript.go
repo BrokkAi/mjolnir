@@ -97,6 +97,7 @@ const (
 // its whole collapsed text; unstructured output keeps its first
 // non-blank line. false when the output has no non-blank text.
 func ToolErrorSnippet(output string) (string, bool) {
+	output = core.RedactSecrets(output)
 	trimmed := strings.TrimSpace(output)
 	if trimmed == "" {
 		return "", false
@@ -111,7 +112,7 @@ func ToolErrorSnippet(output string) (string, bool) {
 				}
 				// Decoding restores escaped controls (ANSI, NUL) the
 				// raw output path sanitized before encoding them.
-				text = core.SanitizeTerminalText(text)
+				text = core.SanitizeTerminalText(core.RedactSecrets(text))
 				if strings.TrimSpace(text) != "" {
 					return OneLine(text, toolErrorMessageMaxRunes), true
 				}
@@ -235,16 +236,7 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	} else {
 		presentation.Signal = nil
 	}
-	presentation.CommandPreview = boundedCommandPreview(&call, &presentation)
-	protectedRawInput := false
-	if call.RawInput != nil {
-		rawInput, _ := jsonvalue.Parse(call.RawInput)
-		_, protectedRawInput = protectedMjolnirToolForCall(&call, rawInput)
-	}
-	if presentation.CommandPreview == nil && prior != nil && prior.CommandPreview != nil && !protectedRawInput {
-		preview := *prior.CommandPreview
-		presentation.CommandPreview = &preview
-	}
+	presentation.CommandPreview = boundedCommandPreview(&call, prior)
 	switch {
 	case prior != nil && prior.DurationMs != nil:
 		duration := *prior.DurationMs
@@ -739,19 +731,19 @@ func protectedMjolnirToolForCall(call *acp.ToolCall, rawInput any) (core.Mjolnir
 	return core.MjolnirMCPTool{}, false
 }
 
-// boundedCommandPreview keeps one redacted line of command or target
+// ToolCommandPreview keeps one redacted line of command or target
 // identity. Protected Mjolnir calls never fall back to raw prose.
 func ToolCommandPreview(call *acp.ToolCall) *string {
 	return boundedCommandPreview(call, nil)
 }
 
-func boundedCommandPreview(call *acp.ToolCall, presentation *core.ToolCallPresentation) *string {
+func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation) *string {
 	var rawInput any
 	if call.RawInput != nil {
 		rawInput, _ = jsonvalue.Parse(call.RawInput)
 	}
 	if tool, protected := protectedMjolnirToolForCall(call, rawInput); protected {
-		preview := core.MjolnirSummaryArg(tool, rawInput, "")
+		preview := core.MjolnirSummaryArg(tool, core.RedactJSONValue(rawInput), "")
 		if preview == "" {
 			return nil
 		}
@@ -775,7 +767,7 @@ func boundedCommandPreview(call *acp.ToolCall, presentation *core.ToolCallPresen
 	}
 	if preview == "" {
 		if object, ok := rawInput.(jsonvalue.Object); ok {
-			for _, key := range []string{"path", "file_path", "filePath", "target", "pattern", "url", "input"} {
+			for _, key := range []string{"path", "file_path", "filePath", "filepath", "pattern"} {
 				if value, found := object.Get(key); found {
 					if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
 						preview = text
@@ -785,10 +777,13 @@ func boundedCommandPreview(call *acp.ToolCall, presentation *core.ToolCallPresen
 			}
 		}
 	}
+	if preview == "" && prior != nil && prior.CommandPreview != nil {
+		preview = *prior.CommandPreview
+	}
+	preview = OneLine(core.SanitizeTerminalText(core.RedactSecrets(preview)), 256)
 	if preview == "" {
 		return nil
 	}
-	preview = OneLine(core.SanitizeTerminalText(core.RedactSecrets(preview)), 256)
 	return &preview
 }
 

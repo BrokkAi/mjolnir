@@ -147,18 +147,13 @@ func TestPrimaryArgsFollowToolSpecificAndGenericRules(t *testing.T) {
 		{"other", `{"command":"make check"}`, "make check"},
 		{"other", `{"cmd":"cargo clippy"}`, "cargo clippy"},
 		{"other", `{"pattern":"needle"}`, "needle"},
-		{"other", `{"url":"https://example.test"}`, "https://example.test"},
-		{"other", `{"unexpected":7,"query":"where"}`, "where"},
-		{"other", `{"prompt":"fix it"}`, "fix it"},
-		{"other", `{"description":"inspect status"}`, "inspect status"},
-		{"other", `{"assignment":"add tests"}`, "add tests"},
-		{"other", `{"note":"carefully"}`, "carefully"},
-		{"other", `{"message":"hello"}`, "hello"},
-		{"other", `{"op":"replace"}`, "replace"},
-		{"other", `{"name":"read_file"}`, "read_file"},
-		{"other", `{"id":"call-1"}`, "call-1"},
-		{"other", `{"n":7}`, "{\"n\":7}"},
-		{"other", `{}`, "{}"},
+		{"other", `{"url":"https://example.test"}`, ""},
+		{"other", `{"query":"where"}`, ""},
+		{"other", `{"prompt":"fix it"}`, ""},
+		{"other", `{"input":"private"}`, ""},
+		{"other", `{"unexpected":"private"}`, ""},
+		{"other", `{"n":7}`, ""},
+		{"other", `{}`, ""},
 	}
 	for _, c := range cases {
 		if got := primaryArg(c.name, summaryJSON(t, c.args)); got != c.want {
@@ -322,5 +317,12 @@ func TestMessageJSONOmitsAbsentToolData(t *testing.T) {
 	want := `{"role":"tool","text":"","ts":null,"tool":{"kind":"part","value":{"call":{"id":null,"name":"Read","args":{"path":"a.rs"}}}}}`
 	if string(encoded) != want {
 		t.Fatalf("got %s, want %s", encoded, want)
+	}
+}
+
+func TestRenderSummaryRedactsCredentialKeyInFallback(t *testing.T) {
+	summary := summaryOf("other", summaryJSON(t, `{"password":"plaintext"}`), nil, nil)
+	if got := RenderSummary(&summary); strings.Contains(got, "plaintext") {
+		t.Fatalf("credential leaked: %s", got)
 	}
 }

@@ -165,11 +165,43 @@ func TestHistoryHumanRenderingSanitizesEverySurface(t *testing.T) {
 	output := "out\x1b[31m"
 	action := &historyActionRecord{ActionID: escape, Tool: escape, SessionID: escape, Output: &output, DetailWithheldReason: escape}
 	for name, lines := range map[string][]string{
-		"search": historySearchLines(search), "read": historyReadLines(read), "summary": historySummaryLines(summary), "actions": historyActionsLines(actions), "action": historyActionLines(action),
+		"search": historySearchLines(search), "read": historyReadLines(read, historyCommandRead{}), "summary": historySummaryLines(summary), "actions": historyActionsLines(actions), "action": historyActionLines(action),
 	} {
 		if text := strings.Join(lines, "\n"); strings.Contains(text, "\x1b") {
 			t.Errorf("%s emitted terminal escape: %q", name, text)
 		}
+	}
+}
+
+func TestHistoryReadContinuationFlags(t *testing.T) {
+	role := "assistant"
+	budget, perMessage := uint64(100), uint64(25)
+	command := historyCommandRead{role: &role, maxChars: &budget, maxMessageChars: &perMessage}
+	for _, test := range []struct {
+		name     string
+		response historyReadResponse
+		want     string
+	}{
+		{"page boundary with filtered indexes", historyReadResponse{Messages: []historyMessage{{I: 4}, {I: 9}}, Next: map[string]int64{"start": 12, "offset": 0}}, "--begin 2 --role assistant --max-chars 100 --max-message-chars 25"},
+		{"page partial message", historyReadResponse{Messages: []historyMessage{{I: 4}, {I: 9}}, Next: map[string]int64{"start": 9, "offset": 17}}, "--begin 1 --offset 17 --role assistant --max-chars 100 --max-message-chars 25"},
+		{"slice continuation", historyReadResponse{Next: map[string]int64{"slice_begin": 3, "slice_end": 8, "offset": 12}}, "--begin 3 --end 8 --offset 12 --role assistant --max-chars 100 --max-message-chars 25"},
+		{"earlier slice", historyReadResponse{Earlier: map[string]int64{"slice_begin": 0, "slice_end": 3}}, "--begin 0 --end 3 --role assistant --max-chars 100 --max-message-chars 25"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lines := historyCursorLines(&test.response, command)
+			if len(lines) != 1 || !strings.HasSuffix(lines[0], test.want) {
+				t.Fatalf("continuation %q, want suffix %q", lines, test.want)
+			}
+			argv := append([]string{"history", "read", "session"}, strings.Fields(test.want)...)
+			parsed, err := parseCommandLine(argv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := parsed.command.(commandHistory).args.command.(historyCommandRead)
+			if read.role == nil || *read.role != role || read.maxChars == nil || *read.maxChars != budget || read.maxMessageChars == nil || *read.maxMessageChars != perMessage {
+				t.Fatalf("continuation arguments %#v", read)
+			}
+		})
 	}
 }
 

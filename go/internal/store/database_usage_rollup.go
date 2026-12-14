@@ -268,7 +268,7 @@ func loadUsageRollupFrom(path string, query core.UsageRollupQuery, pricing Usage
 							return err
 						}
 					}
-					if source != 1 {
+					if source == 2 {
 						model := group.selection.Model
 						if model != nil && pricing.Catalogs != nil {
 							priced := pricing.Catalogs.PricedModel(profile, *model)

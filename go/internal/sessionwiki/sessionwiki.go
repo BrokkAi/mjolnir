@@ -812,11 +812,11 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 		summary.Signal = presentation.Signal
 		summary.DurationMs = presentation.DurationMs
 		if presentation.CommandPreview != nil {
-			summary.CommandPreview = *presentation.CommandPreview
+			summary.CommandPreview = core.RedactSecrets(*presentation.CommandPreview)
 		}
 	}
 	if isProtected && (presentation == nil || presentation.CommandPreview == nil) && rawInput != nil {
-		summary.CommandPreview = core.MjolnirSummaryArg(mjTool, rawInput, "")
+		summary.CommandPreview = core.MjolnirSummaryArg(mjTool, core.RedactJSONValue(rawInput), "")
 	}
 	if !compact || (!presentation.DetailTrimmed && presentation.ExitCode == nil && presentation.Signal == nil) {
 		outcome := transcript.ToolOutcomeFromRawOutput(member("rawOutput"))
@@ -854,18 +854,18 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 		switch {
 		case compact:
 			if presentation.ErrorSnippet != nil {
-				output := *presentation.ErrorSnippet
+				output := core.RedactSecrets(*presentation.ErrorSnippet)
 				summary.Output = &output
-				snippet := *presentation.ErrorSnippet
+				snippet := output
 				summary.ErrorSnippet = &snippet
 			} else if presentation.FirstErrorLine != nil {
 				// Legacy trimmed row: a raw first line, rendered by
 				// the legacy rule only (collapse, 120-rune cap).
 				// ErrorSnippet keeps RenderSummary from re-parsing
 				// it as JSON, which would unwrap a one-line fragment.
-				output := *presentation.FirstErrorLine
+				output := core.RedactSecrets(*presentation.FirstErrorLine)
 				summary.Output = &output
-				snippet := transcript.OneLine(*presentation.FirstErrorLine, transcript.ToolErrorLineMaxRunes)
+				snippet := transcript.OneLine(output, transcript.ToolErrorLineMaxRunes)
 				summary.ErrorSnippet = &snippet
 			}
 			lines := int(*presentation.OutputLineCount)

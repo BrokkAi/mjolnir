@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/schema"
+	unstable "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -186,5 +187,22 @@ func TestCommandPreviewRedactsStructuredCredentials(t *testing.T) {
 		if p == nil || p.CommandPreview == nil || !strings.Contains(*p.CommandPreview, "[redacted:") {
 			t.Errorf("%q: %#v", command, p)
 		}
+	}
+}
+
+func TestActionPreviewRejectsGenericInputAndRedactsBeforeClipping(t *testing.T) {
+	for _, input := range []map[string]any{{"input": "private prose"}, {"prompt": "private prose"}, {"unexpected": "private prose"}} {
+		call := &unstable.ToolCall{RawInput: actionJSON(t, input)}
+		if got := ToolCommandPreview(call); got != nil {
+			t.Fatalf("generic preview = %q", *got)
+		}
+	}
+	secret := "sk-abcdef012345678901234567890123"
+	call := &unstable.ToolCall{RawInput: actionJSON(t, map[string]any{"command": strings.Repeat("x", 240) + " " + secret})}
+	if got := ToolCommandPreview(call); got == nil || strings.Contains(*got, "sk-abcdef") {
+		t.Fatalf("preview = %v", got)
+	}
+	if got, ok := ToolErrorSnippet(`{"message":"` + strings.Repeat("x", 108) + ` ` + secret + `"}`); !ok || strings.Contains(got, "sk-abcdef") {
+		t.Fatalf("snippet = %q, %v", got, ok)
 	}
 }

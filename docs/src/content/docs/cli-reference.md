@@ -547,9 +547,10 @@ mj new --workspace eval --bundle product --target builder \
   `--failed`, `--exit-code`, `--min-duration-ms`, `--since`, and `--until`.
   `--summary` prints counts and per-tool totals; otherwise results are bounded
   and can be paged with `--cursor`. `mj history action <action-id>` drills into
-  one result; `--input` and `--output` request retained redacted details, and
-  `--output-limit` sets the output byte limit when `--output` is given. All
-  history commands support `--json`.
+  one result. Use `--input` and `--output` to request retained details and
+  `--output-limit` to set the output byte limit. Credential masking is best
+  effort. Check [what history can reveal](/sessions/#what-history-can-reveal)
+  before sharing results. All history commands support `--json`.
 - `mj put-file` uploads a file, or standard input with `-`, into an idle
   session's workspace. It refuses to replace a file unless you pass
   `--overwrite`.

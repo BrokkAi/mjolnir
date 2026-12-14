@@ -221,7 +221,23 @@ func TestUsageRollupDoesNotSplitProviderCostAcrossModels(t *testing.T) {
 		"gpt-5.6-sol": {Scope: core.UsageScopeTurn, InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
 		"gpt-6-sol":   {Scope: core.UsageScopeTurn, InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
 	}}
-	usageApplyEvents(t, path, "root", []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
+	estimated := usageCompleted(t, "two", 4, 20)
+	estimated.Usage.ProviderDetails = &core.ProviderTurnUsage{ModelUsage: map[string]core.TokenUsage{
+		"gpt-5.6-sol": {Scope: core.UsageScopeTurn, InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+		"gpt-6-sol":   {Scope: core.UsageScopeTurn, InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+	}}
+	partial := usageCompleted(t, "three", 6, 20)
+	partial.Usage.ProviderDetails = &core.ProviderTurnUsage{ModelUsage: map[string]core.TokenUsage{
+		"gpt-5.6-sol": {Scope: core.UsageScopeTurn, InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+	}}
+	usageApplyEvents(t, path, "root", []core.MaterializedSessionMutation{
+		{ActiveTurn: usageActiveTurn("one", 1)},
+		{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn},
+		{ActiveTurn: usageActiveTurn("two", 3)},
+		{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &estimated},
+		{ActiveTurn: usageActiveTurn("three", 5)},
+		{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &partial},
+	})
 	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{}, UsagePricingContext{}, nil, nil, nil)
 	usageMust(t, err)
 	found := false
@@ -237,6 +253,20 @@ func TestUsageRollupDoesNotSplitProviderCostAcrossModels(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("missing unsplit bucket: %+v", report.ByModel)
+	}
+	// Estimated turn "two" prices both served models; partial turn "three"
+	// has an unattributed remainder, so its cost is missing and it must
+	// contribute nothing per-model. Per-model ticks must sum to the total;
+	// the pricing math itself is covered by the pricing tests.
+	var modelSum uint64
+	for _, model := range report.ByModel {
+		modelSum += model.TurnCostUsdTicks
+	}
+	if modelSum != report.TurnCostUsdTicks {
+		t.Fatalf("per-model sum=%d total=%d: %+v", modelSum, report.TurnCostUsdTicks, report.ByModel)
+	}
+	if report.Coverage.ProviderCostTurns != 1 || report.Coverage.EstimatedCostTurns != 1 || report.Coverage.MissingCostTurns != 1 {
+		t.Fatalf("coverage: %+v", report.Coverage)
 	}
 }
 

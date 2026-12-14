@@ -42,7 +42,7 @@ func mjolnirToolArg(tool core.MjolnirMCPTool, summary *ToolSummary) string {
 	if tool.Server == core.SubagentMCPServer && tool.Tool == "send_message" {
 		outcome, _ = sendMessageOutcome(summary)
 	}
-	return core.MjolnirSummaryArg(tool, summary.Args, outcome)
+	return core.MjolnirSummaryArg(tool, core.RedactJSONValue(summary.Args), outcome)
 }
 
 // sendMessageOutcome is "<status> via <via>" from a successful send_message

@@ -445,6 +445,16 @@ func historyActionsFingerprint(q *core.HistoryQueryQueryActions, caller *string,
 	return hex.EncodeToString(h[:]), nil
 }
 func historyActionValue(a historyAction) jsonvalue.Object {
+	a.preview = core.RedactSecrets(a.preview)
+	if a.errorSnippet != nil {
+		s := core.RedactSecrets(*a.errorSnippet)
+		a.errorSnippet = &s
+	}
+	if _, _, protected := isProtectedAction(a.tool, nil); protected {
+		a.tool = historyProtectedToolName(a.tool)
+		a.preview = ""
+		a.errorSnippet = nil
+	}
 	v := jsonvalue.Object{{Key: "source", Value: a.source}, {Key: "session_id", Value: a.sessionID}, {Key: "owner_session_id", Value: a.ownerSessionID}, {Key: "action_id", Value: a.actionID}, {Key: "tool", Value: a.tool}, {Key: "tool_kind", Value: a.toolKind}, {Key: "preview", Value: a.preview}, {Key: "detail_hint", Value: a.detailHint}}
 	if a.hasMsgIndex {
 		v.Set("i", a.msgIndex)
@@ -668,12 +678,12 @@ func historyActionFromTool(source, owner, session, child, stable string, created
 		if a.errorSnippet == nil {
 			a.errorSnippet = p.FirstErrorLine
 		}
+		if !protected && p.CommandPreview != nil {
+			a.preview = core.RedactSecrets(*p.CommandPreview)
+		}
 		if p.OutputLineCount != nil {
 			n := int(*p.OutputLineCount)
 			a.outputLines = &n
-		}
-		if !protected && p.CommandPreview != nil {
-			a.preview = core.RedactSecrets(*p.CommandPreview)
 		}
 	}
 	if protected {

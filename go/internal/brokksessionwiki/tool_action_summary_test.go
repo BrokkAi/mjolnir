@@ -1,6 +1,7 @@
 package brokksessionwiki
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -126,5 +127,14 @@ func TestCodexMeasuredDurations(t *testing.T) {
 	d = codexUnwrapOutputValueDetails(`{"output":"ok","metadata":{"wall_time_seconds":1.2}}`)
 	if d.durationMs == nil || *d.durationMs != 1200 {
 		t.Fatalf("json: %#v", d.durationMs)
+	}
+}
+
+func TestNativeActionPreviewRedactsBeforeClipping(t *testing.T) {
+	secret := "sk-abcdef012345678901234567890123"
+	args := jsonvalue.Object{{Key: "command", Value: strings.Repeat("x", 105) + " " + secret}}
+	summary := summaryForCall(ToolCall{Name: "shell", Args: args}, nil, nil)
+	if strings.Contains(summary.CommandPreview, "sk-abcdef") {
+		t.Fatalf("preview = %q", summary.CommandPreview)
 	}
 }

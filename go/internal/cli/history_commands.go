@@ -201,7 +201,7 @@ func historyExecute(ctx context.Context, api historyAPI, command historyCommand)
 		if command.aggregate || command.summary {
 			printLines(historySummaryLines(&response))
 		} else {
-			printLines(historyReadLines(&response))
+			printLines(historyReadLines(&response, command))
 		}
 		return nil
 	case historyCommandActions:
@@ -531,7 +531,7 @@ func historyHitLine(kind string, hit *historyMessage) string {
 	return l10n.F("  %s #%d %s: %s", kind, hit.I, historyCell(hit.Role), historyPreview(text, 500))
 }
 
-func historyReadLines(response *historyReadResponse) []string {
+func historyReadLines(response *historyReadResponse, command historyCommandRead) []string {
 	lines := []string{
 		l10n.F("Session %s  %s", historyCell(response.SessionID), historyCell(response.Title)),
 		l10n.F("Messages: %d total, %d shown", response.TotalMessages, len(response.Messages)),
@@ -550,27 +550,48 @@ func historyReadLines(response *historyReadResponse) []string {
 			lines = append(lines, l10n.F("  [truncated at %d of %d characters]", offset, message.TextChars))
 		}
 	}
-	lines = append(lines, historyCursorLines(response.Next, response.Earlier)...)
+	lines = append(lines, historyCursorLines(response, command)...)
 	return lines
 }
 
-func historyCursorLines(next, earlier map[string]int64) []string {
+func historyCursorLines(response *historyReadResponse, command historyCommandRead) []string {
 	var lines []string
-	if len(next) > 0 {
-		lines = append(lines, l10n.F("Next: %s", historyCursorText(next)))
+	if len(response.Next) > 0 {
+		lines = append(lines, l10n.F("Next: %s", historyCursorText(response.Next, response, command)))
 	}
-	if len(earlier) > 0 {
-		lines = append(lines, l10n.F("Earlier: %s", historyCursorText(earlier)))
+	if len(response.Earlier) > 0 {
+		lines = append(lines, l10n.F("Earlier: %s", historyCursorText(response.Earlier, response, command)))
 	}
 	return lines
 }
 
-func historyCursorText(cursor map[string]int64) string {
+func historyCursorText(cursor map[string]int64, response *historyReadResponse, command historyCommandRead) string {
 	parts := []string{}
-	for _, key := range []string{"slice_begin", "slice_end", "start", "offset", "before", "tail"} {
-		if value, ok := cursor[key]; ok {
-			parts = append(parts, fmt.Sprintf("%s=%d", key, value))
+	if begin, ok := cursor["slice_begin"]; ok {
+		parts = append(parts, fmt.Sprintf("--begin %d", begin))
+	} else if _, ok := cursor["start"]; ok {
+		// The first unsliced page starts at zero. Its cursor uses global
+		// message indexes; slice bounds instead count role-matching messages.
+		begin := len(response.Messages)
+		if cursor["offset"] > 0 {
+			begin--
 		}
+		parts = append(parts, fmt.Sprintf("--begin %d", begin))
+	}
+	if end, ok := cursor["slice_end"]; ok {
+		parts = append(parts, fmt.Sprintf("--end %d", end))
+	}
+	if offset, ok := cursor["offset"]; ok && offset != 0 {
+		parts = append(parts, fmt.Sprintf("--offset %d", offset))
+	}
+	if command.role != nil {
+		parts = append(parts, "--role "+historyCell(*command.role))
+	}
+	if command.maxChars != nil {
+		parts = append(parts, fmt.Sprintf("--max-chars %d", *command.maxChars))
+	}
+	if command.maxMessageChars != nil {
+		parts = append(parts, fmt.Sprintf("--max-message-chars %d", *command.maxMessageChars))
 	}
 	return strings.Join(parts, " ")
 }

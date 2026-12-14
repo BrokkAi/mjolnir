@@ -614,10 +614,8 @@ message, each with its index and a bounded window of text around the match.
 message, in order, so `sed` and `jq` can select and truncate the part worth
 reading.
 
-Sessions also expose exactly three history tools through the `mj-memory` MCP
-server: `search_history`, `read_session`, and `query_actions`. These query the
-controller's history and action index; they do not add tools for each kind of
-history operation.
+The `mj-memory` MCP server gives agents three ways to query the same history
+as [`mj history`](/cli-reference/).
 
 - `search_history` does full-text search, or lists recent sessions when
   `query` is omitted or empty. `project`, `since`, and `until` filter the
@@ -627,13 +625,19 @@ history operation.
   the end. Set `aggregate=true` to get a compact summary of the selected
   messages, action counts, bounded failure/slow-action examples, and usage
   totals instead of transcript text.
-- `query_actions` first lists or summarizes structured tool-call metadata.
-  Use an `action_id` from that result to request one action's retained input or
-  output, with an output byte limit. Protected Mjolnir MCP calls withhold raw
-  payloads. Compact action metadata is kept durably, including after transcript
-  archival; full input/output is available only while retained in warm `.mjtd`
-  detail files or a verified untrimmed checkpoint. Archived action records
-  therefore keep metadata but may no longer have full details.
+- `query_actions` lists or summarizes tool calls. The archive keeps compact
+  records such as the tool name, command or target preview, exit status and
+  duration. Use an `action_id` from the results to request input or output
+  while a tool detail file (`.mjtd`) or a verified untrimmed checkpoint is
+  still available.
+
+### What history can reveal
+
+Action queries always withhold raw inputs and outputs for `mj-agents`,
+`mj-review`, `mj-memory` and `mj-util`. For other tools, Mjolnir masks common
+credentials in previews and requested details on a best-effort basis.
+It can miss secrets in prose or custom formats and can mask literal examples
+in source code. Treat history as sensitive and check it before sharing it.
 
 ### Session metadata in the index
 

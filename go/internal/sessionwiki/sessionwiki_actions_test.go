@@ -632,8 +632,8 @@ func TestHistoryActionDetailCheckpointFallback(t *testing.T) {
 
 func TestHistoryActionDetailRedactsCredentialFields(t *testing.T) {
 	f := newActionDetailFixture(t)
-	body := detailTestBody(t, "shell", map[string]any{"password": "hunter2", "nested": map[string]any{"api_key": "opaque-secret-value"}}, "ok")
-	v, err := f.run(t, historyActionID{Kind: "m", Session: f.root, ID: "tool:one"}, core.HistoryQueryQueryActions{IncludeInput: true}, detailLoader(body))
+	body := detailTestBody(t, "shell", map[string]any{"password": "hunter2", "nested": map[string]any{"api_key": "opaque-secret-value"}}, `stdout {"token":"private\"value(with)quotes"}`)
+	v, err := f.run(t, historyActionID{Kind: "m", Session: f.root, ID: "tool:one"}, core.HistoryQueryQueryActions{IncludeInput: true, IncludeOutput: true}, detailLoader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +641,25 @@ func TestHistoryActionDetailRedactsCredentialFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), "hunter2") || strings.Contains(string(encoded), "opaque-secret-value") || !strings.Contains(string(encoded), "[redacted:secret]") {
+	if strings.Contains(string(encoded), "private") || strings.Contains(string(encoded), "hunter2") || strings.Contains(string(encoded), "opaque-secret-value") || !strings.Contains(string(encoded), "[redacted:secret]") {
 		t.Fatalf("detail: %s", encoded)
+	}
+}
+
+func TestHistoryActionValueRedactsAndWithholdsProtectedDetails(t *testing.T) {
+	secret := "sk-abcdef012345678901234567890123"
+	for _, tool := range []string{"shell", "mcp__mj_agents__send_message PRIVATE TITLE"} {
+		snippet := "error " + secret
+		a := historyAction{tool: tool, preview: "echo " + secret, errorSnippet: &snippet}
+		encoded, err := jsonvalue.Marshal(historyActionValue(a))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encoded), secret) || strings.Contains(string(encoded), "PRIVATE TITLE") {
+			t.Fatalf("unsafe action: %s", encoded)
+		}
+		if strings.HasPrefix(tool, "mcp__") && (strings.Contains(string(encoded), "error_snippet") || strings.Contains(string(encoded), "echo")) {
+			t.Fatalf("protected action: %s", encoded)
+		}
 	}
 }
