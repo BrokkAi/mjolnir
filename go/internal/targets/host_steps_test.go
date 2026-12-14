@@ -16,6 +16,8 @@ import (
 // fakeHostPodman answers like Podman from files in $FAKE_STATE, one per
 // container and volume holding "managed|session", and writes each call to
 // $FAKE_LOG, one argument per bracket. $FAKE_FAIL names a verb that fails.
+// $FAKE_TRACE records what each container listing matched: once on Windows CI
+// a listing answered nothing, and this tells a missed match from lost output.
 const fakeHostPodman = `#!/bin/sh
 set -eu
 state=$FAKE_STATE
@@ -43,7 +45,9 @@ case $verb in
     'volume inspect') [ -f "$state/volume-$last" ] && cat "$state/volume-$last" || { echo "no such volume $last" >&2; exit 125; } ;;
     'volume rm') rm -f "$state/volume-$last" ;;
     'volume ls') for file in "$state"/volume-*; do [ ! -f "$file" ] || echo "${file#"$state/volume-"}"; done ;;
-    'container ls') for file in "$state"/container-*; do [ ! -f "$file" ] || echo "0123456789abcdef ${file#"$state/container-"}"; done ;;
+    'container ls')
+        for file in "$state"/container-*; do [ ! -f "$file" ] || echo "0123456789abcdef ${file#"$state/container-"}"; done
+        echo "$state matched $(echo "$state"/container-*)" >>"$FAKE_TRACE" ;;
     'container inspect')
         [ -f "$state/container-$last" ] || { echo "no such container $last" >&2; exit 125; }
         case "$*" in
@@ -244,6 +248,8 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 
 	for _, form := range forms {
 		t.Run(form, func(t *testing.T) {
+			trace := filepath.Join(tools, form+"-listings")
+			t.Setenv("FAKE_TRACE", filepath.ToSlash(trace))
 			var transcript strings.Builder
 			for _, scenario := range scenarios {
 				state := t.TempDir()
@@ -283,6 +289,7 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 					}
 				}
 			}
+			t.Log("what the container listings matched:\n" + readFile(t, trace))
 			core.AssertGolden(t, "testdata", "podman-host-steps", transcript.String())
 		})
 	}

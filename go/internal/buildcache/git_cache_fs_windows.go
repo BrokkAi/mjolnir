@@ -7,37 +7,19 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"time"
 
-	"golang.org/x/sys/windows"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Go's os package handles long paths and read-only files, which Git's objects
 // are; only a handle another process holds needs care here.
 
 func removeCacheTree(tree string) error {
-	return retryWhileBusy(func() error { return os.RemoveAll(tree) })
+	return core.RetryWhileBusy(func() error { return os.RemoveAll(tree) })
 }
 
 func renameCacheEntry(from, to string) error {
-	return retryWhileBusy(func() error { return os.Rename(from, to) })
-}
-
-// retryWhileBusy repeats an operation Windows refuses while another process,
-// often a virus scanner reading a file just written, holds a handle on it, for
-// up to two seconds, as Go's own toolchain does (cmd/go's robustio).
-func retryWhileBusy(operation func() error) error {
-	deadline := time.Now().Add(2 * time.Second)
-	wait := time.Millisecond
-	for {
-		err := operation()
-		busy := errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
-		if !busy || time.Now().After(deadline) {
-			return err
-		}
-		time.Sleep(wait)
-		wait = min(2*wait, 100*time.Millisecond)
-	}
+	return core.RetryWhileBusy(func() error { return os.Rename(from, to) })
 }
 
 // Files here have no Unix read and search bits: what reaches them is decided
