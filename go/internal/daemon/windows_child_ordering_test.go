@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -801,13 +802,19 @@ esac
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var launches atomic.Int32
-	watch, err := state.startOrJoinLifecycle(ctx, child.ID, lifecycleKindUnpark, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+	acceptance, acceptanceWatch := async.NewWatch(&async.Result[struct{}]{})
+	defer acceptance.Close()
+	start := lifecycleStart{origin: core.LifecycleOriginAutomatic, phase: lifecyclePhaseExecuting{}}
+	started, err := state.admitLifecycleMode(ctx, child.ID, lifecycleKindUnpark, start, acceptanceWatch, admissionModeReplay, false, boxedLifecycleWork(func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 		launches.Add(1)
 		return daemonLifecycleResultDone{}, nil
-	})
+	}))
 	if err != nil {
+		acceptanceWatch.Close()
 		t.Fatal(err)
 	}
+	defer started.acceptance.Close()
+	watch := started.result
 	defer watch.Close()
 	cleanupWatch := watch.Clone()
 	t.Cleanup(func() {
@@ -846,13 +853,26 @@ esac
 	firstCtx, cancelFirst := context.WithCancel(ctx)
 	defer cancelFirst()
 	first, second := make(chan error, 1), make(chan error, 1)
+	baseline := acceptance.ReceiverCount()
 	go func() { first <- state.UnparkSubagent(firstCtx, child.ID) }()
+	pollDaemonTest(t, daemonTestWait, "first wake joins lifecycle", func() bool {
+		select {
+		case err := <-first:
+			t.Fatalf("first wake returned early: %v", err)
+		default:
+		}
+		return acceptance.ReceiverCount() > baseline
+	})
+	baseline = acceptance.ReceiverCount()
 	go func() { second <- state.UnparkSubagent(ctx, child.ID) }()
-	select {
-	case err := <-second:
-		t.Fatalf("joined wake returned early: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
+	pollDaemonTest(t, daemonTestWait, "second wake joins lifecycle", func() bool {
+		select {
+		case err := <-second:
+			t.Fatalf("second wake returned early: %v", err)
+		default:
+		}
+		return acceptance.ReceiverCount() > baseline
+	})
 	cancelFirst()
 	select {
 	case err := <-first:
