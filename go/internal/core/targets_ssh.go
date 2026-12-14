@@ -2000,7 +2000,9 @@ func masterRunning(ssh *SshTarget, socket string, executor CommandExecutor) (boo
 func masterCheckCommand(ssh *SshTarget, socket string) CommandSpec {
 	args := append([]string{}, ssh.SSHArgs...)
 	args = append(args, "-o", controlPathOption(socket), "-O", "check", ssh.Destination)
-	return NewCommandSpec("ssh", args).WithPurpose("check a shared SSH connection")
+	command := NewCommandSpec("ssh", args).WithPurpose("check a shared SSH connection")
+	command.sshTransportOnly = true
+	return command
 }
 
 func masterOpenCommand(ssh *SshTarget, socket string) CommandSpec {
@@ -2016,7 +2018,9 @@ func masterOpenCommand(ssh *SshTarget, socket string) CommandSpec {
 		"-o", "ControlPersist="+controlPersist,
 		ssh.Destination,
 	)
-	return NewCommandSpec("ssh", args).WithSSHDestination(ssh.Destination).WithPurpose("open a shared SSH connection")
+	command := NewCommandSpec("ssh", args).WithSSHDestination(ssh.Destination).WithPurpose("open a shared SSH connection")
+	command.sshTransportOnly = true
+	return command
 }
 
 // LeasedSlot is the shard a lease holds.

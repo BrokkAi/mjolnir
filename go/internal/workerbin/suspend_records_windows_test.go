@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -113,5 +114,33 @@ func TestWindowsSuspendCommandsNative(t *testing.T) {
 	poll = targets.ParseFramedProbes(run(nil, "poll-suspend-worker", "--root", root, "--pid", pid, "--start", strconv.FormatUint(identity.Start+1, 10)), targets.DefaultProbeFrames)
 	if string(poll["alive"].Stdout) != "dead" {
 		t.Fatalf("dead poll %+v", poll)
+	}
+}
+
+func TestWindowsBuildIDCommandNative(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	root := filepath.Join(t.TempDir(), id)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "hel.exe"), binary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	command, err := targets.OperationsFor(locator, nil).WorkerBuildIDCommand(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := (core.ProcessExecutor{}).Execute(&command)
+	if err != nil || output.Status != 0 || strings.TrimSpace(string(output.Stdout)) != core.WorkerBuildID() {
+		t.Fatalf("build-id: stdout=%s stderr=%s err=%v", output.Stdout, output.Stderr, err)
 	}
 }

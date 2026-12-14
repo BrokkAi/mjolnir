@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 func waitForRelayClosed(ctx context.Context, relay *sessionruntime.StandaloneSession) error {
@@ -186,6 +187,9 @@ func uploadCheckpointSpec(executor core.CommandExecutor, locator *core.TargetsTa
 	)
 	if err != nil {
 		return err
+	}
+	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
+		return targets.OperationsFor(locator, workerstaging.ControlWorker{}).UploadWindowsFile(executor, local, remote)
 	}
 	const purpose = "upload checkpoint specification"
 	switch locator.Kind {

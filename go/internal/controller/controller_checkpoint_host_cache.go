@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // Prefix for temporary files written before atomic rename into the host
@@ -471,6 +472,9 @@ func promoteIntoHostCache(promotion *HostCachePromotion, executor core.CommandEx
 // corrupted file on the host (and remove its DB row once confirmed gone) and
 // fall back to returning `Ok(false)` so the caller uploads from the daemon.
 func TryStageHostSnapshotCache(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, expectedSHA256 string, remoteArchive string) (bool, error) {
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		return false, nil
+	}
 	hostKey := HostCacheKey(locator)
 	entries, err := store.LookupHostSnapshotCacheEntries(hostKey, expectedSHA256)
 	if err != nil {
@@ -824,6 +828,9 @@ func LoadSnapshotPackIntoCloneCacheBestEffort(locator *core.TargetsTargetLocator
 }
 
 func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archivePath string, executor core.CommandExecutor) (int, error) {
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		return 0, nil
+	}
 	verified, err := checkpoint.VerifyArchiveStreaming(archivePath)
 	if err != nil {
 		return 0, fmt.Errorf("inspect archive %s for clone cache pack load: %w", archivePath, err)

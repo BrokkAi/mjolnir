@@ -1440,3 +1440,16 @@ func (ControlWorker) RunWindowsStoreOperationWithInput(executor core.CommandExec
 	}
 	return output, err
 }
+
+// RunWindowsStoreOperationWithInputFile streams a local file to the pinned helper.
+func (ControlWorker) RunWindowsStoreOperationWithInputFile(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string, path string) (core.CommandOutput, error) {
+	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	output, err := runner.RunWithInput(args, path)
+	if errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		return output, fmt.Errorf("%w: %w", targets.ErrWindowsHelperUnavailable, err)
+	}
+	return output, err
+}

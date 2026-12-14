@@ -34,7 +34,7 @@ func ManagedWorktreeTarget(template core.TargetTemplate) (core.ManagedWorktreeTa
 		// location they name (see core.ManagedWorktreeTarget.SameLocation)
 		// decides whether a resume stays put.
 		sshArgs := core.SSHArgsWithIdentity(ssh.ExtraArgs, ssh.IdentityFile)
-		return core.ManagedWorktreeTargetSsh{Destination: destination, SSHArgs: sshArgs}, nil
+		return core.ManagedWorktreeTargetSsh{Destination: destination, SSHArgs: sshArgs, Os: ssh.Os}, nil
 	default:
 		return nil, errors.New("managed raw worktrees require a bare target")
 	}

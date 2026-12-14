@@ -781,7 +781,7 @@ func TestBulkAndControlUseIndependentRealMastersAndPreserveLegacyCleanup(t *test
 		t.Fatal("different master processes")
 	}
 	command := SSHCommand(SshTrafficClassBulk, &server.ssh, []string{"cat"})
-	raw := NewCommandSpec("ssh", SessionCommandArgs("ssh", command.Args, &server.ssh, bulk))
+	raw := NewCommandSpec("ssh", SessionCommandArgs("ssh", command.Args, &server.ssh, bulk)).WithUnsharedSSHHost(&server.ssh)
 	payload := bytes.Repeat([]byte("x"), 256*1024+17)
 	output, err := ProcessExecutor{}.ExecuteWithStdin(&raw, bytes.NewReader(payload))
 	if err != nil {
@@ -806,6 +806,7 @@ func TestBulkAndControlUseIndependentRealMastersAndPreserveLegacyCleanup(t *test
 	stop := func(socket string) {
 		args := append([]string{"-O", "exit", "-o", controlPathOption(socket)}, server.ssh.SSHArgs...)
 		command := NewCommandSpec("ssh", append(args, server.ssh.Destination))
+		command.sshTransportOnly = true
 		output, err := ProcessExecutor{}.Execute(&command)
 		if err != nil {
 			t.Fatal(err)
@@ -840,7 +841,7 @@ func TestBulkAndControlUseIndependentRealMastersAndPreserveLegacyCleanup(t *test
 		t.Fatal("a lost bulk master must fail")
 	}
 	command = SSHCommand(SshTrafficClassControl, &server.ssh, []string{"printf", "control alive"})
-	raw = NewCommandSpec("ssh", SessionCommandArgs("ssh", command.Args, &server.ssh, control))
+	raw = NewCommandSpec("ssh", SessionCommandArgs("ssh", command.Args, &server.ssh, control)).WithUnsharedSSHHost(&server.ssh)
 	output, err = ProcessExecutor{}.Execute(&raw)
 	if err != nil {
 		t.Fatal(err)
@@ -993,7 +994,7 @@ func TestCommandsWalkPastMastersThatAnotherProcessFilledOnARealSshd(t *testing.T
 	orphanReservation := Reservation{shard: 99, opening: &OpeningLock{}}
 	orphanLease := newSshSessionLease(ledger.slot(connectionKey(&ssh, SshTrafficClassControl), &orphanReservation,
 		filepath.Join(socketDir, controlSocketName(&ssh, SshTrafficClassControl, 99))), false)
-	orphanCommand := NewCommandSpec("ssh", SessionCommandArgs("ssh", sleeper.Args, &ssh, orphanLease)).
+	orphanCommand := NewCommandSpec("ssh", SessionCommandArgs("ssh", sleeper.Args, &ssh, orphanLease)).WithUnsharedSSHHost(&ssh).
 		WithPurpose("run a guarded session with no master")
 	orphan, orphanErr := ProcessExecutor{}.Execute(&orphanCommand)
 

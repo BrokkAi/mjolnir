@@ -14,16 +14,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func TestPrivateWriterHelper(t *testing.T) {
-	if os.Getenv("MJ_PRIVATE_WRITER_HELPER") != "1" {
-		return
-	}
-	if err := writePrivateFile(os.Getenv("MJ_PRIVATE_WRITER_PATH"), os.Getenv("MJ_PRIVATE_WRITER_SIZE"), os.Stdin); err != nil {
-		os.Exit(1)
-	}
-	os.Exit(0)
-}
-
 func TestWindowsPrivateWriterAtomicReplacement(t *testing.T) {
 	dir := t.TempDir()
 	for range 4 {
@@ -43,8 +33,7 @@ func TestWindowsPrivateWriterAtomicReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func(data []byte, expected int) core.ProcessOutput {
-		command := exec.Command(exe, "-test.run=^TestPrivateWriterHelper$")
-		command.Env = append(os.Environ(), "MJ_PRIVATE_WRITER_HELPER=1", "MJ_PRIVATE_WRITER_PATH="+dest, "MJ_PRIVATE_WRITER_SIZE="+strconv.Itoa(expected))
+		command := exec.Command(exe, "worker", "write-private-file", "--path", dest, "--size", strconv.Itoa(expected))
 		output, err := core.RunWithInput(command, data)
 		if err != nil {
 			t.Fatal(err)

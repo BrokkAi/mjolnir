@@ -2077,8 +2077,9 @@ type ManagedWorktreeTarget interface {
 type ManagedWorktreeTargetLocal struct{}
 
 type ManagedWorktreeTargetSsh struct {
-	Destination string   `json:"destination"`
-	SSHArgs     []string `json:"ssh_args,omitempty"`
+	Os          SshHostOs `json:"os,omitempty"`
+	Destination string    `json:"destination"`
+	SSHArgs     []string  `json:"ssh_args,omitempty"`
 }
 
 func (ManagedWorktreeTargetLocal) isManagedWorktreeTarget() {}

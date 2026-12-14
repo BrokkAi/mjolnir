@@ -1369,17 +1369,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 			if err != nil {
 				return core.SuspendPreflight{}, nil, err
 			}
-			root, err := core.WorkerRoot(&backend, sessionID)
-			if err != nil {
-				return core.SuspendPreflight{}, nil, err
-			}
-			buildProbe, err := core.CommandOnLocator(
-				core.SshTrafficClassControl,
-				&backend,
-				sessionID,
-				[]string{root + "/hel", "worker", "build-id"},
-				"identify worker preflight protocol",
-			)
+			buildProbe, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerBuildIDCommand(sessionID)
 			if err != nil {
 				return core.SuspendPreflight{}, nil, err
 			}

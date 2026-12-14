@@ -40,6 +40,14 @@ func TestWorkerOperationsPOSIX(t *testing.T) {
 			t.Fatalf("%s: got %#v want %#v", tc.sub, got, want)
 		}
 	}
+	build, err := ops.WorkerBuildIDCommand(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBuild, err := core.CommandOnLocator(core.SshTrafficClassControl, locator, id, []string{root + "/hel", "worker", "build-id"}, "identify worker preflight protocol")
+	if err != nil || !reflect.DeepEqual(build, wantBuild) {
+		t.Fatalf("build ID got %#v want %#v err %v", build, wantBuild, err)
+	}
 	exec := &recordingOperationsExecutor{}
 	exists, err := ops.DirectoryExists(exec, id, root)
 	if err != nil || !exists {

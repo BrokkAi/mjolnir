@@ -959,6 +959,14 @@ func managedNetworkGitCommand(class core.SshTrafficClass, target core.ManagedWor
 
 func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) core.CommandSpec {
 	commandArgs := append([]string{"-C", directory}, args...)
+	if ssh := targets.ManagedTargetSSH(target); ssh != nil && ssh.Os.IsWindows() {
+		locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
+		command, err := targets.OperationsFor(locator, nil).WindowsCheckoutGit(commandArgs, purpose)
+		if err != nil {
+			panic(err) // The locator above is always a Windows SSH target.
+		}
+		return command
+	}
 	return targets.ManagedTargetCommand(class, target, "git", commandArgs).WithPurpose(purpose)
 }
 
@@ -2181,7 +2189,7 @@ func rawCheckoutPositionWithCheckout(session *core.SessionRecord, checkout core.
 				return checkoutPosition{}, errors.New("the session's recorded target is not a bare checkout")
 			}
 			ssh := core.SshTargetFromSshConnection(&connection.SSH)
-			target = core.ManagedWorktreeTargetSsh{Destination: ssh.Destination, SSHArgs: ssh.SSHArgs}
+			target = core.ManagedWorktreeTargetSsh{Destination: ssh.Destination, SSHArgs: ssh.SSHArgs, Os: ssh.Os}
 		default:
 			return checkoutPosition{}, errors.New("the session's recorded target is not a bare checkout")
 		}

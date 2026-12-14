@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -92,4 +93,57 @@ func (o Operations) DirectoryExists(executor core.CommandExecutor, sessionID, di
 		return false, nil
 	}
 	return false, fmt.Errorf("verify retained worker root: status %d: %s", output.Status, output.Stderr)
+}
+
+// UploadWindowsFile streams a local file through the prepared worker helper.
+func (o Operations) UploadWindowsFile(executor core.CommandExecutor, source, destination string) error {
+	windows, ok := WindowsTargetOf(o.locator)
+	if !ok || windows.Local() {
+		return errors.New("remote Windows target required")
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return fmt.Errorf("measure %s: %w", source, err)
+	}
+	runner, ok := o.stager.(interface {
+		RunWindowsStoreOperationWithInputFile(core.CommandExecutor, *core.TargetsTargetLocator, []string, string) (core.CommandOutput, error)
+	})
+	if !ok {
+		return ErrWindowsHelperUnavailable
+	}
+	args := []string{"write-private-file", "--path", core.TextForSSH(core.SshHostOsWindows, destination), "--size", strconv.FormatInt(info.Size(), 10)}
+	output, err := runner.RunWindowsStoreOperationWithInputFile(executor, o.locator, args, source)
+	if err != nil {
+		return err
+	}
+	if output.Status != 0 {
+		return fmt.Errorf("upload checkpoint: status %d: %s", output.Status, output.Stderr)
+	}
+	return nil
+}
+
+// WindowsCheckoutGit runs a Git query directly on the Windows target.
+func (o Operations) WindowsCheckoutGit(args []string, purpose string) (core.CommandSpec, error) {
+	windows, ok := WindowsTargetOf(o.locator)
+	if !ok {
+		return core.CommandSpec{}, errors.New("Windows target required")
+	}
+	argv := append([]string{"git"}, args...)
+	if windows.Local() {
+		return core.NewCommandSpec("git", args).WithPurpose(purpose), nil
+	}
+	return core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, argv).WithPurpose(purpose), nil
+}
+
+// WorkerBuildIDCommand identifies the installed worker's preflight protocol.
+func (o Operations) WorkerBuildIDCommand(sessionID string) (core.CommandSpec, error) {
+	root, err := core.WorkerRoot(o.locator, sessionID)
+	if err != nil {
+		return core.CommandSpec{}, err
+	}
+	const purpose = "identify worker preflight protocol"
+	if windows, ok := WindowsTargetOf(o.locator); ok {
+		return windows.WorkerCommand(core.SshTrafficClassControl, root, []string{"build-id"}).WithPurpose(purpose), nil
+	}
+	return core.CommandOnLocator(core.SshTrafficClassControl, o.locator, sessionID, []string{root + "/hel", "worker", "build-id"}, purpose)
 }
