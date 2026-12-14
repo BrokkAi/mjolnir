@@ -201,6 +201,10 @@ func TestWindowsResumeProvisioningUsesCheckedConnectionSettings(t *testing.T) {
 	windowsLifecycleAudit(t, true, false, false)
 }
 
+func TestWindowsResumeRefusalKeepsWorkspaceAndDraft(t *testing.T) {
+	windowsLifecycleAudit(t, true, false, true)
+}
+
 func TestWindowsResumeQueuedBehindSuspend(t *testing.T) {
 	windowsLifecycleAudit(t, false, true, false)
 }
@@ -475,6 +479,9 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 		liveMust(t, err)
 		request.WorkspaceID = destination.ID
 	}
+	if changeDuringProvisioning && otherWorkspace {
+		liveMust(t, store.SaveTerminalDraft(session.ID, "audit", 42, 1, core.DetachedSessionDraft{Text: "unfinished draft"}))
+	}
 	if !changeDuringProvisioning {
 		liveMust(t, state.ResumeSession(resumeContext, request))
 	} else {
@@ -496,6 +503,19 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 		}
 		if current := resumeDurableRecord(t, session.ID); current.State != core.SessionStateStopped {
 			t.Fatalf("state after refused resume = %v", current.State)
+		}
+		if otherWorkspace {
+			current := resumeDurableRecord(t, session.ID)
+			if current.WorkspaceID != workspace.ID {
+				t.Fatalf("refused resume moved session to workspace %q", current.WorkspaceID)
+			}
+			original, err := store.ListDetachedDrafts(workspace.ID)
+			liveMust(t, err)
+			destination, err := store.ListDetachedDrafts(request.WorkspaceID)
+			liveMust(t, err)
+			if len(original) != 1 || original[0].Text != "unfinished draft" || len(destination) != 0 {
+				t.Fatalf("drafts after refusal: original=%+v destination=%+v", original, destination)
+			}
 		}
 		commands, err := os.ReadFile(log)
 		liveMust(t, err)
@@ -532,5 +552,37 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 	}
 	if changeDuringProvisioning && strings.Contains(string(commands), "other.example") {
 		t.Fatalf("provisioning used unchecked connection settings:\n%s", commands)
+	}
+}
+
+func TestParentSuspendCascadesToNewPOSIXChild(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*resumeTestTimeout)
+	defer cancel()
+	workspace, err := store.CreateWorkspace("New child during suspend")
+	resumeMust(t, err)
+	parent := runtimeTestSession("11111111111111111111111111111111", workspace.ID, core.SessionStateProvisioning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("22222222222222222222222222222222", workspace.ID, core.SessionStateStopped)
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)
+	state, _ := resumeStoreRuntimeWithManager(t, parent.ID)
+	reached, proceed, remove := hookPair(&suspendAfterAcceptanceTestHook)
+	defer remove()
+	done := make(chan error, 1)
+	go func() { done <- state.SuspendSession(ctx, parent.ID) }()
+	waitHook(t, reached, "parent suspend accepted")
+	child.State = core.SessionStateProvisioning
+	resumeSaveLifecycleSession(t, &child)
+	remove()
+	proceed <- struct{}{}
+	resumeMust(t, <-done)
+	if got, found := resumeDurableState(t, child.ID); !found || got != core.SessionStateStopped {
+		t.Fatalf("child state = %v (found %v), want Stopped", got, found)
+	}
+	if got, found := resumeDurableState(t, parent.ID); !found || got != core.SessionStateStopped {
+		t.Fatalf("parent state = %v (found %v), want Stopped", got, found)
 	}
 }

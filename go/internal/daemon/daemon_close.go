@@ -596,9 +596,12 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 		}
 	}
 	if prepared != nil {
-		entry, found := prepared[sessionID]
-		if !found {
-			return startedLifecycle{}, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
+		entry, err := checkPreparedSuspendParticipant(ctx, prepared, sessionID)
+		if err != nil {
+			if errors.Is(err, errWindowsCreateDestinationChanged) {
+				return startedLifecycle{}, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
+			}
+			return startedLifecycle{}, err
 		}
 		if entry.err != nil {
 			return startedLifecycle{}, entry.err
@@ -685,34 +688,32 @@ func (r *RuntimeState) suspendRefusedByQueuedWork(ctx context.Context, sessionID
 	return nil
 }
 
-// checkSuspendPreparation compares every prepared participant with its admitted placement.
+// checkPreparedSuspendParticipant needs preparation only for a current Windows host.
+func checkPreparedSuspendParticipant(ctx context.Context, prepared suspendPreparation, sessionID string) (suspendPreparationEntry, error) {
+	hosts, err := windowsCleanupHostsFor(ctx, sessionID, false, true)
+	if err != nil {
+		return suspendPreparationEntry{}, err
+	}
+	if len(hosts) == 0 {
+		return suspendPreparationEntry{}, nil
+	}
+	entry, found := prepared[sessionID]
+	if !found || !reflect.DeepEqual(entry.hosts, hosts) {
+		return suspendPreparationEntry{}, errWindowsCreateDestinationChanged
+	}
+	return entry, nil
+}
+
+// checkSuspendPreparation compares every participant with its admitted placement.
 func checkSuspendPreparation(ctx context.Context, sessionID string, cascadeOwned bool) error {
-	prepared, ok := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
+	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
 	loaded, err := blocking(ctx, controller.ControllerLoad)
 	if err != nil {
 		return err
 	}
-	participants := suspendParticipantIDs(&loaded, sessionID, cascadeOwned)
-	current := make(map[string][]core.TargetsTargetLocator, len(participants))
-	for _, id := range participants {
-		hosts, err := windowsCleanupHostsFor(ctx, id, false, true)
-		if err != nil {
+	for _, id := range suspendParticipantIDs(&loaded, sessionID, cascadeOwned) {
+		if _, err := checkPreparedSuspendParticipant(ctx, prepared, id); err != nil {
 			return err
-		}
-		current[id] = hosts
-	}
-	if !ok || prepared == nil {
-		for _, hosts := range current {
-			if len(hosts) != 0 {
-				return errWindowsCreateDestinationChanged
-			}
-		}
-		return nil
-	}
-	for id, hosts := range current {
-		entry, found := prepared[id]
-		if !found || !reflect.DeepEqual(entry.hosts, hosts) {
-			return errWindowsCreateDestinationChanged
 		}
 	}
 	return nil
@@ -1278,9 +1279,6 @@ func (r *RuntimeState) suspendOwnedChildren(ctx context.Context, sessionID strin
 	}
 	failures := pmapSessions(ctx, children,
 		func(ctx context.Context, childID string) error {
-			if prepared, ok := ctx.Value(suspendPreparationKey{}).(suspendPreparation); ok && prepared[childID].err != nil {
-				return prepared[childID].err
-			}
 			consent := core.SuspendConsent{
 				Interrupt:        true,
 				DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny},

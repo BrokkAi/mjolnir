@@ -665,13 +665,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			if reserved {
 				defer capacityReservation.Drop()
 			}
-			if replacement == nil {
-				if _, err := blocking(ctx, func() (struct{}, error) {
-					return struct{}{}, store.ReassignResumableSessionWorkspace(sessionID, rebindWorkspaceID)
-				}); err != nil {
-					return nil, err
-				}
-			}
 			runSuspendTestHook(ctx, &resumeProvisioningTestHook)
 			loaded, err := blocking(ctx, controller.ControllerLoad)
 			if err != nil {
@@ -694,6 +687,18 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					accepted.SendReplace(&async.Result[struct{}]{})
 					return daemonLifecycleResultDone{idleSkipped: true}, nil
 				}
+			}
+			if replacement == nil {
+				if _, err := blocking(ctx, func() (struct{}, error) {
+					return struct{}{}, store.ReassignResumableSessionWorkspace(sessionID, rebindWorkspaceID)
+				}); err != nil {
+					return nil, err
+				}
+			}
+			// Refresh session state after reassignment without changing the checked config.
+			loaded.State, err = blocking(ctx, store.LoadState)
+			if err != nil {
+				return nil, err
 			}
 			effectiveTarget := request.TargetTemplateID
 			if effectiveTarget == "" {
