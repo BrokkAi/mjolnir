@@ -10,9 +10,9 @@ import test from 'node:test';
 import { fixture, until } from './lib/source-build-fixture.mjs';
 
 const NAMES = ['mj-worker', 'mj-worker-x86_64-unknown-linux-musl', 'mj-worker-aarch64-unknown-linux-musl',
-  'mj-worker-x86_64-pc-windows-msvc.exe', 'mj-voice-worker', 'mj'];
+  'mj-worker-x86_64-apple-darwin', 'mj-worker-aarch64-apple-darwin', 'mj-worker-x86_64-pc-windows-msvc.exe', 'mj-voice-worker', 'mj'];
 
-for (const failure of ['voice', 'host/host', 'linux/arm64', 'windows/amd64']) {
+for (const failure of ['voice', 'host/host', 'linux/arm64', 'darwin/arm64', 'windows/amd64']) {
   test(`a failed ${failure} build preserves an existing installation`, () => {
     const f = fixture();
     try {
@@ -32,15 +32,21 @@ for (const failure of ['voice', 'host/host', 'linux/arm64', 'windows/amd64']) {
   });
 }
 
-for (const [os, arch, x86_64, aarch64] of [
+for (const [os, arch, x86_64, aarch64, macX86, macArm] of [
   // A Linux machine's own worker is the static worker for its architecture.
-  ['Linux', 'x86_64', 'worker host/host', 'worker linux/arm64'],
-  ['Linux', 'aarch64', 'worker linux/amd64', 'worker host/host'],
-  ['Darwin', 'arm64', 'worker linux/amd64', 'worker linux/arm64'],
+  ['Linux', 'x86_64', 'worker host/host', 'worker linux/arm64', 'worker darwin/amd64', 'worker darwin/arm64'],
+  ['Linux', 'aarch64', 'worker linux/amd64', 'worker host/host', 'worker darwin/amd64', 'worker darwin/arm64'],
+  ['Darwin', 'arm64', 'worker linux/amd64', 'worker linux/arm64', 'worker darwin/amd64', 'worker host/host'],
+  ['Darwin', 'x86_64', 'worker linux/amd64', 'worker linux/arm64', 'worker host/host', 'worker darwin/arm64'],
 ]) {
   test(`${os} ${arch} installs mj with its helper and workers, and not as a development build`, () => {
     const f = fixture(os, arch);
     try {
+      // A previous release may have left remote Mac workers beside mj.
+      mkdirSync(path.dirname(f.installed('mj')), { recursive: true });
+      for (const name of ['mj-worker-x86_64-apple-darwin', 'mj-worker-aarch64-apple-darwin']) {
+        writeFileSync(f.installed(name), 'stale worker');
+      }
       const result = f.run('install');
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout, 'mj test\n');
@@ -54,6 +60,8 @@ for (const [os, arch, x86_64, aarch64] of [
       assert.equal(readFileSync(f.installed('mj-worker'), 'utf8'), 'worker host/host\n');
       assert.equal(readFileSync(f.installed('mj-worker-x86_64-unknown-linux-musl'), 'utf8'), `${x86_64}\n`);
       assert.equal(readFileSync(f.installed('mj-worker-aarch64-unknown-linux-musl'), 'utf8'), `${aarch64}\n`);
+      assert.equal(readFileSync(f.installed('mj-worker-x86_64-apple-darwin'), 'utf8'), `${macX86}\n`);
+      assert.equal(readFileSync(f.installed('mj-worker-aarch64-apple-darwin'), 'utf8'), `${macArm}\n`);
       assert.equal(readFileSync(f.installed('mj-worker-x86_64-pc-windows-msvc.exe'), 'utf8'), 'worker windows/amd64\n');
       assert.equal(readFileSync(f.installed('mj-voice-worker'), 'utf8'), 'voice helper\n');
 
@@ -140,10 +148,10 @@ test('a second install waits for the one that is building and then installs', as
     rmSync(gate);
     assert.equal((await first.finished).status, 0, first.stderr);
     assert.equal((await second.finished).status, 0, second.stderr);
-    // Each install ran its helper build and its three builds, one install
+    // Each install ran its helper and worker builds, one install
     // after the other.
     const tools = f.builds().map(build => build.tool);
-    assert.deepEqual(tools, [...Array(2)].flatMap(() => ['go', 'build.sh', 'build.sh', 'build.sh']));
+    assert.deepEqual(tools, [...Array(2)].flatMap(() => ['go', 'build.sh', 'build.sh', 'build.sh', 'build.sh', 'build.sh']));
     assert.deepEqual(readdirSync(path.dirname(f.installed('mj'))).sort(), [...NAMES].sort());
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
