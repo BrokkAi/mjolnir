@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,11 +20,12 @@ import (
 func waitSuspendTestFile(path string) ([]byte, error) {
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		body, err := os.ReadFile(path)
+		body, err := core.ReadSharedFile(path)
 		if err == nil {
 			return body, nil
 		}
-		if !os.IsNotExist(err) {
+		// Windows briefly reports a sharing violation as the marker is published.
+		if !os.IsNotExist(err) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 			return nil, err
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -133,7 +135,11 @@ func testWindowsSuspendJobWorker(t *testing.T, exe, root string) {
 	}
 	defer handle.Close()
 	lookup := func(pid uint32) (core.WorkerIdentity, error) {
-		members, err := handle.WorkerMembers()
+		ids, err := handle.WorkerProcessIDs()
+		if err != nil {
+			return core.WorkerIdentity{}, err
+		}
+		members, err := handle.WorkerMembers(ids)
 		if err != nil {
 			return core.WorkerIdentity{}, err
 		}
@@ -248,6 +254,7 @@ func TestWindowsCheckpointQuiescenceNative(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = job
+	core.EnableWindowsWorkerSpawnGate()
 	capture := core.SuspendCapture{Operation: "checkpoint-op", Checkout: root}
 	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, capture); err != nil {
 		t.Fatal(err)
@@ -261,7 +268,11 @@ func TestWindowsCheckpointQuiescenceNative(t *testing.T) {
 		t.Fatalf("open job: %v", err)
 	}
 	defer opened.Close()
-	members, err := opened.WorkerMembers()
+	ids, err := opened.WorkerProcessIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := opened.WorkerMembers(ids)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,5 +302,330 @@ func TestWindowsCheckpointQuiescenceNative(t *testing.T) {
 	}
 	if alive, err := identity.IsAlive(); err != nil || !alive {
 		t.Fatalf("capture worker did not survive: %v %v", alive, err)
+	}
+}
+
+// The only non-worker member exits after spawning a detached child, after the
+// raw list but before the drain opens the listed PID.
+func TestWindowsSuspendSnapshotRaceNative(t *testing.T) {
+	role, root := os.Getenv("MJ_SNAPSHOT_ROLE"), os.Getenv("MJ_SNAPSHOT_ROOT")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(role string, detached bool) (*exec.Cmd, error) {
+		cmd := exec.Command(exe, "-test.run=^TestWindowsSuspendSnapshotRaceNative$")
+		cmd.Env = append(os.Environ(), "MJ_SNAPSHOT_ROLE="+role, "MJ_SNAPSHOT_ROOT="+root)
+		if detached {
+			cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP}
+		}
+		return cmd, cmd.Start()
+	}
+	switch role {
+	case "descendant":
+		time.Sleep(time.Minute)
+		return
+	case "racer":
+		if err := core.AtomicWrite(filepath.Join(root, "ready"), nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := waitSuspendTestFile(filepath.Join(root, "trigger")); err != nil {
+			t.Fatal(err)
+		}
+		child, err := start("descendant", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := core.AtomicWrite(filepath.Join(root, "late"), []byte(strconv.Itoa(child.Process.Pid))); err != nil {
+			t.Fatal(err)
+		}
+		return
+	case "worker":
+		identity, err := core.CurrentWorkerIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, err := core.OwnedJobAssignCurrentProcessNamed(core.WorkerJobName(identity.Pid, fmt.Sprintf("win:%d", identity.Start)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = job
+		core.EnableWindowsWorkerSpawnGate()
+		capture := core.SuspendCapture{Operation: "snapshot-op", Checkout: root}
+		if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, capture); err != nil {
+			t.Fatal(err)
+		}
+		racer, err := start("racer", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := waitSuspendTestFile(filepath.Join(root, "ready")); err != nil {
+			t.Fatal(err)
+		}
+		var late core.WorkerIdentity
+		windowsSuspendAfterListing = func() error {
+			windowsSuspendAfterListing = nil
+			if err := os.WriteFile(filepath.Join(root, "trigger"), nil, 0600); err != nil {
+				return err
+			}
+			body, err := waitSuspendTestFile(filepath.Join(root, "late"))
+			if err != nil {
+				return err
+			}
+			if err := racer.Wait(); err != nil {
+				return err
+			}
+			pid, err := strconv.ParseUint(strings.TrimSpace(string(body)), 10, 32)
+			if err != nil {
+				return err
+			}
+			handle, found, err := core.OpenWorkerJob(identity)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("owner job missing")
+			}
+			defer handle.Close()
+			ids, err := handle.WorkerProcessIDs()
+			if err != nil {
+				return err
+			}
+			members, err := handle.WorkerMembers(ids)
+			if err != nil {
+				return err
+			}
+			for _, member := range members {
+				if member.Pid == uint32(pid) {
+					late = member
+					return nil
+				}
+			}
+			return fmt.Errorf("late child %d missing", pid)
+		}
+		request := core.SuspendRequest{Operation: capture.Operation, Worker: identity, Checkout: root}
+		if err := finishSuspend(context.Background(), root, "test-session", request, nil); err != nil {
+			t.Fatal(err)
+		}
+		if late.Pid == 0 {
+			t.Fatal("late member was not observed")
+		}
+		if alive, err := late.IsAlive(); err != nil || alive {
+			t.Fatalf("late member alive=%v: %v", alive, err)
+		}
+		return
+	default:
+		root = t.TempDir()
+		cmd, err := start("worker", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWindowsSuspendBorrowedJobsNative(t *testing.T) {
+	role, base := os.Getenv("MJ_BORROW_JOB_ROLE"), os.Getenv("MJ_BORROW_JOB_BASE")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(role string) (*exec.Cmd, error) {
+		cmd := exec.Command(exe, "-test.run=^TestWindowsSuspendBorrowedJobsNative$")
+		cmd.Env = append(os.Environ(), "MJ_BORROW_JOB_ROLE="+role, "MJ_BORROW_JOB_BASE="+base)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		return cmd, cmd.Start()
+	}
+	const liveID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const deadID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const joblessID = "cccccccccccccccccccccccccccccccc"
+	const removedID = "dddddddddddddddddddddddddddddddd"
+	switch role {
+	case "grandchild":
+		time.Sleep(time.Minute)
+		return
+	case "borrowed", "dead", "jobless":
+		id := liveID
+		if role == "dead" {
+			id = deadID
+		}
+		if role == "jobless" {
+			id = joblessID
+		}
+		root := filepath.Join(base, id)
+		identity, err := core.CurrentWorkerIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if role != "jobless" {
+			job, err := core.OwnedJobAssignCurrentProcessNamed(core.WorkerJobName(identity.Pid, fmt.Sprintf("win:%d", identity.Start)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = job
+		}
+		owner, err := WorkerRootOwnerAcquire(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer owner.Release()
+		if err := owner.WriteControlIdentity(); err != nil {
+			t.Fatal(err)
+		}
+		if role == "borrowed" {
+			child, err := start("grandchild")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := core.AtomicWrite(filepath.Join(root, "child"), []byte(strconv.Itoa(child.Process.Pid))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := core.AtomicWrite(filepath.Join(root, "ready"), nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := waitSuspendTestFile(filepath.Join(root, "stop")); err != nil {
+			t.Fatal(err)
+		}
+		return
+	case "owner":
+		root := filepath.Join(base, "owner")
+		if err := os.MkdirAll(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		identity, err := core.CurrentWorkerIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, err := core.OwnedJobAssignCurrentProcessNamed(core.WorkerJobName(identity.Pid, fmt.Sprintf("win:%d", identity.Start)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = job
+		core.EnableWindowsWorkerSpawnGate()
+		borrowed, err := borrowedWindowsIdentity(root, liveID)
+		if err != nil || borrowed == nil {
+			t.Fatalf("borrowed identity: %v", err)
+		}
+		ownerIDs, err := job.WorkerProcessIDs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pid := range ownerIDs {
+			if pid == borrowed.Pid {
+				t.Fatal("borrowed worker unexpectedly belongs to the owner job")
+			}
+		}
+		body, err := waitSuspendTestFile(filepath.Join(base, liveID, "child"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.ParseUint(strings.TrimSpace(string(body)), 10, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handle, found, err := core.OpenWorkerJob(*borrowed)
+		if err != nil || !found {
+			t.Fatalf("borrowed job: %v", err)
+		}
+		ids, err := handle.WorkerProcessIDs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		members, err := handle.WorkerMembers(ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var grandchild core.WorkerIdentity
+		for _, member := range members {
+			if member.Pid == uint32(pid) {
+				grandchild = member
+			}
+		}
+		handle.Close()
+		if grandchild.Pid == 0 {
+			t.Fatal("borrowed child not in job")
+		}
+		deadIdentity, err := borrowedWindowsIdentity(root, deadID)
+		if err != nil || deadIdentity == nil {
+			t.Fatalf("dead identity: %v", err)
+		}
+		if alive, err := deadIdentity.IsAlive(); err != nil || alive {
+			t.Fatalf("dead worker alive=%v: %v", alive, err)
+		}
+		jobless, err := start("jobless")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := waitSuspendTestFile(filepath.Join(base, joblessID, "ready")); err != nil {
+			t.Fatal(err)
+		}
+		wrong := core.SuspendCapture{Operation: "borrow-op", Checkout: root, ChildSessions: []string{joblessID}}
+		if err := terminateSessionProcesses(root, "owner", &wrong, true); err == nil {
+			t.Fatal("accepted a live borrower without its named job")
+		}
+		if err := os.WriteFile(filepath.Join(base, joblessID, "stop"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := jobless.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		capture := core.SuspendCapture{Operation: "borrow-op", Checkout: root, ChildSessions: []string{liveID, deadID, removedID}}
+		if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, capture); err != nil {
+			t.Fatal(err)
+		}
+		request := core.SuspendRequest{Operation: capture.Operation, Worker: identity, Checkout: root, ChildSessions: capture.ChildSessions}
+		if err := finishSuspend(context.Background(), root, "owner", request, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, member := range []core.WorkerIdentity{*borrowed, grandchild} {
+			if alive, err := member.IsAlive(); err != nil || alive {
+				t.Fatalf("borrowed member %+v alive=%v: %v", member, alive, err)
+			}
+		}
+		receipt, found, err := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendReceipt)
+		if err != nil || !found || receipt.Error != nil {
+			t.Fatalf("receipt %+v: %v", receipt, err)
+		}
+		return
+	default:
+		base = t.TempDir()
+		live, err := start("borrowed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.WriteFile(filepath.Join(base, liveID, "stop"), nil, 0600); _ = live.Wait() }()
+		if _, err := waitSuspendTestFile(filepath.Join(base, liveID, "ready")); err != nil {
+			t.Fatal(err)
+		}
+		dead, err := start("dead")
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadWaited := false
+		defer func() {
+			if !deadWaited {
+				_ = os.WriteFile(filepath.Join(base, deadID, "stop"), nil, 0600)
+				_ = dead.Wait()
+			}
+		}()
+		if _, err := waitSuspendTestFile(filepath.Join(base, deadID, "ready")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, deadID, "stop"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := dead.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		deadWaited = true
+		cmd := exec.Command(exe, "-test.run=^TestWindowsSuspendBorrowedJobsNative$", "-test.v")
+		cmd.Env = append(os.Environ(), "MJ_BORROW_JOB_ROLE=owner", "MJ_BORROW_JOB_BASE="+base)
+		out, err := core.RunWithInput(cmd, nil)
+		if err != nil || !out.Status.Success() {
+			t.Fatalf("owner fixture: %v\n%s\n%s", err, out.Stdout, out.Stderr)
+		}
 	}
 }

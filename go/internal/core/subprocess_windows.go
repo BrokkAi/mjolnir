@@ -154,19 +154,19 @@ var (
 // captureProcesses adds an owned handle of every process in the job that is
 // not in processes yet, so their exit can be waited for after the job is
 // gone. Handles it did not keep are closed.
-func (j *OwnedJob) captureProcesses(processes map[uint32]windows.Handle) error {
+// WorkerProcessIDs returns the raw process ID snapshot of a job.
+func (j *OwnedJob) WorkerProcessIDs() ([]uint32, error) {
 	offset := unsafe.Offsetof(jobProcessIDList{}.ProcessIdList)
 	words := make([]uintptr, 16)
 	for {
 		bytes := uint32(len(words) * int(unsafe.Sizeof(uintptr(0))))
-		err := windows.QueryInformationJobObject(windows.Handle(j.handle), windows.JobObjectBasicProcessIdList,
-			uintptr(unsafe.Pointer(&words[0])), bytes, nil)
+		err := windows.QueryInformationJobObject(windows.Handle(j.handle), windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&words[0])), bytes, nil)
+		if errors.Is(err, windows.ERROR_MORE_DATA) {
+			words = make([]uintptr, len(words)*2)
+			continue
+		}
 		if err != nil {
-			if errors.Is(err, windows.ERROR_MORE_DATA) {
-				words = make([]uintptr, len(words)*2)
-				continue
-			}
-			return fmt.Errorf("query job process list: %w", err)
+			return nil, fmt.Errorf("query job process list: %w", err)
 		}
 		list := (*jobProcessIDList)(unsafe.Pointer(&words[0]))
 		if list.NumberOfProcessIdsInList < list.NumberOfAssignedProcesses {
@@ -175,48 +175,61 @@ func (j *OwnedJob) captureProcesses(processes map[uint32]windows.Handle) error {
 		}
 		count := int(list.NumberOfProcessIdsInList)
 		if count > (int(bytes)-int(offset))/int(unsafe.Sizeof(uintptr(0))) {
-			return errors.New("invalid job process list length")
+			return nil, errors.New("invalid job process list length")
 		}
-		pids := unsafe.Slice((*uintptr)(unsafe.Add(unsafe.Pointer(&words[0]), offset)), count)
-		var firstError error
-		for _, value := range pids {
+		raw := unsafe.Slice((*uintptr)(unsafe.Add(unsafe.Pointer(&words[0]), offset)), count)
+		ids := make([]uint32, 0, count)
+		for _, value := range raw {
 			if uint64(value) > uint64(^uint32(0)) {
-				if firstError == nil {
-					firstError = fmt.Errorf("job process id %d does not fit 32 bits", value)
-				}
-				continue
+				return nil, fmt.Errorf("job process id %d does not fit 32 bits", value)
 			}
-			pid := uint32(value)
-			if _, held := processes[pid]; held {
-				continue
-			}
-			handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|processSynchronize, false, pid)
-			if err != nil {
-				if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
-					continue
-				}
-				if firstError == nil {
-					firstError = fmt.Errorf("open job process %d: %w", pid, err)
-				}
-				continue
-			}
-			var inJob int32
-			result, _, callError := procIsProcessInJob.Call(uintptr(handle), j.handle, uintptr(unsafe.Pointer(&inJob)))
-			if result == 0 {
-				_ = windows.CloseHandle(handle)
-				if firstError == nil {
-					firstError = fmt.Errorf("check job membership for process %d: %w", pid, callError)
-				}
-				continue
-			}
-			if inJob != 0 {
-				processes[pid] = handle
-			} else {
-				_ = windows.CloseHandle(handle)
-			}
+			ids = append(ids, uint32(value))
 		}
-		return firstError
+		return ids, nil
 	}
+}
+
+// captureProcesses holds identities of the members still in the given snapshot.
+func (j *OwnedJob) captureProcesses(processes map[uint32]windows.Handle) error {
+	ids, err := j.WorkerProcessIDs()
+	if err != nil {
+		return err
+	}
+	return j.captureProcessIDs(ids, processes)
+}
+
+func (j *OwnedJob) captureProcessIDs(ids []uint32, processes map[uint32]windows.Handle) error {
+	var firstError error
+	for _, pid := range ids {
+		if _, held := processes[pid]; held {
+			continue
+		}
+		handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|processSynchronize, false, pid)
+		if err != nil {
+			if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+				continue
+			}
+			if firstError == nil {
+				firstError = fmt.Errorf("open job process %d: %w", pid, err)
+			}
+			continue
+		}
+		var inJob int32
+		result, _, callError := procIsProcessInJob.Call(uintptr(handle), j.handle, uintptr(unsafe.Pointer(&inJob)))
+		if result == 0 {
+			_ = windows.CloseHandle(handle)
+			if firstError == nil {
+				firstError = fmt.Errorf("check job membership for process %d: %w", pid, callError)
+			}
+			continue
+		}
+		if inJob != 0 {
+			processes[pid] = handle
+		} else {
+			_ = windows.CloseHandle(handle)
+		}
+	}
+	return firstError
 }
 
 // Terminate terminates every process in the job without waiting for them to
@@ -800,15 +813,15 @@ func OpenWorkerJob(identity WorkerIdentity) (*OwnedJob, bool, error) {
 	return &OwnedJob{handle: handle}, true, nil
 }
 
-// WorkerMembers snapshots live member identities while holding process handles.
-func (j *OwnedJob) WorkerMembers() ([]WorkerIdentity, error) {
+// WorkerMembers resolves the still-live members of a raw process snapshot.
+func (j *OwnedJob) WorkerMembers(ids []uint32) ([]WorkerIdentity, error) {
 	processes := make(map[uint32]windows.Handle)
 	defer func() {
 		for _, handle := range processes {
 			_ = windows.CloseHandle(handle)
 		}
 	}()
-	if err := j.captureProcesses(processes); err != nil {
+	if err := j.captureProcessIDs(ids, processes); err != nil {
 		return nil, err
 	}
 	members := make([]WorkerIdentity, 0, len(processes))

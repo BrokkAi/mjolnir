@@ -46,3 +46,14 @@ func spawnChild(command *exec.Cmd) error {
 	}
 	return command.Start()
 }
+
+// PauseWindowsWorkerSpawns holds the spawn decision until a checkpoint-only
+// worker finishes its initial drain; capture may then start its own processes.
+func PauseWindowsWorkerSpawns() (func(), error) {
+	gate := windowsWorkerSpawns.Load()
+	if gate == nil {
+		return nil, errors.New("worker spawn gate is not installed")
+	}
+	gate.mu.Lock()
+	return gate.mu.Unlock, nil
+}
