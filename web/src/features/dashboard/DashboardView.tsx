@@ -62,7 +62,6 @@ function workspaceChain(
 export default function DashboardView({ workspaceId, subagentParentId, childKind }: DashboardViewProps) {
   const workspacesValue = useSessionStore(state => state.meta?.workspaces);
   const noticesValue = useSessionStore(state => state.meta?.notices);
-  const failuresValue = useSessionStore(state => state.meta?.launch_failures);
   const page = useViewerSessionsPage(subagentParentId ? { scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent' } : null, { enabled: Boolean(subagentParentId) });
   const children = useMemo(() => Object.fromEntries(page.rows.map(row => [row.id, row])), [page.rows]);
   const rows = useSessionStore(state => state.sessionsById);
@@ -261,7 +260,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         </section>
       )}
 
-      <LaunchFailureAlerts failures={failuresValue ?? []} rows={rows} />
+      <LaunchFailureAlerts rows={rows} />
 
       {parentFailed ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/50 bg-danger/10 p-3 text-sm text-danger">

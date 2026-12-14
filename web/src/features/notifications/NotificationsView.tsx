@@ -9,6 +9,7 @@ import { CheckCircle2 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { SessionRow } from '../../api/types';
 import { LaunchFailureAlerts } from '../../components/LaunchFailureAlerts';
+import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
@@ -108,7 +109,7 @@ function useRememberedScroll(ref: RefObject<HTMLElement | null>, tab: PriorityTa
 
 export default function NotificationsView({ emptyAction }: NotificationsViewProps) {
   const workspaces = useSessionStore(state => state.meta?.workspaces);
-  const rawLaunchFailures = useSessionStore(state => state.meta?.launch_failures);
+  const launchFailures = useVisibleLaunchFailures();
   const serverTime = useSessionStore(state => state.meta?.server_time_ms);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
@@ -117,11 +118,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
   const setTab = useUiStore(state => state.setPriorityTab);
-  const dismissedLaunchFailures = useUiStore(state => state.dismissedLaunchFailures);
-  const launchFailures = useMemo(
-    () => (rawLaunchFailures ?? []).filter(failure => !dismissedLaunchFailures[failure.id]),
-    [rawLaunchFailures, dismissedLaunchFailures],
-  );
 
   const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
   // Retire optimistic dismissals once the server stream moves past the dismissed target.
@@ -532,7 +528,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
             </section>
           ) : (
             <>
-              <LaunchFailureAlerts failures={launchFailures} rows={sessionsById} from="priority" />
+              <LaunchFailureAlerts rows={sessionsById} from="priority" />
               {entries.length > 0 && (
                 <ul role="list" className="flex min-w-0 flex-col gap-3">
                   {entries.map(entry => {

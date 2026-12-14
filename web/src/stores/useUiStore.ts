@@ -262,10 +262,6 @@ interface UiState {
   /** A requested decision to scroll to and activate once its card renders in Priority → Decisions. */
   pendingDecisionId: string | null;
   setPendingDecisionId: (id: string | null) => void;
-  /** Launch failure alerts dismissed in this tab, shared between Priority and Workspaces. */
-  dismissedLaunchFailures: Record<string, true>;
-  dismissLaunchFailure: (id: string) => void;
-  clearDismissedLaunchFailures: () => void;
   /** Decision Card interaction state by decision id; it survives Open Session and Back. */
   decisionDrafts: Record<string, DecisionDraft>;
   setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
@@ -354,17 +350,6 @@ export const useUiStore = create<UiState>((set, get) => ({
   setActiveDecisionId: activeDecisionId => set({ activeDecisionId }),
   pendingDecisionId: null,
   setPendingDecisionId: pendingDecisionId => set({ pendingDecisionId }),
-  dismissedLaunchFailures: {},
-  dismissLaunchFailure: id =>
-    set(state =>
-      state.dismissedLaunchFailures[id]
-        ? state
-        : { dismissedLaunchFailures: { ...state.dismissedLaunchFailures, [id]: true } },
-    ),
-  clearDismissedLaunchFailures: () =>
-    set(state =>
-      Object.keys(state.dismissedLaunchFailures).length === 0 ? state : { dismissedLaunchFailures: {} },
-    ),
   decisionDrafts: {},
   setDecisionDraft: (decisionId, patch) =>
     set(state => ({

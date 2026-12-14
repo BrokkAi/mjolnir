@@ -116,7 +116,7 @@ const originalDispatch = useSessionStore.getState().dispatchAction;
 beforeAll(loadScreens, 60_000);
 
 beforeEach(() => {
-  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, pendingDecisionId: null, dismissedLaunchFailures: {}, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
+  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, pendingDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
 });
 afterEach(() => {
   cleanup();
@@ -1417,6 +1417,7 @@ describe('Decisions tab', () => {
       },
     }));
     render(<NotificationsView />);
+    expect(useSessionStore.getState().attentionCount).toBe(1);
     expect(screen.getByText('1 awaiting you')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Activity (1)' })).toBeInTheDocument();
     expect(screen.getByText('A session could not be started')).toBeInTheDocument();
@@ -1424,6 +1425,7 @@ describe('Decisions tab', () => {
     expect(screen.queryByText('All caught up')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss launch failure' }));
+    expect(useSessionStore.getState().attentionCount).toBe(0);
     expect(screen.queryByText('A session could not be started')).not.toBeInTheDocument();
     expect(screen.getByText('All caught up')).toBeInTheDocument();
   });

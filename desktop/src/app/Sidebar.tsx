@@ -232,7 +232,6 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched, decisionCo
             {decisions > 0 && (
               <button
                 type="button"
-                tabIndex={-1}
                 title={t('Open priority')}
                 onClick={event => {
                   event.stopPropagation();
@@ -242,7 +241,7 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched, decisionCo
                     decisionId: newestDecisionForSession(state.decisionCards, state.sessionsById, row.id)?.decision_id ?? null,
                   });
                 }}
-                className="shrink-0 text-accent hover:underline"
+                className="shrink-0 rounded text-accent hover:underline focus-visible:underline focus-visible:outline-none"
               >
                 · {tn(decisions, '%d decision', '%d decisions', decisions)}
               </button>

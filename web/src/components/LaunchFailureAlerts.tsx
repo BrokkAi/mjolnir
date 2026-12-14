@@ -3,23 +3,22 @@
 // web viewer surface the same alerts that `attentionCount` counts.
 
 import { TriangleAlert, X } from 'lucide-react';
-import type { SessionRow, ViewerLaunchFailure } from '../api/types';
+import type { SessionRow } from '../api/types';
 import { t } from '../l10n';
+import { useSessionStore } from '../stores/useSessionStore';
 import { useUiStore } from '../stores/useUiStore';
+import { useVisibleLaunchFailures } from './shell/useSessionSelectors';
 
 export function LaunchFailureAlerts({
-  failures,
   rows,
   from,
 }: {
-  failures: readonly ViewerLaunchFailure[];
   rows: Record<string, SessionRow>;
   from?: 'priority';
 }) {
-  const dismissed = useUiStore(state => state.dismissedLaunchFailures);
-  const dismiss = useUiStore(state => state.dismissLaunchFailure);
+  const visible = useVisibleLaunchFailures();
+  const dismiss = useSessionStore(state => state.dismissLaunchFailure);
   const navigate = useUiStore(state => state.navigate);
-  const visible = failures.filter(failure => !dismissed[failure.id]);
   if (visible.length === 0) return null;
   return (
     <section aria-label={t('Launch failures')} className="flex min-w-0 flex-col gap-2">
