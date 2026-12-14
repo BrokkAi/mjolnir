@@ -114,6 +114,15 @@ def main():
         def record():
             return terminal_request("GET", f"/sessions/{session}/record")["record"]
 
+        def mirror():
+            # The session's published mirror: (generation, manifest, sealed).
+            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                row = db.execute("""SELECT m.generation, m.manifest_json,
+                    EXISTS(SELECT 1 FROM session_mirror_seals s
+                        WHERE s.session_id=m.session_id AND s.generation=m.generation)
+                    FROM session_mirrors m WHERE m.session_id=?""", (session,)).fetchone()
+            return (row[0], json.loads(row[1]), row[2]) if row else None
+
         open_fault = lab.runtime_root / "fail-harness-load"
         if args.case == "dead-worker-error":
             bridge = lab.runtime_root / "fake_acp.py"
@@ -251,14 +260,6 @@ def main():
             blocked = json.loads(run("suspend", "--session", session, "--dry-run", "--json").stdout)
             kinds = {blocker["kind"] for blocker in blocked["blockers"]}
             assert {"hidden_tracked_edits", "unrepresented_git_state"} <= kinds, blocked
-            def mirror():
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-                    row = db.execute("""SELECT m.generation, m.manifest_json,
-                        EXISTS(SELECT 1 FROM session_mirror_seals s
-                            WHERE s.session_id=m.session_id AND s.generation=m.generation)
-                        FROM session_mirrors m WHERE m.session_id=?""", (session,)).fetchone()
-                return (row[0], json.loads(row[1]), row[2]) if row else None
-
             prior = wait_for(lambda: m if (m := mirror()) and
                              any(f["path"].startswith("git/") for f in m[1]["files"]) else None,
                              "periodic Git mirror before history-only suspend")
@@ -516,15 +517,24 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
                 assert not root.exists(), root
             assert writer.wait(timeout=WAIT) < 0, "capture left the marked writer running"
             assert harness_opens() == opens, harness_opens()
-            saved = stopped["checkpoint"]
-            archive = Path(saved["archive_path"])
-            assert hashlib.sha256(archive.read_bytes()).hexdigest() == saved["sha256"]
-            assert set(archive.parent.glob("*.zip")) == {archive}
-            with zipfile.ZipFile(archive) as bundle:
-                canonical = json.loads(bundle.read("canonical/session.json"))
-            assert canonical["event_frontier"] == saved["event_frontier"]
-            assert journal_marker in json.dumps(canonical["transcript"])
+            if checkpoint is None:
+                # Suspend publishes a mirror generation and writes no archive.
+                # Resume restores that generation; the restored content is
+                # checked after resume below.
+                assert stopped.get("checkpoint") is None, stopped
+                _, manifest, sealed = mirror()
+                assert sealed, "suspend generation was not sealed"
+                assert not manifest["history_only"], manifest
+                assert any(file["path"].startswith("git/") for file in manifest["files"]), manifest
             if checkpoint is not None:
+                saved = stopped["checkpoint"]
+                archive = Path(saved["archive_path"])
+                assert hashlib.sha256(archive.read_bytes()).hexdigest() == saved["sha256"]
+                assert set(archive.parent.glob("*.zip")) == {archive}
+                with zipfile.ZipFile(archive) as bundle:
+                    canonical = json.loads(bundle.read("canonical/session.json"))
+                assert canonical["event_frontier"] == saved["event_frontier"]
+                assert journal_marker in json.dumps(canonical["transcript"])
                 assert saved == checkpoint, (saved, checkpoint)
                 daemon_logs = lab.data / "logs"
                 exports = [line for log in daemon_logs.glob("mj-daemon-*.log")
