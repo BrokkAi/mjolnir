@@ -1716,6 +1716,11 @@
       ],
       "other": "%d VMs"
     },
+    "%d above · %d below · PgUp/PgDn scroll": {
+      "in": [
+        "internal/tui/setup_render.go"
+      ]
+    },
     "%d attached client": {
       "in": [
         "internal/cli/main.go"
@@ -1843,6 +1848,12 @@
       ],
       "other": "%d leftover scratch index files"
     },
+    "%d line above · PgUp scrolls": {
+      "in": [
+        "internal/tui/setup_render.go"
+      ],
+      "other": "%d lines above · PgUp scrolls"
+    },
     "%d match": {
       "in": [
         "internal/tui/resume.go"
@@ -1872,6 +1883,12 @@
         "internal/core/subagent.go",
         "internal/tui/surface_controls.go"
       ]
+    },
+    "%d more line below · PgDn scrolls": {
+      "in": [
+        "internal/tui/setup_render.go"
+      ],
+      "other": "%d more lines below · PgDn scrolls"
     },
     "%d mount": {
       "in": [

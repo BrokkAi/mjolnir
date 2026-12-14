@@ -212,20 +212,22 @@ def main():
                                "raw session to stop")
             assert launch_file.is_file(), f"launch record disappeared on suspend: {launch_file}"
             assert untracked.read_text() == "keep untracked\n"
-            with zipfile.ZipFile(stopped["checkpoint"]["archive_path"]) as archive:
-                manifest = json.loads(archive.read("manifest.json"))
-                assert manifest["schema_version"] == 15, manifest
-                repository, = manifest["repositories"]
-                assert repository["origin_delta_pack_path"] in archive.namelist()
-                delta = repository["origin_delta"]
-                assert "refs/heads/post-launch-branch" in delta["refs"], delta["refs"]
-                assert "refs/heads/pre-launch-branch" not in delta["refs"], delta["refs"]
-                assert len(delta["stash"]) == 1, delta["stash"]
+            assert stopped.get("checkpoint") is None, stopped
+            _, manifest, sealed = mirror()
+            assert sealed, "suspend generation was not sealed"
+            assert not manifest["history_only"], manifest
+            assert any(file["path"].startswith("git/") for file in manifest["files"]), manifest
 
             (lab.project / "README.md").write_text("edited while suspended\n")
             run("resume", "--session", session, "--json")
             wait_for(lambda: record()["state"] == "running", "resumed raw worker ready")
             assert (lab.project / "README.md").read_text() == "edited while suspended\n"
+            # The restored refs and stash are the ones the archive used to
+            # describe: the branch and the stash made after launch.
+            branches = git(lab.project, "branch", "--format=%(refname:short)").stdout.split()
+            assert "post-launch-branch" in branches, branches
+            stashes = git(lab.project, "stash", "list", "--format=%gs").stdout
+            assert "post-launch stash" in stashes, stashes
 
             run("destroy", "--session", session)
             session = None
@@ -257,6 +259,9 @@ def main():
             tracked.write_text("workspace changes intentionally discarded\n")
             external = lab.runtime_root / "external-worktree"
             git(checkout, "worktree", "add", "--detach", external)
+            # An unlocked external worktree is captured in place, so only a
+            # locked one is unrepresented Git state.
+            git(checkout, "worktree", "lock", "--reason", "origin-delta fixture", external)
             blocked = json.loads(run("suspend", "--session", session, "--dry-run", "--json").stdout)
             kinds = {blocker["kind"] for blocker in blocked["blockers"]}
             assert {"hidden_tracked_edits", "unrepresented_git_state"} <= kinds, blocked
@@ -677,12 +682,11 @@ while True:
         stopped = wait_for(lambda: row if (row := record())["state"] == "stopped" else None,
                            "session to stop")
         assert not checkout.exists(), str(checkout)
-        with zipfile.ZipFile(stopped["checkpoint"]["archive_path"]) as archive:
-            manifest = json.loads(archive.read("manifest.json"))
-            assert manifest["schema_version"] == 15, manifest
-            repository, = manifest["repositories"]
-            assert repository["origin_delta_pack_path"] in archive.namelist()
-            assert "untracked_tar_path" not in repository
+        assert stopped.get("checkpoint") is None, stopped
+        _, manifest, sealed = mirror()
+        assert sealed, "suspend generation was not sealed"
+        assert not manifest["history_only"], manifest
+        assert any(file["path"].startswith("git/") for file in manifest["files"]), manifest
 
         run("resume", "--session", session, "--json")
         wait_for(lambda: record()["state"] == "running", "resumed worker ready")
