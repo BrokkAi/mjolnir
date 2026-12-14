@@ -16998,7 +16998,7 @@
         "internal/cli/daemon_choice.go"
       ]
     },
-    "This daemon has no usable pinned Windows worker for this host. Install the matching worker and restart the daemon, then retry destroy.": {
+    "This daemon has no usable pinned Windows worker for this host. Install the matching worker, restart the Mjolnir daemon, then try again.": {
       "in": [
         "internal/workerstaging/windows_cleanup_prepare.go"
       ]

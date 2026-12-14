@@ -1607,3 +1607,55 @@ esac
 		}
 	}
 }
+
+func TestWindowsWakeWithMissingPinnedWorkerGivesNeutralGuidance(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nprintf 'MJOLNIR-SSH-SESSION-STARTED\\nAMD64\\n'\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Error: "no worker at daemon startup"},
+	}})
+	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = win
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("wake missing pin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("1123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateParked)
+	child.TargetTemplateID = "win"
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `workspaces\` + parent.ID, WorkerID: &child.ID}
+	runtime := core.TargetRuntimeSettingsFromTemplate(win)
+	child.TargetRuntime = &runtime
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	err = state.UnparkSubagent(t.Context(), child.ID)
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("wake error is not a refusal: %v", err)
+	}
+	message := refusal.Message()
+	if !strings.Contains(message, "restart the Mjolnir daemon") || !strings.Contains(message, "try again") || strings.Contains(strings.ToLower(message), "destroy") {
+		t.Fatalf("wake refusal = %q", message)
+	}
+}

@@ -48,6 +48,6 @@ func PrepareWindowsCleanupWorker(executor core.CommandExecutor, locator *core.Ta
 var errWindowsWorkerPinUnavailable = fmt.Errorf("Windows worker pin unavailable: %w", ErrWindowsWorkerNeedsPreparation)
 
 func windowsWorkerPinFailure(cause error) error {
-	refusal := core.RefusalPreconditionf("This daemon has no usable pinned Windows worker for this host. Install the matching worker and restart the daemon, then retry destroy.").Wrap(errWindowsWorkerPinUnavailable)
+	refusal := core.RefusalPreconditionf("This daemon has no usable pinned Windows worker for this host. Install the matching worker, restart the Mjolnir daemon, then try again.").Wrap(errWindowsWorkerPinUnavailable)
 	return fmt.Errorf("%w: %w", cause, refusal)
 }
