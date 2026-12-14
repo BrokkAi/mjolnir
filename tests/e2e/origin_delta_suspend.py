@@ -365,10 +365,10 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
 
             hook_reached = lab.hooks / f"{lab.hook_name}.reached"
 
-            def pause_suspend():
+            def pause_suspend(*flags):
                 checkpoint_hook.unlink(missing_ok=True)
                 hook_reached.unlink(missing_ok=True)
-                run("suspend", "--session", session)
+                run("suspend", "--session", session, *flags)
                 wait_for(hook_reached.exists, lab.hook_name)
                 assert hook_reached.read_text().strip() == f"pid={daemon_pid()}"
                 row = record()
@@ -469,7 +469,9 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
             opens = harness_opens()
             old_daemon = daemon_pid()
             old_worker = worker_pid() if not retry_error else None
-            closing = pause_suspend()
+            # The live race suspends a running turn, which the API refuses
+            # unless the caller interrupts it.
+            closing = pause_suspend("--interrupt") if live_race else pause_suspend()
             checkpoint = closing.get("checkpoint")
             dead_capture = args.case == "verified-before-destroy-dead-capture"
             if dead_capture or args.case == "verified-before-destroy":
