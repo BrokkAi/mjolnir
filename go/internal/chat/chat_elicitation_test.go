@@ -1670,6 +1670,119 @@ func TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules(t *testin
 		elAccept(map[string]core.ElicitationValue{"question_0": core.ElicitationValueString("alpha")}))
 }
 
+func TestAScrolledShortQuestionKeepsItsTitlePinnedWithItsInput(t *testing.T) {
+	request := elRequest(elTextKind(), true)
+	request.Fields[0].Description = elText("Pick one implementation approach")
+	dialog := newElicitationDialog(request)
+	before := elBufferText(elRenderedInPane(dialog, 64, 5))
+	if !strings.Contains(before, "Architecture") {
+		t.Fatalf("field title missing before scroll:\n%s", before)
+	}
+	elKey(dialog, tea.KeyPgDown, 0)
+	if dialog.view.messageMaxScroll != 0 || dialog.view.messageScroll != 0 {
+		t.Fatalf("one-row prompt exposed hidden scroll: scroll=%d max=%d", dialog.view.messageScroll, dialog.view.messageMaxScroll)
+	}
+	after := elBufferText(elRenderedInPane(dialog, 64, 5))
+	for _, want := range []string{"Architecture", ">", "Confirm"} {
+		if !strings.Contains(after, want) {
+			t.Fatalf("%q missing after paging the short prompt:\n%s", want, after)
+		}
+	}
+	// Scrolling back to the top leaves the title there without a second copy.
+	elKey(dialog, tea.KeyPgUp, 0)
+	top := elBufferText(elRenderedInPane(dialog, 64, 5))
+	if got := strings.Count(top, "Architecture"); got != 1 {
+		t.Fatalf("field title appears %d times at the top:\n%s", got, top)
+	}
+}
+
+func TestScrolledQuestionKeepsTitlePinnedAndBodySelectable(t *testing.T) {
+	request := elRequest(elTextKind(), true)
+	request.Fields[0].Description = elText("Pick one implementation approach")
+	request.Message = "message line one\nmessage line two\nmessage line three\nmessage line four"
+	dialog := newElicitationDialog(request)
+	render := func() (*uv.Buffer, *FrameSurfaces) {
+		buffer := uv.NewBuffer(48, 12)
+		frame := NewFrame(buffer)
+		surfaces := NewFrameSurfaces()
+		renderElicitationIn(frame, dialog, &surfaces, frame.Area(), true)
+		return buffer, &surfaces
+	}
+	before, surfaces := render()
+	pane := surfaces.Surface(SurfaceIdElicitationMessage{})
+	if pane == nil || pane.Rect.Dy() < 1 {
+		t.Fatalf("message pane = %#v\n%s", pane, elBufferText(before))
+	}
+	headingY := pane.Rect.Min.Y - 1
+	if headingY < 0 {
+		t.Fatal("no row above the selectable body for the pinned heading")
+	}
+	if hit := surfaces.SurfaceAt(pane.Rect.Min.X, headingY); hit == nil {
+		t.Fatalf("pinned heading has no surface:\n%s", elBufferText(before))
+	} else if _, ok := hit.ID.(SurfaceIdElicitationHeading); !ok {
+		t.Fatalf("pinned heading surface = %#v, want ElicitationHeading", hit.ID)
+	}
+	// The wheel over the pinned heading scrolls the message body.
+	dialog.handleMouse(tea.MouseWheelMsg{X: pane.Rect.Min.X, Y: headingY, Button: tea.MouseWheelDown})
+	if dialog.view.messageScroll == 0 {
+		t.Fatal("wheel over the pinned heading did not scroll the message")
+	}
+	buffer, surfaces := render()
+	pane = surfaces.Surface(SurfaceIdElicitationMessage{})
+	if pane == nil {
+		t.Fatal("scrolled message pane is missing")
+	}
+	text := elBufferText(buffer)
+	if !strings.Contains(text, "Architecture") {
+		t.Fatalf("pinned title missing after scroll:\n%s", text)
+	}
+	// Copying the top visible body row returns that row, not the pinned title.
+	selected := SelectionRange{
+		Start: NewContentPos(pane.TopRow, 0),
+		End:   NewContentPos(pane.TopRow, pane.Rect.Dx()-1),
+	}
+	got := strings.TrimSpace(dialog.selectionText(&selected, pane.Rect.Dx()))
+	drawn := strings.TrimSpace(elBufferRow(buffer, pane.Rect.Min.Y, pane.Rect.Min.X, pane.Rect.Max.X))
+	if got != drawn {
+		t.Fatalf("selection copied %q, drawn row is %q", got, drawn)
+	}
+	if strings.Contains(got, "Architecture") {
+		t.Fatalf("selection copied the pinned title instead of body text: %q", got)
+	}
+	// The footer range counts only the six scrolling body rows (description,
+	// separator, and four message lines), not the pinned heading.
+	footer := elBufferText(buffer)
+	if !strings.Contains(footer, "Text ") || !strings.Contains(footer, "/6 ") || strings.Contains(footer, "/7 ") {
+		t.Fatalf("body range footer names the wrong rows:\n%s", footer)
+	}
+}
+
+func TestWrappedQuestionTitleStaysFullyPinnedWhilePaging(t *testing.T) {
+	request := elRequest(elTextKind(), true)
+	request.Fields[0].Title = "A long question title that wraps across several rows when narrow"
+	request.Message = "first body line\nsecond body line\nthird body line\nfourth body line"
+	dialog := newElicitationDialog(request)
+	before := elBufferText(elRenderedInPane(dialog, 32, 14))
+	for _, want := range []string{"A long question title", "wraps across", "narrow"} {
+		if !strings.Contains(before, want) {
+			t.Fatalf("wrapped title %q missing before paging:\n%s", want, before)
+		}
+	}
+	elKey(dialog, tea.KeyPgDown, 0)
+	if dialog.view.messageScroll == 0 {
+		t.Fatalf("paging did not scroll the body:\n%s", before)
+	}
+	after := elBufferText(elRenderedInPane(dialog, 32, 14))
+	for _, want := range []string{"A long question title", "wraps across", "narrow"} {
+		if !strings.Contains(after, want) {
+			t.Fatalf("wrapped title %q missing after paging:\n%s", want, after)
+		}
+	}
+	if !strings.Contains(after, "third body line") || !strings.Contains(after, "fourth body line") {
+		t.Fatalf("scrolled body text missing after paging:\n%s", after)
+	}
+}
+
 func TestMultilineQuestionTextWrapsScrollsAndSurvivesResize(t *testing.T) {
 	request := elPairedRequest(1, false)
 	details := make([]string, 100)

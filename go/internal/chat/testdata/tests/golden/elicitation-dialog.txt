@@ -619,7 +619,7 @@ skip: Err("this permission request offers no one-time rejection to skip with; ch
 │Question 1                                                │
 │> custom draft                                            │
 │  Confirm     Decline     Cancel                          │
-│Text 1–1/4 · PgUp/PgDn or wheel scroll · Space toggle · En│
+│Tab controls · ↑/↓ choose · Space toggle · Enter answer · │
 ╰──────────────────────────────────────────────────────────╯
 focused value=[Multi({}), Text(TextInput { value: "custom draft", cursor: 12, kill_buffer: "", chain_kill: false, max_chars: None, filter: Any, multiline: false, preferred_column: None, history: None })]
 
