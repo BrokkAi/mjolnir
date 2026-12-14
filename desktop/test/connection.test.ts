@@ -355,41 +355,27 @@ test('a scoped action is refused if the selected connection changes during admis
   assert.equal(sends, 0);
 });
 
-test('a scoped request retries an ambiguous transport failure only with idempotent opt-in', async () => {
-  async function run(retryOnTransportError: boolean | undefined): Promise<number> {
-    const connections = new Connections({
-      fetch: async () => new Response(null, { status: 204 }),
-      findLocal: async () => ({ path: 'mj', prefix: [] }),
-      env: process.env,
-      // Start on a remote to avoid discovery or a listener; below, model a
-      // selected local target so the scoped retry policy is exercised.
-      load: async () => ({
-        activeId: 'remote-1',
-        remotes: [{ id: 'remote-1', name: 'first', origin: 'http://daemon.invalid', cookie: null }],
-      }),
-      save: async () => undefined,
-      onChange: () => undefined,
-    });
-    await connections.start();
-    Object.defineProperty(connections, 'activeIsLocal', { get: () => true });
-    connections.target = () => ({ origin: 'http://daemon.invalid', cookie: null });
-    connections.refreshLocal = async () => undefined;
-
-    let sends = 0;
-    const response = await forward(
-      new Request('mj://app/api/v1/action', { method: 'POST', body: 'do it' }),
-      connections,
-      async () => {
-        sends++;
-        if (sends === 1) throw new Error('connection reset after delivery');
-        return new Response('retried');
-      },
-      { current: () => true, retryOnTransportError },
-    );
-    assert.equal(response.status, retryOnTransportError ? 200 : 502);
-    return sends;
-  }
-
-  assert.equal(await run(undefined), 1);
-  assert.equal(await run(true), 2);
+test('a lost AFK response cannot replay the lock after the operator has returned', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => { throw new Error('discovery unavailable'); },
+    env: process.env,
+    load: async () => ({ activeId: 'local', remotes: [] }),
+    save: async () => undefined,
+  });
+  await connections.start();
+  const local = { origin: 'http://localhost', cookie: null };
+  connections.target = () => local;
+  let sends = 0;
+  const response = await forward(
+    new Request('mj://app/api/v1/actions', { method: 'POST', body: JSON.stringify({ action: 'set-operator-away', away: true }) }),
+    connections,
+    async () => {
+      sends++;
+      throw new Error('connection reset after delivery');
+    },
+    { current: () => true },
+  );
+  assert.equal(response.status, 502);
+  assert.equal(sends, 1);
 });

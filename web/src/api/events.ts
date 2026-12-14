@@ -54,11 +54,12 @@ export class ViewerEventStream {
   private source: EventSource | undefined;
   private sourceListeners: { source: EventSource; open: EventListener; runtime: EventListener; error: EventListener } | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private timerFresh = false;
+  /** A failed replay needs a replacement snapshot, even across wake and retries. */
+  private needsSnapshot = false;
   private delay = MIN_BACKOFF_MS;
   private running = false;
   /** A reconnect is owed but was held back (tab hidden or browser offline). */
-  private owed: { fresh: boolean } | undefined;
+  private owed = false;
   private status: StreamStatus = 'idle';
   private readonly env: Required<StreamEnvironment>;
 
@@ -84,12 +85,13 @@ export class ViewerEventStream {
     document.addEventListener('visibilitychange', this.onVisibility);
     window.addEventListener('online', this.onOnline);
     window.addEventListener('offline', this.onOffline);
-    this.connect(false);
+    this.connect();
   }
 
   stop(): void {
     this.running = false;
-    this.owed = undefined;
+    this.needsSnapshot = false;
+    this.owed = false;
     this.clearTimer();
     this.closeSource();
     document.removeEventListener('visibilitychange', this.onVisibility);
@@ -103,22 +105,22 @@ export class ViewerEventStream {
     if (!this.running) return;
     this.clearTimer();
     this.closeSource();
-    this.connect(true);
+    this.needsSnapshot = true;
+    this.connect();
   }
 
   /** Reconnect from the caller's latest cursor, bypassing any pending backoff. */
   reconnectNow(): void {
     if (!this.running) return;
-    const fresh = this.owed?.fresh ?? (this.timer !== undefined && this.timerFresh);
     this.clearTimer();
     this.closeSource();
     this.delay = MIN_BACKOFF_MS;
     if (!this.env.isOnline()) {
-      this.owed = { fresh };
+      this.owed = true;
       this.setStatus('offline');
       return;
     }
-    this.connect(fresh);
+    this.connect();
   }
 
   private setStatus(status: StreamStatus): void {
@@ -147,13 +149,13 @@ export class ViewerEventStream {
     }
   }
 
-  private connect(fresh: boolean): void {
+  private connect(): void {
     if (!this.running) return;
     this.clearTimer();
     this.closeSource();
-    this.owed = undefined;
+    this.owed = false;
     this.setStatus(this.status === 'live' || this.status === 'reconnecting' ? 'reconnecting' : 'connecting');
-    const source = new this.env.EventSource(eventsUrl(fresh ? null : this.handlers.getCursor(), fresh ? null : this.handlers.getDecisionCardsCursor?.() ?? null));
+    const source = new this.env.EventSource(eventsUrl(this.needsSnapshot ? null : this.handlers.getCursor(), this.needsSnapshot ? null : this.handlers.getDecisionCardsCursor?.() ?? null));
     this.source = source;
     let applied = false;
     const open: EventListener = () => {
@@ -163,7 +165,9 @@ export class ViewerEventStream {
     const runtime: EventListener = event => {
       if (this.source !== source) return;
       try {
-        this.handlers.onFrame(JSON.parse((event as MessageEvent<string>).data) as ViewerFrame);
+        const frame = JSON.parse((event as MessageEvent<string>).data) as ViewerFrame;
+        this.handlers.onFrame(frame);
+        if (frame.kind === 'snapshot' && this.source === source) this.needsSnapshot = false;
       } catch (error) {
         console.error('Runtime stream requires a new snapshot', error);
         this.fail(source, error instanceof UnknownInternedReferenceError);
@@ -190,18 +194,19 @@ export class ViewerEventStream {
   private fail(source: EventSource, fresh: boolean): void {
     if (this.source !== source) return;
     this.closeSource();
-    this.scheduleReconnect(fresh);
+    this.needsSnapshot ||= fresh;
+    this.scheduleReconnect();
   }
 
-  private scheduleReconnect(fresh: boolean): void {
+  private scheduleReconnect(): void {
     if (!this.running) return;
     if (!this.env.isOnline()) {
-      this.owed = { fresh };
+      this.owed = true;
       this.setStatus('offline');
       return;
     }
     if (!this.env.isVisible()) {
-      this.owed = { fresh };
+      this.owed = true;
       this.setStatus('paused');
       return;
     }
@@ -209,10 +214,9 @@ export class ViewerEventStream {
     const delay = this.delay;
     this.delay = Math.min(this.delay * 2, MAX_BACKOFF_MS);
     this.clearTimer();
-    this.timerFresh = fresh;
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      this.connect(fresh);
+      this.connect();
     }, delay);
   }
 
@@ -220,9 +224,8 @@ export class ViewerEventStream {
   private resumeOwed(): void {
     if (!this.running || !this.owed) return;
     if (!this.env.isOnline() || !this.env.isVisible()) return;
-    const { fresh } = this.owed;
     this.delay = MIN_BACKOFF_MS;
-    this.connect(fresh);
+    this.connect();
   }
 
   private onVisibility(): void {
@@ -230,7 +233,7 @@ export class ViewerEventStream {
       // Hold a pending backoff while hidden; the open stream, if any, stays.
       if (this.timer !== undefined) {
         this.clearTimer();
-        this.owed = { fresh: this.timerFresh };
+        this.owed = true;
         this.setStatus('paused');
       }
       return;
@@ -246,10 +249,9 @@ export class ViewerEventStream {
     if (!this.running) return;
     // A connection open when the browser goes offline may never report an
     // error. Close it and resume from the applied cursor when connectivity returns.
-    const fresh = this.owed?.fresh ?? (this.timer !== undefined && this.timerFresh);
     this.clearTimer();
     this.closeSource();
-    this.owed = { fresh };
+    this.owed = true;
     this.setStatus('offline');
   }
 }

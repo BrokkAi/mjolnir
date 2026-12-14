@@ -178,7 +178,9 @@ describe('ViewerEventStream.reconnectNow', () => {
       const freshStream = new ViewerEventStream(
         {
           getCursor: () => cursor,
-          onFrame: () => { throw new UnknownInternedReferenceError('missing'); },
+          onFrame: frame => {
+            if (frame.kind !== 'snapshot') throw new UnknownInternedReferenceError('missing');
+          },
           onStatus: () => {},
         },
         {
@@ -188,11 +190,20 @@ describe('ViewerEventStream.reconnectNow', () => {
         },
       );
       freshStream.start();
-      // Frame error schedules a fresh snapshot backoff (timerFresh = true) while cursor is still set.
+      // The failed frame leaves a cursor that cannot be replayed.
       TestEventSource.instances[0].emit('runtime', '{}');
       freshStream.reconnectNow();
       expect(TestEventSource.instances).toHaveLength(2);
       expect(TestEventSource.instances[1].url).not.toContain('since=');
+      TestEventSource.instances[1].emit('open');
+      freshStream.reconnectNow();
+      expect(TestEventSource.instances[2].url).not.toContain('since=');
+      TestEventSource.instances[2].emit('error');
+      vi.advanceTimersByTime(MIN_BACKOFF_MS);
+      expect(TestEventSource.instances[3].url).not.toContain('since=');
+      TestEventSource.instances[3].emit('runtime', '{"kind":"snapshot"}');
+      freshStream.reconnectNow();
+      expect(TestEventSource.instances[4].url).toContain('since=inc%3A1');
       freshStream.stop();
     } finally {
       warn.mockRestore();

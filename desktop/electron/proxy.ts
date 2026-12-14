@@ -80,8 +80,6 @@ export function isDaemonPath(pathname: string): boolean {
 
 interface ForwardScope {
   current(): boolean;
-  /** Only idempotent scoped actions may be sent again after a lost response. */
-  retryOnTransportError?: boolean;
 }
 
 export async function forward(request: Request, connections: Connections, fetchImpl: Fetch, scope?: ForwardScope): Promise<Response> {
@@ -133,7 +131,9 @@ export async function forward(request: Request, connections: Connections, fetchI
     }
   } catch (error) {
     if (request.signal.aborted) throw error;
-    if (!connections.activeIsLocal || (scope && !scope.retryOnTransportError)) {
+    // The daemon may already have applied a scoped mutation. Only an explicit
+    // refusal (above) authorizes replay, even when setting a boolean.
+    if (scope || !connections.activeIsLocal) {
       return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
     }
     // Nothing answered at the local address: the daemon stopped, or restarted

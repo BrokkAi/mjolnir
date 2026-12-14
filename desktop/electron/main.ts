@@ -408,6 +408,11 @@ function createWindow(): void {
   let unresponsiveTimer: ReturnType<typeof setTimeout> | undefined;
   let unresponsivePromptOpen = false;
   let unresponsive = false;
+  const reloadRenderer = () => {
+    if (quitting || created.isDestroyed() || window !== created) return;
+    if (created.webContents.getURL()) created.webContents.reload();
+    else void created.loadURL(APP_URL);
+  };
   const recordBounds = () => {
     if (!created.isDestroyed() && !created.isMinimized() && !created.isMaximized() && !created.isFullScreen()) {
       windowState.update({ bounds: created.getNormalBounds() });
@@ -452,13 +457,13 @@ function createWindow(): void {
     if (decision.action === 'reload') {
       crashReloadTimer = setTimeout(() => {
         crashReloadTimer = undefined;
-        if (!quitting && !created.isDestroyed() && window === created) void created.loadURL(APP_URL);
+        reloadRenderer();
       }, decision.delayMs);
     } else if (!crashPromptOpen) {
       crashPromptOpen = true;
       void dialog.showMessageBox(created, { type: 'error', title: t('Mjolnir stopped unexpectedly'), message: t('The Mjolnir window stopped unexpectedly.'), detail: tf('Reason: %s (exit code %d).', details.reason, details.exitCode), buttons: [t('Reload'), t('Quit')], defaultId: 0, cancelId: 1 }).then(({ response }) => {
         crashPromptOpen = false;
-        if (response === 0 && !created.isDestroyed()) { crashRecovery.reset(); void created.loadURL(APP_URL); }
+        if (response === 0 && !created.isDestroyed()) { crashRecovery.reset(); reloadRenderer(); }
         else if (!created.isDestroyed()) app.quit();
       });
     }
@@ -472,7 +477,7 @@ function createWindow(): void {
       unresponsivePromptOpen = true;
       void dialog.showMessageBox(created, { type: 'warning', title: t('Mjolnir is not responding'), message: t('The Mjolnir window is not responding.'), detail: t('You can wait for it to recover, or reload the window (unsent local UI state may be lost).'), buttons: [t('Wait'), t('Reload')], defaultId: 0, cancelId: 0 }).then(({ response }) => {
         unresponsivePromptOpen = false;
-        if (response === 1 && !created.isDestroyed()) void created.loadURL(APP_URL);
+        if (response === 1) reloadRenderer();
       });
     }, 15_000);
   });
@@ -665,7 +670,6 @@ async function setOperatorAwayFromMain(): Promise<void> {
     });
     const response = await forward(request, connections, daemonFetch, {
       current: () => id === connections.selectedId,
-      retryOnTransportError: true,
     });
     if (response.ok) {
       await response.body?.cancel();
