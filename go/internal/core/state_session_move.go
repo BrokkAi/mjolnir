@@ -1328,6 +1328,15 @@ func stateRefuseNullMembers(data []byte, members [][2]string) error {
 	return nil
 }
 
+// QuotaContinuationCommandID is the command id an in-place quota Move resumes
+// the session with.
+func (o *MoveOperation) QuotaContinuationCommandID() string {
+	if o.InPlaceContinuationCommandID != nil {
+		return *o.InPlaceContinuationCommandID
+	}
+	return GeneratedPromptQuotaRetry.CommandID(o.OperationID)
+}
+
 // QueueCommandIDs is every command a retained Move queue can resubmit,
 // including quota continuation.
 func (o *MoveOperation) QueueCommandIDs(canonical *CanonicalSessionSnapshot) map[string]struct{} {

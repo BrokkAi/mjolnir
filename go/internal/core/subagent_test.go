@@ -42,6 +42,22 @@ func subagentTestDecodeAction(t *testing.T, text string) SubagentToolAction {
 	return action
 }
 
+func TestSubagentKindRecoversQuota(t *testing.T) {
+	for _, test := range []struct {
+		kind SubagentKind
+		want bool
+	}{
+		{SubagentKindWorker, true},
+		{SubagentKindOracle, true},
+		{SubagentKindReviewer, false},
+		{SubagentKind(""), false},
+	} {
+		if got := test.kind.RecoversQuota(); got != test.want {
+			t.Fatalf("%q RecoversQuota = %v, want %v", test.kind, got, test.want)
+		}
+	}
+}
+
 func TestReadRemoteKeepsItsRangeOnTheWire(t *testing.T) {
 	text := `{"action":"read_remote","params":{"session_id":"s-1","path":"notes.txt","start_line":5,"byte_offset":3}}`
 	action := subagentTestDecodeAction(t, text)

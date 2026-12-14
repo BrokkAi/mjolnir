@@ -385,6 +385,64 @@ func OraclePoolChildren(owner string) ([]OraclePoolChild, error) {
 	return children, rows.Err()
 }
 
+func oraclePoolHandbackAnswersWith(tx Queryer, childID, handbackCmd, expectedInput string, carrier *string) (bool, error) {
+	answers := func(command string) bool {
+		return core.ReportAnswers(command, expectedInput) ||
+			(carrier != nil && core.ReportAnswers(command, *carrier))
+	}
+	if answers(handbackCmd) {
+		return true, nil
+	}
+	current := core.CarriedCommand(handbackCmd)
+	visited := map[string]struct{}{}
+	for range 16 {
+		if _, seen := visited[current]; seen {
+			break
+		}
+		visited[current] = struct{}{}
+		var next string
+		if ordinal, ok := core.GeneratedPromptQuotaRetry.RetryOrdinal(current); ok {
+			err := tx.QueryRow("SELECT command_id FROM session_turn_usage WHERE session_id=?1 AND completed_ordinal=?2", childID, ordinal).Scan(&next)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return false, err
+			}
+		}
+		if next == "" {
+			rows, err := tx.Query("SELECT operation_json FROM session_moves WHERE session_id=?1", childID)
+			if err != nil {
+				return false, err
+			}
+			for rows.Next() {
+				var encoded string
+				if err := rows.Scan(&encoded); err != nil {
+					rows.Close() //nolint:errcheck // already failing
+					return false, err
+				}
+				var operation core.MoveOperation
+				if err := json.Unmarshal([]byte(encoded), &operation); err != nil {
+					rows.Close() //nolint:errcheck // already failing
+					return false, err
+				}
+				if current == operation.QuotaContinuationCommandID() && operation.QuotaCompletedCommandID != nil {
+					next = *operation.QuotaCompletedCommandID
+					break
+				}
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return false, err
+			}
+		}
+		if next == "" {
+			break
+		}
+		if answers(next) {
+			return true, nil
+		}
+		current = core.CarriedCommand(next)
+	}
+	return false, nil
+}
+
 // oraclePoolLossWith runs inside the child's state or deletion transaction.
 // An identifiable handback settles as an answer before the child is lost.
 // It reports whether a combined answer was enqueued.
@@ -408,14 +466,14 @@ AND (m.child_session_id=?1 OR s.request_key='oracle:' || m.dispatch_key)`, child
 	}
 	current := false
 	if command != nil && message != nil {
-		current = core.ReportAnswers(*command, core.GeneratedPromptSubagentInputID(key))
-		if !current {
-			var carrier *string
-			err := tx.QueryRow("SELECT carrier_command_id FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", childID, core.ParentMessageEventKey(key)).Scan(&carrier)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return false, err
-			}
-			current = carrier != nil && core.ReportAnswers(*command, *carrier)
+		var carrier *string
+		err := tx.QueryRow("SELECT carrier_command_id FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", childID, core.ParentMessageEventKey(key)).Scan(&carrier)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+		current, err = oraclePoolHandbackAnswersWith(tx, childID, *command, core.GeneratedPromptSubagentInputID(key), carrier)
+		if err != nil {
+			return false, err
 		}
 		if !current {
 			var earlier bool

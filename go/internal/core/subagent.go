@@ -1484,6 +1484,13 @@ const (
 	SubagentKindOracle   SubagentKind = "oracle"
 )
 
+// RecoversQuota reports whether managed children of this kind participate
+// in automatic quota recovery. Reviewers are excluded because retrying a
+// failed review belongs in the review host.
+func (k SubagentKind) RecoversQuota() bool {
+	return k == SubagentKindWorker || k == SubagentKindOracle
+}
+
 // IsHiddenFromAgents is whether this kind is hidden from agent callers.
 func (k SubagentKind) IsHiddenFromAgents() bool {
 	return k == SubagentKindReviewer || k == SubagentKindOracle

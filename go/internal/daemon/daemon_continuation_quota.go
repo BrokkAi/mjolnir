@@ -43,8 +43,9 @@ type planMove struct {
 	destination string
 	reservation *accounts.PlacementReservation
 	// Why the session moves, as a clause for the destination's notice.
-	reason   string
-	fallback core.QuotaRecovery
+	reason    string
+	fallback  core.QuotaRecovery
+	childKind *core.SubagentKind
 }
 
 func (planObsolete) isPlan() {}
@@ -314,6 +315,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		profileID         string
 		profile           core.HarnessProfile
 		child             bool
+		childKind         *core.SubagentKind
 		ownedChild        bool
 		handedBack        bool
 		checkStoredReport bool
@@ -330,7 +332,12 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		if !found {
 			return sessionFacts{}, errors.New("profile was removed")
 		}
-		_, child := current.State.Subagents.Get(id)
+		relation, child := current.State.Subagents.Get(id)
+		var childKind *core.SubagentKind
+		if child {
+			kind := relation.Kind
+			childKind = &kind
+		}
 		owns, known := current.State.OwnsEnvironment(id)
 		handedBack := false
 		checkStoredReport := false
@@ -350,6 +357,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			profileID:         session.LastProfile,
 			profile:           profile,
 			child:             child,
+			childKind:         childKind,
 			ownedChild:        known && owns && child,
 			handedBack:        handedBack,
 			checkStoredReport: checkStoredReport && !handedBack,
@@ -359,6 +367,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		return nil, err
 	}
 	profileID, profile, child, ownedChild, handedBack := facts.profileID, facts.profile, facts.child, facts.ownedChild, facts.handedBack
+	childKind := facts.childKind
 	{
 		type provenance struct {
 			turnProfile    string
@@ -529,7 +538,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	if model != nil {
 		modelName = *model
 	}
-	if !handedBack && accounts.LongWindowStop(windows, modelName, statedAt, reset, nowMs/1000) {
+	if !handedBack && (child || accounts.LongWindowStop(windows, modelName, statedAt, reset, nowMs/1000)) {
 		type committedMove struct {
 			operation *core.MoveOperation
 			present   bool
@@ -567,6 +576,9 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 				failure := fmt.Sprintf(" The automatic switch to profile %s after the quota stop failed: %s.",
 					destination, publicQuotaFailure(errors.New(moveError), operation.OperationID).English())
 				appendBounded(&fallback.Notice, failure)
+				if child {
+					appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
+				}
 				return planWait{value: fallback}, nil
 			}
 		}
@@ -576,11 +588,14 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		}
 		if err := controller.EnsureWorkerSupportsInPlaceMove(id, protocol, true); err != nil {
 			appendBounded(&fallback.Notice, " "+err.Error())
+			if child {
+				appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
+			}
 			return planWait{value: fallback}, nil
 		}
 		if model != nil {
 			moved, err := prepareQuotaMovePlan(ctx, state, id, turn, harness, *model, &fallback, quotaMoveShape{
-				child: child, ownedChild: ownedChild,
+				child: child, childKind: childKind, ownedChild: ownedChild,
 			}, reset, nowMs)
 			if err != nil {
 				return nil, err
@@ -594,9 +609,16 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		}
 	}
 	if child {
-		appendBounded(&fallback.Notice, " Start a new sub-agent or send again after quota resets.")
+		appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
 	}
 	return planWait{value: fallback}, nil
+}
+
+func childQuotaFallbackAdvice(kind *core.SubagentKind) string {
+	if kind != nil && *kind == core.SubagentKindOracle {
+		return " Ask the oracle again after quota resets."
+	}
+	return " Start a new sub-agent or send again after quota resets."
 }
 
 // localResetOptional is `reset_ms.and_then(local_reset)`.
@@ -907,6 +929,9 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 			env.childSwitchRuntime.pushNoticeMsg(id, words)
 		}
 		appendBounded(&fallback.Notice, " "+text)
+		if planned.childKind != nil {
+			appendBounded(&fallback.Notice, childQuotaFallbackAdvice(planned.childKind))
+		}
 		waited, waitErr := func() (*client.ManagedSessionView, error) {
 			admission, err := gate.EnterUnlessDraining("quota Wait")
 			if err != nil {
@@ -1024,6 +1049,7 @@ func resume(ctx context.Context, env *environment, id string, view *client.Manag
 // quotaMoveShape is what kind of session a quota Move is for.
 type quotaMoveShape struct {
 	child      bool
+	childKind  *core.SubagentKind
 	ownedChild bool
 }
 
@@ -1051,7 +1077,10 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 	reason := fmt.Sprintf("the quota for profile %s has no known reset time", source)
 	if resetMs, ok := scaleSeconds(reset); ok {
 		if text, ok := localReset(resetMs); ok {
-			reason = fmt.Sprintf("the quota for profile %s resets at %s, more than five hours away", source, text)
+			reason = fmt.Sprintf("the quota for profile %s resets at %s", source, text)
+			if resetMs-nowMs > 5*time.Hour.Milliseconds() {
+				reason += ", more than five hours away"
+			}
 		}
 	}
 	placement := accounts.PlacementTopLevel
@@ -1061,15 +1090,7 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 	case shape.child:
 		placement = accounts.PlacementChild
 	}
-	var childKind *core.SubagentKind
-	if shape.child {
-		childKind = withOwner(state, func(owner *runtimeStateOwner) *core.SubagentKind {
-			if record, found := owner.controller().State.Subagents.Get(id); found {
-				return &record.Kind
-			}
-			return nil
-		})
-	}
+	childKind := shape.childKind
 	var category string
 	switch {
 	case shape.ownedChild:
@@ -1115,6 +1136,7 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 				reservation: reservation,
 				reason:      reason,
 				fallback:    *fallback,
+				childKind:   shape.childKind,
 			}, nil
 		}
 		reservation.Release()
