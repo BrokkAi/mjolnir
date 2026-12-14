@@ -1414,7 +1414,10 @@ func windowsPinnedCleanupSource(ctx context.Context, executor core.CommandExecut
 		if snapshot.cacheRoot != "" && filepath.Clean(filepath.Dir(parent)) == filepath.Clean(snapshot.cacheRoot) && filepath.Base(value.Path) == "hel" && ValidateWorkerSHA256(filepath.Base(parent)) == nil {
 			digest = strings.ToLower(filepath.Base(parent))
 		} else {
-			digest, err = core.WorkerExecutableDigestCancelled(value.Path, func() bool { return ctx.Err() != nil || executor.CancellationRequested() })
+			if err := ctx.Err(); err != nil {
+				return nil, "", err
+			}
+			digest, err = core.WorkerExecutableDigest(value.Path)
 			if err != nil {
 				return nil, "", windowsWorkerPinFailure(err)
 			}

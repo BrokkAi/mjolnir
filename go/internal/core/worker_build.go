@@ -259,8 +259,8 @@ func executableContentsReadCancelled(input *os.File, hash bool, cancelled func()
 		if cancelled != nil && cancelled() {
 			return nil, ErrOperationCancelled
 		}
-		n, err := input.Read(chunk)
-		if err != nil && err != io.EOF {
+		n, err := io.ReadFull(input, chunk)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return nil, err
 		}
 		if n == 0 {
@@ -448,20 +448,6 @@ func VerifiedWorkerBuildDigestCancelled(path string, cancelled func() bool) (str
 	}
 	if err := checkWorkerStamp(path, contents.stamp, contents.stampErr); err != nil {
 		return "", err
-	}
-	return *contents.digest, nil
-}
-
-// WorkerExecutableDigestCancelled reads the digest without requiring a build stamp.
-func WorkerExecutableDigestCancelled(path string, cancelled func() bool) (string, error) {
-	input, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("open worker executable %s: %w", path, err)
-	}
-	defer input.Close() //nolint:errcheck // read-only handle
-	contents, err := executableContentsReadCancelled(input, true, cancelled)
-	if err != nil {
-		return "", fmt.Errorf("read worker executable %s: %w", path, err)
 	}
 	return *contents.digest, nil
 }

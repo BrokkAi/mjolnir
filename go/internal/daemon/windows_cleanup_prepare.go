@@ -251,6 +251,9 @@ func prepareWindowsCleanupHosts(ctx context.Context, locators []core.TargetsTarg
 
 func prepareWindowsCleanupHostsUsing(ctx context.Context, locators []core.TargetsTargetLocator, executor core.CommandExecutor) error {
 	// Wait for cancellation to terminate and reap the executor’s subprocesses.
+	// A cancel may wait for one in-progress read of the local worker file, or
+	// for another launch’s first read of it; the network download, cache lock
+	// and SSH upload stop promptly.
 	result, err := core.SpawnBlockingIn(ctx, func() error {
 		for i := range locators {
 			if err := workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &locators[i]); err != nil {

@@ -364,7 +364,13 @@ func materializeWorkerSource(ctx context.Context, source WorkerBinaryAvailabilit
 	default:
 		return "", errors.New("no worker source")
 	}
-	if _, err := core.VerifiedWorkerBuildDigestCancelled(path, func() bool { return ctx.Err() != nil }); err != nil {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := core.VerifyWorkerBuild(path); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -493,7 +499,13 @@ func downloadWorker(ctx context.Context, url, expectedSHA256, triple string) (st
 		return "", rustIOError(err)
 	}
 	if isFile(destination) {
-		if err := verifyCachedWorkerContext(ctx, destination, digest); err != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if err := verifyCachedWorker(destination, digest); err != nil {
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		return destination, nil

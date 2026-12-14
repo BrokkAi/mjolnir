@@ -1080,7 +1080,13 @@ func publishCachedWorker(ctx context.Context, temporary *os.File, cacheRoot, dig
 	if closeErr != nil {
 		return "", fmt.Errorf("write pinned worker staging file %s: %w", name, rustIOError(closeErr))
 	}
-	if _, err := core.VerifiedWorkerBuildDigestCancelled(name, func() bool { return ctx.Err() != nil }); err != nil {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := core.VerifyUnpublishedWorkerBuild(name); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	directory := pathJoin(cacheRoot, digest)
@@ -1089,7 +1095,13 @@ func publishCachedWorker(ctx context.Context, temporary *os.File, cacheRoot, dig
 	}
 	destination := pathJoin(directory, "hel")
 	if isFile(destination) {
-		if err := verifyCachedWorkerContext(ctx, destination, digest); err != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if err := verifyCachedWorker(destination, digest); err != nil {
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		return destination, nil
@@ -1113,24 +1125,19 @@ func publishCachedWorker(ctx context.Context, temporary *os.File, cacheRoot, dig
 		return destination, nil
 	case errors.Is(err, os.ErrExist):
 		if isFile(destination) {
-			if err := verifyCachedWorkerContext(ctx, destination, digest); err != nil {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if err := verifyCachedWorker(destination, digest); err != nil {
+				return "", err
+			}
+			if err := ctx.Err(); err != nil {
 				return "", err
 			}
 			return destination, nil
 		}
 	}
 	return "", fmt.Errorf("publish pinned worker artifact %s: %w", destination, rustIOError(linkCause(err)))
-}
-
-func verifyCachedWorkerContext(ctx context.Context, path, digest string) error {
-	actual, err := core.VerifiedWorkerBuildDigestCancelled(path, func() bool { return ctx.Err() != nil })
-	if err != nil {
-		return err
-	}
-	if actual != digest {
-		return fmt.Errorf("content-addressed worker cache %s does not match %s checksum", path, digest)
-	}
-	return nil
 }
 
 // linkCause is the OS error of a failed link, as tempfile's persist error

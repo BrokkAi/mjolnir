@@ -19,6 +19,9 @@ func PrepareWindowsCleanupWorker(ctx context.Context, executor core.CommandExecu
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ssh := WindowsHost(locator)
 	if ssh == nil {
 		return fmt.Errorf("Windows cleanup requires a Windows SSH target")

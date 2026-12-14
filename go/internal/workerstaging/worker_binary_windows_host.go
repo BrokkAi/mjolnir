@@ -70,8 +70,20 @@ func ensureWindowsWorkerPublished(ctx context.Context, executor core.CommandExec
 	if ssh == nil {
 		return "", fmt.Errorf("worker publication requires a Windows SSH target")
 	}
-	digest, err := core.VerifiedWorkerBuildDigestCancelled(source, func() bool { return ctx.Err() != nil || executor.CancellationRequested() })
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := core.VerifyWorkerBuild(source); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	digest, err := core.WorkerExecutableDigest(source)
 	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if err := installWindowsWorkerBinaryWithDigestContext(ctx, executor, ssh, locator, "", source, "", digest); err != nil {
@@ -98,7 +110,7 @@ type windowsStagingSweep struct {
 }
 
 func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination string, sweep ...windowsStagingSweep) error {
-	digest, err := core.WorkerExecutableDigestCancelled(source, executor.CancellationRequested)
+	digest, err := core.WorkerExecutableDigest(source)
 	if err != nil {
 		return err
 	}
