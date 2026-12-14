@@ -466,7 +466,7 @@ func RemoveBundle(bundleID string) (core.Config, error) {
 		return core.Config{}, err
 	}
 	if refusal, ok := state.BundleRemovalRefusal(bundleID); ok {
-		return core.Config{}, errors.New(refusal)
+		return core.Config{}, refusal
 	}
 	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		if _, ok := config.Bundles[bundleID]; !ok {
@@ -995,7 +995,10 @@ func (c *Controller) backfillTargetRuntime() error {
 			// environment placement, which recorded the host it ran on.
 			environment, err := store.SessionEnvironment(session.ID)
 			if err != nil {
-				return err
+				// Without the record, today's template may name another host,
+				// so nothing is saved; the next start tries again.
+				slog.Warn("saved environment is unreadable, so target access is not backfilled", "session_id", session.ID, "error", err.Error())
+				continue
 			}
 			if environment != nil {
 				if environment.Placement.Runtime != nil {

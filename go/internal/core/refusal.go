@@ -137,6 +137,17 @@ func (r Refusal) Equal(other Refusal) bool {
 	return r.kind == other.kind && r.message == other.message && okA == okB && codeA == codeB
 }
 
+// listWords folds items into one argument of a message, each next item
+// through join (such as "%s, %s"), so that an item's own words are worded
+// with the sentence that lists them. items must not be empty.
+func listWords(join l10n.Text, items []any) any {
+	list := items[0]
+	for _, item := range items[1:] {
+		list = l10n.Msg(join, list, item)
+	}
+	return list
+}
+
 // RefusalOf is the refusal err carries, if any.
 //
 // The marker is carried by the error, not by its text, and errors.As walks

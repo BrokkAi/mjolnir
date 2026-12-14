@@ -361,7 +361,7 @@ func (d *SetupDialog) removeSubagentEntry(index int) ([]string, bool) {
 	entryPath := []string{parent[0], parent[1], strconv.Itoa(index)}
 	removal, err := client.RemoveEntry(&d.draft, entryPath)
 	if err != nil {
-		refusal := err.Error()
+		refusal := l10n.Current().Reason(err)
 		d.notice = &refusal
 		return nil, false
 	}
@@ -388,7 +388,7 @@ func (d *SetupDialog) applyEditor() error {
 		name := editor.input.text().Value()
 		newPath, err := client.EditAddEntry(&d.draft, editor.path, &name)
 		if err != nil {
-			return errors.New(err.Error())
+			return errors.New(l10n.Current().Reason(err))
 		}
 		d.editor = nil
 		if len(editor.path) > 0 && editor.path[0] == "profiles" {
@@ -442,7 +442,7 @@ func (d *SetupDialog) applyValue(path []string, input *EditorInput, choice *any)
 	}
 	rewritten, err := client.ApplyValue(&d.draft, path, setting)
 	if err != nil {
-		return errors.New(err.Error())
+		return errors.New(l10n.Current().Reason(err))
 	}
 	if rewritten != nil {
 		edited.text().SetValue(*rewritten)
@@ -579,7 +579,7 @@ func (d *SetupDialog) save(capabilities *core.ProfileCapabilitiesSnapshot) Dashb
 	config, err := client.ConfigFromDraft(d.draft)
 	var failure *string
 	if err != nil {
-		message := err.Error()
+		message := l10n.Current().Reason(err)
 		failure = &message
 	} else if d.reviewValidation != nil {
 		// Full validation reads profile files and needs resolved secrets.
@@ -673,7 +673,7 @@ func setupConfigEqual(a, b core.Config) bool {
 func (d *SetupDialog) openReview(dashboard *DashboardState) DashboardAction {
 	config, err := client.ConfigFromDraft(d.draft)
 	if err != nil {
-		notice := l10n.F("Fix the invalid settings draft before opening Code Review: %s", err.Error())
+		notice := l10n.F("Fix the invalid settings draft before opening Code Review: %s", l10n.Current().Reason(err))
 		d.notice = &notice
 		d.form = chat.NewDialog[SetupControl]()
 		d.prepare()
