@@ -74,13 +74,24 @@ def setup(root, manifest, snapshot_bytes, defects):
             inputs.update(writer_session_id=writer["session_id"], brief_sha256=writer["brief_sha256"])
         j.save(path.parent / "done.json", {field: j.sha(text.encode()), "session_id": f"job-{n}", "inputs": inputs})
         j.save(path.parent / "usage.json", {})
-        if kind == "writer" and job["arm"] in {"R", "R-loc"}:
+        if kind == "writer" and job["arm"] in {"R", "R-loc", "R-real"}:
             session_id = f"job-{n}"
             event = {"session": session_id, "status": "ok", "delivered": True, "page": 2, "latency_ms": 3, "payload": {"rows": [
                 {"sites": [{"path": "out.rs", "start_line": 2, "end_line": 2}]},
                 {"sites": [{"path": "out.rs", "start_line": 3, "end_line": 3}]},
             ]}}
-            (path.parent / f"queries-{session_id}.jsonl").write_text(json.dumps(event) + "\n")
+            if job["arm"] == "R-real":
+                event = {"session": session_id, "tool": "query_code", "status": "ok",
+                         "delivered": True, "wall_ms": 3}
+            rows = [event]
+            if job["arm"] == "R-real":
+                rows.extend([{**event, "status": "forwarded", "delivered": False},
+                             {**event, "rpc_id": "__review_arms_preflight__"}])
+            log = path.parent / f"queries-{session_id}.jsonl"
+            log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            if job["arm"] == "R-real":
+                j.save(path.parent / "receipt.json", {"session_id": session_id,
+                       "evidence_sha256": {log.name: j.sha(log.read_bytes())}})
     return j.prepare(root, manifest, snapshot, defects, manifest_sha256=j.sha(manifest_path.read_bytes()))
 
 
@@ -614,6 +625,42 @@ class PilotFixture(unittest.TestCase):
             j.collect(self.root, key)
         self.assertFalse(j.records(self.root, key, "judge"))
 
+    def test_real_arm_readout_includes_paired_contrasts_and_frozen_log(self):
+        manifest, snapshot, defects = fixture()
+        original = manifest["jobs"]
+        manifest["jobs"] = [job for job in original if job["arm"] == "N"]
+        for job in original:
+            if job["arm"] == "G":
+                for arm in ("G-real", "R-real"):
+                    manifest["jobs"].append(dict(job, arm=arm, job=job["job"].replace("/G/", f"/{arm}/")))
+        manifest["diffs"][0]["replicates"] = {"G-real": 2, "R-real": 2}
+        key = setup(self.root, manifest, snapshot, defects)
+        judged = blank_judgments(key)
+        caught(key, judged, "repo/d0", "R-real", slots=(1, 2))
+        deliveries = r.load_deliveries(self.root / "runs", key)
+        writer_job = next(entry["job"] for entry in key["outputs"].values()
+                          if entry["arm"] == "R-real" and entry["kind"] == "writer")
+        deliveries[writer_job] = [row for row in deliveries[writer_job] if row.get("status") == "forwarded"]
+        result = r.readout(manifest, {"key": key, "judge": judged, "hand_check": judged},
+                           deliveries, j.load_snapshot(self.root / "pilot/manifest.json", manifest))
+        arm = result["as_judged"]["arms"]["R-real"]
+        self.assertEqual(arm["catch_rate"], 1)
+        self.assertEqual(arm["querying"]["queries"], 2)
+        self.assertEqual((arm["querying"]["queried"], arm["querying"]["no_query"], arm["querying"]["exposed"]),
+                         (2, 0, 1))
+        self.assertIsNone(arm["querying"]["site_coverage"])
+        self.assertEqual(result["paired_contrasts"]["R-real - G-real"]["catch"]["as_judged"]["mean"], 1)
+        self.assertEqual(result["paired_contrasts"]["R-real - N"]["catch"]["as_judged"]["mean"], 1)
+        writer = next(entry for entry in key["outputs"].values()
+                      if entry["arm"] == "R-real" and entry["kind"] == "writer")
+        log = self.root / writer["artifact"]
+        log = log.parent / f"queries-{writer['session_id']}.jsonl"
+        log.write_text(log.read_text() + " ")
+        with self.assertRaisesRegex(ValueError, "delivery log differs"):
+            r.load_deliveries(self.root / "runs", key)
+        with self.assertRaisesRegex(ValueError, "Bifrost log differs from the capture receipt"):
+            j.run_artifact(self.root / "runs", writer)
+
     def test_query_outages_do_not_count_as_exposure(self):
         key = setup(self.root, *fixture())
         judged = blank_judgments(key)
@@ -751,9 +798,11 @@ class PilotFixture(unittest.TestCase):
                                       container=lambda sid: {"container": sid},
                                       inventory=lambda *args: {"head": pin, "head_tree":
                                           "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-                                          "commits": [pin], "object_count": 2, "remotes": [], "alternates": False,
+                                          "commits": [pin], "object_count": 2, "remotes": [], "alternates": True,
+                                          "alternate_paths": ["/run/hel/git-cache/" + ("unknown.git" if failure == "alternate" else "cutoff.git") + "/objects"],
                                           "status": "", "ignored": ""},
-                                      attest_pilot_cache=lambda *a: {"snapshots": {"only": {"commits": [pin]}}},
+                                      attest_pilot_cache=lambda *a: {"passed": True, "snapshots": {"cutoff.git": {"commits": [pin], "outside_pin": []}}},
+                                      unattested_alternates=shared_driver.unattested_alternates,
                                       transcript=transcript)
         configured = lambda *a, **k: {"model": "sonnet", "effort": "high"}
         fake_brief = SimpleNamespace(sealed_launch=launch, configure_pilot_model=configured,
@@ -776,7 +825,8 @@ class PilotFixture(unittest.TestCase):
                     runpy.run_path(args[0], run_name="__main__")
                 self.assertEqual(finished.exception.code, int(bool(failure)), output.getvalue())
             if failure:
-                expected = {"version": "expected provider usage", "transcript": "could not be audited"}
+                expected = {"version": "expected provider usage", "transcript": "could not be audited",
+                            "alternate": "checkout is not a clean empty parentless commit"}
                 self.assertIn(expected[failure], output.getvalue())
                 self.assertIn("session retained", output.getvalue())
             else:
@@ -800,6 +850,10 @@ class PilotFixture(unittest.TestCase):
         self.assertEqual(len(list((self.root / j.INPUT_PATH).glob("sessions/*/void-session-0/audit.json"))), 1)
         self.assertEqual(j.records(self.root, key, "judge"), j.records(self.root, key, "hand-check"))
         self.assertEqual(len(j.records(self.root, key, "judge")), len(key["outputs"]))
+
+    def test_sealed_judge_rejects_unattested_alternate(self):
+        key = setup(self.root, *fixture())
+        self.run_fake_judges(key, failure="alternate")
 
     def test_fabricated_quotes_repair_until_the_catch_verifies(self):
         key = setup(self.root, *fixture())

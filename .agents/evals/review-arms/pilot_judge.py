@@ -145,11 +145,19 @@ def run_artifact(runs, job, manifest_sha256=None):
         raise ValueError(f"{job['job']}: published artifact uses a different manifest")
     entry = {**job, "artifact": str(path), "text_sha256": done[digest_field],
              "session_id": done["session_id"]}
-    if kind == "writer" and job["arm"] in {"R", "R-loc"}:
+    if kind == "writer" and job["arm"] in {"R", "R-loc", "R-real"}:
         log = directory / f"queries-{entry['session_id']}.jsonl"
         if not log.is_file():
             return None
         entry["query_sha256"] = sha(log.read_bytes())
+        if job["arm"] == "R-real":
+            receipt_path = directory / "receipt.json"
+            if not receipt_path.is_file():
+                raise ValueError(f"{job['job']}: missing capture receipt for Bifrost log")
+            receipt = load(receipt_path)
+            if (receipt.get("session_id") != entry["session_id"]
+                    or receipt.get("evidence_sha256", {}).get(log.name) != entry["query_sha256"]):
+                raise ValueError(f"{job['job']}: Bifrost log differs from the capture receipt")
     if kind == "reviewer" and job["arm"] != "N":
         supplied = done.get("inputs", {})
         entry["brief"] = {"session_id": supplied.get("writer_session_id"), "sha256": supplied.get("brief_sha256")}

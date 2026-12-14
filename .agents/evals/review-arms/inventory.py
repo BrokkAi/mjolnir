@@ -62,6 +62,8 @@ for row in git("ls-tree", "-rz", head).split(b"\0"):
         tracked_paths.append(path)
         if mode == b"120000":
             links[path] = oid
+alternate_paths = sorted(line.split(":", 1)[1].strip() for line in text("count-objects", "-v").splitlines()
+                         if line.startswith("alternate:"))
 print(json.dumps({
     "pinned_ref": pinned,
     "head": head,
@@ -79,7 +81,8 @@ print(json.dumps({
     "objects_sha256": hashlib.sha256("\n".join(sorted(objects)).encode()).hexdigest(),
     "commits": commits,
     "remotes": text("remote").splitlines(),
-    "alternates": "alternate:" in text("count-objects", "-v"),
+    "alternates": bool(alternate_paths),
+    "alternate_paths": alternate_paths,
     "status": text("status", "--porcelain=v1", "--untracked-files=all"),
     # Builds and test runs leave ignored output (target/, __pycache__/) however they were started.
     "ignored": text("status", "--porcelain=v1", "--ignored=traditional", "--untracked-files=normal"),

@@ -18,7 +18,9 @@ state_path = root / "state.json"
 s = json.loads(state_path.read_text()) if state_path.exists() else {"cfg": {"model": "initial", "effort": "low"}}
 def opt(name): return args[args.index(name) + 1]
 result = {}
-if args[0] == "new":
+if args[:2] == ["workspaces", "list"]:
+ result = {"workspaces": [{"id": "isolated-fixture"}]}
+elif args[0] == "new":
  s.update(at=opt("--at") if "--at" in args else None,
           base=opt("--base") if "--base" in args else None,
           profile=opt("--profile"))

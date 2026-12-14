@@ -323,9 +323,9 @@ def run(params):
                 return driver.retain_pilot_session(d, sid, "reviewer image differs from pinned image", placement=place)
             settings = brief_driver.configure_pilot_model_ready(sid, model, effort)
             before = driver.inventory(place, "audit", bug["base_commit"])
-            assert not before["remotes"] and not before["alternates"] and not before["status"], before
-            if params["attest_cache"]:
-                driver.attest_pilot_cache(d, place, bug["intro_commit"], bug["base_commit"])
+            attestation = (driver.attest_pilot_cache(d, place, bug["intro_commit"], bug["base_commit"])
+                           if params["attest_cache"] else None)
+            assert not before["remotes"] and not driver.unattested_alternates(before, attestation) and not before["status"], before
             driver.save(d / "placement.json", place)
             driver.save(d / "pre-inventory.json", before)
             driver.save(d / "settings.json", settings)

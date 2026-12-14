@@ -348,11 +348,11 @@ def attest_judge(attempt, sid):
     place = pilot_driver.container(sid)
     place["cwd"] = f"/workspace/{sid}/{JUDGE_DESTINATION}"
     before = pilot_driver.inventory(place, "audit", a.repo_commit)
+    evidence = pilot_driver.attest_pilot_cache(attempt, place, a.repo_commit, a.repo_commit)
     if (before["head"] != a.repo_commit or before["head_tree"] != EMPTY_TREE
             or before["commits"] != [a.repo_commit] or before["object_count"] != 2
-            or before["remotes"] or before["alternates"] or before["status"] or before["ignored"]):
+            or before["remotes"] or pilot_driver.unattested_alternates(before, evidence) or before["status"] or before["ignored"]):
         raise RuntimeError(f"judge {sid} checkout is not a clean empty parentless commit")
-    evidence = pilot_driver.attest_pilot_cache(attempt, place, a.repo_commit, a.repo_commit)
     if (len(evidence["snapshots"]) != 1
             or next(iter(evidence["snapshots"].values()))["commits"] != [a.repo_commit]):
         raise RuntimeError(f"judge {sid} has an unexpected Git cache")
