@@ -207,6 +207,7 @@ func TestWindowsCrossOSResumeRefusedBeforeAnyProbe(t *testing.T) {
 	session := runtimeTestSession("windows-gates", workspace.ID, core.SessionStateRunning)
 	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces"})
 	session.TargetRuntime = &settings
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}

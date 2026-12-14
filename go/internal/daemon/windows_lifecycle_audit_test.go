@@ -83,6 +83,7 @@ probe_record() {
 }
 for last; do :; done
 printf '%s\n' "$*" >> "$MJ_TEST_WINDOWS_AUDIT_LOG"
+case "$*" in *offline.test*) exit 99;; esac
 case "$last" in
   *PROCESSOR_ARCHITECTURE*) printf 'MJOLNIR-SSH-SESSION-STARTED\n'; printf 'AMD64\n'; exit 0;;
   'echo MJOLNIR-SSH-SESSION-STARTED& '*hel.exe\"*|'echo MJOLNIR-SSH-SESSION-STARTED& '*tar.exe\"*|'echo MJOLNIR-SSH-SESSION-STARTED& '*where.exe\"*|'echo MJOLNIR-SSH-SESSION-STARTED& "git" '*|'echo MJOLNIR-SSH-SESSION-STARTED& "hostname"') ;;
@@ -194,26 +195,30 @@ func verifyWindowsLifecycleAudit(t *testing.T, workerRoot, sessionID, log string
 }
 
 func TestWindowsSuspendRestartResumeLifecycleAudit(t *testing.T) {
-	windowsLifecycleAudit(t, false, false, false)
+	windowsLifecycleAudit(t, false, false, false, false)
 }
 
 func TestWindowsResumeProvisioningUsesCheckedConnectionSettings(t *testing.T) {
-	windowsLifecycleAudit(t, true, false, false)
+	windowsLifecycleAudit(t, true, false, false, false)
 }
 
 func TestWindowsResumeRefusalKeepsWorkspaceAndDraft(t *testing.T) {
-	windowsLifecycleAudit(t, true, false, true)
+	windowsLifecycleAudit(t, true, false, true, false)
 }
 
 func TestWindowsResumeQueuedBehindSuspend(t *testing.T) {
-	windowsLifecycleAudit(t, false, true, false)
+	windowsLifecycleAudit(t, false, true, false, false)
 }
 
 func TestWindowsResumeIntoAnotherWorkspace(t *testing.T) {
-	windowsLifecycleAudit(t, false, false, true)
+	windowsLifecycleAudit(t, false, false, true, false)
 }
 
-func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSuspend, otherWorkspace bool) {
+func TestWindowsConnectedParentResumeResumesStoppedChild(t *testing.T) {
+	windowsLifecycleAudit(t, false, false, false, true)
+}
+
+func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSuspend, otherWorkspace, connectedParent bool) {
 	const child = "MJ_TEST_WINDOWS_LIFECYCLE_AUDIT"
 	if os.Getenv(child) == "" {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
@@ -221,6 +226,7 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 			Env("MJ_TEST_WINDOWS_AUDIT_CHANGE_SETTINGS", strconv.FormatBool(changeDuringProvisioning)).
 			Env("MJ_TEST_WINDOWS_AUDIT_QUEUE_SUSPEND", strconv.FormatBool(queueBehindSuspend)).
 			Env("MJ_TEST_WINDOWS_AUDIT_OTHER_WORKSPACE", strconv.FormatBool(otherWorkspace)).
+			Env("MJ_TEST_WINDOWS_AUDIT_CONNECTED_PARENT", strconv.FormatBool(connectedParent)).
 			Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)).
 			IsolatedStore(t.TempDir()))
 		return
@@ -228,6 +234,7 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 	changeDuringProvisioning = os.Getenv("MJ_TEST_WINDOWS_AUDIT_CHANGE_SETTINGS") == "1"
 	queueBehindSuspend = os.Getenv("MJ_TEST_WINDOWS_AUDIT_QUEUE_SUSPEND") == "1"
 	otherWorkspace = os.Getenv("MJ_TEST_WINDOWS_AUDIT_OTHER_WORKSPACE") == "1"
+	connectedParent = os.Getenv("MJ_TEST_WINDOWS_AUDIT_CONNECTED_PARENT") == "1"
 	installIsolatedWriter(t)
 	log := installWindowsLifecycleAuditSSH(t)
 	defer func() {
@@ -317,7 +324,23 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 		PlainDirectories: []string{},
 	}
 	session.ProjectDirectory = &checkout
-	liveMust(t, store.SaveSession(&session))
+	const parentID = "33333333333333333333333333333333"
+	if connectedParent {
+		parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+		parent.TargetTemplateID = "offline"
+		parent.Target = core.TargetLocatorSshBare{Host: "offline.test", Workspace: `.local\share\hel\workspaces\` + parentID}
+		parentSettings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "offline.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+		parent.TargetRuntime = &parentSettings
+		_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+			config.Targets["offline"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "offline.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`}
+			return struct{}{}, nil
+		})
+		liveMust(t, err)
+		resumeSaveSession(t, &parent)
+		resumeRegisterSubagent(t, &session, runtimeTestSubagent(session.ID, parentID), true)
+	} else {
+		liveMust(t, store.SaveSession(&session))
+	}
 	loaded, err := controller.ControllerLoad()
 	liveMust(t, err)
 	backend, err := targets.BackendLocator(session.Target, &session, &loaded.Config)
@@ -466,6 +489,13 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 	liveMust(t, channels.Shutdown.Shutdown(t.Context()))
 	t.Setenv("MJ_TEST_WINDOWS_AUDIT_STAND_IN", "1")
 	state = testRuntimeStateLoadingTheStore(t)
+	if connectedParent {
+		liveMust(t, store.SetSubagentResumeWithParent(session.ID, true))
+		var manager *testRemoteManager
+		state, manager = resumeStoreRuntimeWithManager(t, parentID)
+		liveMust(t, manager.publisher.Publish(t.Context(), parentID, client.ManagedSessionView{Connected: true}))
+		resumeWaitConnected(t, manager, parentID)
+	}
 	resumeContext, cancelResume := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancelResume()
 	request := client.ResumeSessionRequest{
@@ -483,7 +513,17 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 		liveMust(t, store.SaveTerminalDraft(session.ID, "audit", 42, 1, core.DetachedSessionDraft{Text: "unfinished draft"}))
 	}
 	if !changeDuringProvisioning {
-		liveMust(t, state.ResumeSession(resumeContext, request))
+		if connectedParent {
+			parentRequest := client.ResumeSessionRequest{SessionID: parentID, WorkspaceID: workspace.ID, ProfileID: session.LastProfile, TargetTemplateID: "offline"}
+			liveMust(t, state.ResumeSession(resumeContext, parentRequest))
+			commands, err := os.ReadFile(log)
+			liveMust(t, err)
+			if strings.Contains(string(commands), "offline.test") {
+				t.Fatal("connected parent contacted its unavailable SSH host")
+			}
+		} else {
+			liveMust(t, state.ResumeSession(resumeContext, request))
+		}
 	} else {
 		reached, proceed, remove := hookPair(&resumeProvisioningTestHook)
 		defer remove()
@@ -584,5 +624,36 @@ func TestParentSuspendCascadesToNewPOSIXChild(t *testing.T) {
 	}
 	if got, found := resumeDurableState(t, parent.ID); !found || got != core.SessionStateStopped {
 		t.Fatalf("parent state = %v (found %v), want Stopped", got, found)
+	}
+}
+
+func TestWindowsRepeatedSuspendDoesNotContactHost(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	log := installWindowsLifecycleAuditSSH(t)
+	workspace, err := store.CreateWorkspace("Stopped Windows checkout")
+	liveMust(t, err)
+	session := runtimeTestSession("44444444444444444444444444444444", workspace.ID, core.SessionStateStopped)
+	project := `C:\work\checkout`
+	session.ProjectDirectory = &project
+	session.TargetTemplateID = "winbox"
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "offline.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`, Permissions: core.PermissionModeGuardian})
+	session.TargetRuntime = &settings
+	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "offline.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`, Permissions: core.PermissionModeGuardian}
+		return struct{}{}, nil
+	})
+	liveMust(t, err)
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+	liveMust(t, state.SuspendSession(t.Context(), session.ID))
+	if got := resumeDurableRecord(t, session.ID); got.State != core.SessionStateStopped {
+		t.Fatalf("state after repeated suspend = %v", got.State)
+	}
+	if commands, err := os.ReadFile(log); err == nil && len(commands) != 0 {
+		t.Fatalf("repeated suspend contacted host: %s", commands)
+	} else if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }

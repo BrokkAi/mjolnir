@@ -43,6 +43,7 @@ const (
 // suspend go on.
 var (
 	suspendReservationTestHook     atomic.Pointer[func(context.Context)]
+	suspendPreparedTestHook        atomic.Pointer[func(context.Context)]
 	suspendBeforeEnqueueTestHook   atomic.Pointer[func(context.Context)]
 	suspendAfterClosingTestHook    atomic.Pointer[func(context.Context)]
 	suspendAfterAcceptanceTestHook atomic.Pointer[func(context.Context)]
@@ -573,8 +574,10 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 	if err != nil {
 		return startedLifecycle{}, err
 	}
-	if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
-		return startedLifecycle{}, err
+	if suspendNeedsPreparation(&loaded, sessionID) {
+		if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+			return startedLifecycle{}, err
+		}
 	}
 	recoveryPermanent := false
 	recoveryAutoSuspended := false
@@ -607,6 +610,7 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 			return startedLifecycle{}, entry.err
 		}
 	}
+	runSuspendTestHook(ctx, &suspendPreparedTestHook)
 	origin := core.LifecycleOriginPerson
 	if invocation == suspendInvocationRecovery || invocation == suspendInvocationIdleParked {
 		origin = core.LifecycleOriginAutomatic
@@ -690,7 +694,7 @@ func (r *RuntimeState) suspendRefusedByQueuedWork(ctx context.Context, sessionID
 
 // checkPreparedSuspendParticipant needs preparation only for a current Windows host.
 func checkPreparedSuspendParticipant(ctx context.Context, prepared suspendPreparation, sessionID string) (suspendPreparationEntry, error) {
-	hosts, err := windowsCleanupHostsFor(ctx, sessionID, false, true)
+	hosts, err := suspendPreparationHosts(ctx, sessionID)
 	if err != nil {
 		return suspendPreparationEntry{}, err
 	}
@@ -748,8 +752,14 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		return nil, err
 	}
 	// Recheck the support decision against the admitted session snapshot.
-	if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
-		return nil, err
+	if invocation == suspendInvocationIdleParked {
+		if err := idleParkedSupportRefusal(&loaded, loaded.State.Sessions.GetShared(sessionID)); err != nil {
+			return nil, err
+		}
+	} else if suspendNeedsPreparation(&loaded, sessionID) {
+		if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+			return nil, err
+		}
 	}
 	ownsEnvironment, known := loaded.State.OwnsEnvironment(sessionID)
 	if !known {
@@ -1573,8 +1583,10 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 		if err != nil {
 			return err
 		}
-		if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
-			return err
+		if suspendNeedsPreparation(&loaded, sessionID) {
+			if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+				return err
+			}
 		}
 		control := NewLifecycleControl()
 		prepared, err := prepareWindowsSuspendTree(ctx, sessionID, false, &control, &windowsPreparationCache{})

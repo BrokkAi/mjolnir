@@ -87,19 +87,14 @@ func ProjectParent(path string) (string, bool) {
 		return pathParent(path)
 	}
 	trimmed := strings.TrimRight(path, `/\`)
-	if len(trimmed) <= 2 {
+	parent := ParentForSSH(SshHostOsWindows, path)
+	if strings.HasPrefix(parent, `\\`) {
+		parent = strings.TrimRight(parent, `\`)
+	}
+	if len(parent) >= len(trimmed) {
 		return "", false
 	}
-	cut := strings.LastIndexAny(trimmed, `/\`)
-	if cut < 0 {
-		return "", false
-	}
-	prefix := trimmed[:cut]
-	if len(prefix) == 2 {
-		// `D:` alone is not a root: keep the separator.
-		return trimmed[:cut+1], true
-	}
-	return prefix, true
+	return path[:len(parent)], true
 }
 
 // IsProjectAbsolute is IsAbsoluteOnHostOrTarget, or a Windows drive path: for

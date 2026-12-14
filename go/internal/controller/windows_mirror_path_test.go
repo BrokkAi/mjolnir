@@ -76,6 +76,25 @@ func TestWindowsMirrorAndLiveSyncUseTargetPaths(t *testing.T) {
 			}
 		})
 	}
+	for _, root := range []string{`\\server\share`, `\\server\share\`, `//server/share/`} {
+		if parent, ok := core.ProjectParent(root); ok {
+			t.Errorf("ProjectParent(%q) = %q, want no parent", root, parent)
+		}
+	}
+	t.Run("share_root_checkout", func(t *testing.T) {
+		project := `\\server\share`
+		session.ProjectDirectory = &project
+		session.TargetRuntime = &runtime
+		session.TargetTemplateID = "windows"
+		session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `C:\workspace\` + id}
+		state := core.NewStateState()
+		state.Sessions.Insert(id, session)
+		state.EnvironmentOwners.Insert(id, id)
+		controller := Controller{Config: config, State: state}
+		if _, err := controller.SessionExportLayout(id, core.ProcessExecutor{}); err == nil {
+			t.Fatal("share-root checkout must have no parent")
+		}
+	})
 	project := `C:\work\checkout`
 	session.ProjectDirectory = &project
 	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `C:\workspace\` + session.ID}

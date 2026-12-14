@@ -80,7 +80,7 @@ func (r *RuntimeState) resumeSessionForHostReplacement(ctx context.Context, cand
 	}
 	request := client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: session.WorkspaceID, ProfileID: session.LastProfile, TargetTemplateID: targetName}
 	origin := &hostReplacementResume{replacementID, candidate.ExpectedUpdatedAt, expectedNewOp}
-	started, err := r.startResumeSessionInner(ctx, request, NewLifecycleControl(), false, false, nil, origin, nil)
+	started, err := r.startResumeSessionInner(ctx, request, NewLifecycleControl(), false, false, nil, origin)
 	if err != nil {
 		return "failed", err
 	}
@@ -401,21 +401,14 @@ func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request cli
 			}
 			hosts = &inventory
 		}
-		var destination *core.TargetsTargetLocator
-		if failed == nil {
-			destination, err = prepareWindowsResumeDestination(ctx, request.SessionID, request.TargetTemplateID, &control)
-			if err != nil {
-				return startedLifecycle{}, err
-			}
-		}
-		started, err := r.startResumeSessionInner(ctx, request, control, fromParent, fromAutoSuspended, hosts, nil, destination)
+		started, err := r.startResumeSessionInner(ctx, request, control, fromParent, fromAutoSuspended, hosts, nil)
 		if !errors.Is(err, errWindowsCreateDestinationChanged) {
 			return started, err
 		}
 	}
 }
 
-func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume, preparedDestination *core.TargetsTargetLocator) (startedLifecycle, error) {
+func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume) (startedLifecycle, error) {
 	gate := r.workspaceResumeGate(request.WorkspaceID)
 	if err := acquireWorkspaceResumeGate(ctx, gate, &control); err != nil {
 		return startedLifecycle{}, err
@@ -463,40 +456,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			return startedLifecycle{}, err
 		}
 		return r.startFailedLaunchRetry(ctx, record, string(encoded), control, *hosts)
-	}
-	// Check the destination before lifecycle admission or target probes.
-	_, err = blocking(ctx, func() (controller.Controller, error) {
-		if replacement != nil {
-			return controller.Controller{}, nil
-		}
-		loaded, err := controller.ControllerLoad()
-		if err != nil {
-			return controller.Controller{}, err
-		}
-		target := request.TargetTemplateID
-		if replacement == nil && !sameWindowsResumeDestination(preparedDestination, &loaded, request.SessionID, target) {
-			return controller.Controller{}, errWindowsCreateDestinationChanged
-		}
-		if err := loaded.EnsureSupportedOnWindowsTarget(request.SessionID, &target, "resume"); err != nil {
-			return controller.Controller{}, err
-		}
-		effectiveTarget := target
-		if effectiveTarget == "" {
-			if rec := loaded.State.Sessions.GetShared(request.SessionID); rec != nil {
-				effectiveTarget = rec.TargetTemplateID
-			}
-		}
-		if effectiveTarget != "" {
-			releaseGuard, err := r.acquireEc2AdmissionGuard(&loaded.Config, effectiveTarget)
-			if err != nil {
-				return controller.Controller{}, err
-			}
-			releaseGuard()
-		}
-		return loaded, nil
-	})
-	if err != nil {
-		return startedLifecycle{}, err
 	}
 	sessionID := request.SessionID
 	profileID := request.ProfileID
@@ -611,6 +570,27 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}
 				stoppedConversion = converting
 			}
+			if session != nil && session.State == core.SessionStateRunning &&
+				(attached || !controller.RecordedPlacementIsRemote(session.Target)) {
+				accepted.SendReplace(&async.Result[struct{}]{})
+				if !fromAutoSuspended {
+					if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
+						return nil, err
+					}
+				}
+				return daemonLifecycleResultDone{}, nil
+			}
+			var preparedDestination *core.TargetsTargetLocator
+			if replacement == nil {
+				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+				if err := resumableOffWorker(&executor, "prepare Windows resume destination", func() error {
+					var err error
+					preparedDestination, err = prepareWindowsResumeDestination(ctx, sessionID, request.TargetTemplateID, &control)
+					return err
+				}); err != nil {
+					return nil, err
+				}
+			}
 			var loss *controller.ConfirmedTargetLoss
 			if session != nil && !attached &&
 				(((session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) &&
@@ -622,16 +602,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				if found {
 					loss = &admitted
 				}
-			}
-			if session != nil && session.State == core.SessionStateRunning &&
-				(attached || !controller.RecordedPlacementIsRemote(session.Target)) {
-				accepted.SendReplace(&async.Result[struct{}]{})
-				if !fromAutoSuspended {
-					if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
-						return nil, err
-					}
-				}
-				return daemonLifecycleResultDone{}, nil
 			}
 			// Suspend may have produced this stopped placement while
 			// Resume waited. The admitted owner finishes its cleanup;

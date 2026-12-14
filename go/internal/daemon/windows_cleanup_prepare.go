@@ -524,6 +524,27 @@ func suspendParticipantIDs(loaded *controller.Controller, sessionID string, casc
 	return ids
 }
 
+// suspendNeedsPreparation shares the close route's no-work decision.
+func suspendNeedsPreparation(loaded *controller.Controller, sessionID string) bool {
+	record := loaded.State.Sessions.GetShared(sessionID)
+	if record == nil {
+		return true
+	}
+	owns, known := loaded.State.OwnsEnvironment(sessionID)
+	return !known || daemonCloseRoute(record, owns) != closeRouteDone
+}
+
+func suspendPreparationHosts(ctx context.Context, sessionID string) ([]core.TargetsTargetLocator, error) {
+	loaded, err := blocking(ctx, controller.ControllerLoad)
+	if err != nil {
+		return nil, err
+	}
+	if !suspendNeedsPreparation(&loaded, sessionID) {
+		return nil, nil
+	}
+	return windowsCleanupHostsFor(ctx, sessionID, false, true)
+}
+
 // prepareWindowsSuspendTree prepares each host once and keeps failures tied to
 // the session whose close would need that host.
 func prepareWindowsSuspendTree(ctx context.Context, sessionID string, cascadeOwned bool, control *LifecycleControl, cache *windowsPreparationCache) (suspendPreparation, error) {
@@ -539,8 +560,10 @@ func prepareWindowsSuspendTree(ctx context.Context, sessionID string, cascadeOwn
 		ids := suspendParticipantIDs(&loaded, sessionID, cascadeOwned)
 		refusals := make(map[string]error)
 		for _, id := range ids {
-			if refusal := loaded.EnsureSupportedOnWindowsTarget(id, nil, "suspend"); refusal != nil {
-				refusals[id] = refusal
+			if suspendNeedsPreparation(&loaded, id) {
+				if refusal := loaded.EnsureSupportedOnWindowsTarget(id, nil, "suspend"); refusal != nil {
+					refusals[id] = refusal
+				}
 			}
 		}
 		return inventory{ids: ids, refusals: refusals}, nil
@@ -551,7 +574,7 @@ func prepareWindowsSuspendTree(ctx context.Context, sessionID string, cascadeOwn
 	result := make(suspendPreparation, len(found.ids))
 	hostsByKey := make(map[string]core.TargetsTargetLocator)
 	for _, id := range found.ids {
-		hosts, err := windowsCleanupHostsFor(ctx, id, false, true)
+		hosts, err := suspendPreparationHosts(ctx, id)
 		if err != nil {
 			result[id] = suspendPreparationEntry{err: err}
 			continue
