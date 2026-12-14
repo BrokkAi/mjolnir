@@ -1816,7 +1816,7 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 				attempt.Release()
 				return r.startStartupCleanup(recoveryCtx, sessionID)
 			})
-			if err != nil && !errors.Is(err, context.Canceled) {
+			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrOperationCancelled) && !attempt.Cancelled() && shutdown.Err() == nil {
 				slog.Warn("Windows startup cleanup preparation failed; retry in 30s", "session_id", sessionID, "error", err)
 			}
 		})

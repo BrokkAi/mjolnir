@@ -3,6 +3,7 @@
 package workerstaging
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -74,7 +75,7 @@ func TestWindowsPreparedCleanupSurvivesStoreCollection(t *testing.T) {
 		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	}}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
-	if err := PrepareWindowsCleanupWorker(executor, locator); err != nil {
+	if err := PrepareWindowsCleanupWorker(context.Background(), executor, locator); err != nil {
 		t.Fatal(err)
 	}
 	other := []byte("another worker")

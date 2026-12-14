@@ -1378,7 +1378,7 @@ func runWindowsWorkerOperation(executor core.CommandExecutor, locator *core.Targ
 // NewPinnedWindowsStoreRunnerReadOnly uses the daemon's pinned digest without
 // downloading, publishing or waiting on the target store lock.
 func NewPinnedWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (*WindowsStoreRunner, error) {
-	_, digest, err := windowsPinnedCleanupSource(executor, locator)
+	_, digest, err := windowsPinnedCleanupSource(context.Background(), executor, locator)
 	if err != nil {
 		return nil, err
 	}
@@ -1387,7 +1387,7 @@ func NewPinnedWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator 
 
 // windowsPinnedCleanupSource chooses the same startup-pinned source and digest
 // for preparation and read-only cleanup.
-func windowsPinnedCleanupSource(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (WorkerBinaryAvailability, string, error) {
+func windowsPinnedCleanupSource(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator) (WorkerBinaryAvailability, string, error) {
 	platform, err := TargetPlatform(locator, executor)
 	if err != nil {
 		return nil, "", err
@@ -1414,6 +1414,9 @@ func windowsPinnedCleanupSource(executor core.CommandExecutor, locator *core.Tar
 		if snapshot.cacheRoot != "" && filepath.Clean(filepath.Dir(parent)) == filepath.Clean(snapshot.cacheRoot) && filepath.Base(value.Path) == "hel" && ValidateWorkerSHA256(filepath.Base(parent)) == nil {
 			digest = strings.ToLower(filepath.Base(parent))
 		} else {
+			if err := ctx.Err(); err != nil {
+				return nil, "", err
+			}
 			digest, err = core.WorkerExecutableDigest(value.Path)
 			if err != nil {
 				return nil, "", windowsWorkerPinFailure(err)

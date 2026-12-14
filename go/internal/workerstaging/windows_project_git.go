@@ -1,6 +1,7 @@
 package workerstaging
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -87,7 +88,7 @@ func ValidateBareProjectDirectory(ssh *core.SshTarget, path string, executor cor
 // PrepareProjectHost makes the host helper available before admission.
 func PrepareProjectHost(executor core.CommandExecutor, locator *core.TargetsTargetLocator) error {
 	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
-		return PrepareWindowsCleanupWorker(executor, locator)
+		return PrepareWindowsCleanupWorker(context.Background(), executor, locator)
 	}
 	return nil
 }
