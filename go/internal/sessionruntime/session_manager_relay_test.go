@@ -82,7 +82,14 @@ func smIsChild(marker string) bool {
 // it.
 func smFailIfTheActorStalls(t *testing.T, reason string) {
 	t.Helper()
-	timer := time.AfterFunc(60*time.Second, func() {
+	smFailIfTheActorStallsAfter(t, 60*time.Second, reason)
+}
+
+// smFailIfTheActorStallsAfter is smFailIfTheActorStalls for a test whose own
+// waits add up to more than a minute.
+func smFailIfTheActorStallsAfter(t *testing.T, limit time.Duration, reason string) {
+	t.Helper()
+	timer := time.AfterFunc(limit, func() {
 		fmt.Fprintln(os.Stderr, reason)
 		os.Exit(101)
 	})

@@ -138,7 +138,10 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDirectory, Directory: core.ShortTempDir(t)})
 	defer core.SetSSHConnectionSharingForTest(nil)
-	smFailIfTheActorStalls(t, "full-disk relay actor never recovered")
+	// The stall watchdog outlasts the sum of this test's budgets (the full-disk
+	// view, two reconnects and the recovery), so a missed deadline reports its
+	// own diagnostics instead of ending the process without them.
+	smFailIfTheActorStallsAfter(t, 2*time.Minute, "full-disk relay actor never recovered")
 	const host = "precision-3260"
 	sourceTarget := core.TargetLocatorSshBare{Host: host, Workspace: "work/" + core.LeasedRelaySession}
 	RegisterLeasedRelaySession()
@@ -268,8 +271,17 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 
 	// Space is freed: the storage owner's next measurement wakes the actor.
 	targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(host, 40<<30, 40<<30)}, uint64(time.Now().Unix()))
+	// The recovery has its own budget, which starts now: it is not the time
+	// left over from the wait for the full-disk view. It runs the restart plan
+	// through the fake SSH, about fifteen commands that each start a shell, and
+	// took 16 s on the Windows runner of the 3.5.0 release, where the 20 s that
+	// began before the full-disk view ran out a moment before the actor
+	// reconnected. The budget is that measurement with room for a slower
+	// runner; a recovery that never finishes still fails here.
+	recovering, stopRecovering := context.WithTimeout(context.Background(), time.Minute)
+	defer stopRecovering()
 	for {
-		if err := actor.view.Changed(waiting); err != nil {
+		if err := actor.view.Changed(recovering); err != nil {
 			trace, _ := os.ReadFile(sshTrace)
 			files, _ := os.ReadDir(workerRoot)
 			for _, file := range files {
