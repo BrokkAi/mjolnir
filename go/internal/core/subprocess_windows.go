@@ -66,6 +66,12 @@ func spawnOwnedChild(command *exec.Cmd) (*childJob, error) {
 	return job, nil
 }
 
+// killAndReap kills a started command and waits for it.
+func killAndReap(command *exec.Cmd) {
+	_ = command.Process.Kill()
+	_ = command.Wait()
+}
+
 // OwnedJobAttachChild puts process in a new kill-on-close job.
 func OwnedJobAttachChild(process *os.Process) (*OwnedJob, error) {
 	handle, err := windows.CreateJobObject(nil, nil)
