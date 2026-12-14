@@ -34,6 +34,7 @@ type Ec2InstanceRef struct {
 	Account             *string
 	AwsProfile          *string
 	ConfirmedTerminated bool
+	Spot                bool
 }
 
 // ec2StoredState mirrors `mj ec2`'s record state; legacy records without one
@@ -54,6 +55,7 @@ type ec2StoredRecord struct {
 	instanceID         *string
 	state              ec2StoredState
 	instanceTerminated bool
+	spot               bool
 }
 
 // decodeEc2StoredRecord reads a record as serde does: operation and region
@@ -62,7 +64,7 @@ type ec2StoredRecord struct {
 func decodeEc2StoredRecord(data []byte) (ec2StoredRecord, bool) {
 	// serde refuses a field given twice; a repeated unknown member is
 	// ignored.
-	members, err := serdeObjectMembers(data, []string{"operation", "region", "account", "aws_profile", "instance_id", "state", "instance_terminated"})
+	members, err := serdeObjectMembers(data, []string{"operation", "region", "account", "aws_profile", "instance_id", "state", "instance_terminated", "spot"})
 	if err != nil || members == nil {
 		return ec2StoredRecord{}, false
 	}
@@ -104,6 +106,11 @@ func decodeEc2StoredRecord(data []byte) (ec2StoredRecord, bool) {
 	}
 	if raw, present := members["instance_terminated"]; present {
 		if string(bytes.TrimSpace(raw)) == "null" || json.Unmarshal(raw, &record.instanceTerminated) != nil {
+			return ec2StoredRecord{}, false
+		}
+	}
+	if raw, present := members["spot"]; present {
+		if string(bytes.TrimSpace(raw)) == "null" || json.Unmarshal(raw, &record.spot) != nil {
 			return ec2StoredRecord{}, false
 		}
 	}
@@ -220,7 +227,7 @@ func LookupEc2HostForIdentity(identity, recordsRoot string) (Ec2InstanceRef, boo
 	if record.instanceID == nil || *record.instanceID == "" {
 		return Ec2InstanceRef{}, false
 	}
-	return Ec2InstanceRef{InstanceID: *record.instanceID, Region: record.region, Account: record.account, AwsProfile: record.awsProfile, ConfirmedTerminated: record.instanceTerminated}, true
+	return Ec2InstanceRef{InstanceID: *record.instanceID, Region: record.region, Account: record.account, AwsProfile: record.awsProfile, ConfirmedTerminated: record.instanceTerminated, Spot: record.spot}, true
 }
 
 // ec2ComponentsPath is the path whose Path::components are components (the

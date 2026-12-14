@@ -344,3 +344,5 @@ from `--prompt-file`, or from standard input when the argument is `-`.
   goes in `$MJ_KEEP_DIR` (it travels with Move and is not saved on suspend).
   Keeping a managed branch does not preserve work held only in the environment.
 - Report the session id in anything you tell the user, so they can open it.
+
+Live-delta checkpoints mirror running sessions to the daemon on attach, turn completion, Git ref or commit changes, Spot notice, and Suspend. `$MJ_KEEP_DIR` is excluded from the mirror. On EC2 Spot it syncs to S3 by default; on other EC2 targets use `--keep-s3` or `keep_s3 = true`. Set `--keep-bucket` or `keep_bucket` to an S3 URI or `off`. The daemon presigns uploads; Resume after host loss verifies and restores S3 keep before worker start. Suspend discards keep with consent, and Move transfers it directly. `mj ec2 create --spot --auto-replace` replaces interrupted hosts and resumes sessions; all active Spot Podman hosts flush on the IMDSv2 interruption notice.

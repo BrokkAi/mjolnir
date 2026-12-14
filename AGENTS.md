@@ -332,7 +332,8 @@ Suspend, resume, child parking, idle worker replacement, and child close kill
 child processes, including processes detached with `setsid nohup`. Check for
 live children and jobs first, keep gate-running children in-turn until their
 process exits, and use systemd user units for services that must outlive a
-worker. Before destroying an EC2 host, suspend or move its sessions, wait for
+worker. Live checkpoints exclude `$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`); EC2 Spot and opted-in EC2 targets sync it to S3 via daemon-presigned URLs and restore it before Resume starts the worker.
+Before destroying an EC2 host, suspend or move its sessions, wait for
 completion, archive needed outputs, and check containers across all Mjolnir
 instances.
 

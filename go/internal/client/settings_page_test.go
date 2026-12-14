@@ -318,3 +318,116 @@ func TestGuardianGpuClearSurvivesWireAndSave(t *testing.T) {
 		t.Fatalf("gpu_device = %d", *saved.Guardian.GpuDevice)
 	}
 }
+
+func TestSettingsEc2KeepDefaultsAndOverrides(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("MJ_CONFIG_DIR", root)
+	// The key and its resources.json do not exist: visibility is path-only.
+	identity := filepath.Join(root, "ec2", "0123456789abcdef0123456789abcdef", "id_ed25519")
+	input := fmt.Sprintf(`{"version":%d,"machines":{"ec2":{"kind":"ssh","host":"example.test","identity_file":%q}},"targets":{"remote":{"kind":"podman","machine":"ec2"},"local":{"kind":"podman"}}}`, core.ConfigVersion, identity)
+	var config core.Config
+	if err := json.Unmarshal([]byte(input), &config); err != nil {
+		t.Fatal(err)
+	}
+	_, draft := DraftOpen(&config)
+	path := []string{"targets", "remote", "keep_s3"}
+	if got := settingsPath(draft, path...); got != nil {
+		t.Fatalf("default=%v", got)
+	}
+	remote := settingsPath(draft, "targets", "remote")
+	local := settingsPath(draft, "targets", "local")
+	if HiddenKey([]string{"targets", "remote"}, remote, "keep_s3") || !HiddenKey([]string{"targets", "local"}, local, "keep_s3") {
+		t.Fatal("EC2 visibility wrong")
+	}
+	wantLabels := []string{"Automatic (on for Spot)", "On", "Off"}
+	for i, choice := range []any{nil, true, false, nil} {
+		if err := Stage(&draft, path, choice); err != nil {
+			t.Fatal(err)
+		}
+		got := settingsPath(draft, path...)
+		if _, ok := RowKindOf(draft, path[:2], path).(RowKindChoices); !ok {
+			t.Fatal("keep_s3 is not a choice")
+		}
+		if !reflect.DeepEqual(got, choice) {
+			t.Fatalf("got %v want %v", got, choice)
+		}
+		saved, err := ConfigFromDraft(draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := saved.Targets["remote"].Container().KeepS3
+		if choice == nil {
+			if held != nil {
+				t.Fatal("default became explicit")
+			}
+		} else if held == nil || *held != choice.(bool) {
+			t.Fatalf("bad saved choice %v", held)
+		}
+		if i < 3 && ChoiceLabel(path, choice, draft) != wantLabels[i] {
+			t.Fatalf("bad label %q", ChoiceLabel(path, choice, draft))
+		}
+	}
+	if err := Stage(&draft, path, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyValue(&draft, path, SettingInputText{Value: ""}); err != nil {
+		t.Fatal(err)
+	}
+	if got := settingsPath(draft, path...); got != nil {
+		t.Fatalf("keep_s3 not cleared: %v", got)
+	}
+	bucketPath := []string{"targets", "remote", "keep_bucket"}
+	if err := Stage(&draft, bucketPath, "s3://bad..bucket"); err == nil {
+		t.Fatal("invalid bucket accepted")
+	}
+	if err := Stage(&draft, bucketPath, "s3://my-bucket/prefix"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyValue(&draft, bucketPath, SettingInputText{Value: ""}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Stage(&draft, bucketPath, "s3://my-bucket"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Stage(&draft, bucketPath, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := settingsPath(draft, bucketPath...); got != nil {
+		t.Fatalf("bucket not cleared: %v", got)
+	}
+	if err := Stage(&draft, []string{"targets", "remote", "machine"}, core.LocalMachineID); err != nil {
+		t.Fatal(err)
+	}
+	remote = settingsPath(draft, "targets", "remote")
+	if !HiddenKey([]string{"targets", "remote"}, remote, "keep_s3") {
+		t.Fatal("fields visible on local machine")
+	}
+	if err := Stage(&draft, []string{"targets", "remote", "machine"}, "ec2"); err != nil {
+		t.Fatal(err)
+	}
+	remote = settingsPath(draft, "targets", "remote")
+	if HiddenKey([]string{"targets", "remote"}, remote, "keep_s3") {
+		t.Fatal("fields hidden after selecting EC2")
+	}
+	if err := Stage(&draft, []string{"machines", "ec2", "identity_file"}, "/tmp/unmanaged-key"); err != nil {
+		t.Fatal(err)
+	}
+	remote = settingsPath(draft, "targets", "remote")
+	if !HiddenKey([]string{"targets", "remote"}, remote, "keep_s3") {
+		t.Fatal("identity edit did not hide fields")
+	}
+	if err := Stage(&draft, []string{"machines", "ec2", "identity_file"}, identity); err != nil {
+		t.Fatal(err)
+	}
+	remote = settingsPath(draft, "targets", "remote")
+	if HiddenKey([]string{"targets", "remote"}, remote, "keep_s3") {
+		t.Fatal("identity edit did not show fields")
+	}
+	if err := Stage(&draft, []string{"targets", "remote", "kind"}, "docker"); err != nil {
+		t.Fatal(err)
+	}
+	remote = settingsPath(draft, "targets", "remote")
+	if !HiddenKey([]string{"targets", "remote"}, remote, "keep_s3") {
+		t.Fatal("fields visible for Docker")
+	}
+}

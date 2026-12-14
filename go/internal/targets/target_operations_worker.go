@@ -35,7 +35,7 @@ func (o Operations) WorkerStdinCommand(sessionID, binary, subcommand string, gzi
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
-	purpose := map[string]string{"suspend-preflight": "suspend preflight target", "resolve-suspend-blockers": "resolve suspend blockers target", "restore-checkpoint": "restore target checkpoint"}[subcommand]
+	purpose := map[string]string{"suspend-preflight": "suspend preflight target", "resolve-suspend-blockers": "resolve suspend blockers target", "restore-checkpoint": "restore target checkpoint", "restore-keep-s3": "restore keep files"}[subcommand]
 	if purpose == "" {
 		return core.CommandSpec{}, errors.New("unsupported worker stdin command")
 	}
@@ -205,4 +205,22 @@ func (o Operations) WorkerBuildIDCommand(sessionID string) (core.CommandSpec, er
 		return windows.WorkerCommand(core.SshTrafficClassControl, root, []string{"build-id"}).WithPurpose(purpose), nil
 	}
 	return core.CommandOnLocator(core.SshTrafficClassControl, o.locator, sessionID, []string{root + "/hel", "worker", "build-id"}, purpose)
+}
+
+// RestoreKeepS3ViaWorker streams credentials only on stdin.
+func RestoreKeepS3ViaWorker(locator *core.TargetsTargetLocator, sessionID string, specJSON []byte, executor core.CommandExecutor) error {
+	command, err := OperationsFor(locator, nil).WorkerStdinCommand(sessionID, "hel", "restore-keep-s3", false)
+	if err != nil {
+		return err
+	}
+	command = command.WithSensitiveStdin(specJSON)
+	command.SensitiveOutput = true
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return errors.New("keep restore worker failed")
+	}
+	if output.Status != 0 {
+		return fmt.Errorf("keep restore worker failed with status %d", output.Status)
+	}
+	return nil
 }
