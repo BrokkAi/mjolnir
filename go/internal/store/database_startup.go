@@ -691,14 +691,14 @@ func dismissFailedStartupGroupsWith(conn Queryer, sessionID string) error {
 // PruneSettledStartupDeliveries removes rows that nothing will read again:
 // dismissed groups, settled legacy steps outside any group, and settled
 // groups that a newer group for the same session has superseded (the API
-// reads only a session's latest group). Run at daemon start so a store
-// upgraded from a build that kept them does not carry them forever. Returns
-// how many rows it removed.
+// reads only a session's latest group). Keep structured prompt outcomes and
+// failed peer message receipts for retries across daemon restarts.
 func PruneSettledStartupDeliveries() (int, error) {
 	return submitDatabaseWrite("prune settled startup deliveries", func(connection *Connection) (int, error) {
 		removed, err := startupRowsAffected(connection.Exec(`DELETE FROM startup_steps WHERE (phase='dismissed'
                OR (group_id IS NULL AND phase IN ('done','failed')))
-               AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'`))
+               AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'
+               AND NOT (group_id IS NULL AND phase='failed' AND json_type(step_json, '$.SessionMessage') IS 'object')`))
 		if err != nil {
 			return 0, err
 		}
