@@ -304,6 +304,8 @@ func phoneActionControlForAction(action server.ControllerAction) phoneActionCont
 		set(lifecycleKindRestart)
 	case server.ControllerActionMove:
 		set(lifecycleKindMove)
+	case server.ControllerActionDestroy:
+		set(lifecycleKindForceDestroy)
 	default:
 	}
 	if kind == nil {
@@ -314,11 +316,19 @@ func phoneActionControlForAction(action server.ControllerAction) phoneActionCont
 }
 
 // Preserve a resumable create intent across shutdown, including when
-// the daemon chose Create to retry a failed phone Resume.
+// the daemon chose Create to retry a failed phone Resume. An accepted destroy
+// already holds its "session destroy" admission, so shutdown waits for it
+// under that hold instead of cancelling the phone action before dispatch.
 func (p *phoneActionControl) stopForServerShutdown() {
-	if p.lifecycle != nil && p.kind != nil && (*p.kind == lifecycleKindCreate || *p.kind == lifecycleKindResume) {
-		p.lifecycle.cancelForShutdown()
-		return
+	if p.lifecycle != nil && p.kind != nil {
+		switch *p.kind {
+		case lifecycleKindCreate, lifecycleKindResume:
+			p.lifecycle.cancelForShutdown()
+			return
+		case lifecycleKindForceDestroy:
+			return
+		default:
+		}
 	}
 	p.requestCancel("server shutdown")
 }
