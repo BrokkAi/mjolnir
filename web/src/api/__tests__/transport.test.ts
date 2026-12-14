@@ -106,6 +106,7 @@ describe('apiFetch', () => {
     const result = await dispatchAction(action);
 
     expect(result).toEqual({ accepted: true });
+    expect(fetchMock.mock.calls.find(([url]) => url === '/')?.[1]?.method).toBe('HEAD');
     const posts = fetchMock.mock.calls.filter(([url]) => url === '/api/v1/actions');
     expect(posts).toHaveLength(2);
     expect(posts[1][1]?.body).toBe(posts[0][1]?.body);

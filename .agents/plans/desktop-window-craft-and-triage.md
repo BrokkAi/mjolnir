@@ -30,6 +30,8 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 
 ## Surprises & Discoveries
 
+On Electron the renderer's upgrade readiness probe sometimes received the desktop shell. An isolated daemon test recorded repeated refused actions without a single probe reaching the daemon. The client now uses `HEAD /` for readiness and the desktop routes that method to the daemon. Normal page loads still use `GET /`.
+
 - Observation: `operator_away` on the daemon is durable global state with a monotonic `operator_away_revision` counter, not a per-window or compare-and-set value (`go/internal/daemon/daemon_snapshot.go:522-579`, `go/internal/server/server_actions.go:381-385`). Electron 45 emits `powerMonitor` `lock-screen`/`unlock-screen` only on macOS and Windows, not Linux.
   Evidence: Calling `setOperatorAway(false)` unconditionally on unlock would cancel AFK initiated manually before locking or from a phone/CLI while locked. Setting AFK on `lock-screen` (opt-in, only when not already AFK) and letting the user dismiss `AwayScreen` with Enter/Esc on unlock is both structurally race-free and preserves the "Waiting for you" return summary.
 - Observation: `app.setBadgeCount` in Electron 45 is `@platform linux,darwin` (`desktop/node_modules/electron/electron.d.ts:1871`), so Windows currently receives no taskbar badge at all. `nativeImage.createFromBuffer` does not decode SVG.

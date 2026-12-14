@@ -213,7 +213,7 @@ function handleProtocol(request: Request): Promise<Response> {
   }
   // The shared client asks the daemon's root whether an upgrade handoff has
   // ended. A page load of `/` wants the app; that probe wants the daemon.
-  if (url.pathname === '/' && request.headers.get('sec-fetch-dest') === 'empty') {
+  if (url.pathname === '/' && request.method === 'HEAD') {
     return forward(request, connections, daemonFetch);
   }
   return serveRenderer(url.pathname);

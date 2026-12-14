@@ -147,7 +147,7 @@ async function waitForUpgrade(signal: AbortSignal | undefined, current: () => bo
       await sleep(UPGRADE_POLL_MS, signal);
       if (!current()) return;
       try {
-        const probe = await fetch('/', { signal, cache: 'no-store' });
+        const probe = await fetch('/', { method: 'HEAD', signal, cache: 'no-store' });
         await drain(probe);
         if (probe.ok && probe.headers.get('x-mj-upgrade') !== 'pending') return;
       } catch (error) {
