@@ -781,3 +781,100 @@ func subprocessAnonymousFile() (*os.File, error) {
 		return os.NewFile(uintptr(handle), path), nil
 	}
 }
+
+// OpenWorkerJob opens the job belonging to the exact worker birth identity.
+// A missing job means its last handle closed and kill-on-close took effect.
+func OpenWorkerJob(identity WorkerIdentity) (*OwnedJob, bool, error) {
+	name := WorkerJobName(identity.Pid, fmt.Sprintf("win:%d", identity.Start))
+	wide, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, false, err
+	}
+	handle, _, callError := procOpenJobObjectW.Call(uintptr(jobObjectQuery), 0, uintptr(unsafe.Pointer(wide)))
+	if handle == 0 {
+		if errors.Is(callError, windows.ERROR_FILE_NOT_FOUND) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("open worker job: %w", callError)
+	}
+	return &OwnedJob{handle: handle}, true, nil
+}
+
+// WorkerMembers snapshots live member identities while holding process handles.
+func (j *OwnedJob) WorkerMembers() ([]WorkerIdentity, error) {
+	processes := make(map[uint32]windows.Handle)
+	defer func() {
+		for _, handle := range processes {
+			_ = windows.CloseHandle(handle)
+		}
+	}()
+	if err := j.captureProcesses(processes); err != nil {
+		return nil, err
+	}
+	members := make([]WorkerIdentity, 0, len(processes))
+	for pid, handle := range processes {
+		wait, err := windows.WaitForSingleObject(handle, 0)
+		if err != nil {
+			return nil, fmt.Errorf("check job process %d: %w", pid, err)
+		}
+		if wait == windows.WAIT_OBJECT_0 {
+			continue
+		}
+		if wait != uint32(windows.WAIT_TIMEOUT) {
+			return nil, fmt.Errorf("unexpected job process wait result %d", wait)
+		}
+		start, err := processCreationTime(handle)
+		if err != nil {
+			return nil, fmt.Errorf("identify job process %d: %w", pid, err)
+		}
+		members = append(members, WorkerIdentity{Pid: pid, Start: start})
+	}
+	return members, nil
+}
+
+// TerminateWorkerMember pins the process, checks its birth and job membership,
+// and terminates the handle rather than a potentially reused process ID.
+func (j *OwnedJob) TerminateWorkerMember(identity WorkerIdentity) error {
+	handle, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, identity.Pid)
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open job process %d: %w", identity.Pid, err)
+	}
+	defer windows.CloseHandle(handle)
+	start, err := processCreationTime(handle)
+	if err != nil {
+		return fmt.Errorf("identify job process %d: %w", identity.Pid, err)
+	}
+	if start != identity.Start {
+		return nil
+	}
+	var inJob int32
+	result, _, callError := procIsProcessInJob.Call(uintptr(handle), j.handle, uintptr(unsafe.Pointer(&inJob)))
+	if result == 0 {
+		return fmt.Errorf("check job membership for process %d: %w", identity.Pid, callError)
+	}
+	if inJob == 0 {
+		return nil
+	}
+	wait, err := windows.WaitForSingleObject(handle, 0)
+	if err != nil {
+		return fmt.Errorf("check job process %d: %w", identity.Pid, err)
+	}
+	if wait == windows.WAIT_OBJECT_0 {
+		return nil
+	}
+	if wait != uint32(windows.WAIT_TIMEOUT) {
+		return fmt.Errorf("unexpected job process wait result %d", wait)
+	}
+	if err := windows.TerminateProcess(handle, 1); err != nil {
+		// The process may have exited between the wait and termination.
+		wait, waitErr := windows.WaitForSingleObject(handle, 0)
+		if waitErr == nil && wait == windows.WAIT_OBJECT_0 {
+			return nil
+		}
+		return fmt.Errorf("terminate job process %d: %w", identity.Pid, err)
+	}
+	return nil
+}

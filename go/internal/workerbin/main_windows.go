@@ -36,6 +36,7 @@ func setupWorkerJob() error {
 		return err
 	}
 	workerJob = job
+	core.EnableWindowsWorkerSpawnGate()
 	return nil
 }
 

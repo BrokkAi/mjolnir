@@ -1,6 +1,6 @@
 // Part of the port of mj-worker-bin/src/main.rs: `worker quiesce` elsewhere.
 
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package workerbin
 

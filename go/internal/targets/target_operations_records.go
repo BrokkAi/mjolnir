@@ -343,3 +343,34 @@ func parseSuspendPoll(stdout []byte, root string) (core.SuspendPoll, error) {
 	}
 	return core.SuspendPoll{Alive: true, Progress: &progress}, nil
 }
+
+// RequestSuspendQuiescence delivers the durable request on its target.
+func (o Operations) RequestSuspendQuiescence(executor core.CommandExecutor, sessionID, root, operation, checkout string, children []string, local func(string, string, string, []string) error) error {
+	if windows, ok := WindowsTargetOf(o.locator); ok {
+		if windows.Local() {
+			return local(root, operation, checkout, children)
+		}
+		args := []string{"quiesce", "--root", core.TextForSSH(core.SshHostOsWindows, root), "--operation", operation, "--checkout", core.TextForSSH(core.SshHostOsWindows, checkout)}
+		for _, child := range children {
+			args = append(args, "--child-session", child)
+		}
+		output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, args)
+		if err != nil {
+			return err
+		}
+		if output.Status != 0 {
+			return fmt.Errorf("request managed checkout process quiescence failed (status %d): %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		}
+		return nil
+	}
+	args := []string{root + "/hel", "worker", "quiesce", "--root", root, "--operation", operation, "--checkout", checkout}
+	for _, child := range children {
+		args = append(args, "--child-session", child)
+	}
+	command, err := core.CommandOnLocator(core.SshTrafficClassControl, o.locator, sessionID, args, "request managed checkout process quiescence")
+	if err != nil {
+		return err
+	}
+	_, err = ExecuteChecked(executor, command)
+	return err
+}

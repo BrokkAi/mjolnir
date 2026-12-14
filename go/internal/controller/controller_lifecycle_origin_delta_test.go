@@ -1025,3 +1025,24 @@ func TestSuspendRecordPOSIXCommandsUnchanged(t *testing.T) {
 	poll := targets.ProbeHelperSh + readFile + "root=$1; pid=$2; start=$3\nn=0\nwhile [ \"$n\" -lt 20 ]; do\n    probe alive \"$root/hel\" worker identity-alive --pid \"$pid\" --start \"$start\" || exit 0\n    [ \"$out\" = alive ] || exit 0\n    n=$((n + 1))\n    sleep 0.1 2>/dev/null || sleep 1\ndone\nprobe progress read_file \"$root/" + core.WorkerSuspendProgress + "\"\nexit 0\n"
 	check([]string{"sh", "-c", poll, "mj-wait-suspend-worker", root, "123", "456"}, "wait for suspend worker exit", nil)
 }
+
+func TestSuspendQuiescePOSIXCommandUnchanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX target fixture")
+	}
+	root := filepath.Join(t.TempDir(), "worker root")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	core.InstallFakeCommand(root, "hel", "#!/bin/sh\nexit 0\n")
+	backend := originDeltaBackend()
+	executor := &identityCommandCapture{}
+	children := []string{"first", "second"}
+	if err := targets.OperationsFor(&backend, nil).RequestSuspendQuiescence(executor, originDeltaSession, root, "op", "/checkout space", children, nil); err != nil {
+		t.Fatal(err)
+	}
+	want, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, originDeltaSession, []string{root + "/hel", "worker", "quiesce", "--root", root, "--operation", "op", "--checkout", "/checkout space", "--child-session", "first", "--child-session", "second"}, "request managed checkout process quiescence")
+	if err != nil || !reflect.DeepEqual(executor.command, want) {
+		t.Fatalf("command = %#v, want %#v: %v", executor.command, want, err)
+	}
+}
