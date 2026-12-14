@@ -201,7 +201,9 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 	requireNoError(t, err)
 	session := store.CheckpointTestSession(id)
 	session.State = core.SessionStateStopped
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(fmt.Sprintf("/workers/%s", id))}
+	// A container source: a local one is a Windows session on a Windows host,
+	// which refuses resume before it reaches either archive.
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("ab", 32), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	projectDirectory := "/source"
 	session.ProjectDirectory = &projectDirectory
 	stale := archive

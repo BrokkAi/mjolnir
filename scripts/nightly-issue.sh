@@ -15,10 +15,9 @@ set -euo pipefail
 : "${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT must be set}"
 : "${GITHUB_SHA:?GITHUB_SHA must be set}"
 
-# Both lanes run in one nightly workflow: the Go build's go-macos.yml and
-# go-windows.yml, called by nightly.yml's jobs "macOS" and "Windows". Each
-# lane's jobs are named "<caller job name> / <job name>", so the prefix keeps
-# one lane's issue from reporting the other lane's failures.
+# Each lane's jobs are named "<caller job name> / <job name>", so the prefix
+# keeps one lane's issue from reporting another lane's failures. The nightly
+# workflow currently runs only the macOS lane.
 case "$CI_LANE" in
     macos) lane_name=macOS ;;
     windows) lane_name=Windows ;;

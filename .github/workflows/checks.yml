@@ -4,8 +4,8 @@ name: Checks
 # source-checkout scripts, the workflows those scripts are tied to, npm
 # packaging, the web viewer, and the reliability smoke, which drives a built
 # `mj` with two dashboards and a web client. The Go build's own checks are
-# go.yml (Linux, on check-in) and go-macos.yml and go-windows.yml (nightly and
-# on release).
+# go.yml (Linux) and go-windows.yml (Windows), both on check-in and called by
+# release, and go-macos.yml (nightly and on release).
 #
 # It runs on every check-in, and release.yml calls it for the commit it
 # releases and publishes only when it passes.

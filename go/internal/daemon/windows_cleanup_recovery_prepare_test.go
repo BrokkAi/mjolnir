@@ -44,9 +44,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallFakeCommand(bin, "ssh", script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {

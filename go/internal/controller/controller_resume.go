@@ -976,7 +976,9 @@ type restoreIntoTarget struct {
 	Archive *verifiedResumeArchive
 	// The archive the target actually restores: the conversion's own archive
 	// when a resume wrote one, otherwise the verified checkpoint.
-	RestoredArchive           string
+	RestoredArchive string
+	// The already-verified manifest of RestoredArchive.
+	RestoredArchiveManifest   *core.ArchiveManifest
 	ResumedProjectDirectory   *string
 	ResumedContainerWorkspace *string
 	RestoreRepositories       bool

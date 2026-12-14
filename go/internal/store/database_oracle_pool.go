@@ -65,6 +65,7 @@ func readOraclePoolRound(tx Queryer, owner, request string) (OraclePoolRound, bo
 type openedOraclePoolRound struct {
 	round   OraclePoolRound
 	created bool
+	notify  bool
 }
 
 func OpenOraclePoolRound(owner, request string, choices []core.SubagentChoice) (OraclePoolRound, bool, error) {
@@ -81,13 +82,29 @@ func OpenOraclePoolRound(owner, request string, choices []core.SubagentChoice) (
 		if found {
 			return openedOraclePoolRound{round: existing}, nil
 		}
-		var open string
-		err = tx.QueryRow("SELECT request_id FROM oracle_pool_rounds WHERE owner_session_id=?1 AND delivered_event_key IS NULL", owner).Scan(&open)
-		if err == nil {
-			return openedOraclePoolRound{}, OraclePoolRoundOpen{RequestID: open}
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		open, stillOpen, err := openOraclePoolRequestWith(tx, owner)
+		if err != nil {
 			return openedOraclePoolRound{}, err
+		}
+		notify := false
+		if stillOpen {
+			// Direct session-state writers can skip the ordinary loss hook.
+			// Reconcile any member whose child can no longer answer before
+			// deciding whether the previous round still blocks this one.
+			notify, err = reconcileOraclePoolLossWith(tx, owner, open)
+			if err != nil {
+				return openedOraclePoolRound{}, err
+			}
+			open, stillOpen, err = openOraclePoolRequestWith(tx, owner)
+			if err != nil {
+				return openedOraclePoolRound{}, err
+			}
+			if stillOpen {
+				if err := tx.Commit(); err != nil {
+					return openedOraclePoolRound{}, err
+				}
+				return openedOraclePoolRound{}, OraclePoolRoundOpen{RequestID: open}
+			}
 		}
 		if _, err := tx.Exec("INSERT INTO oracle_pool_rounds(owner_session_id, request_id, created_at_ms) VALUES (?1, ?2, ?3)", owner, request, core.EpochMillis()); err != nil {
 			return openedOraclePoolRound{}, err
@@ -108,9 +125,101 @@ func OpenOraclePoolRound(owner, request string, choices []core.SubagentChoice) (
 		if err := tx.Commit(); err != nil {
 			return openedOraclePoolRound{}, err
 		}
-		return openedOraclePoolRound{round: round, created: true}, nil
+		return openedOraclePoolRound{round: round, created: true, notify: notify}, nil
 	})
+	if err == nil && result.notify {
+		NotifyMailboxTargetChanged(owner)
+	}
 	return result.round, result.created, err
+}
+
+func openOraclePoolRequestWith(tx Queryer, owner string) (string, bool, error) {
+	var open string
+	err := tx.QueryRow("SELECT request_id FROM oracle_pool_rounds WHERE owner_session_id=?1 AND delivered_event_key IS NULL", owner).Scan(&open)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return open, true, nil
+}
+
+// reconcileOraclePoolLossWith settles members of an open round whose child
+// can no longer receive work, using the same loss transition as ordinary
+// child state writes. It reports whether a combined answer was enqueued.
+func reconcileOraclePoolLossWith(tx Queryer, owner, request string) (bool, error) {
+	rows, err := tx.Query(`SELECT DISTINCT COALESCE(m.child_session_id, s.child_session_id)
+		FROM oracle_pool_members m
+		LEFT JOIN subagent_sessions s ON s.parent_session_id=m.owner_session_id AND s.request_key='oracle:' || m.dispatch_key
+		WHERE m.owner_session_id=?1 AND m.request_id=?2 AND m.outcome_json IS NULL`, owner, request)
+	if err != nil {
+		return false, err
+	}
+	var children []string
+	for rows.Next() {
+		var child sql.NullString
+		if err := rows.Scan(&child); err != nil {
+			rows.Close() //nolint:errcheck // already failing
+			return false, err
+		}
+		if child.Valid && child.String != "" {
+			children = append(children, child.String)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, err
+	}
+	notified := false
+	for _, childID := range children {
+		lost, err := oraclePoolChildLostWith(tx, childID)
+		if err != nil {
+			return false, err
+		}
+		if !lost {
+			continue
+		}
+		inserted, err := oraclePoolLossWith(tx, childID)
+		if err != nil {
+			return false, err
+		}
+		notified = notified || inserted
+	}
+	return notified, nil
+}
+
+func oraclePoolChildLostWith(tx Queryer, childID string) (bool, error) {
+	var stored string
+	err := tx.QueryRow("SELECT state FROM sessions WHERE session_id=?1", childID).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	state, ok := core.SessionStateFromStored(stored)
+	if !ok {
+		return false, fmt.Errorf("unknown session state %q", stored)
+	}
+	switch state {
+	case core.SessionStateLost, core.SessionStateError, core.SessionStateDestroyedWithDataLoss:
+		return true, nil
+	case core.SessionStateStopped:
+		receivable, err := sessionCanReceiveChildWorkWith(tx, childID, state)
+		if err != nil {
+			return false, err
+		}
+		if receivable {
+			return false, nil
+		}
+		var closeKind *string
+		if err := tx.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", childID).Scan(&closeKind); err != nil {
+			return false, err
+		}
+		return closeKind == nil || *closeKind != string(core.CloseKindSuspend), nil
+	default:
+		return false, nil
+	}
 }
 
 func BindOraclePoolMember(dispatchKey, childID string) error {
@@ -278,23 +387,24 @@ func OraclePoolChildren(owner string) ([]OraclePoolChild, error) {
 
 // oraclePoolLossWith runs inside the child's state or deletion transaction.
 // An identifiable handback settles as an answer before the child is lost.
-func oraclePoolLossWith(tx Queryer, childID string) error {
+// It reports whether a combined answer was enqueued.
+func oraclePoolLossWith(tx Queryer, childID string) (bool, error) {
 	var key string
 	err := tx.QueryRow(`SELECT m.dispatch_key FROM oracle_pool_members m
 JOIN oracle_pool_rounds r ON r.owner_session_id=m.owner_session_id AND r.request_id=m.request_id
-JOIN subagent_sessions s ON s.parent_session_id=m.owner_session_id AND s.child_session_id=?1
+LEFT JOIN subagent_sessions s ON s.parent_session_id=m.owner_session_id AND s.child_session_id=?1
 WHERE r.delivered_event_key IS NULL AND m.outcome_json IS NULL
 AND (m.child_session_id=?1 OR s.request_key='oracle:' || m.dispatch_key)`, childID).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	var command, message, reportDir *string
 	err = tx.QueryRow("SELECT handback_command_id, handback_message, report_dir FROM subagent_handbacks WHERE child_session_id=?1", childID).Scan(&command, &message, &reportDir)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return false, err
 	}
 	current := false
 	if command != nil && message != nil {
@@ -303,14 +413,14 @@ AND (m.child_session_id=?1 OR s.request_key='oracle:' || m.dispatch_key)`, child
 			var carrier *string
 			err := tx.QueryRow("SELECT carrier_command_id FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", childID, core.ParentMessageEventKey(key)).Scan(&carrier)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
+				return false, err
 			}
 			current = carrier != nil && core.ReportAnswers(*command, *carrier)
 		}
 		if !current {
 			var earlier bool
 			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM oracle_pool_members WHERE (child_session_id=?1 OR EXISTS (SELECT 1 FROM subagent_sessions s WHERE s.child_session_id=?1 AND s.parent_session_id=oracle_pool_members.owner_session_id AND s.request_key='oracle:' || oracle_pool_members.dispatch_key)) AND dispatch_key<>?2 AND outcome_json IS NOT NULL)`, childID, key).Scan(&earlier); err != nil {
-				return err
+				return false, err
 			}
 			current = !earlier
 		}
@@ -322,8 +432,8 @@ AND (m.child_session_id=?1 OR s.request_key='oracle:' || m.dispatch_key)`, child
 		outcome.ReportDir = reportDir
 		outcome.Failure = ""
 	}
-	_, _, err = settleOraclePoolMemberWith(tx, key, outcome)
-	return err
+	_, inserted, err := settleOraclePoolMemberWith(tx, key, outcome)
+	return inserted, err
 }
 
 // balanceOraclePredicate uses s as the subagent relation alias.
