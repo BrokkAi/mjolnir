@@ -74,7 +74,11 @@ type NotificationsPane struct {
 	textSignature      uint64
 	textSignatureWidth int
 	textSignatureValid bool
-	formText           *notificationFormText
+	// textSelection pins the stream text rows a Priority drag started on.
+	textSelection *priorityTextSelection
+	// textOnSelect installs the pin callback on the stream text surface.
+	textOnSelect func()
+	formText     *notificationFormText
 	// wrappedCache is the last wrapped layout of each session's card text,
 	// keyed by session: one entry per session, replaced when its text or
 	// width changes and pruned when the session leaves the deck.
@@ -145,6 +149,14 @@ type notificationFormText struct {
 	text    string
 	width   int
 	heading string
+}
+
+// priorityTextSelection is the Priority stream text row space a drag started
+// on. The row space stays alive until the next selection starts, so the drag
+// copies the text it began on even after stream updates replace the surface.
+type priorityTextSelection struct {
+	generation uint64
+	rows       *chat.SelectableText
 }
 
 // liveFormBurstPress is the press-time decision of the dashboard's
@@ -2130,10 +2142,34 @@ func (d *DashboardState) NotificationFormSelectionIsCurrent(generation uint64) b
 }
 
 func (d *DashboardState) NotificationSelectionText(generation uint64, selection *chat.SelectionRange) (string, bool) {
-	if !d.NotificationSelectionIsCurrent(generation) || d.notifications.textRows == nil {
+	pane := &d.notifications
+	if snapshot := pane.textSelection; snapshot != nil && snapshot.generation == generation {
+		return snapshot.rows.SelectionText(selection), true
+	}
+	if !d.NotificationSelectionIsCurrent(generation) || pane.textRows == nil {
 		return "", false
 	}
-	return d.notifications.textRows.SelectionText(selection), true
+	return pane.textRows.SelectionText(selection), true
+}
+
+func (d *DashboardState) pinPriorityTextSelection(generation uint64, rows *chat.SelectableText) {
+	if rows == nil {
+		return
+	}
+	pane := &d.notifications
+	if current := pane.textSelection; current != nil && current.generation == generation && current.rows == rows {
+		return
+	}
+	pane.textSelection = &priorityTextSelection{generation: generation, rows: rows}
+}
+
+// ClearPriorityTextSelection releases the pinned row space once a copy has
+// extracted it.
+func (d *DashboardState) ClearPriorityTextSelection(generation uint64) {
+	pane := &d.notifications
+	if pane.textSelection != nil && pane.textSelection.generation == generation {
+		pane.textSelection = nil
+	}
 }
 
 // AutoscrollNotificationSelection: selection edge scrolling uses the stream's

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -16,6 +15,24 @@ import (
 // github.com/BrokkAi/mjolnir/go/internal/telemetry.CompiledDSN=... .
 var CompiledDSN string
 
+// Reason is the stable code for why a telemetry decision collected or
+// uploaded as it did. It is not interface text; clients word it themselves.
+type Reason string
+
+const (
+	ReasonConfigurationError      Reason = "configuration_error"
+	ReasonDisabledInConfiguration Reason = "disabled_in_configuration"
+	ReasonDoNotTrack              Reason = "do_not_track"
+	ReasonCI                      Reason = "ci"
+	ReasonDevelopmentDSN          Reason = "development_dsn"
+	ReasonNoDevelopmentDSN        Reason = "no_development_dsn"
+	ReasonNonDefaultInstance      Reason = "non_default_instance"
+	ReasonNoCompiledDSN           Reason = "no_compiled_dsn"
+	ReasonCompiledDSN             Reason = "compiled_dsn"
+	ReasonConsentNotRecorded      Reason = "consent_not_recorded"
+	ReasonSpoolNotOpened          Reason = "spool_not_opened"
+)
+
 // Decide determines collection and upload permission for this daemon start.
 func Decide(cfg core.TelemetryConfig, configErr error, getenv func(string) string, development bool, instance, compiledDSN string) Decision {
 	d := Decision{}
@@ -23,27 +40,36 @@ func Decide(cfg core.TelemetryConfig, configErr error, getenv func(string) strin
 	case configErr != nil:
 		d.Unavailable = true
 		d.Reason = "configuration error"
+		d.ReasonCode = ReasonConfigurationError
 	case !cfg.Enabled:
 		d.Reason = "disabled in configuration"
+		d.ReasonCode = ReasonDisabledInConfiguration
 	case getenv("DO_NOT_TRACK") != "" && getenv("DO_NOT_TRACK") != "0":
 		d.Reason = "DO_NOT_TRACK"
+		d.ReasonCode = ReasonDoNotTrack
 	case getenv("CI") != "" && getenv("CI") != "false":
 		d.Reason = "CI"
+		d.ReasonCode = ReasonCI
 	default:
 		d.Collect = true
 		switch {
 		case development && getenv("MJ_TELEMETRY_DSN") != "":
 			d.Upload = true
 			d.Reason = "development DSN"
+			d.ReasonCode = ReasonDevelopmentDSN
 		case development:
 			d.Reason = "no development DSN"
+			d.ReasonCode = ReasonNoDevelopmentDSN
 		case instance != "":
 			d.Reason = "non-default instance"
+			d.ReasonCode = ReasonNonDefaultInstance
 		case compiledDSN == "":
 			d.Reason = "no compiled DSN"
+			d.ReasonCode = ReasonNoCompiledDSN
 		default:
 			d.Upload = true
 			d.Reason = "compiled DSN"
+			d.ReasonCode = ReasonCompiledDSN
 		}
 	}
 	d.Destination = DestinationFor(d.Capture())
@@ -53,7 +79,7 @@ func Decide(cfg core.TelemetryConfig, configErr error, getenv func(string) strin
 // UpdateConsent creates or retires the generation for upload consent.
 func UpdateConsent(dataDir string, d Decision) (Decision, error) {
 	d.Consent = ""
-	path := filepath.Join(dataDir, "telemetry")
+	path := SpoolPath(dataDir)
 	if !d.Upload {
 		dir, err := core.ConfinedDirOpenRoot(path)
 		if err != nil {
@@ -125,4 +151,35 @@ func StartDecision() Decision {
 		return d.(Decision)
 	}
 	return Decision{}
+}
+
+// Status is the daemon's telemetry state for a surface to display. Reason is
+// omitted when no daemon start decision has been published. PendingEvents is
+// nil when PendingError says why pending events could not be counted.
+type Status struct {
+	Collect       bool   `json:"collect"`
+	Upload        bool   `json:"upload"`
+	Reason        Reason `json:"reason,omitempty"`
+	SpoolPath     string `json:"spool_path"`
+	PendingEvents *int   `json:"pending_events,omitempty"`
+	PendingError  string `json:"pending_error,omitempty"`
+}
+
+// CurrentStatus reports the daemon's start-time decision with its spool path
+// and pending event count.
+func CurrentStatus(dataDir string) Status {
+	d := StartDecision()
+	status := Status{
+		Collect:   d.Collect,
+		Upload:    d.Upload,
+		Reason:    d.ReasonCode,
+		SpoolPath: SpoolPath(dataDir),
+	}
+	pending, err := PendingCount(dataDir)
+	if err != nil {
+		status.PendingError = err.Error()
+	} else {
+		status.PendingEvents = &pending
+	}
+	return status
 }

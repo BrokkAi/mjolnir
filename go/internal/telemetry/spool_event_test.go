@@ -155,6 +155,46 @@ func TestSpoolPersistence(t *testing.T) {
 	}
 }
 
+func TestPendingCountCountsPublishedEventsOnly(t *testing.T) {
+	root := t.TempDir()
+	consent := strings.Repeat("a", 32)
+	spool, err := OpenSpool(root, consent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := spool.writeNow(Event{EventID: fmt.Sprintf("%032x", 1)}, DestinationPending); err != nil {
+		t.Fatal(err)
+	}
+	generation := filepath.Join(root, "telemetry", DestinationPending, consent)
+	for _, name := range []string{".partial.json.tmp", "notes.txt", "stray.json"} {
+		if err := os.WriteFile(filepath.Join(generation, name), []byte("not an event"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	strayDir := filepath.Join(root, "telemetry", DestinationPending, "not-a-generation")
+	if err := os.MkdirAll(strayDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(strayDir, fmt.Sprintf("%032x.json", 2)), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	count, err := PendingCount(root)
+	if err != nil || count != 1 {
+		t.Fatalf("pending count = %d, %v; want 1, nil", count, err)
+	}
+	if count, err := PendingCount(filepath.Join(root, "missing")); err != nil || count != 0 {
+		t.Fatalf("missing spool count = %d, %v; want 0, nil", count, err)
+	}
+	unreadable := t.TempDir()
+	if err := os.WriteFile(SpoolPath(unreadable), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status := CurrentStatus(unreadable)
+	if status.PendingEvents != nil || status.PendingError == "" {
+		t.Fatalf("unreadable spool status = %+v", status)
+	}
+}
+
 func TestPendingConsentGeneration(t *testing.T) {
 	root := t.TempDir()
 	old := strings.Repeat("a", 32)

@@ -4011,6 +4011,119 @@ func TestDecisionsPreviewTextSelectionAndClick(t *testing.T) {
 	}
 }
 
+func TestPreviewSelectionSurvivesLiveFormHandoff(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	req := mutableSessionDetail(d, "q1").pendingElicitations[0]
+	delete(chats, "q1")
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawPriority(d, chats)
+	start := point(lines, "Choose an option for q1")
+	end := uv.Pos(start.X+len("Choose an option for q1")-1, start.Y)
+	oldGeneration := d.notifications.textGeneration
+	selection := chat.NewSelectionState()
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, start), &selection); !handled {
+		t.Fatal("preview press escaped")
+	}
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, end), &selection); !handled {
+		t.Fatal("preview drag escaped")
+	}
+	// The conversation attaches mid-drag, replacing the preview with its live form.
+	chats["q1"], _ = formChat("q1", req)
+	terminal.drawPriority(d, chats)
+	if d.notifications.formArea == nil {
+		t.Fatal("the live form did not replace the preview")
+	}
+	if d.notifications.textGeneration == oldGeneration {
+		t.Fatal("live form handoff did not change the stream generation")
+	}
+	selection.ReconcileSurfaces(d.FrameSurfaces())
+	if selection.ActiveSurface() == nil {
+		t.Fatal("redraw invalidated the in-progress selection")
+	}
+	handled, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, end), &selection)
+	if !handled || copied == nil {
+		t.Fatal("release did not copy the text the drag started on")
+	}
+	generation, ok := copied.Surface.(chat.SurfaceIdNotificationText)
+	if !ok || uint64(generation) != oldGeneration {
+		t.Fatalf("wrong selection surface %#v, want generation %d", copied.Surface, oldGeneration)
+	}
+	text, ok := d.NotificationSelectionText(uint64(generation), &copied.Range)
+	if !ok || text != "Choose an option for q1" {
+		t.Fatalf("copied %q, want the original preview text", text)
+	}
+}
+
+func TestActivitySelectionSurvivesCardResolutionAbove(t *testing.T) {
+	d := waitersDashboard(3)
+	terminal := newRatatuiTestTerminal(110, 30)
+	chats := map[string]*chat.ActiveChat{}
+	lines := terminal.drawPriority(d, chats)
+	oldGeneration := d.notifications.textGeneration
+	start := point(lines, "Question body for waiter 00?")
+	end := uv.Pos(start.X+len("Question body for waiter 00?")-1, start.Y)
+	selection := chat.NewSelectionState()
+	selection.OnMouseDown(start.X, start.Y, d.FrameSurfaces())
+	selection.OnMouseDrag(end.X, end.Y, d.FrameSurfaces())
+	// Cards above resolve while the drag is held.
+	for index, above := range []string{"n02", "n01"} {
+		d.state.Mut().Sessions.GetMut(above).NotificationsIgnored = true
+		lines = terminal.drawPriority(d, chats)
+		if !anyLineContains(lines, "Question body for waiter 00?") {
+			t.Fatalf("selected card disappeared:\n%s", strings.Join(lines, "\n"))
+		}
+		if index == 0 && d.notifications.textGeneration == oldGeneration {
+			t.Fatal("card resolution did not change the stream generation")
+		}
+		selection.ReconcileSurfaces(d.FrameSurfaces())
+		if selection.ActiveSurface() == nil {
+			t.Fatalf("resolution of %s above invalidated the in-progress selection", above)
+		}
+	}
+	copied, ok := selection.OnMouseUp(end.X, end.Y, d.FrameSurfaces()).(chat.SelectionActionCopyRequested)
+	if !ok {
+		t.Fatal("release did not copy the text the drag started on")
+	}
+	generation, ok := copied.Surface.(chat.SurfaceIdNotificationText)
+	if !ok || uint64(generation) != oldGeneration {
+		t.Fatalf("wrong selection surface %#v, want generation %d", copied.Surface, oldGeneration)
+	}
+	text, ok := d.NotificationSelectionText(uint64(generation), &copied.Range)
+	if !ok || text != "Question body for waiter 00?" {
+		t.Fatalf("copied %q, want the original card text", text)
+	}
+}
+
+func TestPinnedTextPressDoesNotReplayClickAfterStreamChange(t *testing.T) {
+	d := waitersDashboard(3)
+	terminal := newRatatuiTestTerminal(110, 30)
+	chats := map[string]*chat.ActiveChat{}
+	lines := terminal.drawPriority(d, chats)
+	at := point(lines, "Question body for waiter 00?")
+	oldGeneration := d.notifications.textGeneration
+	selection := chat.NewSelectionState()
+	selection.OnMouseDown(at.X, at.Y, d.FrameSurfaces())
+	if selection.ActiveSurface() == nil {
+		t.Fatal("press did not start on the stream text")
+	}
+	d.state.Mut().Sessions.GetMut("n02").NotificationsIgnored = true
+	terminal.drawPriority(d, chats)
+	if d.notifications.textGeneration == oldGeneration {
+		t.Fatal("fixture did not change the stream generation")
+	}
+	selection.ReconcileSurfaces(d.FrameSurfaces())
+	action := selection.OnMouseUp(at.X, at.Y, d.FrameSurfaces())
+	if _, click := action.(chat.SelectionActionClick); click {
+		t.Fatal("replaced press replayed a click against the new layout")
+	}
+	if _, copy := action.(chat.SelectionActionCopyRequested); copy {
+		t.Fatal("a press without drag copied text")
+	}
+	if selection.ActiveSurface() != nil {
+		t.Fatal("release retained the selection")
+	}
+}
+
 func TestSelectedDecisionShowsPreviewUntilChatLoads(t *testing.T) {
 	d, chats := expandedDecisionFixture()
 	req := mutableSessionDetail(d, "q1").pendingElicitations[0]

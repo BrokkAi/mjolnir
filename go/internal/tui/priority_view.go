@@ -689,11 +689,14 @@ func registerPriorityText(frame *chat.Frame, dashboard *DashboardState, stream *
 		if !selectable {
 			pane.textRows = nil
 			pane.textSignatureValid = false
+			pane.textOnSelect = nil
 			return
 		}
 		pane.textGeneration++
 		rows := chat.JoinSelectableTexts(area.Dx(), parts...)
 		pane.textRows = &rows
+		generation, textRows := pane.textGeneration, pane.textRows
+		pane.textOnSelect = func() { dashboard.pinPriorityTextSelection(generation, textRows) }
 		pane.textSignature = stream.signature
 		pane.textSignatureWidth = area.Dx()
 		pane.textSignatureValid = true
@@ -702,12 +705,14 @@ func registerPriorityText(frame *chat.Frame, dashboard *DashboardState, stream *
 	if len(rows) != len(stream.rows) {
 		return
 	}
-	dashboard.frameSurfaces.Push(chat.SurfaceFrameScrollable(
+	surfaceFrame := chat.SurfaceFrameScrollable(
 		chat.SurfaceIdNotificationText(pane.textGeneration),
 		area,
 		top,
 		len(rows),
-	))
+	)
+	surfaceFrame.OnSelect = pane.textOnSelect
+	dashboard.frameSurfaces.Push(surfaceFrame)
 }
 
 // renderPriorityEmpty says why the stream is empty, and when only the tab
