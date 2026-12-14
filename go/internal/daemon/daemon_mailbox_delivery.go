@@ -583,7 +583,10 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 	stopRetirements := context.AfterFunc(stop, cancelRetirements)
 	defer stopRetirements()
 	defer cancelRetirements()
-	retirements := &finishedKeyRetirements{inFlight: map[string]struct{}{}}
+	retirements := &finishedKeyRetirements{
+		inFlight: map[string]struct{}{},
+		panicked: map[string]*core.RelayOperationalState{},
+	}
 	retirementTicker := time.NewTicker(workerSweep)
 	defer retirementTicker.Stop()
 	retireSettledFinishedKeys(retirementCtx, state, sessions, retirements)
@@ -997,8 +1000,37 @@ func deliverSessionEventsWithWakeRunner(ctx context.Context, state mailboxRecipi
 		}
 		var event core.MailboxEvent
 		if err := json.Unmarshal([]byte(entry.EventJSON), &event); err != nil {
-			slog.Error("mailbox outbox row contains an invalid event", "session_id", sessionID, "event_key", entry.EventKey, "error", err)
-			core.DeliveryStep(machine, core.DeliveryEventAttemptSkipped{})
+			// A row whose event cannot be decoded can never be delivered.
+			// Persist a terminal failure before logging, so neither this
+			// error nor the row is retried on every wake. The row keeps its
+			// key and raw JSON for inspection.
+			reason := "This queued mailbox event was unreadable and could not be delivered."
+			persist, ok := lastEffect(core.DeliveryStep(machine, core.DeliveryEventAttemptResult{Result: core.AttemptResultFailed{Reason: reason}})).(core.DeliveryEffectPersistRow)
+			if !ok {
+				panic("invalid event failure must be persisted")
+			}
+			failed, ok := persist.Event.(core.RowEventFailed)
+			if !ok {
+				panic("invalid event failure must be persisted")
+			}
+			_, workErr, taskErr := mailboxBlocking(ctx, func() (struct{}, error) {
+				return struct{}{}, store.MarkMailboxEventFailed(persist.Key, failed.Reason)
+			})
+			switch {
+			case taskErr != nil:
+				slog.Warn("mailbox invalid-event disposition task failed; event remains pending",
+					"session_id", sessionID, "event_key", entry.EventKey, "error", taskErr)
+				core.DeliveryStep(machine, core.DeliveryEventRowCommitFailed{})
+				return entry.EventKey, true
+			case workErr != nil:
+				slog.Warn("failed to persist invalid mailbox event disposition; event remains pending",
+					"session_id", sessionID, "event_key", entry.EventKey, "error", workErr)
+				core.DeliveryStep(machine, core.DeliveryEventRowCommitFailed{})
+				return entry.EventKey, true
+			}
+			core.DeliveryStep(machine, core.DeliveryEventRowCommitted{})
+			slog.Error("mailbox outbox row contains an invalid event",
+				"session_id", sessionID, "event_key", entry.EventKey, "error", err)
 			continue
 		}
 		createdAtMs := event.CreatedAtMs
@@ -1428,15 +1460,27 @@ func prepareReviewOrReport(event *core.MailboxEvent, protocol uint32) {
 }
 
 // finishedKeyRetirements owns admission for each parent's retirement task.
-// Tasks remove their own slot on every exit, including a panic.
+// Tasks remove their own slot on every exit, including a panic. A panic
+// moves the parent to panicked for the operational snapshot that was
+// current when its task started: later sweeps do not rerun it (and do not
+// repeat the ERROR) while the worker keeps publishing that snapshot, and
+// the next published snapshot admits it again.
 type finishedKeyRetirements struct {
 	mu       sync.Mutex
 	inFlight map[string]struct{}
+	// panicked is the operational snapshot each panicked parent's last
+	// retirement ran against, keyed by parent session id. Holding the
+	// snapshot pointer also keeps its identity from being reused.
+	panicked map[string]*core.RelayOperationalState
 }
 
-func (r *finishedKeyRetirements) start(ctx context.Context, id string, work func(context.Context) error) {
+func (r *finishedKeyRetirements) start(ctx context.Context, id string, state *core.RelayOperationalState, work func(context.Context) error) {
 	r.mu.Lock()
 	if _, exists := r.inFlight[id]; exists {
+		r.mu.Unlock()
+		return
+	}
+	if failed, ok := r.panicked[id]; ok && failed == state {
 		r.mu.Unlock()
 		return
 	}
@@ -1444,11 +1488,19 @@ func (r *finishedKeyRetirements) start(ctx context.Context, id string, work func
 	r.mu.Unlock()
 	go func() {
 		defer func() {
-			if panicValue := recover(); panicValue != nil {
-				slog.Error("finished key retirement task panicked", "session_id", id, "panic", panicValue)
-			}
+			panicValue := recover()
 			r.mu.Lock()
 			delete(r.inFlight, id)
+			if panicValue != nil {
+				if r.panicked == nil {
+					r.panicked = map[string]*core.RelayOperationalState{}
+				}
+				r.panicked[id] = state
+				r.mu.Unlock()
+				slog.Error("finished key retirement task panicked", "session_id", id, "panic", panicValue)
+				return
+			}
+			delete(r.panicked, id)
 			r.mu.Unlock()
 		}()
 		if err := work(ctx); err != nil {
@@ -1462,6 +1514,9 @@ func (r *finishedKeyRetirements) start(ctx context.Context, id string, work func
 func retireSettledFinishedKeys(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, retirements *finishedKeyRetirements) {
 	type candidate struct {
 		id string
+		// state is the worker's current operational snapshot, whose
+		// identity decides whether a panicked retirement may run again.
+		state *core.RelayOperationalState
 	}
 	candidates := withOwner(state, func(owner *runtimeStateOwner) []candidate {
 		var candidates []candidate
@@ -1474,12 +1529,12 @@ func retireSettledFinishedKeys(ctx context.Context, state *RuntimeState, session
 			if !operational.HasPinnedFinishedKeys || operational.RelayProtocolVersion == nil || *operational.RelayProtocolVersion < core.RelayRetireFinishedKeysProtocol {
 				continue
 			}
-			candidates = append(candidates, candidate{id: id})
+			candidates = append(candidates, candidate{id: id, state: operational})
 		}
 		return candidates
 	})
 	for _, candidate := range candidates {
-		retirements.start(ctx, candidate.id, func(ctx context.Context) error {
+		retirements.start(ctx, candidate.id, candidate.state, func(ctx context.Context) error {
 			handle, err := sessions.FindSession(ctx, candidate.id)
 			if err != nil {
 				return fmt.Errorf("find session: %w", err)

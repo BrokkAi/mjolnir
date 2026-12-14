@@ -108,7 +108,7 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 				}
 			}
 		}()
-		removedInflight := map[string]struct{}{}
+		removedInflight := removedHostRefreshes{}
 		// Startup recovery loaded the sessions before this refresher starts.
 		// Verify configuration is still readable before using it as evidence.
 		startupConfigMatches := func() bool {
@@ -297,11 +297,9 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 					if !joined {
 						return false
 					}
-					if result.Err != nil {
-						slog.Error("removed-host observation stopped", "error", result.Err)
-						clear(removedInflight)
-					} else {
-						delete(removedInflight, result.Value)
+					id, failed := removedInflight.joined(result)
+					if failed {
+						slog.Error("removed-host observation stopped", "session_id", id, "error", result.Err)
 					}
 				case <-committedChanged:
 					changed, senderGone := committed.take()
@@ -352,7 +350,7 @@ func refreshDaemonConfiguration(
 	authProfiles **map[string]core.HarnessProfile,
 	stagedSources **refresherStagedSources,
 	removedTasks *async.JoinSet[string],
-	removedInflight map[string]struct{},
+	removedInflight removedHostRefreshes,
 ) (stop bool) {
 	wakes := state.sessionManager.CredentialWakes
 	observed, joinErr, cancelled := awaitBlocking(cancellation, func() sessionruntime.StagedCredentialSessions {

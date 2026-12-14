@@ -94,6 +94,7 @@ func ResumeCompatibilityWithCheckout(
 		return ResumePlanInPlace, nil
 	}
 	directory := projectDirectory
+	placement := recordedCheckoutPlacementOf(session, config)
 	// Only a worktree this session owns itself; a borrowed checkout is its
 	// owner's.
 	var worktree *core.ManagedWorktree
@@ -101,29 +102,31 @@ func ResumeCompatibilityWithCheckout(
 		worktree = managed.Worktree
 	}
 	if worktree == nil {
-		if resumeNeedsDaemonDecision(session, checkout, config, target) {
+		if resumeNeedsDaemonDecision(session, checkout, config, target, placement) {
 			return ResumePlanNeedsDaemonDecision, nil
 		}
-		previous, ok := config.Targets[session.TargetTemplateID]
-		if !ok {
+		if !placement.known {
 			return 0, errors.New("the bare target this session last used is no longer configured")
 		}
-		_, previousLocal := previous.(core.TargetTemplateLocalBare)
 		_, targetLocal := target.(core.TargetTemplateLocalBare)
 		if core.IsBareProjectTarget(target) {
-			if previousLocal == targetLocal {
+			if (placement.kind == checkoutPlacementLocalBare && targetLocal) ||
+				(placement.kind == checkoutPlacementSSHBare && !targetLocal) {
 				return ResumePlanInPlace, nil
 			}
 			return 0, fmt.Errorf("this session opens %s directly on its host; resume it on the same kind of bare target", directory)
 		}
 		if session.Project != nil && session.Project.PrimaryIsPlainDirectory() {
+			if placement.kind == checkoutPlacementSSHBare {
+				return 0, fmt.Errorf("this session opens %s on an SSH host; resume it on a bare target there", directory)
+			}
 			return 0, fmt.Errorf("%s is a directory project without a committed Git checkout; resume it on a local bare target", directory)
 		}
 		// A checkout on this machine can become an isolated workspace: the
 		// resume re-snapshots it against its own network remote. Whether the
 		// recorded directory really is a whole checkout with such a remote
 		// needs Git, so the conversion plan decides that, not the picker.
-		if previousLocal {
+		if placement.kind == checkoutPlacementLocalBare {
 			return ResumePlanRawToWorkspace, nil
 		}
 		return 0, fmt.Errorf("this session opens %s on an SSH host; resume it on a bare target there", directory)
@@ -147,10 +150,81 @@ func ResumeCompatibilityWithCheckout(
 	return 0, fmt.Errorf("this session opens %s, a subdirectory of its checkout; resume it on a bare target", directory)
 }
 
+type checkoutPlacementKind int
+
+const (
+	// checkoutPlacementOther is a recorded target that does not host a raw
+	// project checkout directly (a container, for example).
+	checkoutPlacementOther checkoutPlacementKind = iota
+	checkoutPlacementLocalBare
+	checkoutPlacementSSHBare
+)
+
+// recordedCheckoutPlacement is where the session's checkout was recorded to
+// live when it last ran. A target ID's current template is not part of this:
+// the template may have been repointed since.
+type recordedCheckoutPlacement struct {
+	known bool
+	// recorded is true when the placement came from the session's own
+	// locator or runtime settings rather than today's template.
+	recorded bool
+	kind     checkoutPlacementKind
+}
+
+// recordedCheckoutPlacementOf asks the recorded placement where the checkout
+// lives. TargetRuntime is kept across suspend; Target is the live locator of
+// a session that has not stopped; only a legacy record with neither falls
+// back to the configured template, as backfillTargetRuntime does.
+func recordedCheckoutPlacementOf(session *core.SessionRecord, config *core.Config) recordedCheckoutPlacement {
+	if session.Target != nil {
+		switch session.Target.(type) {
+		case core.TargetLocatorLocalBare:
+			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementLocalBare}
+		case core.TargetLocatorSshBare:
+			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare}
+		case core.TargetLocatorSshHostBare:
+			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare}
+		default:
+			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementOther}
+		}
+	}
+	if runtime := session.TargetRuntime; runtime != nil {
+		switch runtime.Kind {
+		case core.TargetTemplateLocalBare{}.KindName():
+			if _, local := runtime.Connection.(core.TargetConnectionLocal); local {
+				return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementLocalBare}
+			}
+		case core.TargetTemplateSshBare{}.KindName():
+			if _, ok := runtime.Connection.(core.TargetConnectionSsh); ok {
+				return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare}
+			}
+		default:
+		}
+		return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementOther}
+	}
+	if template, ok := config.Targets[session.TargetTemplateID]; ok {
+		switch template.(type) {
+		case core.TargetTemplateLocalBare:
+			return recordedCheckoutPlacement{known: true, kind: checkoutPlacementLocalBare}
+		case core.TargetTemplateSshBare:
+			return recordedCheckoutPlacement{known: true, kind: checkoutPlacementSSHBare}
+		default:
+			return recordedCheckoutPlacement{known: true, kind: checkoutPlacementOther}
+		}
+	}
+	return recordedCheckoutPlacement{}
+}
+
 // resumeNeedsDaemonDecision is whether a raw checkout attached on another
 // machine has a recovery copy, so only the daemon can say which host the copy
 // belongs to.
-func resumeNeedsDaemonDecision(session *core.SessionRecord, checkout core.Checkout, config *core.Config, target core.TargetTemplate) bool {
+func resumeNeedsDaemonDecision(
+	session *core.SessionRecord,
+	checkout core.Checkout,
+	config *core.Config,
+	target core.TargetTemplate,
+	placement recordedCheckoutPlacement,
+) bool {
 	if _, attached := checkout.(core.CheckoutAttached); !attached ||
 		core.IsBareProjectTarget(target) ||
 		(session.Project != nil && session.Project.PrimaryIsPlainDirectory()) {
@@ -162,17 +236,16 @@ func resumeNeedsDaemonDecision(session *core.SessionRecord, checkout core.Checko
 			(state == core.SessionStateStopped || state == core.SessionStateError || state == core.SessionStateDisconnected)) {
 		return false
 	}
+	if placement.recorded {
+		return placement.kind == checkoutPlacementSSHBare
+	}
+	// A legacy record has no placement of its own; keep the daemon able to
+	// classify a stopped remote checkout whose target is gone or moved.
 	if state == core.SessionStateStopped && session.Target == nil &&
 		((session.MachineID != nil && !session.MachineID.IsLocal()) || !hasTarget(config, session.TargetTemplateID)) {
 		return true
 	}
-	switch session.Target.(type) {
-	case core.TargetLocatorSshBare, core.TargetLocatorSshHostBare:
-		return true
-	default:
-	}
-	_, sshBare := config.Targets[session.TargetTemplateID].(core.TargetTemplateSshBare)
-	return sshBare
+	return placement.kind == checkoutPlacementSSHBare
 }
 
 func hasTarget(config *core.Config, id string) bool {

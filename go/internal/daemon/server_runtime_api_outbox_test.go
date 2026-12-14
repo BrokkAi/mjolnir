@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +17,65 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+func TestOutboxMarksUnreadableEventFailedOnceAndStopsSelectingIt(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	const key = "subagent-message-unreadable"
+	const raw = `{"key":`
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(`INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at) VALUES (?1, 'child-1', ?2, 1, 1, 'now')`, key, raw); err != nil {
+		t.Fatal(err)
+	}
+	deliverable, err := store.DeliverableMailboxEvents(10)
+	if err != nil || len(deliverable) != 1 || deliverable[0].EventKey != key {
+		t.Fatalf("deliverable before delivery = %#v, %v", deliverable, err)
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	exports := newParkingTestExports(core.SessionStateRunning, nil, true)
+	for range 2 {
+		if err := processPending(t.Context(), exports, sessionruntime.SessionManagerControl{}, context.Background(),
+			map[string]core.RecipientDelivery{}, nil, false, nil); err != nil {
+			t.Fatalf("process pending: %v", err)
+		}
+	}
+	if got := strings.Count(logs.String(), "mailbox outbox row contains an invalid event"); got != 1 {
+		t.Fatalf("invalid-event ERROR logged %d times, want 1:\n%s", got, logs.String())
+	}
+	deliverable, err = store.DeliverableMailboxEvents(10)
+	if err != nil || len(deliverable) != 0 {
+		t.Fatalf("deliverable after delivery = %#v, %v", deliverable, err)
+	}
+	pending, err := store.PendingMailboxEvents(10)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending after delivery = %#v, %v", pending, err)
+	}
+	state, err := store.MailboxDeliveryStateOf("child-1", key)
+	failed, isFailed := state.(store.MailboxDeliveryStateFailed)
+	if err != nil || !isFailed || !strings.Contains(failed.Value, "unreadable") {
+		t.Fatalf("state = %#v, %v", state, err)
+	}
+	var storedJSON string
+	var acceptedAt, failure *string
+	if err := conn.QueryRow(`SELECT event_json, accepted_at, failure FROM mailbox_outbox WHERE event_key=?1`, key).
+		Scan(&storedJSON, &acceptedAt, &failure); err != nil {
+		t.Fatal(err)
+	}
+	if storedJSON != raw || acceptedAt == nil || failure == nil || *failure != failed.Value {
+		t.Fatalf("row = json %q, accepted_at %v, failure %v; want raw %q and failure %q",
+			storedJSON, acceptedAt, failure, raw, failed.Value)
+	}
+}
 
 func TestOutboxFailsQueuedParentMessageForProtocol33AndReportsIt(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
