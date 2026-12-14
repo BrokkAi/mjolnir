@@ -229,10 +229,14 @@ type WorkspaceManager struct {
 	// openedByShortcut says the Rename or Close view was opened by its
 	// shortcut from the dashboard, not from the list, so leaving it returns
 	// to the dashboard.
-	openedByShortcut bool
-	name             chat.TextInput
-	form             chat.Dialog[WorkspaceControl]
-	loading          bool
+	openedByShortcut    bool
+	deletions           map[string]struct{}
+	deletionResultError *string
+	deletionResultID    string
+	deletedWhileBusy    map[string]struct{}
+	name                chat.TextInput
+	form                chat.Dialog[WorkspaceControl]
+	loading             bool
 	// busy is the mutation in flight; nil when there is none.
 	busy           *WorkspaceMutation
 	error          *string
@@ -368,6 +372,21 @@ func (m *WorkspaceManager) setError(message string) {
 	m.success = nil
 }
 
+func (m *WorkspaceManager) deleting(workspaceID string) bool {
+	_, ok := m.deletions[workspaceID]
+	return ok
+}
+
+func (m *WorkspaceManager) selectedDeleting() bool {
+	if id, ok := m.viewWorkspaceID(); ok {
+		return m.deleting(id)
+	}
+	if entry := m.selectedEntry(); entry != nil {
+		return m.deleting(entry.Workspace.ID)
+	}
+	return false
+}
+
 func (m *WorkspaceManager) canMutate() bool {
 	return !m.loading && m.busy == nil
 }
@@ -408,7 +427,7 @@ func (m *WorkspaceManager) actions() []chat.ButtonSpec[WorkspaceControl] {
 		actions := []chat.ButtonSpec[WorkspaceControl]{
 			button(WorkspaceControlNew, l10n.T("New workspace"), ready),
 			button(WorkspaceControlRename, l10n.T("Rename"), ready && selected != nil),
-			button(WorkspaceControlDelete, l10n.T("Delete…"), ready && selected != nil),
+			button(WorkspaceControlDelete, l10n.T("Delete…"), ready && selected != nil && !m.selectedDeleting()),
 		}
 		if selected != nil && len(selected.Drafts) > 0 {
 			actions = append(actions, button(WorkspaceControlDrafts, l10n.T("Drafts"), ready))
@@ -433,7 +452,7 @@ func (m *WorkspaceManager) actions() []chat.ButtonSpec[WorkspaceControl] {
 	case WorkspaceManagerViewClose:
 		return []chat.ButtonSpec[WorkspaceControl]{
 			button(WorkspaceControlCancel, l10n.T("Cancel"), dismiss),
-			button(WorkspaceControlConfirmClose, l10n.T("Delete workspace"), ready),
+			button(WorkspaceControlConfirmClose, l10n.T("Delete workspace"), ready && !m.selectedDeleting()),
 		}
 	default:
 		var drafts []WorkspaceDraftEntry
@@ -749,6 +768,7 @@ func (d *DashboardState) BeginWorkspaceManager() DashboardAction {
 	d.workspaceManagementGeneration++
 	generation := d.workspaceManagementGeneration
 	manager := workspaceManagerLoading(generation, workspacesCloneString(*d.activeWorkspaceID.Get()))
+	manager.deletions = d.workspaceDeletions
 	d.mode = ModeWorkspaceManager{&manager}
 	return DashboardActionLoadWorkspaceManagement{Generation: generation}
 }
@@ -769,6 +789,63 @@ func (d *DashboardState) WorkspaceEntriesWithout(workspaceID string) []Workspace
 		}
 	}
 	return entries
+}
+
+// WorkspaceDeletionFinished applies the outcome to whichever manager is open.
+// A reload already in flight is superseded so its earlier snapshot cannot
+// restore the deleted workspace.
+func (d *DashboardState) WorkspaceDeletionFinished(workspaceID string, err error) (bool, DashboardAction) {
+	delete(d.workspaceDeletions, workspaceID)
+	manager := workspaceManagerRef(d.mode)
+	if manager == nil {
+		return false, DashboardActionNone{}
+	}
+	if manager.loading {
+		if err != nil {
+			message := err.Error()
+			manager.deletionResultError = &message
+			manager.deletionResultID = workspaceID
+		} else if manager.pendingCommand != nil && manager.pendingCommand.workspaceID == workspaceID {
+			manager.pendingCommand = nil
+		}
+		d.workspaceManagementGeneration++
+		manager.generation = d.workspaceManagementGeneration
+		return true, DashboardActionLoadWorkspaceManagement{Generation: manager.generation}
+	}
+	if err != nil {
+		if manager.busy != nil {
+			return false, DashboardActionNone{}
+		}
+		selected := manager.selectedEntry()
+		viewed, hasView := manager.viewWorkspaceID()
+		if (hasView && viewed != workspaceID) || (!hasView && (selected == nil || selected.Workspace.ID != workspaceID)) {
+			return false, DashboardActionNone{}
+		}
+		if !hasView {
+			manager.openSelectedCommand(true)
+		}
+		manager.setError(err.Error())
+		manager.syncForm()
+		return true, DashboardActionNone{}
+	}
+	if manager.busy != nil {
+		if manager.deletedWhileBusy == nil {
+			manager.deletedWhileBusy = map[string]struct{}{}
+		}
+		manager.deletedWhileBusy[workspaceID] = struct{}{}
+	}
+	entries := d.WorkspaceEntriesWithout(workspaceID)
+	manager.entries = entries
+	manager.selected = min(manager.selected, max(len(entries)-1, 0))
+	if id, ok := manager.viewWorkspaceID(); ok && id == workspaceID {
+		if manager.leavesToDashboard() {
+			d.CancelModal()
+			return true, DashboardActionNone{}
+		}
+		manager.view = WorkspaceManagerViewList{}
+	}
+	manager.syncForm()
+	return true, DashboardActionNone{}
 }
 
 // WorkspaceManagementIsCurrent reports whether a background workspace query
@@ -815,7 +892,13 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 		// read-only: its drafts are unknown, so no mutation may run on it.
 		// Reopening the manager retries the load.
 		detailsUnknown := manager.busy != nil && *manager.busy == WorkspaceMutationLoad && len(manager.entries) > 0
-		manager.setError(err.Error())
+		message := err.Error()
+		if manager.deletionResultError != nil {
+			message = *manager.deletionResultError
+			manager.deletionResultError = nil
+		}
+		manager.deletedWhileBusy = nil
+		manager.setError(message)
 		if detailsUnknown {
 			busy := WorkspaceMutationLoad
 			manager.busy = &busy
@@ -823,6 +906,15 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 		return WorkspaceManagementOutcome{Foreground: true, Action: DashboardActionNone{}}
 	}
 	closeWithoutConfirmation := false
+	if len(manager.deletedWhileBusy) > 0 {
+		entries = slices.DeleteFunc(entries, func(entry WorkspaceManagementEntry) bool {
+			_, deleted := manager.deletedWhileBusy[entry.Workspace.ID]
+			return deleted
+		})
+		if !detailsPending {
+			manager.deletedWhileBusy = nil
+		}
+	}
 	sortWorkspaceEntries(entries)
 	if detailsPending {
 		var previousSelectedID *string
@@ -915,13 +1007,27 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 		manager.pendingCommand = nil
 		if index, ok := position(&pending.workspaceID); ok {
 			manager.selectIndex(index)
-			closeWithoutConfirmation = pending.close && !closeNeedsConfirmation(&manager.entries[index])
+			closeWithoutConfirmation = pending.close && !manager.deleting(pending.workspaceID) && !closeNeedsConfirmation(&manager.entries[index])
 			manager.openSelectedCommand(pending.close)
 			manager.openedByShortcut = true
 		} else {
 			message := l10n.T("The workspace no longer exists.")
 			manager.error = &message
 		}
+	}
+	if manager.deletionResultError != nil {
+		closeWithoutConfirmation = false
+		for i := range manager.entries {
+			if manager.entries[i].Workspace.ID == manager.deletionResultID {
+				manager.selectIndex(i)
+				if view, ok := manager.view.(WorkspaceManagerViewClose); !ok || view.WorkspaceID != manager.deletionResultID {
+					manager.openSelectedCommand(true)
+				}
+				break
+			}
+		}
+		manager.setError(*manager.deletionResultError)
+		manager.deletionResultError = nil
 	}
 	manager.syncForm()
 	var action DashboardAction = DashboardActionNone{}
@@ -976,7 +1082,7 @@ handleForm:
 	d.lastEventConsumed = result.Consumed
 	switch interaction := result.Action.(type) {
 	case chat.InteractionCancel[WorkspaceControl]:
-		if manager.busy != nil && *manager.busy == WorkspaceMutationClose {
+		if manager.selectedDeleting() {
 			d.CancelModal()
 			break
 		}
@@ -1039,7 +1145,7 @@ handleForm:
 			manager.openSelectedCommand(false)
 		case control == WorkspaceControlConfirmClose:
 			return d.workspaceManagerMutation(WorkspaceMutationClose)
-		case control == WorkspaceControlDelete && manager.canMutate():
+		case control == WorkspaceControlDelete && manager.canMutate() && !manager.selectedDeleting():
 			selected := manager.selectedEntry()
 			immediate := selected != nil && !closeNeedsConfirmation(selected)
 			manager.openSelectedCommand(true)
@@ -1124,6 +1230,14 @@ func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) Da
 		if !ok {
 			return DashboardActionNone{}
 		}
+		if manager.deleting(view.WorkspaceID) {
+			return DashboardActionNone{}
+		}
+		if d.workspaceDeletions == nil {
+			d.workspaceDeletions = map[string]struct{}{}
+			manager.deletions = d.workspaceDeletions
+		}
+		d.workspaceDeletions[view.WorkspaceID] = struct{}{}
 		action = DashboardActionCloseWorkspace{Generation: generation, WorkspaceID: view.WorkspaceID}
 	case WorkspaceMutationRecover:
 		entry := manager.viewedEntry()
@@ -1156,8 +1270,10 @@ func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) Da
 	default:
 		return DashboardActionNone{}
 	}
-	busy := mutation
-	manager.busy = &busy
+	if mutation != WorkspaceMutationClose {
+		busy := mutation
+		manager.busy = &busy
+	}
 	manager.error = nil
 	manager.success = nil
 	return action
@@ -1590,6 +1706,8 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	}
 	var message string
 	switch {
+	case dialog.loading && dialog.pendingCommand != nil && dialog.deleting(dialog.pendingCommand.workspaceID):
+		message = l10n.T("Deleting workspace… Esc closes this dialog; deletion continues.")
 	case dialog.loading && len(dialog.entries) == 0:
 		message = l10n.T("Loading workspaces") + chat.ThemeGlyphs().Ellipsis
 	case dialog.loading:
@@ -1605,7 +1723,11 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	default:
 		switch dialog.view.(type) {
 		case WorkspaceManagerViewList:
-			message = l10n.T("Enter opens the selected workspace · Tab moves between controls")
+			if dialog.selectedDeleting() {
+				message = l10n.T("Deleting workspace… Esc closes this dialog; deletion continues.")
+			} else {
+				message = l10n.T("Enter opens the selected workspace · Tab moves between controls")
+			}
 		// Esc from a page leaves it for the list, unless the page was opened
 		// by its shortcut, which never showed the list (B-11).
 		case WorkspaceManagerViewCreate:
@@ -1617,7 +1739,7 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 				message = l10n.T("Enter saves the new name · Esc returns to the list")
 			}
 		case WorkspaceManagerViewClose:
-			if busyIs(WorkspaceMutationClose) {
+			if dialog.selectedDeleting() {
 				message = l10n.T("Deleting workspace… Esc closes this dialog; deletion continues.")
 			} else {
 				message = l10n.T("Confirm deleting the workspace · Esc cancels")

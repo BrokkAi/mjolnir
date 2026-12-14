@@ -1156,19 +1156,19 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.layoutPersistence.remember(workspaceID, layout)
 		}
 	case dashboardIoUpdateWorkspaceClosed:
-		generation := update.generation
-		deleted := update.err == nil
-		management := dashboardIoUpdateWorkspaceManagement{generation: generation, err: update.err}
-		if deleted {
-			entries := c.dashboard.WorkspaceEntriesWithout(update.workspaceID)
-			deletedWorkspaceID := update.workspaceID
-			management.result = workspaceManagementResult{
-				entries:            &entries,
-				deletedWorkspaceID: &deletedWorkspaceID,
-			}
+		foreground, action := c.dashboard.WorkspaceDeletionFinished(update.workspaceID, update.err)
+		if load, ok := action.(tui.DashboardActionLoadWorkspaceManagement); ok {
+			spawnWorkspaceManagementLoad(load.Generation, c.dashboardIoTx)
 		}
-		c.applyDashboardIoUpdate(management)
-		if deleted {
+		if update.err != nil {
+			if !foreground {
+				c.dashboard.SetNotice(l10n.F("Workspace operation failed: %s", update.err.Error()))
+			}
+		} else {
+			c.discardWorkspaceComposers(update.workspaceID)
+			if pending := c.pendingWorkspaceSelection; pending != nil && *pending == update.workspaceID {
+				c.pendingWorkspaceSelection = nil
+			}
 			c.dashboard.SetNotice(l10n.T("Workspace deleted."))
 		}
 	case dashboardIoUpdateWorkspaceManagement:
