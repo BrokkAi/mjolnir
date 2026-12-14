@@ -40,6 +40,8 @@ export function useProfilePicker(
   const [autoProvider, setAutoProvider] = useState<QuotaProvider | null>(null);
   const [invalidated, setInvalidated] = useState<{ sessionId: string; choice: string } | null>(null);
   const [resolution, setResolution] = useState<{ id: string; target: string; revision?: string; sessionId?: string } | null>(null);
+  const resolutionRef = useRef(resolution);
+  resolutionRef.current = resolution;
   const resolvedTarget = resolution && resolution.revision === catalogRevision && resolution.sessionId === moveSessionId
     ? resolution.target : null;
   const [error, setError] = useState('');
@@ -140,21 +142,28 @@ export function useProfilePicker(
     const request = ++generation.current;
     if (!moveSessionId) setResolution(null);
     setError('');
+    const previous = resolutionRef.current;
+    const pinnedId = moveSessionId && previous?.sessionId === moveSessionId &&
+      previous.target === targetId ? previous.id : null;
     selectProviderProfile({
-      provider: autoProvider, profile_id: null, target_template_id: targetId || null,
+      provider: autoProvider, profile_id: pinnedId, target_template_id: targetId || null,
       ...(moveSessionId ? { move_session_id: moveSessionId } : {}),
     }, controller.signal)
       .then(id => {
         if (!controller.signal.aborted && generation.current === request) {
+          if (pinnedId && id !== pinnedId) throw new Error(t('The selected account is no longer available.'));
           setProfileId(id);
           setResolution({ id, target: targetId, revision: catalogRevision, sessionId: moveSessionId });
         }
       })
       .catch(failure => {
-        if (!controller.signal.aborted && generation.current === request) setError(describe(failure));
+        if (!controller.signal.aborted && generation.current === request) {
+          if (pinnedId && moveSessionId) setInvalidated({ sessionId: moveSessionId, choice });
+          setError(describe(failure));
+        }
       });
     return () => controller.abort();
-  }, [autoProvider, providerAvailable, choiceInvalid, targetId, retry, setProfileId, moveSessionId, catalogRevision]);
+  }, [autoProvider, providerAvailable, choiceInvalid, targetId, retry, setProfileId, moveSessionId, catalogRevision, choice]);
 
   useEffect(() => {
     const provider = providerForProfile(currentProviders, profileId);

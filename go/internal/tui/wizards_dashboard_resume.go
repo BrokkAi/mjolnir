@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // archiveRestoreInFlight is the answer to a second restore of an archive
@@ -230,14 +231,43 @@ func (d *DashboardState) requestMovePreparationForReview(wizard *ResumeWizard) D
 	return d.startMovePreparation(wizard)
 }
 
-func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) DashboardAction {
-	profileID := wizard.destinationProfile()
-	targetTemplateID := wizard.TargetID(d)
-	mounts := slices.Clone(wizard.mounts.mounts)
+// submitPreparedMove hands the exact reviewed selection to the CLI lifecycle.
+func (d *DashboardState) submitPreparedMove(wizard *ResumeWizard) DashboardAction {
+	selection := &wizard.preparation.Selection
+	wizard.confirmationGeneration++
+	generation := wizard.confirmationGeneration
 	queue := core.ResumeQueueDispositionStart
 	if wizard.discardQueue {
 		queue = core.ResumeQueueDispositionDiscard
 	}
+	additionalMounts := slices.Clone(wizard.mounts.mounts)
+	if selection.AdditionalMounts != nil {
+		additionalMounts = slices.Clone(*selection.AdditionalMounts)
+	}
+	action := DashboardActionMoveSession{
+		Subagents:               selection.Subagents,
+		OracleChoice:            selection.OracleChoice,
+		Consent:                 selection.Consent,
+		SkipKeepPaths:           slices.Clone(selection.SkipKeepPaths),
+		SessionID:               selection.SessionID,
+		ProfileID:               *selection.ProfileID,
+		TargetTemplateID:        *selection.TargetTemplateID,
+		AdditionalMounts:        additionalMounts,
+		ResourceAllocation:      selection.ResourceAllocation,
+		ClearResourceAllocation: selection.ClearResourceAllocation,
+		Queue:                   &queue,
+		PreparedMove:            wizard.preparation,
+		ConfirmationGeneration:  generation,
+	}
+	wizard.form.SetSubmissionPending(true)
+	d.mode = ModeResume{wizard}
+	return action
+}
+
+func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) DashboardAction {
+	profileID := wizard.destinationProfile()
+	targetTemplateID := wizard.TargetID(d)
+	mounts := slices.Clone(wizard.mounts.mounts)
 	if wizard.moving {
 		if !d.ensureMoveAccount(wizard) {
 			return DashboardActionNone{}
@@ -262,26 +292,23 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 				return d.startMovePreparation(wizard)
 			}
 		}
-		additionalMounts := slices.Clone(wizard.mounts.mounts)
-		if selection.AdditionalMounts != nil {
-			additionalMounts = slices.Clone(*selection.AdditionalMounts)
+		if provider := wizard.picker.profile.ExpectedProvider; provider != nil {
+			if wizard.picker.profileSelectionRequest != nil {
+				d.mode = ModeResume{wizard}
+				return DashboardActionNone{}
+			}
+			if selection.ProfileID == nil || selection.TargetTemplateID == nil || selection.SessionID != wizard.sessionID || *selection.ProfileID != profileID || *selection.TargetTemplateID != targetTemplateID {
+				return d.rejectMoveReviewSelection(wizard, nil)
+			}
+			d.invalidateSessionPreflight()
+			generation := d.SessionPreflightGeneration()
+			id, target, session := profileID, targetTemplateID, wizard.sessionID
+			request := client.ProviderProfileSelectionRequest{Provider: provider, ProfileID: &id, TargetTemplateID: &target, MoveSessionID: &session}
+			wizard.picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request, MovePreparation: wizard.preparation, MoveDiscardQueue: wizard.discardQueue}
+			d.mode = ModeResume{wizard}
+			return DashboardActionSelectProviderProfile{Request: request, Generation: generation}
 		}
-		action := DashboardActionMoveSession{
-			Subagents:               selection.Subagents,
-			OracleChoice:            selection.OracleChoice,
-			Consent:                 selection.Consent,
-			SkipKeepPaths:           slices.Clone(selection.SkipKeepPaths),
-			SessionID:               selection.SessionID,
-			ProfileID:               *selection.ProfileID,
-			TargetTemplateID:        *selection.TargetTemplateID,
-			AdditionalMounts:        additionalMounts,
-			ResourceAllocation:      selection.ResourceAllocation,
-			ClearResourceAllocation: selection.ClearResourceAllocation,
-			Queue:                   &queue,
-		}
-		wizard.form.SetSubmissionPending(true)
-		d.mode = ModeResume{wizard}
-		return action
+		return d.submitPreparedMove(wizard)
 	}
 	if wizard.source == ResumeSourceArchive {
 		if !d.claimArchiveRestore(wizard.sessionID) {
@@ -458,15 +485,60 @@ func (d *DashboardState) SetMovePreparationFailed(sessionID string, requestID ui
 	return true
 }
 
-func (d *DashboardState) TakeMovePreparation(sessionID string) *core.MovePreparation {
-	var preparation *core.MovePreparation
-	if mode, ok := d.mode.(ModeResume); ok && mode.moving && mode.sessionID == sessionID {
-		preparation = mode.preparation
-		mode.preparation = nil
+// TakeMovePreparation validates the exact pending review again at the
+// synchronous boundary before the CLI begins its lifecycle operation.
+func (d *DashboardState) TakeMovePreparation(sessionID string, expected *core.MovePreparation, generation uint64) *core.MovePreparation {
+	mode, ok := d.mode.(ModeResume)
+	if !ok || !mode.moving || mode.sessionID != sessionID || expected == nil || mode.preparation != expected || !mode.form.SubmissionPending() || generation != mode.confirmationGeneration {
+		return nil
 	}
-	if preparation != nil {
-		d.CancelModal()
+	wizard := mode.ResumeWizard
+	if !d.ensureMoveAccount(wizard) {
+		return nil
 	}
+	selection := &expected.Selection
+	if selection.SessionID != sessionID || selection.ProfileID == nil || *selection.ProfileID != wizard.destinationProfile() {
+		invalidateMovePreparation(wizard)
+		wizard.step = WizardStepProfile
+		wizard.profileStepSkipped = false
+		wizard.form.Focus(WizardControlProfileList)
+		return nil
+	}
+	oldTarget := ""
+	if selection.TargetTemplateID != nil {
+		oldTarget = *selection.TargetTemplateID
+	}
+	currentTarget, locked := d.fixedMoveTargetID(sessionID)
+	validTarget := false
+	if locked {
+		_, configured := d.config.Get().Targets[currentTarget]
+		validTarget = configured && oldTarget != "" && oldTarget == currentTarget
+	} else {
+		keys := slices.Sorted(maps.Keys(d.config.Get().Targets))
+		if wizard.target >= 0 && wizard.target < len(keys) {
+			currentTarget = keys[wizard.target]
+			_, rejected := d.resumeTargetRejection(sessionID, currentTarget)
+			validTarget = oldTarget != "" && oldTarget == currentTarget && !rejected
+		}
+	}
+	if !validTarget {
+		invalidateMovePreparation(wizard)
+		if locked {
+			wizard.step = WizardStepProfile
+			wizard.profileStepSkipped = false
+			wizard.form.Focus(WizardControlProfileList)
+		} else {
+			wizard.step = WizardStepTarget
+			wizard.targetStepSkipped = false
+			wizard.form.Focus(WizardControlTargetList)
+			profile := wizard.destinationProfile()
+			d.reselectResumeWizard(&wiretypes.DaemonPair[*string, string]{First: &profile, Second: oldTarget})
+		}
+		return nil
+	}
+	preparation := wizard.preparation
+	wizard.preparation = nil
+	d.CancelModal()
 	return preparation
 }
 

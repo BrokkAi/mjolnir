@@ -21,6 +21,7 @@ When moving a session, choose an account the same way as in Create. Pick a provi
 - [x] (2026-12-14) Received approval to preserve the selected Move account and provider when returning from Add machine.
 - [x] (2026-12-14) Carried the Move choice through Settings and required deliberate reselection after an observed account or provider removal. Focused terminal and full browser checks passed.
 - [x] (2026-12-14) Preserved a sub-agent's fixed target across terminal refreshes and validated current provider membership before preparing an automatic Move. Browser and desktop also check again before dispatching confirmation.
+- [x] (2026-12-14) Kept the resolved browser account during a provider refresh and validated the exact terminal account before submission. Browser and focused Go tests passed, including cancellation and changes during the terminal handoff.
 - [ ] Complete integrated validation and review, then push the current branch to `origin/master`.
 
 ## Surprises & Discoveries
@@ -44,6 +45,8 @@ The next review traced apparent choices that preparation would always refuse. A 
 The follow-up review found that Add machine rebuilt Move from the source session's default account. It also found that a named account's removal was treated as temporary even if a different account was configured using the same ID. The same-ID return path applies to the browser and desktop too.
 
 Review after the Settings fix found that a provider can remain offered even after its selected account disappears in the browser. It also found that provider configuration inside a harness home changes independently of the profile catalog, and that terminal refreshes were applying the general destination list to the fixed source runtime of a sub-agent. The fix keeps the exact account after automatic selection, checks its current membership before preparation, and keeps eligibility for a sub-agent's source runtime in its existing fixed-target path.
+
+The next review found that an unrelated browser catalog update could still draw again, and that terminal confirmation could see a cached provider after preparation. Catalog refresh now validates the selected account by ID. Terminal confirmation performs a cancellable read-only check while the wizard owns the preparation, then submits the checked preparation through the existing lifecycle path.
 
 ## Decision Log
 
@@ -99,7 +102,7 @@ Canceling or retrying a provider lookup leaves the session intact. The lookup on
 
 Focused terminal tests passed with `go/scripts/go-dev test ./internal/tui -run 'Test.*(Move|Wizard|ProfilePicker)' -count=1`. The focused browser and Create/Move React suites passed with two and twenty tests respectively. The browser test uses Chromium against the fixture server and checks the concrete destination through the preparation handed to confirmation.
 
-The full web suite passed 487 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, eligibility propagation into viewer session detail, preserving the destination through Add machine, and checking provider membership before Prepare. The full terminal, core and server suites, Go translation check, and `mj` compile passed after merging the model-selector changes upstream. Final terminal and CLI checks cover the provider and runtime follow-up.
+The full web suite passed 490 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, eligibility propagation into viewer session detail, preserving the destination through Add machine, and checking provider membership before preparation and confirmation. The full relevant Go suites, Go translation check, and `mj` compile passed on the prior integrated tree. Final terminal, CLI and server validation is in progress.
 
 ## Interfaces and Dependencies
 

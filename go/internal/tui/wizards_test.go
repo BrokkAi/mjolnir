@@ -3519,7 +3519,7 @@ func TestTakingMovePreparationClosesOnlyAValidConfirmationHandoff(t *testing.T) 
 	// A submission that arrives before preparation is ready must leave the
 	// wizard open so the user can wait or reprepare the move.
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
-	if taken := dashboard.TakeMovePreparation("session-1"); taken != nil {
+	if taken := dashboard.TakeMovePreparation("session-1", nil, 0); taken != nil {
 		t.Fatal("nothing is prepared yet")
 	}
 	if _, ok := dashboard.mode.(ModeResume); !ok {
@@ -3540,7 +3540,7 @@ func TestTakingMovePreparationClosesOnlyAValidConfirmationHandoff(t *testing.T) 
 	}
 
 	// A stale action for another session must not consume the confirmation.
-	if taken := dashboard.TakeMovePreparation("other-session"); taken != nil {
+	if taken := dashboard.TakeMovePreparation("other-session", resumeWizard(dashboard).preparation, dashboard.SessionPreflightGeneration()); taken != nil {
 		t.Fatal("another session's handoff took the preparation")
 	}
 	mode, ok := dashboard.mode.(ModeResume)
@@ -3553,10 +3553,11 @@ func TestTakingMovePreparationClosesOnlyAValidConfirmationHandoff(t *testing.T) 
 
 	// Once ready, one click emits execution directly. The controller then
 	// takes the retained preparation as the lifecycle handoff.
-	if move, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession); !ok || move.PreparationRequestID != nil {
+	move, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID != nil {
 		t.Fatal("the ready review executes the move")
 	}
-	if taken := dashboard.TakeMovePreparation("session-1"); taken == nil || !wzEqual(*taken, preparation) {
+	if taken := dashboard.TakeMovePreparation("session-1", move.PreparedMove, move.ConfirmationGeneration); taken == nil || !wzEqual(*taken, preparation) {
 		t.Fatal("the handoff takes the retained preparation")
 	}
 	wzInDashboard(t, dashboard)
@@ -8063,10 +8064,18 @@ func TestBorrowedMoveRefreshKeepsLockedTarget(t *testing.T) {
 			if w.step != WizardStepReview || !w.targetStepSkipped || w.TargetID(d) != "localhost" || nthKey(d.config.Get().Targets, w.target) != "localhost" || w.preparation == nil {
 				t.Fatal("refresh changed the locked target or discarded valid preparation")
 			}
-			confirmed := d.preflightResumeSessionAction(w)
+			check := d.preflightResumeSessionAction(w)
+			pinned, ok := check.(DashboardActionSelectProviderProfile)
+			if !ok {
+				t.Fatalf("review selection %#v", check)
+			}
+			confirmed := d.ApplyProviderProfileSelection(pinned.Generation, "codex-2", nil)
 			final, ok := confirmed.(DashboardActionMoveSession)
-			if !ok || final.TargetTemplateID != "localhost" || final.ExpectedProvider != nil {
+			if !ok || final.TargetTemplateID != "localhost" || final.ExpectedProvider != nil || final.PreparedMove != w.preparation {
 				t.Fatalf("confirmation %#v", confirmed)
+			}
+			if got := d.TakeMovePreparation(session.ID, final.PreparedMove, final.ConfirmationGeneration); got == nil {
+				t.Fatal("configured locked target must hand off even when unavailable for new sessions")
 			}
 		})
 	}
@@ -8187,5 +8196,305 @@ func TestBorrowedMoveSourceTargetChangeInvalidatesPreparation(t *testing.T) {
 	}
 	if d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
 		t.Fatal("old source target preparation must be ignored")
+	}
+}
+
+func openAutomaticMoveReview(t *testing.T) (*DashboardState, *ResumeWizard) {
+	t.Helper()
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	readyKey(d, key(tea.KeyUp))
+	selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("automatic provider selection did not start")
+	}
+	d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	action := readyKey(d, key(tea.KeyEnter))
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID == nil {
+		t.Fatalf("preparation %#v", action)
+	}
+	preparation := movePreparation()
+	preparation.Selection.ProfileID = wzPtr("codex-2")
+	preparation.QueuedCommands = []core.MaterializedQueuedPrompt{{CommandID: "queued-1", Kind: core.QueuedCommandKindPrompt{}, Content: []any{}, QueuedAtMs: 1}}
+	if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("preparation did not apply")
+	}
+	return d, resumeWizard(d)
+}
+
+func TestMoveAutomaticReviewChecksPinnedSelectionBeforeHandoff(t *testing.T) {
+	d, w := openAutomaticMoveReview(t)
+	selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("automatic review must check the pinned profile")
+	}
+	r := selection.Request
+	if r.Provider != (core.QuotaProviderOpenAI{}) || r.ProfileID == nil || *r.ProfileID != "codex-2" || r.TargetTemplateID == nil || *r.TargetTemplateID != "podman" || r.MoveSessionID == nil || *r.MoveSessionID != w.sessionID {
+		t.Fatalf("pinned request %#v", r)
+	}
+	if w.form.SubmissionPending() {
+		t.Fatal("read-only selection must not mark lifecycle submission pending")
+	}
+	terminal := newWizardsTerminal(120, 30)
+	terminal.draw(d)
+	if w.form.IsEnabled(WizardControlSubmit) {
+		t.Fatal("duplicate Submit must be disabled")
+	}
+	if !w.form.IsEnabled(WizardControlCancel) || !w.form.IsEnabled(WizardControlBack) {
+		t.Fatal("Cancel and Back must stay enabled during the check")
+	}
+	wzContains(t, strings.Join(terminal.lines(), "\n"), "Checking move destination…")
+	if action := d.preflightResumeSessionAction(w); !wizardActionIsNone(action) {
+		t.Fatalf("duplicate Submit %#v", action)
+	}
+	if action := d.ApplyProviderProfileSelection(selection.Generation+1, "codex-2", nil); !wizardActionIsNone(action) || w.picker.profileSelectionRequest == nil {
+		t.Fatal("wrong generation must not settle current check")
+	}
+	checked := w.preparation
+	action := d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok || move.PreparedMove != checked || move.ProfileID != "codex-2" || move.TargetTemplateID != "podman" || move.PreparationRequestID != nil || move.ExpectedProvider != nil {
+		t.Fatalf("sealed move %#v", action)
+	}
+	if action := d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil); !wizardActionIsNone(action) {
+		t.Fatal("a check may dispatch only once")
+	}
+	other := *checked
+	if d.TakeMovePreparation(w.sessionID, &other, move.ConfirmationGeneration) != nil || w.preparation != checked {
+		t.Fatal("a different preparation identity must not consume the reviewed one")
+	}
+	d.invalidateSessionPreflight() // unrelated preflight activity must not expire this handoff
+	if d.TakeMovePreparation(w.sessionID, move.PreparedMove, move.ConfirmationGeneration) != checked {
+		t.Fatal("the exact checked preparation must be handed off")
+	}
+}
+
+func TestMoveAutomaticReviewRejectsChangedProviderOrAccount(t *testing.T) {
+	for _, wrongAccount := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wrongAccount=%t", wrongAccount), func(t *testing.T) {
+			d, w := openAutomaticMoveReview(t)
+			check := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+			var err error
+			result := "codex-1"
+			if !wrongAccount {
+				result = ""
+				err = errors.New("provider changed")
+			}
+			if action := d.ApplyProviderProfileSelection(check.Generation, result, err); !wizardActionIsNone(action) {
+				t.Fatalf("rejected selector dispatched %#v", action)
+			}
+			if w.step != WizardStepProfile || w.preparation != nil || !w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) || !d.quotaProviders.refreshRequested {
+				t.Fatal("selector rejection must discard preparation, invalidate the choice and refresh discovery")
+			}
+			terminal := newWizardsTerminal(120, 30)
+			terminal.draw(d)
+			wzContains(t, strings.Join(terminal.lines(), "\n"), "Choose an available profile or provider.")
+		})
+	}
+}
+
+func TestMoveAutomaticReviewIgnoresStaleCheckAfterEdits(t *testing.T) {
+	for _, edit := range []string{"back", "cancel", "checkbox", "shortcut", "preparation"} {
+		t.Run(edit, func(t *testing.T) {
+			d, w := openAutomaticMoveReview(t)
+			check := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+			oldPreparation := w.preparation
+			switch edit {
+			case "back":
+				terminal := newWizardsTerminal(120, 30)
+				terminal.draw(d)
+				for range 20 {
+					if focused, ok := w.form.Focused(); ok && focused == WizardControlBack {
+						break
+					}
+					readyKey(d, key(tea.KeyTab))
+				}
+				if focused, ok := w.form.Focused(); !ok || focused != WizardControlBack {
+					t.Fatal("Back must remain reachable")
+				}
+				readyKey(d, key(tea.KeyEnter))
+				if w.step == WizardStepReview {
+					t.Fatal("Back must remain responsive")
+				}
+			case "cancel":
+				readyKey(d, key(tea.KeyEscape))
+				if _, ok := d.mode.(ModeDashboard); !ok {
+					t.Fatal("Cancel must remain responsive")
+				}
+			case "checkbox":
+				w.ApplyExtraInteraction(d, chat.InteractionToggle[WizardControl]{ID: WizardControlDiscardQueue})
+				w.ApplyExtraInteraction(d, chat.InteractionToggle[WizardControl]{ID: WizardControlDiscardQueue})
+			case "shortcut":
+				readyKey(d, key('q'))
+				readyKey(d, key('q'))
+			case "preparation":
+				invalidateMovePreparation(w)
+				next := *oldPreparation
+				w.preparation = &next
+			}
+			if action := d.ApplyProviderProfileSelection(check.Generation, "codex-2", nil); !wizardActionIsNone(action) {
+				t.Fatalf("stale reply dispatched %#v", action)
+			}
+			if edit == "back" {
+				action := d.advanceResumeWizard(w)
+				retry, ok := action.(DashboardActionMoveSession)
+				if !ok || retry.PreparationRequestID == nil {
+					t.Fatalf("returning to review must reprepare: %#v", action)
+				}
+				if !d.ApplyMovePreparation(*retry.PreparationRequestID, *oldPreparation) {
+					t.Fatal("new preparation did not apply")
+				}
+				if _, ok := d.preflightResumeSessionAction(w).(DashboardActionSelectProviderProfile); !ok {
+					t.Fatal("reopened review must be checkable")
+				}
+			}
+			if edit == "checkbox" || edit == "shortcut" || edit == "preparation" {
+				if w.preparation == nil {
+					t.Fatal("this edit should leave a preparation available")
+				}
+				next, ok := d.preflightResumeSessionAction(w).(DashboardActionSelectProviderProfile)
+				if !ok {
+					t.Fatal("the user must be able to check the current review again")
+				}
+				if action := d.ApplyProviderProfileSelection(check.Generation, "codex-2", nil); !wizardActionIsNone(action) || w.picker.profileSelectionRequest == nil || w.picker.profileSelectionRequest.Generation != next.Generation {
+					t.Fatal("old reply must not settle the new check")
+				}
+				if _, ok := d.ApplyProviderProfileSelection(next.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+					t.Fatal("current checked review must dispatch")
+				}
+			}
+		})
+	}
+}
+
+func TestMoveDeferredConfirmationExpiresAfterQueueEdits(t *testing.T) {
+	d, w := openAutomaticMoveReview(t)
+	firstCheck := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	first := d.ApplyProviderProfileSelection(firstCheck.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	w.ApplyExtraInteraction(d, chat.InteractionToggle[WizardControl]{ID: WizardControlDiscardQueue})
+	w.ApplyExtraInteraction(d, chat.InteractionToggle[WizardControl]{ID: WizardControlDiscardQueue})
+	if w.form.SubmissionPending() || w.preparation == nil {
+		t.Fatal("queue edits must reopen the existing review")
+	}
+	secondCheck, ok := d.preflightResumeSessionAction(w).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("the edited review must be checkable again")
+	}
+	second := d.ApplyProviderProfileSelection(secondCheck.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	if first.PreparedMove != second.PreparedMove || first.ConfirmationGeneration == second.ConfirmationGeneration {
+		t.Fatal("each confirmation must have a distinct handoff generation")
+	}
+	if taken := d.TakeMovePreparation(w.sessionID, first.PreparedMove, first.ConfirmationGeneration); taken != nil || w.preparation != second.PreparedMove {
+		t.Fatal("an old deferred action consumed the current preparation")
+	}
+	if taken := d.TakeMovePreparation(w.sessionID, second.PreparedMove, second.ConfirmationGeneration); taken == nil {
+		t.Fatal("the current confirmation must consume its preparation")
+	}
+}
+
+func TestMoveAutomaticReviewRejectsProviderChangeDuringCheck(t *testing.T) {
+	d, w := openAutomaticMoveReview(t)
+	check := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	profile := d.config.Get().Profiles["codex-2"]
+	d.quotaProviders.resolved["codex-2"] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderOther{Value: "proxy"}, Generation: d.quotaProviders.generation}
+	if action := d.ApplyProviderProfileSelection(check.Generation, "codex-2", nil); !wizardActionIsNone(action) {
+		t.Fatalf("changed provider dispatched %#v", action)
+	}
+	if w.step != WizardStepProfile || w.preparation != nil || !w.picker.profile.Invalid || !d.quotaProviders.refreshRequested {
+		t.Fatal("changed provider must invalidate the review and refresh discovery")
+	}
+}
+
+func TestMoveHandoffRevalidatesCurrentAccountAndTarget(t *testing.T) {
+	for _, change := range []string{"account", "disabled target", "removed target"} {
+		t.Run(change, func(t *testing.T) {
+			d, w := openAutomaticMoveReview(t)
+			check := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+			action := d.ApplyProviderProfileSelection(check.Generation, "codex-2", nil)
+			move, ok := action.(DashboardActionMoveSession)
+			if !ok {
+				t.Fatalf("confirmation %#v", action)
+			}
+			config := *d.config.Get()
+			switch change {
+			case "account":
+				config.Profiles = maps.Clone(config.Profiles)
+				p := config.Profiles["codex-2"]
+				p.Enabled = false
+				config.Profiles["codex-2"] = p
+			case "disabled target", "removed target":
+				config.Targets = maps.Clone(config.Targets)
+				source := config.Targets["podman"].(core.TargetTemplateLocalPodman)
+				config.Targets["docker"] = core.TargetTemplateLocalDocker{ContainerTemplate: source.ContainerTemplate}
+				if change == "disabled target" {
+					config.DisabledTargets = map[string]struct{}{"podman": {}}
+				} else {
+					delete(config.Targets, "podman")
+				}
+			}
+			d.SetConfig(config)
+			if !w.form.SubmissionPending() || w.preparation != move.PreparedMove {
+				t.Fatal("accepted review should remain sealed until handoff")
+			}
+			if got := d.TakeMovePreparation(w.sessionID, move.PreparedMove, move.ConfirmationGeneration); got != nil {
+				t.Fatal("changed account or target must not be handed to CLI")
+			}
+			if _, ok := d.mode.(ModeResume); !ok {
+				t.Fatal("wizard must remain usable")
+			}
+			if w.form.SubmissionPending() || w.preparation != nil {
+				t.Fatal("failed handoff must reset its current attempt")
+			}
+			if change == "account" {
+				if w.step != WizardStepProfile || w.ProfileAdvanceEnabled(d) {
+					t.Fatal("lost account must require a fresh choice")
+				}
+			} else {
+				if w.step != WizardStepTarget || w.TargetID(d) != "docker" {
+					t.Fatal("normal Move must return to an available target choice")
+				}
+			}
+		})
+	}
+}
+
+func TestBorrowedMoveHandoffRejectsChangedLockedTarget(t *testing.T) {
+	session := runningSession()
+	session.TargetTemplateID = "localhost"
+	d := dashboardWithSession(session)
+	d.SetConfig(standardLocalTargetsConfig())
+	state := *d.state.Get()
+	parent := session
+	parent.ID = "parent"
+	state.Sessions.Insert(parent.ID, parent)
+	state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state.EnvironmentOwners.Insert(session.ID, parent.ID)
+	state.Subagents.Insert(session.ID, wzWorkerRelation(&session, parent.ID))
+	d.SetState(state)
+	d.FocusSessions()
+	d.beginMove()
+	readyKey(d, key(tea.KeyUp))
+	check := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	prepare := d.ApplyProviderProfileSelection(check.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	preparation := movePreparation()
+	preparation.Selection.ProfileID = wzPtr("codex-2")
+	preparation.Selection.TargetTemplateID = wzPtr("localhost")
+	if !d.ApplyMovePreparation(*prepare.PreparationRequestID, preparation) {
+		t.Fatal("preparation not applied")
+	}
+	w := resumeWizard(d)
+	pinned := d.preflightResumeSessionAction(w).(DashboardActionSelectProviderProfile)
+	move := d.ApplyProviderProfileSelection(pinned.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	state = *d.state.Get()
+	session.TargetTemplateID = "docker"
+	state.Sessions.Insert(session.ID, session)
+	d.SetState(state)
+	if got := d.TakeMovePreparation(session.ID, move.PreparedMove, move.ConfirmationGeneration); got != nil {
+		t.Fatal("changed locked source target must not be handed to CLI")
+	}
+	if _, ok := d.mode.(ModeResume); !ok || w.step != WizardStepProfile || w.TargetID(d) != "docker" || w.preparation != nil || w.form.SubmissionPending() {
+		t.Fatal("changed source target must reset the attempt and keep Move usable")
 	}
 }

@@ -1099,7 +1099,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 // preparation the wizard retained.
 func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSession) {
 	sessionID := action.SessionID
-	preparation := c.dashboard.TakeMovePreparation(sessionID)
+	preparation := c.dashboard.TakeMovePreparation(sessionID, action.PreparedMove, action.ConfirmationGeneration)
 	if preparation == nil {
 		c.dashboard.SetFailureNotice(l10n.T("Move confirmation expired; prepare the move again."))
 		return

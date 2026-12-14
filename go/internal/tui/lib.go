@@ -526,7 +526,11 @@ type DashboardActionMoveSession struct {
 	// PreparationRequestID set requests asynchronous preparation; nil
 	// executes the preparation retained by the wizard.
 	PreparationRequestID *uint64
-	Queue                *core.ResumeQueueDisposition
+	// PreparedMove binds a deferred confirmation to the reviewed preparation.
+	PreparedMove *core.MovePreparation
+	// ConfirmationGeneration prevents a deferred handoff after a review edit.
+	ConfirmationGeneration uint64
+	Queue                  *core.ResumeQueueDisposition
 }
 
 // DashboardActionRetryMove retries a retained Move checkpoint, using the

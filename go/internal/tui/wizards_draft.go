@@ -786,8 +786,13 @@ func (w *NewWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Di
 	return ready && !w.remotePreflightInFlight && !subagentError
 }
 
-func (w *ResumeWizard) Step() WizardStep        { return w.step }
-func (w *ResumeWizard) SetStep(step WizardStep) { w.step = step }
+func (w *ResumeWizard) Step() WizardStep { return w.step }
+func (w *ResumeWizard) SetStep(step WizardStep) {
+	if w.step != step {
+		w.cancelMoveReviewSelection()
+	}
+	w.step = step
+}
 func (w *ResumeWizard) Profile(d *DashboardState) int {
 	return slices.IndexFunc(d.resumeWizardProfiles(w), func(p CompatibleProfile) bool { return p.ID == w.picker.profile.ID })
 }
@@ -969,6 +974,7 @@ func (w *ResumeWizard) ApplyExtraInteraction(dashboard *DashboardState, interact
 		}
 	}
 	if toggle, ok := interaction.(chat.InteractionToggle[WizardControl]); ok && toggle.ID == WizardControlDiscardQueue {
+		w.cancelMoveReviewSelection()
 		w.discardQueue = !w.discardQueue
 	}
 }
@@ -989,6 +995,7 @@ func (w *ResumeWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.Ke
 	}
 	press, ok := key.(tea.KeyPressMsg)
 	if ok && chat.KeyPressCode(press) == 'q' && w.step == WizardStepReview && w.hasQueuedWork(dashboard) {
+		w.cancelMoveReviewSelection()
 		w.discardQueue = !w.discardQueue
 	}
 }
@@ -1080,7 +1087,19 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 	}
 	_, subagentError := w.subagents.error()
 	return (w.subagentChange(dashboard) == nil || !subagentError) &&
-		(!w.moving || (w.picker.focusedProvider == nil && w.picker.moveAccountEligible(dashboard) && (w.preparation != nil || w.preparationError != nil)))
+		(!w.moving || (w.picker.profileSelectionRequest == nil && w.picker.focusedProvider == nil && w.picker.moveAccountEligible(dashboard) && (w.preparation != nil || w.preparationError != nil)))
+}
+
+// cancelMoveReviewSelection invalidates only the read-only check of a
+// prepared Move; the preparation itself may remain valid after queue edits.
+func (w *ResumeWizard) cancelMoveReviewSelection() {
+	if stamp := w.picker.profileSelectionRequest; stamp != nil && stamp.MovePreparation != nil {
+		w.picker.profileSelectionRequest = nil
+	}
+	if w.moving {
+		w.confirmationGeneration++
+		w.form.SetSubmissionPending(false)
+	}
 }
 
 func (w *ResumeWizard) noteDestinationChange() {

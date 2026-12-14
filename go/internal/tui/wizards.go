@@ -248,6 +248,9 @@ func profileChoiceProfile(id string) ProfileChoice { return ProfileChoice{ID: id
 type ProviderSelection struct {
 	Generation uint64
 	Request    client.ProviderProfileSelectionRequest
+	// MovePreparation identifies the immutable review being checked, if any.
+	MovePreparation  *core.MovePreparation
+	MoveDiscardQueue bool
 }
 
 // providerSelectionRequestsEqual is Rust's derived PartialEq of
@@ -651,7 +654,7 @@ func wizardProviderSelectionsEqual(left, right *ProviderSelection) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return left.Generation == right.Generation && providerSelectionRequestsEqual(&left.Request, &right.Request)
+	return left.Generation == right.Generation && left.MovePreparation == right.MovePreparation && left.MoveDiscardQueue == right.MoveDiscardQueue && providerSelectionRequestsEqual(&left.Request, &right.Request)
 }
 
 // wizardOptionalEqual compares two Rust `Option<T>` values of a comparable T.
@@ -961,9 +964,10 @@ type ResumeWizard struct {
 	preparationRequestID *uint64
 	// preparationError is a failed preparation, which remains visible in the
 	// review modal so retry is an explicit, single action.
-	preparationError PreparationIssue
-	preflightError   *string
-	step             WizardStep
+	preparationError       PreparationIssue
+	confirmationGeneration uint64
+	preflightError         *string
+	step                   WizardStep
 
 	picker profilePicker
 	target int
@@ -995,6 +999,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		wizardOptionalEqual(w.preparationRequestID, other.preparationRequestID) &&
 		wizardOptionalStringsEqual(w.preflightError, other.preflightError) &&
 		w.preparationError == other.preparationError &&
+		w.confirmationGeneration == other.confirmationGeneration &&
 		w.step == other.step &&
 		profilePickersEqual(w.picker, other.picker) &&
 		w.target == other.target &&
