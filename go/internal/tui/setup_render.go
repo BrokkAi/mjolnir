@@ -895,7 +895,7 @@ func managedHarnessDescription(kind core.HarnessKind) string {
 	case core.HarnessKindAntigravity:
 		return l10n.T("Google OAuth login")
 	case core.HarnessKindMcode:
-		return l10n.T("MiniMax OAuth login")
+		return l10n.T("MiniMax API key")
 	}
 	panic("unknown harness kind " + string(kind))
 }
@@ -919,9 +919,13 @@ func renderManagedSetup(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangl
 	frame.RenderWidget(guidance, uv.Rect(inner.Min.X, guidanceY, inner.Dx(), guidanceHeight))
 	top := inner.Min.Y + introHeight + 1
 	body := uv.Rect(inner.Min.X, top, inner.Dx(), max(guidanceY-top, 0))
+	// The entries register below, after the viewport is laid out, so
+	// IsFocused would still report none of them here. Focused reads the
+	// focus owner directly, which keeps a keyboard-focused entry in view.
+	focused, hasFocus := form.Focused()
 	var focusedBlock *chat.RowRange
 	for position, control := range dialog.descriptors {
-		if form.IsFocused(control.id) {
+		if hasFocus && focused == control.id {
 			focusedBlock = &chat.RowRange{Start: position * 2, End: position*2 + 2}
 			break
 		}

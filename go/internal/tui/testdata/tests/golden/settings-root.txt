@@ -904,4 +904,36 @@ Terminal Light after save acknowledgement: rendered colors: text fg=Reset bg=Res
   ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
+
+=== managed agent last entry (100x30) ===
+
+
+  ╭ ×  Set up a managed agent  ──────────────────────────────────────────────────────────────────╮
+  │ Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow.       │
+  │                                                                                              │
+  │   Claude Code                                                                                │
+  │ Claude Pro, Max, Team, or an Anthropic API key                                               │
+  │   Kimi Code                                                                                  │
+  │ Kimi Code subscription                                                                       │
+  │   Grok Build                                                                                 │
+  │ Grok Build subscription                                                                      │
+  │   Muse Code                                                                                  │
+  │ Meta account through the muse-acp bridge; container use is supported                         │
+  │   Muse Code (native)                                                                         │
+  │ Meta account through Muse Code's own `muse acp` server; container use is supported           │
+  │   OpenCode                                                                                   │
+  │ OpenCode provider login or an API key                                                        │
+  │   Antigravity                                                                                │
+  │ Google OAuth login                                                                           │
+  │   DSH                                                                                        │
+  │ DeepSeek API key                                                                             │
+  │   MiniMax Code                                                                               │
+  │ MiniMax API key                                                                              │
+  │ Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple      │
+  │ container when you want the agent isolated from your normal host account.                    │
+  │                                                                                              │
+  │   Back     Set up and sign in                                                                │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
 managed chooser Back returns to Agent Profiles

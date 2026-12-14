@@ -9931,7 +9931,7 @@
         "internal/tui/setup_render.go"
       ]
     },
-    "MiniMax OAuth login": {
+    "MiniMax API key": {
       "in": [
         "internal/tui/setup_render.go"
       ]
