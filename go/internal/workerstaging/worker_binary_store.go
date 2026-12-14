@@ -24,12 +24,12 @@ import (
 // PrestageHostContainerWorker warms the host store used by subsequent
 // container launches.
 func PrestageHostContainerWorker(executor core.CommandExecutor, ssh *core.SshTarget, platform targets.TargetPlatform) (err error) {
-	availability, err := WorkerBinaryForArch(platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel(&err)
+	availability, err := workerBinaryForArch(ctx, platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
 	if err != nil {
 		return err
 	}
-	ctx, cancel := workerDownloadContext(context.Background(), executor)
-	defer cancel(&err)
 	source, err := materializeWorkerSource(ctx, availability)
 	if err != nil {
 		return err
