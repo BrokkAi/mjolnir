@@ -478,7 +478,7 @@ func refreshQuotaTelemetry(state *RuntimeState, reports *async.Mutex[map[string]
 	telemetry := state.quotaTelemetry
 	powerRanking := state.powerRanking.Snapshot()
 	refreshed, joinErr := core.SpawnBlocking(func() error {
-		if err := telemetry.RefreshFromStore(profiles, now); err != nil {
+		if err := telemetry.RefreshFromStore(profiles, now, &config, advertisedModels); err != nil {
 			return err
 		}
 		return telemetry.RefreshProjectionsAndReserves(projectionReports, now, accounts.ReserveRefreshInputs{

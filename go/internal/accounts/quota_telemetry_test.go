@@ -166,6 +166,8 @@ func TestRatioLedgerPersistsAcrossIdleWindowAvoidsDoubleCountingAndRehydratesHou
 		err := telemetryStore.refreshFromStoreWithLoaders(
 			profiles,
 			int64(now),
+			nil,
+			nil,
 			func(identity, profileID string, since uint64) ([]wiretypes.ProfileQuota, error) {
 				loads++
 				if profileID != profiles[0][0] || identity != profiles[0][1] {
@@ -331,7 +333,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 		ProfileID:             first.profile,
 		Category:              "subtle",
 		CreatedAtEpochSeconds: now,
-	}}, now-3600)
+	}}, now-3600, nil, nil)
 	if got := len(telemetryStore.Snapshot().RecentPlacements[first.profile]); got != 1 {
 		t.Fatalf("committed_pending entry must be deduplicated by session_id on refresh: %d", got)
 	}
@@ -354,7 +356,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 			ProfileID:             row.profileID,
 			Category:              "primary",
 			CreatedAtEpochSeconds: row.createdAt,
-		}}, now-7200)
+		}}, now-7200, nil, nil)
 		want := 1
 		if row.profileID == "profile-b" {
 			want = 2
@@ -368,7 +370,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 		ProfileID:             "profile-b",
 		Category:              "primary",
 		CreatedAtEpochSeconds: now,
-	}}, now-7200)
+	}}, now-7200, nil, nil)
 	if got := len(moved.Snapshot().RecentPlacements["profile-b"]); got != 1 {
 		t.Fatalf("placements %d", got)
 	}
@@ -1764,5 +1766,164 @@ func TestCellCostObservationNeverFallsBackAcrossHarnesses(t *testing.T) {
 	}
 	if got := snapshot.CellCostObservation("reviewer", core.HarnessKindDsh, "claude-opus-5-5", high); got != nil {
 		t.Fatalf("cross-harness fallback = %+v", got)
+	}
+}
+
+func TestDurablePlacementCanonicalizesLaunchModelToMatchPendingReservationAndCellCosts(t *testing.T) {
+	const now int64 = 1_700_000_000
+	const reset int64 = now + 7*86_400
+
+	claude := core.HarnessKindClaude
+	high := schedulerText("high")
+	subtle := schedulerText("subtle")
+
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{
+		"claude-1": core.NewHarnessProfile(core.HarnessKindClaude, "/home/claude-1"),
+		"claude-2": core.NewHarnessProfile(core.HarnessKindClaude, "/home/claude-2"),
+		"dsh-1":    core.NewHarnessProfile(core.HarnessKindDsh, "/home/dsh-1"),
+		"mcode-1":  core.NewHarnessProfile(core.HarnessKindMcode, "/home/mcode-1"),
+	}
+	advertised := core.ModelCatalogs{
+		"claude-1": {{Value: "opus", Name: "Opus 5.5"}},
+		"claude-2": {{Value: "opus", Name: "Opus 5.5"}},
+		"dsh-1":    {{Value: "deepseek-flash", Name: "deepseek-flash"}},
+		"mcode-1":  {{Value: "m:minimax:deepseek-flash:v:thinking", Name: "DeepSeek-Flash"}},
+	}
+
+	telemetryStore := NewQuotaTelemetryStore()
+	telemetryStore.ReplaceCellCosts(map[store.CellCostKey]store.CellCostObservation{
+		// Learned empirical cost under the resolved Claude identity, large
+		// enough to exhaust a 20% weekly window's headroom while a miss falls
+		// back to the subtle category mean and stays in tier 0.
+		store.NewHarnessCellCostKey("subtle", core.HarnessKindClaude, "claude-opus-5-5", high): {
+			TotalAPIUsd: 100_000.0,
+			SampleCount: 100,
+		},
+		// Decoy Antigravity cost to confirm harness isolation.
+		store.NewHarnessCellCostKey("subtle", core.HarnessKindAntigravity, "claude-opus-5-5", high): {
+			TotalAPIUsd: 1.0,
+			SampleCount: 100,
+		},
+	})
+
+	ranking := PowerRankingSnapshotBaseline()
+	straightforward := schedulerText("straightforward")
+	candidate := func() *ScheduledCandidate {
+		return scheduledSub(
+			"claude-1",
+			core.HarnessKindClaude,
+			"claude-opus-5-5",
+			high,
+			schedulerU32(200),
+			[]wiretypes.QuotaWindow{weekWindow(20, reset)},
+			nil,
+			false,
+		)
+	}
+	score := func() scoredPool[*ScheduledCandidate] {
+		t.Helper()
+		snap := telemetryStore.Snapshot()
+		scores := prepareScoredPools([]*ScheduledCandidate{candidate()}, &SchedulingContext{
+			Placement:    PlacementChild,
+			Category:     straightforward,
+			Telemetry:    &snap,
+			PowerRanking: ranking,
+			NowSeconds:   now,
+		})
+		return schedulerScore(t, scores, "claude-1")
+	}
+
+	baselineScore := score()
+	if baselineScore.tier != 0 || baselineScore.bindingFailure != nil {
+		t.Fatalf("baseline without placement should be safe tier 0: %+v", baselineScore)
+	}
+
+	// Draw and commit a pending reservation (carries resolved identity "claude-opus-5-5").
+	drawCandidates := []*ScheduledCandidate{candidate()}
+	reservation, err := DrawAndReserve(telemetryStore, &drawCandidates, PlacementChild, subtle, nil, ranking, now)
+	if err != nil || reservation == nil {
+		t.Fatalf("DrawAndReserve: %v %v", reservation, err)
+	}
+	reservation.Commit(schedulerText("sess-claude-opus"))
+	pendingScore := score()
+	if pendingScore.tier != 4 || pendingScore.bindingFailure == nil {
+		t.Fatalf("expected empirical subtle placement burn to exhaust headroom (tier 4): %+v", pendingScore)
+	}
+
+	// Replace the pending reservation with a durable SQLite row that carries
+	// Claude Code's launch value "opus".
+	telemetryStore.ApplyStoreRefresh(map[WindowKey]WindowTelemetry{}, []store.RecentPlacementRow{{
+		SessionID:             "sess-claude-opus",
+		ProfileID:             "claude-1",
+		Category:              "subtle",
+		Harness:               &claude,
+		Model:                 schedulerText("opus"),
+		Effort:                high,
+		CreatedAtEpochSeconds: now,
+	}}, now-3600, &config, advertised)
+
+	placements := telemetryStore.Snapshot().RecentPlacements["claude-1"]
+	if len(placements) != 1 || placements[0].Model == nil || *placements[0].Model != "claude-opus-5-5" {
+		t.Fatalf("durable placements = %+v, want single canonical claude-opus-5-5", placements)
+	}
+	durableScore := score()
+	if durableScore.tier != pendingScore.tier || durableScore.bindingFailure == nil || durableScore.bindingFailure.marginPct != pendingScore.bindingFailure.marginPct {
+		t.Fatalf("score shifted when pending reservation became durable: pending=(tier=%d failure=%+v) durable=(tier=%d failure=%+v)",
+			pendingScore.tier, pendingScore.bindingFailure, durableScore.tier, durableScore.bindingFailure)
+	}
+
+	// Pre-upgrade rows (Harness == nil) canonicalize via the profile's harness
+	// without fabricating a stored harness; missing profile catalogs fall back
+	// to sibling profiles of the same harness, and DSH vs MiniMax stay isolated.
+	dsh := core.HarnessKindDsh
+	mcode := core.HarnessKindMcode
+	partialAdvertised := core.ModelCatalogs{
+		"claude-1": nil,
+		"claude-2": advertised["claude-2"],
+		"dsh-1":    advertised["dsh-1"],
+		"mcode-1":  advertised["mcode-1"],
+	}
+	telemetryStore.ApplyStoreRefresh(map[WindowKey]WindowTelemetry{}, []store.RecentPlacementRow{
+		{
+			SessionID:             "sess-legacy-claude",
+			ProfileID:             "claude-1",
+			Category:              "subtle",
+			Harness:               nil,
+			Model:                 schedulerText("opus"),
+			Effort:                high,
+			CreatedAtEpochSeconds: now,
+		},
+		{
+			SessionID:             "sess-dsh",
+			ProfileID:             "dsh-1",
+			Category:              "subtle",
+			Harness:               &dsh,
+			Model:                 schedulerText("deepseek-flash"),
+			CreatedAtEpochSeconds: now,
+		},
+		{
+			SessionID:             "sess-mcode",
+			ProfileID:             "mcode-1",
+			Category:              "subtle",
+			Harness:               &mcode,
+			Model:                 schedulerText("m:minimax:deepseek-flash:v:thinking"),
+			CreatedAtEpochSeconds: now,
+		},
+	}, now-3600, &config, partialAdvertised)
+
+	snap := telemetryStore.Snapshot()
+	if got := snap.RecentPlacements["claude-1"]; len(got) != 1 || got[0].Harness != nil || got[0].Model == nil || *got[0].Model != "claude-opus-5-5" {
+		t.Fatalf("legacy claude placement = %+v", got)
+	}
+	if legacyScore := score(); legacyScore.tier != pendingScore.tier || legacyScore.bindingFailure == nil || legacyScore.bindingFailure.marginPct != pendingScore.bindingFailure.marginPct {
+		t.Fatalf("legacy claude score = (tier=%d failure=%+v), want pending=(tier=%d failure=%+v)",
+			legacyScore.tier, legacyScore.bindingFailure, pendingScore.tier, pendingScore.bindingFailure)
+	}
+	if got := snap.RecentPlacements["dsh-1"]; len(got) != 1 || got[0].Model == nil || *got[0].Model != "deepseek-flash" {
+		t.Fatalf("dsh placement = %+v", got)
+	}
+	if got := snap.RecentPlacements["mcode-1"]; len(got) != 1 || got[0].Model == nil || *got[0].Model != "m:minimax:deepseek-flash:v:thinking" {
+		t.Fatalf("mcode placement = %+v", got)
 	}
 }

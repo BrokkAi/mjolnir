@@ -452,14 +452,18 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 		case len(candidate.Choices.Models) > 0:
 			currentModel = candidate.Choices.Models[0].Value
 		}
-		if reason, ineligible := accounts.Ineligibility(candidate, currentModel, now); ineligible {
-			excluded = append(excluded, reason.Describe(candidate.ProfileID, currentModel))
+		identity := currentModel
+		if strings.TrimSpace(currentModel) != "" {
+			identity = core.ModelID(candidate.Choices.Models, currentModel)
+		}
+		if reason, ineligible := accounts.Ineligibility(candidate, identity, now); ineligible {
+			excluded = append(excluded, reason.Describe(candidate.ProfileID, identity))
 			continue
 		}
 		eligible = append(eligible, eligibleProfile{
 			candidate: *candidate,
 			model:     currentModel,
-			scheduled: scheduledCandidate(candidate, currentModel, nil),
+			scheduled: scheduledCandidate(candidate, identity, nil),
 		})
 	}
 	if !matchedAny {

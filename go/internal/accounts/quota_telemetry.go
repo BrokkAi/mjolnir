@@ -2225,13 +2225,15 @@ func reserveScopeDebug(scope *string) string {
 // Deduplicates `committed_pending` by `(session_id, profile_id)` against
 // the loaded SQLite rows so a placement committed concurrently with a
 // refresh is never double-counted.
-func (s *QuotaTelemetryStore) RefreshFromStore(profiles [][2]string, nowSeconds int64) error {
-	return s.refreshFromStoreWithLoaders(profiles, nowSeconds, store.LoadQuotaHistorySince, store.LoadRecentPlacementsSince)
+func (s *QuotaTelemetryStore) RefreshFromStore(profiles [][2]string, nowSeconds int64, config *core.Config, advertised core.ModelCatalogs) error {
+	return s.refreshFromStoreWithLoaders(profiles, nowSeconds, config, advertised, store.LoadQuotaHistorySince, store.LoadRecentPlacementsSince)
 }
 
 func (s *QuotaTelemetryStore) refreshFromStoreWithLoaders(
 	profiles [][2]string,
 	nowSeconds int64,
+	config *core.Config,
+	advertised core.ModelCatalogs,
 	loadHistory func(cacheIdentity, profileID string, since uint64) ([]wiretypes.ProfileQuota, error),
 	loadPlacements func(since int64) ([]store.RecentPlacementRow, error),
 ) error {
@@ -2319,17 +2321,63 @@ func (s *QuotaTelemetryStore) refreshFromStoreWithLoaders(
 	if err != nil {
 		return err
 	}
-	s.publishStoreRefresh(allWindows, rows, placementsSince, ratioLedgers)
+	s.publishStoreRefresh(allWindows, rows, placementsSince, ratioLedgers, config, advertised)
 	return nil
 }
 
-func (s *QuotaTelemetryStore) ApplyStoreRefresh(allWindows map[WindowKey]WindowTelemetry, rows []store.RecentPlacementRow, placementsSince int64) {
-	s.publishStoreRefresh(allWindows, rows, placementsSince, nil)
+func (s *QuotaTelemetryStore) ApplyStoreRefresh(allWindows map[WindowKey]WindowTelemetry, rows []store.RecentPlacementRow, placementsSince int64, config *core.Config, advertised core.ModelCatalogs) {
+	s.publishStoreRefresh(allWindows, rows, placementsSince, nil, config, advertised)
+}
+
+// buildHarnessModelCanonicalizer maps harness-local launch values (such as
+// Claude Code's "opus") to their resolved model identity ("claude-opus-5-5")
+// using only catalogs from the same harness.
+func buildHarnessModelCanonicalizer(config *core.Config, advertised core.ModelCatalogs) func(harness core.HarnessKind, profileID *string, model string) string {
+	if config == nil || len(advertised) == 0 {
+		return nil
+	}
+	byHarness := map[core.HarnessKind][]core.SessionConfigChoice{}
+	var ids []string
+	for id := range config.EnabledProfiles() {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		profile, _ := config.EnabledProfile(id)
+		byHarness[profile.Kind] = append(byHarness[profile.Kind], advertised[id]...)
+	}
+	return func(harness core.HarnessKind, profileID *string, model string) string {
+		trimmed := strings.TrimSpace(model)
+		if trimmed == "" {
+			return trimmed
+		}
+		if profileID != nil {
+			if profile, ok := config.EnabledProfile(*profileID); ok && profile.Kind == harness {
+				if choices := advertised[*profileID]; len(choices) > 0 {
+					if resolved := core.ModelID(choices, trimmed); resolved != trimmed {
+						return resolved
+					}
+					if _, offered := core.Offer(choices, trimmed, trimmed); offered {
+						return trimmed
+					}
+				}
+			}
+		}
+		return core.ModelID(byHarness[harness], trimmed)
+	}
 }
 
 // publishStoreRefresh replaces the ratio ledgers only when ratioLedgers is
 // non-nil (Rust's Some).
-func (s *QuotaTelemetryStore) publishStoreRefresh(allWindows map[WindowKey]WindowTelemetry, rows []store.RecentPlacementRow, placementsSince int64, ratioLedgers map[[2]string]ratioLedger) {
+func (s *QuotaTelemetryStore) publishStoreRefresh(
+	allWindows map[WindowKey]WindowTelemetry,
+	rows []store.RecentPlacementRow,
+	placementsSince int64,
+	ratioLedgers map[[2]string]ratioLedger,
+	config *core.Config,
+	advertised core.ModelCatalogs,
+) {
+	canonicalModel := buildHarnessModelCanonicalizer(config, advertised)
 	seen := map[committedPlacementKey]int64{}
 	durablePlacements := map[string][]RecentPlacement{}
 	for _, row := range rows {
@@ -2337,11 +2385,27 @@ func (s *QuotaTelemetryStore) publishStoreRefresh(allWindows map[WindowKey]Windo
 		if timestamp, ok := seen[key]; !ok || row.CreatedAtEpochSeconds > timestamp {
 			seen[key] = row.CreatedAtEpochSeconds
 		}
+		model := cloneOptionalString(row.Model)
+		if model != nil && canonicalModel != nil {
+			var harness *core.HarnessKind
+			if row.Harness != nil {
+				harness = row.Harness
+			} else if profile, ok := config.EnabledProfile(row.ProfileID); ok {
+				kind := profile.Kind
+				harness = &kind
+			}
+			if harness != nil {
+				profileID := row.ProfileID
+				if resolved := canonicalModel(*harness, &profileID, *model); resolved != "" {
+					model = &resolved
+				}
+			}
+		}
 		durablePlacements[row.ProfileID] = append(durablePlacements[row.ProfileID], RecentPlacement{
 			Category:              row.Category,
 			Harness:               core.CloneHarness(row.Harness),
-			Model:                 row.Model,
-			Effort:                row.Effort,
+			Model:                 model,
+			Effort:                cloneOptionalString(row.Effort),
 			CreatedAtEpochSeconds: row.CreatedAtEpochSeconds,
 		})
 	}
@@ -2378,28 +2442,7 @@ func (s *QuotaTelemetryStore) RefreshCategoryStatsFromStore(config *core.Config,
 			LocalSampleCount:    observation.SampleCount,
 		}
 	}
-	byHarness := map[core.HarnessKind][]core.SessionConfigChoice{}
-	if config != nil {
-		var ids []string
-		for id := range config.EnabledProfiles() {
-			ids = append(ids, id)
-		}
-		slices.Sort(ids)
-		for _, id := range ids {
-			profile, _ := config.EnabledProfile(id)
-			byHarness[profile.Kind] = append(byHarness[profile.Kind], advertised[id]...)
-		}
-	}
-	canonicalModel := func(harness core.HarnessKind, profileID *string, model string) string {
-		if profileID != nil && config != nil {
-			if profile, ok := config.EnabledProfile(*profileID); ok && profile.Kind == harness {
-				if choices, ok := advertised[*profileID]; ok {
-					return core.ModelID(choices, model)
-				}
-			}
-		}
-		return core.ModelID(byHarness[harness], model)
-	}
+	canonicalModel := buildHarnessModelCanonicalizer(config, advertised)
 	cellCosts, err := store.LoadCellCostObservations(LocalCellMaxSamples, canonicalModel)
 	if err != nil {
 		return err

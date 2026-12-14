@@ -71,7 +71,11 @@ func eligibleDestinations(config *core.Config, source string, harness core.Harne
 		if _, unhealthy := c.Unhealthy[model]; unhealthy {
 			return true
 		}
-		_, ineligible := accounts.Ineligibility(&c, model, now)
+		identity := model
+		if strings.TrimSpace(model) != "" {
+			identity = core.ModelID(c.Choices.Models, model)
+		}
+		_, ineligible := accounts.Ineligibility(&c, identity, now)
 		return ineligible
 	})
 }
@@ -89,10 +93,14 @@ func (d *destinationCandidate) AsScheduledCandidate() *accounts.ScheduledCandida
 func wrapDestinations(candidates []accounts.SubagentCandidate, model string) []*destinationCandidate {
 	wrapped := make([]*destinationCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
+		identity := model
+		if strings.TrimSpace(model) != "" {
+			identity = core.ModelID(candidate.Choices.Models, model)
+		}
 		scheduled := accounts.ScheduledCandidate{
 			ProfileID:         candidate.ProfileID,
 			Harness:           candidate.Harness,
-			Model:             model,
+			Model:             identity,
 			Effort:            nil,
 			Quota:             candidate.Quota,
 			MayConsumeCredits: candidate.MayConsumeCredits,
