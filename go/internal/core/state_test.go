@@ -1339,7 +1339,7 @@ func TestBundleRemovalIsRefusedWhileASessionStillResumesFromIt(t *testing.T) {
 	session.State = SessionStateStopped
 	session.SessionTitleOverride = stateStr("Fix the login page")
 	refusal, ok := state.BundleRemovalRefusal("hel")
-	if !ok || !strings.Contains(refusal, `"hel" is used by a session: "Fix the login page"`) {
+	if !ok || !strings.Contains(refusal.Message(), `"hel" is used by a session: "Fix the login page"`) {
 		t.Fatal(refusal)
 	}
 	if refusal, ok := state.BundleRemovalRefusal("other"); ok {

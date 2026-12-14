@@ -615,7 +615,7 @@ func TestAMissingWorkerSocketRetriesOnTheSameShard(t *testing.T) {
 
 // Hard-won: 0a278358: a new controller could not handshake with v1 workers after protocol 2 pinned the range.
 func TestControllerAcceptsNegotiatedProtocolV1(t *testing.T) {
-	script := fmt.Sprintf(`python3 -c '
+	script := core.PosixQuote(core.TestPython()) + fmt.Sprintf(` -c '
 import json, sys
 session = %q
 req = json.loads(sys.stdin.readline())
@@ -715,7 +715,7 @@ if IFS= read -r _; then exit 9; fi
 
 func TestControllerRejectsNegotiatedProtocolOutsideSupportedRange(t *testing.T) {
 	futureProtocol := core.RelayProtocolVersion + 1
-	script := fmt.Sprintf(`python3 -c '
+	script := core.PosixQuote(core.TestPython()) + fmt.Sprintf(` -c '
 import json, sys
 session = %[1]q
 req = json.loads(sys.stdin.readline())
@@ -1018,7 +1018,7 @@ for line in sys.stdin:
         "result": "ok", "payload": payload
     }), flush=True)
 `
-	spec := core.NewCommandSpec("python3", []string{"-u", "-c", script, SessionID}).
+	spec := core.NewCommandSpec(core.TestPython(), []string{"-u", "-c", script, SessionID}).
 		WithPurpose("GitHub token sync test relay")
 	relay, err := connectWithTimeout(ctx, &spec, SessionID, 10*time.Second)
 	if err != nil {
@@ -1099,7 +1099,7 @@ func TestSlopcopLoginSyncConvergesCurrentWorkersAndNeverAsksOlderOnes(t *testing
 	scratch := t.TempDir()
 	stored := filepath.Join(scratch, "slopcop-login")
 	connect := func(protocol uint32) (*RelayClient, core.CredentialSyncTarget) {
-		spec := core.NewCommandSpec("python3", []string{"-c", slopcopLoginRelay,
+		spec := core.NewCommandSpec(core.TestPython(), []string{"-c", slopcopLoginRelay,
 			strconv.FormatUint(uint64(protocol), 10), SessionID, stored}).
 			WithPurpose("slopcop login sync test relay")
 		target := SkillsSyncTarget(scratch)
@@ -1415,7 +1415,7 @@ func TestMixedLocalhostAndIsolatedSessionsSyncDifferentSkillsFromOneProfile(t *t
 			target.SessionID = fmt.Sprintf("%032x", index)
 			target.SkillsScope = scope
 			target.SkipsLoginFileSync = true
-			target.Spec = core.NewCommandSpec("python3", []string{
+			target.Spec = core.NewCommandSpec(core.TestPython(), []string{
 				"-c", skillsFormatRelay,
 				strconv.FormatUint(uint64(protocol), 10),
 				target.SessionID,
@@ -1518,7 +1518,7 @@ func TestSkillsArePushedInTheArchiveFormatTheWorkerReads(t *testing.T) {
 		received := filepath.Join(scratch, "received")
 		target := SkillsSyncTarget(home)
 		target.SkipsLoginFileSync = true
-		target.Spec = core.NewCommandSpec("python3", []string{
+		target.Spec = core.NewCommandSpec(core.TestPython(), []string{
 			"-c", skillsFormatRelay, test.protocolText, SessionID, received,
 		}).WithPurpose("skills archive format fixture")
 
@@ -1590,7 +1590,7 @@ for line in sys.stdin:
         raise AssertionError(method)
     print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "ok", "payload": payload}), flush=True)
 `)
-		spec := core.NewCommandSpec("python3", []string{"-c", script}).WithPurpose("interrupt compatibility fixture")
+		spec := core.NewCommandSpec(core.TestPython(), []string{"-c", script}).WithPurpose("interrupt compatibility fixture")
 		client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
 		if err != nil {
 			t.Fatal(err)
@@ -1670,7 +1670,7 @@ func codexSyncTarget(t *testing.T, home string, sessionID string, sessionRefresh
 	if session.FreshnessEpochMs != nil {
 		freshness = *session.FreshnessEpochMs
 	}
-	target.Spec = core.NewCommandSpec("python3", []string{
+	target.Spec = core.NewCommandSpec(core.TestPython(), []string{
 		"-c", credentialRelay,
 		strconv.FormatUint(uint64(core.RelayProtocolVersion), 10),
 		sessionID,
@@ -4263,7 +4263,7 @@ func TestANewLoginIsPushedToEveryLiveSessionOfItsProfile(t *testing.T) {
 // then reads whatever the controller sends (a request written to it would be a
 // defect).
 func oldProtocolFixture(protocol uint32, relayVersion string) string {
-	return fmt.Sprintf(`python3 -c '
+	return core.PosixQuote(core.TestPython()) + fmt.Sprintf(` -c '
 import json, sys
 req = json.loads(sys.stdin.readline())
 print(json.dumps({"request_id":req["request_id"], "protocol_version":%[1]d, "result":"ok", "payload":{"type":"hello", "data":{"negotiated":%[1]d, "relay_version":"%[2]s", "session_id":%[3]q}}}), flush=True)
@@ -4369,7 +4369,7 @@ for line in sys.stdin:
     else:
         raise AssertionError(method)
 `)
-		spec := core.NewCommandSpec("python3", []string{"-c", script}).WithPurpose("failed preparation fixture")
+		spec := core.NewCommandSpec(core.TestPython(), []string{"-c", script}).WithPurpose("failed preparation fixture")
 		client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
 		if err != nil {
 			t.Fatal(err)
@@ -4409,7 +4409,7 @@ for line in sys.stdin:
         raise AssertionError(method)
     print(json.dumps({"request_id": req["request_id"], "protocol_version": 101, "result": "ok", "payload": payload}), flush=True)
 `
-	spec := core.NewCommandSpec("python3", []string{"-c", script}).WithPurpose("claim fixture")
+	spec := core.NewCommandSpec(core.TestPython(), []string{"-c", script}).WithPurpose("claim fixture")
 	client, err := connectWithTimeout(ctx, &spec, "claim-session", 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -4451,7 +4451,7 @@ for line in sys.stdin:
         raise AssertionError(method)
     print(json.dumps({"request_id": req["request_id"], "protocol_version": 101, "result": "ok", "payload": payload}), flush=True)
 `
-	spec := core.NewCommandSpec("python3", []string{"-c", script}).WithPurpose("oversized completion fixture")
+	spec := core.NewCommandSpec(core.TestPython(), []string{"-c", script}).WithPurpose("oversized completion fixture")
 	client, err := connectWithTimeout(ctx, &spec, "oversized-session", 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -4507,7 +4507,7 @@ for line in sys.stdin:
 `
 	for _, protocol := range []int{43, 44, 58} {
 		for _, responseCompressed := range []int{0, 1} {
-			spec := core.NewCommandSpec("python3", []string{"-c", script, strconv.Itoa(protocol), SessionID, strconv.Itoa(responseCompressed)}).
+			spec := core.NewCommandSpec(core.TestPython(), []string{"-c", script, strconv.Itoa(protocol), SessionID, strconv.Itoa(responseCompressed)}).
 				WithPurpose("project memory protocol compatibility fixture")
 			client, err := connectWithTimeout(ctx, &spec, SessionID, 10*time.Second)
 			if err != nil {
@@ -4612,7 +4612,7 @@ for line in sys.stdin:
     body.update(request_id=request["request_id"], protocol_version=@@PROTOCOL@@)
     print(json.dumps(body), flush=True)
 `)
-	spec := core.NewCommandSpec("python3", []string{"-c", script, fixture}).WithPurpose("delegation queue publication fixture")
+	spec := core.NewCommandSpec(core.TestPython(), []string{"-c", script, fixture}).WithPurpose("delegation queue publication fixture")
 	client, err := connectWithTimeout(ctx, &spec, SessionID, 10*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -4788,7 +4788,7 @@ for line in sys.stdin:
 			content[index] = alphabet[state>>26]
 		}
 		tree := core.ProjectMemorySnapshot{Files: map[string]string{"/one-huge.md": string(content)}}
-		spec := core.NewCommandSpec("python3", []string{"-c", script, mode, strconv.Itoa(size), marker, SessionID}).
+		spec := core.NewCommandSpec(core.TestPython(), []string{"-c", script, mode, strconv.Itoa(size), marker, SessionID}).
 			WithPurpose("paged project-memory protocol peer")
 		client, err := connectWithTimeout(ctx, &spec, SessionID, 30*time.Second)
 		if err != nil {
@@ -6305,7 +6305,7 @@ with open(sys.argv[3]) as statuses:
 assert not sys.stdin.readline()
 `
 	ctx := context.Background()
-	spec := core.NewCommandSpec("python3", []string{"-c", fixture, strconv.FormatUint(uint64(protocol), 10), SessionID, statuses})
+	spec := core.NewCommandSpec(core.TestPython(), []string{"-c", fixture, strconv.FormatUint(uint64(protocol), 10), SessionID, statuses})
 	client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -6905,7 +6905,7 @@ for line in sys.stdin:
     else: raise AssertionError(method)
     print(json.dumps({"request_id":req["request_id"],"protocol_version":protocol,"result":"ok","payload":payload}), flush=True)
 `
-	local := core.NewCommandSpec("python3", []string{
+	local := core.NewCommandSpec(core.TestPython(), []string{
 		"-c", script, SessionID, log, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10),
 	})
 	target := core.SshTarget{Destination: "bulk-fixture", SSHArgs: []string{}}
@@ -7280,7 +7280,7 @@ for line in sys.stdin:
 	}
 	return sessiontypes.RelaySessionTarget{
 		SessionID: SessionID,
-		Spec:      core.NewCommandSpec("python3", []string{"-u", "-c", script, mode, SessionID}),
+		Spec:      core.NewCommandSpec(core.TestPython(), []string{"-u", "-c", script, mode, SessionID}),
 	}
 }
 
@@ -7420,7 +7420,7 @@ for line in sys.stdin:
 `
 	return sessiontypes.RelaySessionTarget{
 		SessionID: SessionID,
-		Spec:      core.NewCommandSpec("python3", []string{"-u", "-c", script, SessionID}),
+		Spec:      core.NewCommandSpec(core.TestPython(), []string{"-u", "-c", script, SessionID}),
 	}
 }
 

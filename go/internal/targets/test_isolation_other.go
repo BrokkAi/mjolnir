@@ -15,6 +15,7 @@ import (
 
 // Output runs the child and returns its output without judging it.
 func (t *IsolatedTest) Output() core.ProcessOutput {
+	defer t.removeConfigDir()
 	command := t.command
 	command.Env = t.environment()
 	var stdout, stderr bytes.Buffer

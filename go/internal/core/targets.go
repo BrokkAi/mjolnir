@@ -409,6 +409,10 @@ type CommandSpec struct {
 	// SSHSessionProbe: the session is a fail-fast probe: it is counted on a
 	// shard but never opens a master (see CommandSpec.SSHProbeSession).
 	SSHSessionProbe bool
+	// unsharedSSH leaves the caller's SSH arguments unchanged while retaining the host guard.
+	unsharedSSH bool
+	// sshLocalCommand is an explicitly local invocation, not a target command.
+	sshLocalCommand bool
 	// SSHGzipStdin and SSHGzipStdout compress stdin or stdout on the SSH
 	// wire (GzipSSHStdin, GzipSSHStdout). Always serialized, as serde writes
 	// them without a skip condition.
@@ -585,6 +589,21 @@ func (c CommandSpec) WithSSHSession(ssh *SshTarget, class SshTrafficClass) Comma
 	return c
 }
 
+// WithLocalSSHCommand marks a local invocation that does not address a target host.
+func (c CommandSpec) WithLocalSSHCommand() CommandSpec {
+	c.sshLocalCommand = true
+	return c
+}
+
+// WithUnsharedSSHHost records the target for the host guard without leasing a connection.
+func (c CommandSpec) WithUnsharedSSHHost(ssh *SshTarget) CommandSpec {
+	destination := c.SSHDestination
+	c = c.WithSSHSession(ssh, SshTrafficClassControl)
+	c.SSHDestination = destination
+	c.unsharedSSH = true
+	return c
+}
+
 // GzipSSHStdin compresses stdin on the SSH wire using gzip, after remote
 // admission. If input fails, the command fails, but the remote consumer may
 // see EOF first. It must check input completeness before committing changes.
@@ -680,6 +699,10 @@ func (c *CommandSpec) OpenSSHSessionWithoutMarker(executor CommandExecutor, walk
 
 func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, marker bool) (*SessionCommand, error) {
 	if c.SSHSession == nil {
+		program := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.ReplaceAll(c.Program, `\`, "/"))), ".exe")
+		if (program == "ssh" || program == "scp") && !c.sshLocalCommand {
+			return nil, fmt.Errorf("SSH target is required for %s", c.Purpose)
+		}
 		if c.SSHGzipStdin || c.SSHGzipStdout {
 			raw := c.Clone()
 			raw.SSHGzipStdin = false
@@ -692,6 +715,12 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 	// Before the lease, the spawn, and any read of a caller's stream.
 	if err := c.RefuseUnsupportedHost(ssh.Os); err != nil {
 		return nil, err
+	}
+	if c.unsharedSSH {
+		command := c.Clone()
+		command.SSHSession = nil
+		command.unsharedSSH = false
+		return &SessionCommand{command: &command}, nil
 	}
 	waiting := BlockingOperationStart(
 		fmt.Sprintf("lease SSH connection to %s for %s", ssh.Destination, c.Purpose),

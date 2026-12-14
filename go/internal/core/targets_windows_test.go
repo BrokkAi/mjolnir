@@ -71,7 +71,7 @@ func targetsAwaitExit(t *testing.T, handle windows.Handle, failure string) {
 func TestCancellingACommandStopsADescendantThatHoldsItsPipes(t *testing.T) {
 	for _, streamed := range []bool{false, true} {
 		pidFile := filepath.Join(t.TempDir(), "descendant")
-		command := NewCommandSpec("python3", []string{"-c", targetsDescendantScript, pidFile, "wait"})
+		command := NewCommandSpec(TestPython(), []string{"-c", targetsDescendantScript, pidFile, "wait"})
 		cancelled := &atomic.Bool{}
 		executor := NewCancellableProcessExecutor(cancelled)
 		result := make(chan error, 1)
@@ -103,7 +103,7 @@ func TestCancellingACommandStopsADescendantThatHoldsItsPipes(t *testing.T) {
 func TestCommandsCompleteAtLeaderExitWhenADescendantHoldsThePipesOnWindows(t *testing.T) {
 	for _, streamed := range []bool{false, true} {
 		pidFile := filepath.Join(t.TempDir(), "descendant")
-		command := NewCommandSpec("python3", []string{"-c", targetsDescendantScript, pidFile, "exit"})
+		command := NewCommandSpec(TestPython(), []string{"-c", targetsDescendantScript, pidFile, "exit"})
 		executor := CancellableProcessExecutorWithTimeout(60 * time.Second)
 		type finished struct {
 			output CommandOutput

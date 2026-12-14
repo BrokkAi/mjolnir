@@ -62,6 +62,18 @@ func sortedKeys[V any](m map[string]V) []string {
 // ReconcileActors starts, keeps and retires actors so they match targets. The
 // manager task is the only caller: it owns actors and tasks.
 func ReconcileActors(ctx context.Context, targets map[string]sessiontypes.RelaySessionTarget, actors map[string]ActorRegistration, tasks *async.JoinSet[string], updates CoalescedUpdateSender) {
+	reconcileActors(ctx, targets, actors, tasks, updates, nil)
+}
+
+// reconcileActors is ReconcileActors with a map of target identities whose
+// actor panicked. A matching target is not respawned until its identity
+// changes or disappears from targets.
+func reconcileActors(ctx context.Context, targets map[string]sessiontypes.RelaySessionTarget, actors map[string]ActorRegistration, tasks *async.JoinSet[string], updates CoalescedUpdateSender, panicked map[string]sessiontypes.RelaySessionTarget) {
+	for _, sessionID := range sortedKeys(panicked) {
+		if _, wanted := targets[sessionID]; !wanted {
+			delete(panicked, sessionID)
+		}
+	}
 	// A completed or cancelled task closes its command receiver before the
 	// JoinSet completion necessarily wins the manager's select. Do not let
 	// that dead registration suppress the replacement this reconciliation is
@@ -99,6 +111,12 @@ func ReconcileActors(ctx context.Context, targets map[string]sessiontypes.RelayS
 		}
 		if ReconcileActionFor(current, &target) != ReconcileActionSpawn {
 			continue
+		}
+		if blocked, ok := panicked[sessionID]; ok {
+			if blocked.SameActorIdentity(&target) {
+				continue
+			}
+			delete(panicked, sessionID)
 		}
 		actorTx, actorRx := async.NewMpsc[ActorCommand](32)
 		releases := async.NewUnbounded[ReturnedConnection]()

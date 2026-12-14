@@ -458,7 +458,7 @@ func readEnvironmentWorkersWith(connection Queryer, environmentID, machineColumn
 
 // workerLease is the lease an existing worker row already holds for target,
 // or a new id.
-func workerLease(transaction *sql.Tx, environmentID, sessionID string, target core.TargetLocator) (string, error) {
+func workerLease(transaction *Transaction, environmentID, sessionID string, target core.TargetLocator) (string, error) {
 	// Also run by the revision-122 backfill, before `machine_id` exists.
 	workers, err := readEnvironmentWorkersWith(transaction, environmentID, "NULL")
 	if err != nil {
@@ -474,7 +474,7 @@ func workerLease(transaction *sql.Tx, environmentID, sessionID string, target co
 
 // pointEnvironmentAtLease publishes the environment's lease for target, when
 // this transaction owns it.
-func pointEnvironmentAtLease(transaction *sql.Tx, environmentID, sessionID, lease string) error {
+func pointEnvironmentAtLease(transaction *Transaction, environmentID, sessionID, lease string) error {
 	owner, err := environmentOptionalString(transaction, "SELECT owner_session_id FROM environments WHERE environment_id=?1", environmentID)
 	if err != nil {
 		return err
@@ -505,7 +505,7 @@ func workerRuntimeJSON(runtime *core.TargetRuntimeSettings) (*string, error) {
 // keeps it (the lease names one physical resource, which stays on one
 // machine).
 func storeWorker(
-	transaction *sql.Tx,
+	transaction *Transaction,
 	environmentID, sessionID, targetTemplateID string,
 	runtime *core.TargetRuntimeSettings,
 	target core.TargetLocator,
@@ -547,7 +547,7 @@ func storeWorker(
 // added `machine_id`. The environment backfills of revision 122 run against
 // that schema, so they cannot name the column.
 func storeWorkerBeforeMachineID(
-	transaction *sql.Tx,
+	transaction *Transaction,
 	environmentID, sessionID, targetTemplateID string,
 	runtime *core.TargetRuntimeSettings,
 	target core.TargetLocator,
@@ -605,7 +605,7 @@ func managedWorktreeEqual(a, b *core.ManagedWorktree) bool {
 // captureSessionEnvironment is called in the same transaction that publishes
 // a placement. A binding is presentation; the environment and its worker
 // leases never cascade with it.
-func captureSessionEnvironment(transaction *sql.Tx, session *core.SessionRecord, parent *string) error {
+func captureSessionEnvironment(transaction *Transaction, session *core.SessionRecord, parent *string) error {
 	var boundID, boundOwner string
 	err := transaction.QueryRow(`SELECT b.environment_id, e.owner_session_id
              FROM environment_bindings b JOIN environments e USING (environment_id)
@@ -736,7 +736,7 @@ func captureSessionEnvironment(transaction *sql.Tx, session *core.SessionRecord,
 	return nil
 }
 
-func rebindBorrower(transaction *sql.Tx, sessionID, boundID string) (string, error) {
+func rebindBorrower(transaction *Transaction, sessionID, boundID string) (string, error) {
 	parent, err := environmentOptionalString(transaction,
 		"SELECT parent_session_id FROM subagent_sessions WHERE child_session_id=?1", sessionID)
 	if err != nil {
@@ -944,7 +944,7 @@ func FinishEnvironmentRuntimeRemoval(environmentID string) error {
 // backfillEnvironments: migration uses the existing target decoder,
 // including targets whose harness is no longer supported. Physical ownership
 // must not depend on that parser.
-func backfillEnvironments(transaction *sql.Tx) error {
+func backfillEnvironments(transaction *Transaction) error {
 	targets, err := readTargets(transaction, nil)
 	if err != nil {
 		return err
@@ -1012,7 +1012,7 @@ func backfillEnvironments(transaction *sql.Tx) error {
 
 // environmentSessionPlacements is each stored session's physical placement,
 // read the way backfillEnvironments needs it.
-func environmentSessionPlacements(transaction *sql.Tx, targets map[string]core.TargetLocator) (map[string]EnvironmentPlacement, error) {
+func environmentSessionPlacements(transaction *Transaction, targets map[string]core.TargetLocator) (map[string]EnvironmentPlacement, error) {
 	rows, err := transaction.Query("SELECT s.session_id,s.target_template_id,s.target_runtime_json,s.managed_worktree,s.project_directory,s.container_workspace,s.build_cache_json,s.project_json,c.bundle_id FROM sessions s JOIN session_contexts c USING(session_id)")
 	if err != nil {
 		return nil, err
@@ -1337,7 +1337,7 @@ func historicalPlacement(value any) (EnvironmentPlacement, error) {
 	return placement, nil
 }
 
-func registerHistoricalEnvironment(transaction *sql.Tx, owner string, placement EnvironmentPlacement) (string, error) {
+func registerHistoricalEnvironment(transaction *Transaction, owner string, placement EnvironmentPlacement) (string, error) {
 	ids, err := committedStrings(transaction, "SELECT environment_id FROM environments WHERE owner_session_id=?1 ORDER BY rowid", owner)
 	if err != nil {
 		return "", err
@@ -1404,7 +1404,7 @@ func environmentTextRows(connection Queryer, columns int, query string, args ...
 	return collected, rows.Err()
 }
 
-func backfillMoveEnvironments(transaction *sql.Tx) error {
+func backfillMoveEnvironments(transaction *Transaction) error {
 	retained, err := environmentTextRows(transaction, 3, "SELECT operation_id,session_id,source_json FROM retained_move_sources")
 	if err != nil {
 		return err

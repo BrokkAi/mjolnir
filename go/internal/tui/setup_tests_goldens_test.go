@@ -223,6 +223,22 @@ func TestGoldenSettingsRoot(t *testing.T) {
 	managed := setupAt(t, "profiles")
 	setupClick(managed, "Set up managed")
 	appendSetupState(&output, "managed agent buttons", managed, 100, 30)
+	// The last entry sits below the fold at this height; focusing it must
+	// scroll it into view.
+	for range len(managedSetupHarnesses) - 1 {
+		managed.HandleKey(key(tea.KeyDown))
+	}
+	appendSetupState(&output, "managed agent last entry", managed, 100, 30)
+	// DSH signs in with its key only. Without the key exported, choosing it
+	// asks for the key, and Esc returns to the chooser.
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	managed.HandleKey(key(tea.KeyUp))
+	managed.HandleKey(key(tea.KeyEnter))
+	appendSetupState(&output, "managed key page", managed, 100, 30)
+	managed.HandleKey(key(tea.KeyEscape))
+	if dialog := setupDialog(t, managed); dialog.managedKey != nil || dialog.managedSetup == nil {
+		t.Fatal("Esc leaves the key page for the chooser")
+	}
 	managed.HandleKey(key(tea.KeyEscape))
 	if setupDialog(t, managed).managedSetup != nil {
 		t.Fatal("Esc leaves the managed chooser")

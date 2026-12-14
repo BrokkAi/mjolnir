@@ -221,7 +221,7 @@ func AcceptUnchangedMove(selection *core.MoveSelection) error {
 	return err
 }
 
-func updateMoveRequests(tx *sql.Tx, selection *core.MoveSelection) error {
+func updateMoveRequests(tx *Transaction, selection *core.MoveSelection) error {
 	var allocation *core.SessionResourceAllocation
 	switch {
 	case selection.ClearResourceAllocation:
@@ -354,11 +354,9 @@ func LoadMoveOperation(sessionID string) (*core.MoveOperation, error) {
 		return nil, err
 	}
 	if committed != nil {
-		operation, ok := committed.Moves.Get(sessionID)
-		if !ok {
-			return nil, nil
-		}
-		return &operation, nil
+		// Every reader shares a published record, so it never changes. The
+		// caller gets its own, pointers and all, to edit and save.
+		return core.DeepClone(committed.Moves.GetShared(sessionID)), nil
 	}
 	connection, err := openReader(DatabasePath())
 	if err != nil {
@@ -609,7 +607,8 @@ func LoadMoveOperations() ([]core.MoveOperation, error) {
 		return nil, err
 	}
 	if committed != nil {
-		return slices.Collect(committed.Moves.IntoValues()), nil
+		// The caller's own copies, as LoadMoveOperation gives.
+		return core.DeepClone(slices.Collect(committed.Moves.IntoValues())), nil
 	}
 	connection, err := openReader(DatabasePath())
 	if err != nil {

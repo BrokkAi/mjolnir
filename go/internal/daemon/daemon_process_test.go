@@ -119,6 +119,10 @@ func TestSessionMirrorSweepStopsAndResumesLargeOrphanRemoval(t *testing.T) {
 		t.Fatal("cancellation should leave part of the tree")
 	}
 
+	// The next daemon resumes it, with its own start time. The partial removal
+	// changed the orphan's modification time, so on a slow machine the first
+	// start time would call it new.
+	started = time.Now().Add(time.Second)
 	finished, err := sweepSessionMirrors(dir, started, map[string]struct{}{}, map[mirrorBuild]struct{}{}, newCancellationToken(context.Background()))
 	if err != nil {
 		t.Fatalf("resumed sweep: %v", err)

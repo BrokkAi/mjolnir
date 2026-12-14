@@ -733,7 +733,7 @@ type storedSessionContext struct {
 	workspaceID string
 }
 
-func existingContexts(tx *sql.Tx) (map[string]storedSessionContext, error) {
+func existingContexts(tx *Transaction) (map[string]storedSessionContext, error) {
 	rows, err := tx.Query("SELECT session_id, bundle_id, workspace_id FROM session_contexts")
 	if err != nil {
 		return nil, err
@@ -751,7 +751,7 @@ func existingContexts(tx *sql.Tx) (map[string]storedSessionContext, error) {
 	return contexts, rows.Err()
 }
 
-func sessionExists(tx *sql.Tx, sessionID string) (bool, error) {
+func sessionExists(tx *Transaction, sessionID string) (bool, error) {
 	var one int64
 	err := tx.QueryRow("SELECT 1 FROM sessions WHERE session_id = ?1", sessionID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -769,7 +769,7 @@ func nonNilSlice[T any](values []T) []T {
 	return values
 }
 
-func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession, preserveQueue bool, advanceGeneration bool) error {
+func writeMaterializedSession(tx *Transaction, materialized *core.MaterializedSession, preserveQueue bool, advanceGeneration bool) error {
 	execution, runningStartedAtMs := materializedExecutionColumns(materialized.Execution)
 	configuration, err := databaseMarshalJSON(materialized.Configuration)
 	if err != nil {
@@ -973,7 +973,7 @@ func transcriptStorageMetadata(body core.TranscriptBody, position uint64, latest
 	return core.TranscriptBodyRole(body).StorageKind(), settled, updateOrdinal
 }
 
-func upsertTranscriptItem(tx *sql.Tx, sessionID string, item *core.TranscriptItem) error {
+func upsertTranscriptItem(tx *Transaction, sessionID string, item *core.TranscriptItem) error {
 	itemKind, settled, updateOrdinal := transcriptStorageMetadata(item.Body, item.Position, item.LatestContentEventOrdinal)
 	body, err := databaseMarshalJSON(item.Body)
 	if err != nil {
@@ -1019,7 +1019,7 @@ func upsertTranscriptItem(tx *sql.Tx, sessionID string, item *core.TranscriptIte
 	}
 }
 
-func replaceMaterializedQueue(tx *sql.Tx, sessionID string, queuedPrompts []core.MaterializedQueuedPrompt) error {
+func replaceMaterializedQueue(tx *Transaction, sessionID string, queuedPrompts []core.MaterializedQueuedPrompt) error {
 	commandIDs := map[string]struct{}{}
 	for _, prompt := range queuedPrompts {
 		if isRustBlank(prompt.CommandID) {
@@ -1110,11 +1110,11 @@ func parseMaterializedExecution(execution string, runningStartedAtMs *int64) (co
 // insertSession writes every field of a session, including the ones other
 // writers own. Only a flow that authors the whole record — creation, import,
 // resume, or orphan adoption — may use this.
-func insertSession(tx *sql.Tx, session *core.SessionRecord, sessionsRoot string) error {
+func insertSession(tx *Transaction, session *core.SessionRecord, sessionsRoot string) error {
 	return insertSessionWithParent(tx, session, nil, sessionsRoot)
 }
 
-func insertSessionWithParent(tx *sql.Tx, session *core.SessionRecord, parent *string, sessionsRoot string) error {
+func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, parent *string, sessionsRoot string) error {
 	previousError, err := previousSessionError(tx, session.ID)
 	if err != nil {
 		return err
@@ -1308,7 +1308,7 @@ func insertSessionWithParent(tx *sql.Tx, session *core.SessionRecord, parent *st
 // titles, drafts, archive visibility, the checkout and launch choices, the
 // review and GitHub choices (chosen once, at creation), the target
 // (replaceTargets below) and the checkpoint (replaceCheckpoint).
-func updateLifecycleFields(tx *sql.Tx, session *core.SessionRecord) error {
+func updateLifecycleFields(tx *Transaction, session *core.SessionRecord) error {
 	previousError, err := previousSessionError(tx, session.ID)
 	if err != nil {
 		return err
@@ -1408,11 +1408,11 @@ func updateLifecycleFields(tx *sql.Tx, session *core.SessionRecord) error {
 	return replaceTargets(tx, session)
 }
 
-func replaceTargets(tx *sql.Tx, session *core.SessionRecord) error {
+func replaceTargets(tx *Transaction, session *core.SessionRecord) error {
 	return replaceTargetsWithParent(tx, session, nil)
 }
 
-func replaceTargetsWithParent(tx *sql.Tx, session *core.SessionRecord, parent *string) error {
+func replaceTargetsWithParent(tx *Transaction, session *core.SessionRecord, parent *string) error {
 	if err := captureSessionEnvironment(tx, session, parent); err != nil {
 		return err
 	}
@@ -1536,7 +1536,7 @@ func relativizeCheckpointArchivePaths(connection Queryer, sessionsRoot string) e
 	return nil
 }
 
-func replaceCheckpoint(tx *sql.Tx, session *core.SessionRecord, sessionsRoot string) error {
+func replaceCheckpoint(tx *Transaction, session *core.SessionRecord, sessionsRoot string) error {
 	if _, err := tx.Exec("DELETE FROM session_checkpoints WHERE session_id = ?1", session.ID); err != nil {
 		return err
 	}
@@ -1659,7 +1659,7 @@ func blobColumn(value []byte) any {
 	return value
 }
 
-func insertTarget(tx *sql.Tx, sessionID string, target core.TargetLocator, machineID *core.MachineID) error {
+func insertTarget(tx *Transaction, sessionID string, target core.TargetLocator, machineID *core.MachineID) error {
 	if err := validateTargetForStore(target, sessionID); err != nil {
 		return err
 	}
@@ -1940,7 +1940,7 @@ func decodeTargetInner(row []any, start int, sessionID string) (core.TargetLocat
 // read-write mounts are stored there as not read-only and recorded again in
 // session_mount_access. Older builds rewrite session_mounts without touching
 // that table, which is what keeps the read-write choice.
-func replaceMounts(tx *sql.Tx, sessionID string, mounts []core.AdditionalMount) error {
+func replaceMounts(tx *Transaction, sessionID string, mounts []core.AdditionalMount) error {
 	if _, err := tx.Exec("DELETE FROM session_mounts WHERE session_id = ?1", sessionID); err != nil {
 		return err
 	}
@@ -2763,7 +2763,7 @@ func RecordOperatorAwayWorkerProtocol(session string, expectedGeneration uint64,
 // updateContainerRequests: only explicit dialog choices change next-creation
 // requests. A nil allocation leaves it as it is; a pointer to a nil
 // allocation clears it. A nil mounts leaves the mounts as they are.
-func updateContainerRequests(tx *sql.Tx, sessionID string, allocation *core.SessionResourceAllocation, mounts *[]core.AdditionalMount) error {
+func updateContainerRequests(tx *Transaction, sessionID string, allocation *core.SessionResourceAllocation, mounts *[]core.AdditionalMount) error {
 	if allocation != nil {
 		var encoded any
 		if *allocation != nil {

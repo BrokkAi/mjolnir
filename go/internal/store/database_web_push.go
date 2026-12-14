@@ -369,7 +369,7 @@ func pushReconcileStateWith(db *Connection, runtime *wiretypes.RuntimeProjection
 	return due, next, nil
 }
 
-func pushObserveIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[string]PushEntry, now int64) (bool, error) {
+func pushObserveIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entries map[string]PushEntry, now int64) (bool, error) {
 	complete := true
 	// The cutover baseline applies even to devices enrolled later. An absent
 	// card map cannot consume it, and a locator still in flight has no
@@ -509,7 +509,7 @@ const readyPush = `WITH ranked AS (
 
 // pushClaimIn admits the due sends. A nil entries is a snapshot without a
 // card map.
-func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[string]PushEntry, automatic bool, now int64) ([]PushDelivery, bool, error) {
+func pushClaimIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entries map[string]PushEntry, automatic bool, now int64) ([]PushDelivery, bool, error) {
 	if automatic {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO push_entry_deliveries(endpoint,identity)
              SELECT d.endpoint,e.identity FROM push_entries e CROSS JOIN push_devices d

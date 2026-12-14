@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -382,5 +383,30 @@ func TestDetachedWorkerBreaksAwayOnlyWhenJobAllowsIt(t *testing.T) {
 		if !output.Status.Success() {
 			t.Fatalf("helper %s: %s%s", current, output.Stdout, output.Stderr)
 		}
+	}
+}
+
+// Hard-won: ae3c25b9a: a child that exited before it was assigned to its job was reported as failed ("assign child job: Access is denied")
+func TestQuickChildrenAreNeverReportedAsFailed(t *testing.T) {
+	const callers, commands = 48, 15
+	failures := make(chan error, callers*commands)
+	var group sync.WaitGroup
+	for range callers {
+		group.Go(func() {
+			for range commands {
+				output, err := Capture(t.Context(), exec.Command("hostname"))
+				if err == nil && !output.Status.Success() {
+					err = fmt.Errorf("status %v", output.Status)
+				}
+				if err != nil {
+					failures <- err
+				}
+			}
+		})
+	}
+	group.Wait()
+	close(failures)
+	if count := len(failures); count != 0 {
+		t.Fatalf("%d of %d quick commands were reported as failed, first: %v", count, callers*commands, <-failures)
 	}
 }

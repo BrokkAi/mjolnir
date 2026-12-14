@@ -60,7 +60,7 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc':'2.0','id':ident,'result':result}), flush=True)
 `)
 	supervisor := AcpSupervisorSpec{
-		Command:             "python3",
+		Command:             core.TestPython(),
 		Args:                []string{script},
 		Environment:         map[string]string{},
 		ExcludedEnvironment: []string{},

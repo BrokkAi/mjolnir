@@ -44,7 +44,8 @@ func ProcessBirthIdentity(pid uint32) (string, error) { return processBirthIdent
 // childJob is a Windows job object; Unix owns children by process group.
 type childJob struct{}
 
-func childJobAttach(*os.Process) (*childJob, error) { return nil, nil }
+// spawnOwnedChild starts command, whose process group owns its descendants.
+func spawnOwnedChild(command *exec.Cmd) (*childJob, error) { return nil, SpawnChild(command) }
 
 // close is the job's Drop.
 func (j *childJob) close() {}

@@ -62,9 +62,36 @@ func TestWindowsTargetJoinMatchesHostComponentRules(t *testing.T) {
 		{`C:\parent`, `//server/share/repo`},
 		{`C:\repo`, `\\?\C:\x`}, {`C:\repo`, `.\child`}, {`C:\repo`, `link\..\x`},
 		{`C:/repo`, `x`}, {`C:/repo`, `\other`},
+		{`C:\repo`, `//?/C:/x/y`}, {`C:\repo`, `//?/UNC/server/share/repo`},
+		{`\\?\C:\repo`, `/other/x`},
 	} {
 		if got, want := ResolveChildDirectoryForSSH(SshHostOsWindows, tc.base, tc.relative), Join(tc.base, tc.relative); got != want {
 			t.Errorf("join %q + %q = %q, host Join = %q", tc.base, tc.relative, got, want)
+		}
+	}
+}
+
+// Hosts hand back the forward-slash spelling of a verbatim path, which Windows
+// opens as written; what the joins make of it must open too.
+func TestWindowsJoinsOfAForwardSlashVerbatimPathOpen(t *testing.T) {
+	base := t.TempDir()
+	directory := filepath.Join(base, "child")
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	slashed := "//?/" + filepath.ToSlash(directory)
+	rooted := filepath.ToSlash(strings.TrimPrefix(directory, filepath.VolumeName(directory)))
+	for name, got := range map[string]string{
+		"input":                    slashed,
+		"Join":                     Join(base, slashed),
+		"Join under it":            Join("//?/"+filepath.ToSlash(base), "child"),
+		"Join rooted":              Join(`\\?\`+base, rooted),
+		"ResolveChildDirectory":    ResolveChildDirectoryForSSH(SshHostOsWindows, base, slashed),
+		"ResolveChildDirectory /x": ResolveChildDirectoryForSSH(SshHostOsWindows, `\\?\`+base, rooted),
+		"Normalize":                Normalize(slashed),
+	} {
+		if info, err := os.Stat(got); err != nil || !info.IsDir() {
+			t.Errorf("%s = %q, which does not open: %v", name, got, err)
 		}
 	}
 }

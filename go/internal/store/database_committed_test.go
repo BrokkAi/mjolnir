@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -503,39 +504,223 @@ func TestCommittedFormTimeUsesTheRecordedRaiseAcrossUpdatesAndRestart(t *testing
 	}
 }
 
-func TestPublicationFailureStopsMutationsWithoutReplayingTheCommittedWrite(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "controller.sqlite")
-	committedSaveSessions(t, path, "selected")
-	owner := committedTestWriter(t, path)
-	err := committedExecute(owner.writer, "invalid committed record", func(connection *Connection) error {
-		_, err := connection.Exec("UPDATE sessions SET resource_allocation='[]'")
-		return err
-	})
-	if err == nil || !strings.Contains(err.Error(), "do not replay") {
-		t.Fatalf("publication failure = %v", err)
+// Hard-won: #1971: a write whose result the state check rejects was committed first, so it stopped the daemon and every later start refused the store.
+func TestAWriteTheStateCheckRejectsIsRolledBackAndTheWriterKeepsServing(t *testing.T) {
+	const invalidSession = "UPDATE sessions SET resource_allocation='[]'"
+	const invalidHistory = "INSERT INTO mount_history(host, source, ordinal) VALUES ('project:host', CAST('relative/path' AS BLOB), 0)"
+	inTransaction := func(connection *Connection, statement string) error {
+		transaction, err := connection.Begin()
+		if err != nil {
+			return err
+		}
+		defer transaction.Rollback()
+		if _, err := transaction.Exec(statement); err != nil {
+			return err
+		}
+		return transaction.Commit()
 	}
-	if _, err := owner.writer.CommittedState(); err == nil {
-		t.Fatal("a failed publication must stay failed")
+	for _, test := range []struct {
+		name  string
+		write func(path string, connection *Connection) error
+		// title is the session's title afterwards: "kept" when the job
+		// committed a valid change before the rejected one.
+		title string
+	}{
+		{"one statement", func(_ string, connection *Connection) error {
+			_, err := connection.Exec(invalidSession)
+			return err
+		}, ""},
+		{"a transaction", func(_ string, connection *Connection) error {
+			return inTransaction(connection, invalidHistory)
+		}, ""},
+		{"a connection the job opens", func(path string, _ *Connection) error {
+			connection, err := open(path)
+			if err != nil {
+				return err
+			}
+			defer connection.Close()
+			return inTransaction(connection, invalidSession)
+		}, ""},
+		{"a transaction after a valid one", func(_ string, connection *Connection) error {
+			if err := inTransaction(connection, "UPDATE sessions SET title='kept'"); err != nil {
+				return err
+			}
+			return inTransaction(connection, invalidSession)
+		}, "kept"},
+		// A statement that returns rows commits without passing through
+		// Exec or Commit, so nothing has checked its change.
+		{"a write made through a query", func(_ string, connection *Connection) error {
+			var id string
+			return connection.QueryRow(invalidSession + " RETURNING session_id").Scan(&id)
+		}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "controller.sqlite")
+			committedSaveSessions(t, path, "selected")
+			owner := committedTestWriter(t, path)
+			if test.title == "" {
+				test.title = committedSnapshot(t, owner.writer).State.Sessions.Index("selected").Title
+			}
+			if err := committedExecute(owner.writer, "invalid change", func(connection *Connection) error {
+				return test.write(path, connection)
+			}); err == nil {
+				t.Fatal("the caller must learn that its change was refused")
+			}
+			if title := committedSnapshot(t, owner.writer).State.Sessions.Index("selected").Title; title != test.title {
+				t.Fatalf("published title = %q, want %q", title, test.title)
+			}
+			if err := committedExecute(owner.writer, "later change", func(connection *Connection) error {
+				_, err := connection.Exec("UPDATE sessions SET title=title || ' later'")
+				return err
+			}); err != nil {
+				t.Fatalf("the writer must keep serving: %v", err)
+			}
+			if err := owner.Shutdown(); err != nil {
+				t.Fatal(err)
+			}
+			reopened := committedTestWriter(t, path)
+			state := committedSnapshot(t, reopened.writer).State
+			if title := state.Sessions.Index("selected").Title; title != test.title+" later" || !state.MountHistory.IsEmpty() {
+				t.Fatalf("reopened title = %q, history = %v", title, state.MountHistory)
+			}
+		})
 	}
-	if err := committedExecute(owner.writer, "must not execute", func(*Connection) error {
-		panic("a failed publication must close mutation service")
-	}); err == nil {
-		t.Fatal("a failed publication must refuse further writes")
-	}
-	connection, err := openReader(path)
+}
+
+// committedRelate stores child as a sub-agent of parent.
+func committedRelate(t *testing.T, writer *DatabaseWriter, parent, child string, change func(*core.SubagentRecord)) {
+	t.Helper()
+	record := testSubagent(parent, child)
+	change(&record)
+	encoded, err := json.Marshal(record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stored string
-	if err := connection.QueryRow("SELECT resource_allocation FROM sessions WHERE session_id='selected'").Scan(&stored); err != nil {
+	if err := committedExecute(writer, "relate "+child, func(connection *Connection) error {
+		_, err := connection.Exec("INSERT INTO subagent_sessions(child_session_id, parent_session_id, request_key, record_json) VALUES (?1, ?2, ?3, ?4)",
+			child, parent, record.RequestKey, string(encoded))
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	connection.Close()
-	if stored != "[]" {
-		t.Fatalf("publication failure cannot undo or replay a commit: %q", stored)
+}
+
+// Whether a session may have an oracle depends on its owning an environment,
+// so a change to the ownership alone can make the stored relation invalid.
+func TestAnOwnershipChangeIsCheckedAgainstTheSessionsChildren(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	committedSaveSessions(t, path, "root", "orchestrator", "oracle")
+	owner := committedTestWriter(t, path)
+	committedRelate(t, owner.writer, "root", "orchestrator", func(record *core.SubagentRecord) { record.Orchestrator = true })
+	committedRelate(t, owner.writer, "orchestrator", "oracle", func(record *core.SubagentRecord) { record.Kind = core.SubagentKindOracle })
+	err := committedExecute(owner.writer, "borrow the root's environment", func(connection *Connection) error {
+		_, err := connection.Exec(`UPDATE environment_bindings SET environment_id=(
+                     SELECT environment_id FROM environment_bindings WHERE session_id='root'
+                 ) WHERE session_id='orchestrator'`)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "borrowed orchestrators cannot spawn oracles") {
+		t.Fatalf("ownership change = %v", err)
 	}
-	if owner.Shutdown() == nil {
-		t.Fatal("shutting down a failed writer must report its failure")
+	if err := owner.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if owns, known := committedSnapshot(t, committedTestWriter(t, path).writer).State.OwnsEnvironment("orchestrator"); !known || !owns {
+		t.Fatalf("orchestrator owns its environment = %v, %v", owns, known)
+	}
+}
+
+// A relation is left out of the state while its parent's record cannot be
+// read. Once it can, the relation returns, and the sub-agents of its child
+// have to be checked as well as the child itself.
+func TestAParentThatBecomesReadableIsCheckedAgainstItsWholeSubtree(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	committedSaveSessions(t, path, "root", "child", "grandchild")
+	setup, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.Exec(`PRAGMA ignore_check_constraints=ON;
+             UPDATE sessions SET harness_kind='removed-harness' WHERE session_id='root';
+             PRAGMA ignore_check_constraints=OFF;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := setup.Close(); err != nil {
+		t.Fatal(err)
+	}
+	owner := committedTestWriter(t, path)
+	committedRelate(t, owner.writer, "root", "child", func(*core.SubagentRecord) {})
+	committedRelate(t, owner.writer, "child", "grandchild", func(*core.SubagentRecord) {})
+	err = committedExecute(owner.writer, "make the root readable", func(connection *Connection) error {
+		_, err := connection.Exec("UPDATE sessions SET harness_kind='codex' WHERE session_id='root'")
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "cannot spawn their own sub-agents") {
+		t.Fatalf("making the root readable = %v", err)
+	}
+}
+
+// A child's category comes from a table with no trigger of its own, so the
+// transaction that changes it must still refresh what the job publishes.
+func TestALaterTransactionRefreshesARecordTheJobAlreadyChanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	committedSaveSessions(t, path, "parent", "child")
+	owner := committedTestWriter(t, path)
+	committedRelate(t, owner.writer, "parent", "child", func(*core.SubagentRecord) {})
+	if err := committedExecute(owner.writer, "categorize", func(connection *Connection) error {
+		if _, err := connection.Exec("UPDATE subagent_sessions SET record_json=json_set(record_json, '$.task_name', 'renamed')"); err != nil {
+			return err
+		}
+		_, err := connection.Exec(`INSERT INTO subagent_accounting(child_session_id, parent_session_id, task_name, category)
+                 VALUES ('child', 'parent', 'renamed', 'subtle')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	published := committedSnapshot(t, owner.writer).State.Subagents.Index("child")
+	if err := owner.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if stored := committedSnapshot(t, committedTestWriter(t, path).writer).State.Subagents.Index("child"); !reflect.DeepEqual(published, stored) {
+		t.Fatalf("published %+v, stored %+v", published, stored)
+	}
+}
+
+func TestAWriteOutsideTheQueueIsNotRefusedWhenAJobStartsWhileItWaits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	committedSaveSessions(t, path, "selected")
+	owner := committedTestWriter(t, path)
+	opened := func() *Connection {
+		connection, err := open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = connection.Close() })
+		return connection
+	}
+	outside := opened()
+	blocker, err := opened().BeginWith(TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	written := make(chan error, 1)
+	go func() {
+		_, err := outside.Exec("UPDATE sessions SET title='outside'")
+		written <- err
+	}()
+	// Long enough for the write to be waiting for the lock. A slower start
+	// only makes the test easier to pass.
+	time.Sleep(100 * time.Millisecond)
+	job := beginOperation("meanwhile", path, committedSnapshot(t, owner.writer))
+	if err := blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-written; err != nil {
+		t.Errorf("a valid write was refused: %v", err)
+	}
+	if _, _, err := job.finish(opened()); err != nil {
+		t.Fatal(err)
 	}
 }
 

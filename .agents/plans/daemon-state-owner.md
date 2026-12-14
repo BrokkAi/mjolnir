@@ -137,8 +137,9 @@ and a phase; old completions cannot affect another operation or worker incarnati
 
 Persist changes through the existing ordered writer and publish exact committed
 changes before acknowledging durable success. Failed transactions publish no
-changes. A post-commit publication failure stops mutation service and requires
-normal startup reconstruction; it never grants permission to replay a mutation.
+changes. The state a transaction leaves is computed and validated before it
+commits: an invalid change is rolled back, its caller gets the error, and the
+writer keeps serving (#1971).
 Replace stale whole-record saves with field-owned updates as operation paths
 migrate. Admission checks and related multi-session reservations are atomic.
 

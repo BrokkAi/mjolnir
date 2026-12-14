@@ -33,7 +33,7 @@ func subprocessShell(t *testing.T) string {
 }
 
 func TestCaptureDrainsBothPipesBeyondPipeCapacity(t *testing.T) {
-	output, err := Capture(context.Background(), exec.Command("python3", "-c",
+	output, err := Capture(context.Background(), exec.Command(TestPython(), "-c",
 		"import os; os.write(1, b'o'*262144); os.write(2, b'e'*262144)"))
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestCaptureWithInputFeedsStdinWhileBothOutputsFillTheirPipes(t *testing.T) 
 	for index := range input {
 		input[index] = byte(index % 251)
 	}
-	output, err := CaptureWithInput(context.Background(), exec.Command("python3", "-c",
+	output, err := CaptureWithInput(context.Background(), exec.Command(TestPython(), "-c",
 		"import os, sys\n"+
 			"os.write(1, b'o'*262144); os.write(2, b'e'*262144)\n"+
 			"data = sys.stdin.buffer.read()\n"+
@@ -98,7 +98,7 @@ func TestCaptureWithInputIgnoresAChildThatNeverReadsStdin(t *testing.T) {
 func TestForwardedStderrArrivesBeforeChildExitAndSpooledStdoutIsReplayed(t *testing.T) {
 	const stderrFileVariable = "MJ_TEST_FORWARDED_STDERR_FILE"
 	if path, ok := os.LookupEnv(stderrFileVariable); ok {
-		command := exec.Command("python3", "-c", `
+		command := exec.Command(TestPython(), "-c", `
 import os, pathlib, sys, time
 
 progress = b'a' * 131072 + b'b' * 131072

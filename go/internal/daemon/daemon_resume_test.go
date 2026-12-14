@@ -1550,7 +1550,7 @@ func TestRemovedHostObservationPreservesCheckpointAsError(t *testing.T) {
 	// `enqueue_removed_hosts` (process.rs) is a stub until its unit lands.
 	skipWhenUnported(t, func() {
 		tasks := async.NewJoinSet[string]()
-		inflight := map[string]struct{}{}
+		inflight := removedHostRefreshes{}
 		configPath := core.ConfigPath()
 		resumeMust(t, os.MkdirAll(filepath.Dir(configPath), 0o777))
 		resumeMust(t, os.WriteFile(configPath, []byte("invalid = ["), 0o666))

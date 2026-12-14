@@ -49,6 +49,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
@@ -201,13 +202,13 @@ func (p *PhoneConfig) UnmarshalJSON(data []byte) error {
 func (p PhoneConfig) validate() error {
 	bind, err := netip.ParseAddrPort(p.Bind)
 	if err != nil {
-		return fmt.Errorf("parse phone bind address %s: invalid socket address syntax", debugString(p.Bind))
+		return l10n.NewError("parse phone bind address %s: invalid socket address syntax", debugString(p.Bind))
 	}
 	if (p.TLSCert != nil) != (p.TLSKey != nil) {
-		return errors.New("phone TLS requires both `tls_cert` and `tls_key`")
+		return l10n.NewError("phone TLS requires both `tls_cert` and `tls_key`")
 	}
 	if !bind.Addr().IsLoopback() && p.TLSCert == nil {
-		return errors.New("a non-loopback phone bind requires TLS")
+		return l10n.NewError("a non-loopback phone bind requires TLS")
 	}
 	return nil
 }
@@ -706,7 +707,7 @@ func (s SessionWikiConfig) isDefault() bool { return s.ArchiveAfterDays == nil }
 // validate rejects an age that would archive a session the moment it stops.
 func (s SessionWikiConfig) validate() error {
 	if s.ArchiveAfterDays != nil && *s.ArchiveAfterDays == 0 {
-		return errors.New("[sessionwiki] archive_after_days = 0 would remove a session as soon as it stops; " +
+		return l10n.NewError("[sessionwiki] archive_after_days = 0 would remove a session as soon as it stops; " +
 			"use 1 or more, or leave it empty to keep every session")
 	}
 	return nil
@@ -714,15 +715,15 @@ func (s SessionWikiConfig) validate() error {
 
 func (r ReviewConfig) validate(profiles map[string]HarnessProfile) error {
 	if len(r.Reviewers) > MaxReviewers {
-		return fmt.Errorf("[review] supports at most %d reviewers", MaxReviewers)
+		return l10n.NewError("[review] supports at most %d reviewers", MaxReviewers)
 	}
 	for _, reviewer := range r.Reviewers {
 		if strings.TrimSpace(reviewer.Model) == "" {
-			return errors.New("[review] reviewer model must not be empty")
+			return l10n.NewError("[review] reviewer model must not be empty")
 		}
 	}
 	if writer := r.BriefWriter; writer != nil && writer.Enabled && strings.TrimSpace(writer.Model) == "" {
-		return errors.New("[review] brief_writer needs a model while it is enabled")
+		return l10n.NewError("[review] brief_writer needs a model while it is enabled")
 	}
 	return nil
 }
@@ -787,7 +788,7 @@ func (s *SubagentConfig) UnmarshalJSON(data []byte) error {
 	config.Oracle = input.Oracle.choices
 	if input.OracleMode != nil {
 		if *input.OracleMode != OracleModeBalance && *input.OracleMode != OracleModePool {
-			return fmt.Errorf("[subagents] oracle_mode: %w", serdeUnknownVariant(string(*input.OracleMode), "balance", "pool"))
+			return l10n.NewError("[subagents] oracle_mode: %s", serdeUnknownVariant(string(*input.OracleMode), "balance", "pool"))
 		}
 		config.OracleMode = *input.OracleMode
 	}
@@ -871,17 +872,17 @@ func validateSubagentCategory(task string, choices []SubagentChoice) error {
 	seenProviders := map[string]string{}
 	for _, choice := range choices {
 		if strings.TrimSpace(choice.Model) == "" {
-			return fmt.Errorf("[subagents.%s] model cannot be empty", task)
+			return l10n.NewError("[subagents.%s] model cannot be empty", task)
 		}
 		if choice.Effort != nil && *choice.Effort == "adaptive" {
-			return fmt.Errorf("[subagents.%s] adaptive effort is no longer supported", task)
+			return l10n.NewError("[subagents.%s] adaptive effort is no longer supported", task)
 		}
 		key := pair{model: NormalizeModel(strings.TrimSpace(choice.Model))}
 		if choice.Effort != nil {
 			key.effort, key.has = *choice.Effort, true
 		}
 		if seenPairs[key] {
-			return fmt.Errorf("[subagents.%s] duplicate model/effort entry (%s)", task, choice.Model)
+			return l10n.NewError("[subagents.%s] duplicate model/effort entry (%s)", task, choice.Model)
 		}
 		seenPairs[key] = true
 		// Load balancing picks one model per provider by quota. Pooled
@@ -889,7 +890,7 @@ func validateSubagentCategory(task string, choices []SubagentChoice) error {
 		if provider := ModelProvider(choice.Model); provider != nil && task != "oracle" {
 			identity := fmt.Sprintf("%d/%s", QuotaProviderOrdinal(provider), provider.DisplayName())
 			if previous, ok := seenProviders[identity]; ok {
-				return fmt.Errorf("[subagents.%s] may configure at most one model per provider (both %s and %s belong to %s)",
+				return l10n.NewError("[subagents.%s] may configure at most one model per provider (both %s and %s belong to %s)",
 					task, previous, choice.Model, provider.DisplayName())
 			}
 			seenProviders[identity] = choice.Model
@@ -1011,13 +1012,13 @@ func (s SubagentConfig) Validate() error {
 		}
 	}
 	if s.OracleMode != "" && s.OracleMode != OracleModeBalance && s.OracleMode != OracleModePool {
-		return fmt.Errorf("[subagents] oracle_mode: %w", serdeUnknownVariant(string(s.OracleMode), "balance", "pool"))
+		return l10n.NewError("[subagents] oracle_mode: %s", serdeUnknownVariant(string(s.OracleMode), "balance", "pool"))
 	}
 	if len(s.Subtle) > 0 && len(s.Straightforward) == 0 {
-		return errors.New("[subagents.subtle] requires [subagents.straightforward]; configure straightforward alone or both")
+		return l10n.NewError("[subagents.subtle] requires [subagents.straightforward]; configure straightforward alone or both")
 	}
 	if s.MaxConcurrent < 1 || s.MaxConcurrent > 64 {
-		return errors.New("[subagents] `max_concurrent` must be between 1 and 64")
+		return l10n.NewError("[subagents] `max_concurrent` must be between 1 and 64")
 	}
 	return nil
 }
@@ -1122,14 +1123,14 @@ func (j JevConfig) isDefault() bool { return j == DefaultJevConfig() }
 // JevConfigValidateFastinoKey is Rust's JevConfig::validate_fastino_key.
 func JevConfigValidateFastinoKey(key string) error {
 	if len(key) > 4096 {
-		return errors.New("A Fastino key can be at most 4096 bytes.")
+		return l10n.NewError("A Fastino key can be at most 4096 bytes.")
 	}
 	if strings.IndexFunc(key, unicode.IsSpace) >= 0 {
-		return errors.New("A Fastino key can contain no whitespace.")
+		return l10n.NewError("A Fastino key can contain no whitespace.")
 	}
 	for i := 0; i < len(key); i++ {
 		if key[i] < 0x21 || key[i] > 0x7e {
-			return errors.New("A Fastino key must use printable ASCII.")
+			return l10n.NewError("A Fastino key must use printable ASCII.")
 		}
 	}
 	return nil
@@ -1626,10 +1627,10 @@ func (i ImagesConfig) validate(bundles map[string]ProjectBundle) error {
 				valid = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
 			}
 			if !valid {
-				return fmt.Errorf("bundle %s image platform %s must be linux/<arch>", debugString(bundleID), debugString(platform))
+				return l10n.NewError("bundle %s image platform %s must be linux/<arch>", debugString(bundleID), debugString(platform))
 			}
 			if strings.TrimSpace(image) == "" || strings.IndexFunc(image, unicode.IsSpace) >= 0 {
-				return fmt.Errorf("bundle %s image for %s must be a non-empty image reference without whitespace",
+				return l10n.NewError("bundle %s image for %s must be a non-empty image reference without whitespace",
 					debugString(bundleID), debugString(platform))
 			}
 		}
@@ -1986,7 +1987,7 @@ func takeTargetEnabled(id string, value any) (bool, error) {
 		return flag, nil
 	}
 	rendered, _ := json.Marshal(enabled)
-	return false, fmt.Errorf("target %s has enabled = %s; write true or false", debugString(id), rendered)
+	return false, l10n.NewError("target %s has enabled = %s; write true or false", debugString(id), rendered)
 }
 
 // interpretedTarget is a [targets.<id>] table read from a file, once its
@@ -2060,14 +2061,14 @@ func newlyUnknownTargetKeys(id, kind string, table map[string]any) []string {
 func interpretTarget(id string, value any, version uint32) (interpretedTarget, error) {
 	table, ok := value.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("target %s must be a table", debugString(id))
+		return nil, l10n.NewError("target %s must be a table", debugString(id))
 	}
 	kind, ok := table["kind"].(string)
 	if !ok {
-		return nil, fmt.Errorf("target %s needs a kind: one of %s", debugString(id), strings.Join(storedTargetKinds[:], ", "))
+		return nil, l10n.NewError("target %s needs a kind: one of %s", debugString(id), strings.Join(storedTargetKinds[:], ", "))
 	}
 	if _, ok := table["permissions"]; ok && kind != "bare" && kind != "ssh-bare" {
-		return nil, fmt.Errorf("target %s sets `permissions`, which only applies to a bare runtime", debugString(id))
+		return nil, l10n.NewError("target %s sets `permissions`, which only applies to a bare runtime", debugString(id))
 	}
 	// The message must stand alone: a failure here becomes a plain string
 	// inside the TOML or JSON deserializer's own error, which keeps no source
@@ -2091,20 +2092,20 @@ func interpretTarget(id string, value any, version uint32) (interpretedTarget, e
 			}
 			target, err := UnmarshalStoredTargetJSON(data)
 			if err != nil {
-				return nil, fmt.Errorf("target %s (%s): %s", debugString(id), kind, err)
+				return nil, l10n.NewError("target %s (%s): %s", debugString(id), kind, err)
 			}
 			return interpretedTargetStored{Target: target}, nil
 		}
 	} else if newKind, machine, ok := legacyKindAdvice(kind); !ok {
-		return nil, fmt.Errorf("target %s has unknown kind %s; use one of %s",
+		return nil, l10n.NewError("target %s has unknown kind %s; use one of %s",
 			debugString(id), debugString(kind), strings.Join(storedTargetKinds[:], ", "))
 	} else if version > 11 {
-		return nil, fmt.Errorf("target %s uses the old kind %s; write kind = %s and machine = %s",
+		return nil, l10n.NewError("target %s uses the old kind %s; write kind = %s and machine = %s",
 			debugString(id), debugString(kind), debugString(newKind), debugString(machine))
 	}
 	target, err := UnmarshalTargetTemplateJSON(data)
 	if err != nil {
-		return nil, fmt.Errorf("target %s (%s): %s", debugString(id), kind, err)
+		return nil, l10n.NewError("target %s (%s): %s", debugString(id), kind, err)
 	}
 	return interpretedTargetLegacy{Target: target}, nil
 }
@@ -2668,10 +2669,10 @@ func (c Config) NativeContinuity(sourceKind HarnessKind, sourceProfileID, destin
 // the daemon, from loading.
 func (c Config) Validate() error {
 	if c.Version != ConfigVersion {
-		return fmt.Errorf("unsupported Mjolnir config version %d; expected %d", c.Version, ConfigVersion)
+		return l10n.NewError("unsupported Mjolnir config version %d; expected %d", c.Version, ConfigVersion)
 	}
 	if c.Guardian.GpuDevice != nil && uint64(*c.Guardian.GpuDevice) > math.MaxInt32 {
-		return errors.New("guardian.gpu_device exceeds the supported device index")
+		return l10n.NewError("guardian.gpu_device exceeds the supported device index")
 	}
 	if err := c.Phone.validate(); err != nil {
 		return err
@@ -3316,13 +3317,13 @@ func serdeUnknownVariant(variant string, expected ...string) error {
 	}
 	switch len(quoted) {
 	case 0:
-		return fmt.Errorf("unknown variant `%s`, there are no variants", variant)
+		return l10n.NewError("unknown variant `%s`, there are no variants", variant)
 	case 1:
-		return fmt.Errorf("unknown variant `%s`, expected %s", variant, quoted[0])
+		return l10n.NewError("unknown variant `%s`, expected %s", variant, quoted[0])
 	case 2:
-		return fmt.Errorf("unknown variant `%s`, expected %s or %s", variant, quoted[0], quoted[1])
+		return l10n.NewError("unknown variant `%s`, expected %s or %s", variant, quoted[0], quoted[1])
 	}
-	return fmt.Errorf("unknown variant `%s`, expected one of %s", variant, strings.Join(quoted, ", "))
+	return l10n.NewError("unknown variant `%s`, expected one of %s", variant, strings.Join(quoted, ", "))
 }
 
 // debugString formats a string as Rust's `{:?}` does.

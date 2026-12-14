@@ -27,6 +27,9 @@ func (v *RunFirstRunSetupRequest) UnmarshalJSON(data []byte) error {
 type SaveSetupRequest struct {
 	Original string `json:"original"`
 	Updated  string `json:"updated"`
+	// Secrets are values the saved profiles reference by name; the daemon
+	// writes them to the secrets file beside the configuration first.
+	Secrets map[string]string `json:"secrets,omitempty"`
 }
 
 func (v SaveSetupRequest) MarshalJSON() ([]byte, error) {
@@ -205,8 +208,8 @@ func (c *HttpDaemonClient) RunDoctor(ctx context.Context) ([]string, error) {
 	return body.value, err
 }
 
-func (c *HttpDaemonClient) SaveSetup(ctx context.Context, original, updated string) (core.Config, error) {
-	body, err := HttpPostJSON[daemonBody[core.Config]](ctx, c, "/api/v1/setup/save", SaveSetupRequest{Original: original, Updated: updated})
+func (c *HttpDaemonClient) SaveSetup(ctx context.Context, original, updated string, secrets map[string]string) (core.Config, error) {
+	body, err := HttpPostJSON[daemonBody[core.Config]](ctx, c, "/api/v1/setup/save", SaveSetupRequest{Original: original, Updated: updated, Secrets: secrets})
 	return body.value, err
 }
 

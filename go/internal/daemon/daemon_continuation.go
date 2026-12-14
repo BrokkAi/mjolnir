@@ -70,6 +70,9 @@ type pending struct {
 	user            string
 	completed       string
 	evidenceOrdinal *uint64
+	// taskEvidence is the session evidence of the view the running task was
+	// given, used to hold a panicked task that has not received new evidence.
+	taskEvidence quotaEvidence
 }
 
 // release gives up the admission a Resolving request holds. Rust drops it
@@ -84,6 +87,41 @@ type quotaRetry struct {
 	revision *uint64
 	failures uint32
 	after    time.Time
+	// panicked holds the evidence of a task that panicked. Scheduling is
+	// blocked while the same evidence is presented, even after the backoff.
+	panicked      bool
+	panicEvidence quotaEvidence
+}
+
+// quotaEvidence is the session evidence a quota task received: a new
+// snapshot or connection observation is a new input that may recover it.
+type quotaEvidence struct {
+	snapshot             *core.ManagedSessionSnapshot
+	operational          core.SharedSnapshot[core.RelayOperationalState]
+	connected            bool
+	connectionGeneration uint64
+}
+
+func quotaEvidenceOf(view *client.ManagedSessionView) quotaEvidence {
+	evidence := quotaEvidence{connected: view.Connected, connectionGeneration: view.ConnectionGeneration}
+	if view.Snapshot != nil {
+		evidence.snapshot = view.Snapshot
+		evidence.operational = view.Snapshot.Operational
+	}
+	return evidence
+}
+
+func (e quotaEvidence) assessmentRevision() *uint64 {
+	assessment := e.operational.Get().Assessment
+	if assessment == nil {
+		return nil
+	}
+	revision := assessment.Revision
+	return &revision
+}
+
+func (r quotaRetry) panickedFor(view *client.ManagedSessionView) bool {
+	return r.panicked && r.panicEvidence == quotaEvidenceOf(view)
 }
 
 func assessmentRevision(view *client.ManagedSessionView) (uint64, bool) {
@@ -142,6 +180,15 @@ func failedQuotaAttempt(retries map[string]quotaRetry, id string, view *client.M
 	// Retain the existing 30-second retry cadence and recovery policy ceiling.
 	delay := core.BackoffDelay(30*time.Second, quotaRetryBackoffCeiling, failures)
 	retries[id] = quotaRetry{revision: revision, failures: failures, after: time.Now().Add(delay)}
+}
+
+func panickedQuotaAttempt(retries map[string]quotaRetry, id string, evidence quotaEvidence) {
+	retries[id] = quotaRetry{
+		revision:      evidence.assessmentRevision(),
+		failures:      1,
+		panicked:      true,
+		panicEvidence: evidence,
+	}
 }
 
 func evidenceOrdinal(view *client.ManagedSessionView) (uint64, bool) {
@@ -884,8 +931,9 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 	}
 	currentRevision := optionalAssessmentRevision(&view)
 	retry, retrying := s.retryAfter[id]
-	retryReady := retrying && (!equalOptions(retry.revision, currentRevision) || !retry.after.After(now))
-	retryBlocked := retrying && equalOptions(retry.revision, currentRevision) && retry.after.After(now)
+	panicked := retrying && retry.panickedFor(&view)
+	retryReady := retrying && !panicked && (!equalOptions(retry.revision, currentRevision) || !retry.after.After(now))
+	retryBlocked := retrying && (panicked || equalOptions(retry.revision, currentRevision) && retry.after.After(now))
 	if key, deferred := s.admissionDeferred[id]; deferred && !equalOptions(key, completed) {
 		delete(s.admissionDeferred, id)
 	}
@@ -946,6 +994,7 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 			user:            user,
 			completed:       completedKey,
 			evidenceOrdinal: optionalEvidenceOrdinal(&view),
+			taskEvidence:    quotaEvidenceOf(&view),
 		}
 		s.publish(id, view, true)
 		return
@@ -1021,7 +1070,7 @@ func (s *continuationService) handleJobResult(result async.JoinResult[continuati
 		for _, id := range sortedKeys(s.pending) {
 			if p := s.pending[id]; p.abort.ID() == result.ID {
 				delete(s.pending, id)
-				failedQuotaAttempt(s.retryAfter, id, &p.view)
+				panickedQuotaAttempt(s.retryAfter, id, p.taskEvidence)
 				s.publish(id, p.view, false)
 				p.release()
 				break
@@ -1074,6 +1123,7 @@ func (s *continuationService) handleJobResult(result async.JoinResult[continuati
 		taskWork := work.Clone()
 		resolve := env.quota
 		p.phase = continuationPhaseResolving{value: work}
+		p.taskEvidence = quotaEvidenceOf(&view)
 		p.abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
 			defer taskWork.Release()
 			prepared, err := resolve(ctx, session, view)
@@ -1120,6 +1170,7 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 			p.phase = continuationPhaseWaitingQuota{}
 			session := id
 			wait := planned.value
+			p.taskEvidence = quotaEvidenceOf(&p.view)
 			p.abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
 				err := wait.wait(ctx)
 				return continuationJob{session, epoch, outcomeQuotaChanged{value: async.Result[struct{}]{Err: err}}}
@@ -1139,6 +1190,7 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 				taskEnv := env2(env)
 				scheduled := result.Value
 				p.phase = continuationPhaseSubmitting{}
+				p.taskEvidence = quotaEvidenceOf(&view)
 				p.abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
 					submitted, err := quotaSchedule(ctx, taskEnv, session, view, scheduled, gate, work)
 					return continuationJob{session, epoch, outcomeSubmitted{value: async.Result[*client.ManagedSessionView]{Value: submitted, Err: err}}}
@@ -1168,24 +1220,32 @@ func (s *continuationService) handleTick() {
 	gate := s.gate
 	if !gate.IsDraining() {
 		for _, id := range sortedKeys(s.admissionDeferred) {
-			retry, retrying := s.retryAfter[id]
-			if retrying && retry.after.After(time.Now()) {
+			view, found := s.latest[id]
+			if !found {
 				continue
 			}
-			if view, found := s.latest[id]; found && schedulingEligible(env, id, &view) &&
+			retry, retrying := s.retryAfter[id]
+			if retrying && (retry.panickedFor(&view) || retry.after.After(time.Now())) {
+				continue
+			}
+			if schedulingEligible(env, id, &view) &&
 				(unanswered(env, id) || env.claim(id) == claimAllowed) {
 				s.rechecks[id] = struct{}{}
 			}
 		}
 		for _, id := range sortedKeys(s.retryAfter) {
 			retry := s.retryAfter[id]
-			if retry.after.After(time.Now()) {
-				continue
-			}
 			if _, busy := s.pending[id]; busy {
 				continue
 			}
-			if view, found := s.latest[id]; found && schedulingEligible(env, id, &view) &&
+			view, found := s.latest[id]
+			if !found {
+				continue
+			}
+			if retry.panickedFor(&view) || retry.after.After(time.Now()) {
+				continue
+			}
+			if schedulingEligible(env, id, &view) &&
 				(unanswered(env, id) || env.claim(id) == claimAllowed) {
 				s.rechecks[id] = struct{}{}
 			}
@@ -1264,7 +1324,8 @@ func (s *continuationService) dueRecovery(id string) {
 	if _, busy := s.pending[id]; busy {
 		return
 	}
-	if retry, retrying := s.retryAfter[id]; retrying && equalOptions(retry.revision, optionalAssessmentRevision(&view)) && retry.after.After(time.Now()) {
+	if retry, retrying := s.retryAfter[id]; retrying &&
+		(retry.panickedFor(&view) || equalOptions(retry.revision, optionalAssessmentRevision(&view)) && retry.after.After(time.Now())) {
 		return
 	}
 	if view.Snapshot == nil {
@@ -1327,6 +1388,7 @@ func (s *continuationService) dueRecovery(id string) {
 		user:            recovery.UserCommandID,
 		completed:       recovery.CompletedCommandID,
 		evidenceOrdinal: optionalEvidenceOrdinal(&view),
+		taskEvidence:    quotaEvidenceOf(&view),
 	}
 }
 

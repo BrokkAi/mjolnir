@@ -2303,6 +2303,7 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 		Operational:          core.NewSharedSnapshot(status),
 		historyJobs:          async.NewJoinSet[core.HistoryResult](),
 		historyActive:        map[string]async.AbortHandle{},
+		historyFailed:        map[string]struct{}{},
 		guardianJobs:         async.NewJoinSet[core.GuardianReviewResult](),
 		guardianActive:       map[string]struct{}{},
 		lifetime:             lifetime,

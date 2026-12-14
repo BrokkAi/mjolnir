@@ -171,7 +171,7 @@ func startScriptedHarness(
 		spec.Environment = map[string]string{}
 	}
 	configure(&spec)
-	spec.Command = "python3"
+	spec.Command = core.TestPython()
 	mode := ""
 	if enforcement := sessionEnforcement(&spec); enforcement != nil {
 		mode, _ = enforcement.ACPMode()

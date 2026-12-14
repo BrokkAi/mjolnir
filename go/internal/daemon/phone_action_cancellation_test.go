@@ -71,6 +71,51 @@ func TestPhoneDestroyCancelledAfterAcceptanceDoesNotStart(t *testing.T) {
 	}
 }
 
+// The accepted destroy already holds its "session destroy" admission, so a
+// server shutdown must let it run to completion instead of cancelling the
+// phone action before dispatch.
+func TestServerShutdownDoesNotCancelAcceptedPhoneDestroy(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Shutdown phone destroy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("phone-shutdown-destroy", workspace.ID, core.SessionStateRunning)
+	root := filepath.Join(t.TempDir(), session.ID)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	hold, err := core.UpgradeDestroyActivity(session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := server.ControllerActionDestroy{SessionID: session.ID}
+	control := phoneActionControlForAction(action)
+	control.stopForServerShutdown()
+	if control.cancelled.Load() {
+		t.Fatal("server shutdown cancelled an accepted phone destroy")
+	}
+	done := async.NewUnbounded[phoneActionDone]()
+	spawnPhoneAction(t.Context(), phoneActionSpawn{action: action, actionID: 1, control: control, sessionID: &session.ID, upgradeWork: hold, sessions: state.sessionManager, daemonRuntime: state, done: done})
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	result, ok := done.Recv(ctx)
+	if !ok || result.failure != nil {
+		t.Fatalf("destroy outcome after shutdown: %+v (received %v)", result.failure, ok)
+	}
+	current, err := store.LoadSessionRecord(session.ID)
+	if err != nil || current != nil {
+		t.Fatalf("session after destroy: %+v, %v", current, err)
+	}
+}
+
 func TestCancelledPhoneActionsStopBeforeDispatch(t *testing.T) {
 	actions := []server.ControllerAction{
 		server.ControllerActionDestroy{SessionID: "session"},

@@ -704,7 +704,7 @@ func githubASCIIEqualFold(a, b string) bool {
 // it did, so delivering it, even without a wake, would echo it into its
 // context. Runs inside the write transaction that decides delivery. A session
 // whose turns cannot be read gets the event.
-func authoredDuringSessionTurn(tx *sql.Tx, windowsBySession turnWindows, credentialLogin *string, authorLogin *string, createdAt *string, sessionID string) bool {
+func authoredDuringSessionTurn(tx *Transaction, windowsBySession turnWindows, credentialLogin *string, authorLogin *string, createdAt *string, sessionID string) bool {
 	if credentialLogin == nil || authorLogin == nil {
 		return false
 	}
@@ -765,7 +765,7 @@ func ceilToSecond(timestampMs int64) int64 {
 // unmatched start counts only when the materialized projection still names it
 // as the active turn. Turns the harness starts on its own have neither fact;
 // see harnessTurnWindows.
-func sessionTurnWindows(tx *sql.Tx, sessionID string) ([]GithubSessionTurnWindow, error) {
+func sessionTurnWindows(tx *Transaction, sessionID string) ([]GithubSessionTurnWindow, error) {
 	bodies, err := queryTextColumn(tx, `SELECT body FROM api_events
              WHERE session_id=?1
                AND json_extract(body, '$.type') IN ('turn_started', 'turn_ended')
@@ -836,7 +836,7 @@ func sessionTurnWindows(tx *sql.Tx, sessionID string) ([]GithubSessionTurnWindow
 // turn start. Its "Agent continued on its own" marker starts it. The agent's
 // last message, thought or tool call before the next turn or restart ends it.
 // A running session with no active prompt is still in the last such turn.
-func harnessTurnWindows(tx *sql.Tx, sessionID string, promptTurnStarts map[int64]struct{}, harnessTurnRunning bool) ([]GithubSessionTurnWindow, error) {
+func harnessTurnWindows(tx *Transaction, sessionID string, promptTurnStarts map[int64]struct{}, harnessTurnRunning bool) ([]GithubSessionTurnWindow, error) {
 	type marker struct {
 		position    int64
 		startsTurn  bool

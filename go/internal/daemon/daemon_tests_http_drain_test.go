@@ -25,6 +25,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -401,7 +402,7 @@ func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := terminal.SaveSetup(ctx, string(originalJSON), string(updatedJSON))
+	saved, err := terminal.SaveSetup(ctx, string(originalJSON), string(updatedJSON), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,6 +411,13 @@ func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testin
 	}
 	if reread, err := terminal.Config(ctx); err != nil || reread.Spinner != updated.Spinner {
 		t.Fatalf("config after save: spinner %v, error %v; want %v", reread.Spinner, err, updated.Spinner)
+	}
+	// A save that carries a secret writes it beside the configuration.
+	if _, err := terminal.SaveSetup(ctx, string(updatedJSON), string(updatedJSON), map[string]string{"DEEPSEEK_API_KEY": "sk-round-trip"}); err != nil {
+		t.Fatal(err)
+	}
+	if secrets, err := core.LoadSecrets(core.SecretsPathBeside(core.ConfigPath())); err != nil || secrets["DEEPSEEK_API_KEY"] != "sk-round-trip" {
+		t.Fatalf("secrets after save = %v, error %v", secrets, err)
 	}
 	wantAccess, err := json.Marshal(state.WebViewer.Access())
 	if err != nil {
@@ -430,6 +438,25 @@ func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testin
 		t.Fatalf("API credential = %q, error %v", credential, err)
 	}
 
+	// Hard-won: #2095: a French terminal's refused save was answered in English.
+	t.Cleanup(func() { l10n.Configure("") })
+	l10n.Configure("fr")
+	invalid := updated
+	invalid.Subagents.MaxConcurrent = 99
+	invalidJSON, err := core.SerdeJSON(invalid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, refusedErr := terminal.SaveSetup(ctx, string(updatedJSON), string(invalidJSON), nil)
+	if refusedErr == nil {
+		t.Fatal("a save the configuration refuses was accepted")
+	}
+	refused := httpDrainAsAPIError(t, refusedErr)
+	if want := "[subagents] `max_concurrent` doit être compris entre 1 et 64"; refused.Status != http.StatusBadRequest || refused.Message != want {
+		t.Fatalf("refusal = %d %q, want 400 %q", refused.Status, refused.Message, want)
+	}
+	l10n.Configure("")
+
 	gate := core.UpgradeGate()
 	gate.BeginDraining()
 	if _, err := terminal.FirstRunSetupDue(ctx); err != nil {
@@ -449,7 +476,7 @@ func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testin
 	if blockers := gate.Blockers(); len(blockers) != 0 {
 		t.Fatalf("reads during drain held admission: %+v", blockers)
 	}
-	_, saveErr := terminal.SaveSetup(ctx, string(updatedJSON), string(originalJSON))
+	_, saveErr := terminal.SaveSetup(ctx, string(updatedJSON), string(originalJSON), nil)
 	for _, err := range []error{
 		saveErr,
 		terminal.SaveSpinnerStyle(ctx, original.Spinner),

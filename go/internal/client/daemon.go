@@ -2800,12 +2800,12 @@ func (c *DaemonClient) ArchiveSpacePreview(ctx context.Context, olderThanDays *u
 	return api.ArchiveSpacePreview(ctx, olderThanDays)
 }
 
-func (c *DaemonClient) SaveSetup(ctx context.Context, original, updated string) (core.Config, error) {
+func (c *DaemonClient) SaveSetup(ctx context.Context, original, updated string, secrets map[string]string) (core.Config, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return core.Config{}, err
 	}
-	return api.SaveSetup(ctx, original, updated)
+	return api.SaveSetup(ctx, original, updated, secrets)
 }
 
 func (c *DaemonClient) RuntimeChanges(ctx context.Context, cursor *wiretypes.RuntimeCursor, wait bool) (wiretypes.RuntimeFrame, error) {

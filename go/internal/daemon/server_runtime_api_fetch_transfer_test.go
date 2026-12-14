@@ -31,7 +31,8 @@ func TestWindowsFetchSourceMapping(t *testing.T) {
 		{`\\?\C:\repo\file`, win, posix, "C:/repo/file"},
 		{`C:\repo\file`, win, win, `C:\repo\file`},
 		{`/repo/back\slash`, posix, posix, `/repo/back\slash`},
-		{`/repo/back\slash`, posix, win, `/repo/back\slash`},
+		{`/repo/notes.txt`, posix, win, `/repo/notes.txt`},
+		{`/repo/my file.txt`, posix, win, `/repo/my file.txt`},
 	} {
 		got, err := fetchSourceForStore(tc.source, tc.from, tc.to)
 		if err != nil || got != tc.want {
@@ -40,6 +41,86 @@ func TestWindowsFetchSourceMapping(t *testing.T) {
 	}
 	if _, err := fetchSourceForStore(`\\server\share\file`, win, posix); err == nil {
 		t.Fatal("UNC source must be refused until #2046")
+	}
+}
+
+func TestPosixFetchSourceToWindowsWorkerKeepsWindowsCollisionsApart(t *testing.T) {
+	win, posix := core.SshHostOsWindows, core.SshHostOsPosix
+	pairs := [][2]string{
+		{`/work/a\b.txt`, "/work/a/b.txt"},
+		{`/work/a\b/c.txt`, "/work/a/b/c.txt"},
+		{"/work/Report.md", "/work/report.md"},
+		{"/Work/file.txt", "/work/file.txt"},
+		{"/work/CON.txt", "/work/con.txt"},
+		{"/work/file.", "/work/file"},
+		{"/work/file ", "/work/file"},
+		{"/work/NUL.tar.gz", "/work/nul.tar.gz"},
+	}
+	for _, pair := range pairs {
+		mapped := [2]string{}
+		body := [2]string{}
+		for index, original := range pair {
+			got, err := fetchSourceForStore(original, posix, win)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mapped[index] = got
+			line, err := core.WindowsDirectCommandLine([]string{`C:\hel.exe`, "worker", "store-fetch", "--source", got})
+			if err != nil {
+				t.Fatalf("%q mapped to %q is not a Windows command argument: %v", original, got, err)
+			}
+			if !strings.Contains(line, got) {
+				t.Fatalf("command line %q lacks source %q", line, got)
+			}
+			body[index] = "content for " + original
+		}
+		if mapped[0] == mapped[1] {
+			t.Fatalf("colliding sources %q and %q both mapped to %q", pair[0], pair[1], mapped[0])
+		}
+		root := t.TempDir()
+		saved := [2]checkpoint.SavedFetch{}
+		for index := range pair {
+			content := []byte(body[index])
+			savedPath, err := checkpoint.FetchedPathStore(
+				checkpoint.FetchedKindFile,
+				mapped[index],
+				root,
+				"windows-session",
+				uint64(len(content)),
+				bytes.NewReader(content),
+			)
+			if err != nil {
+				t.Fatalf("store %q: %v", mapped[index], err)
+			}
+			saved[index] = savedPath
+			data, err := os.ReadFile(savedPath.Path)
+			if err != nil || string(data) != body[index] {
+				t.Fatalf("stored %q = %q, %v; want %q", savedPath.Path, data, err, body[index])
+			}
+		}
+		if saved[0].Path == saved[1].Path {
+			t.Fatalf("colliding sources %q and %q both stored at %q", pair[0], pair[1], saved[0].Path)
+		}
+		for index, original := range pair {
+			encoded, err := json.Marshal(saved[index])
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err = restoreFetchSource(encoded, original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restored checkpoint.SavedFetch
+			if err := json.Unmarshal(encoded, &restored); err != nil || restored.Source != original {
+				t.Fatalf("restored source = %q, %v; want %q", restored.Source, err, original)
+			}
+		}
+	}
+	unsafe := []string{"Report.md", `a\b.txt`, "CON", "CON.txt", "con.txt", "NUL.tar.gz", "file.", "file ", "é.txt", "mj-fetch-" + strings.Repeat("a", 64)}
+	for _, name := range unsafe {
+		if mapped := windowsStoreFetchComponent(name); mapped == name || !strings.HasPrefix(mapped, windowsStoreFetchDigestPrefix) {
+			t.Fatalf("unsafe Windows component %q mapped to %q", name, mapped)
+		}
 	}
 }
 

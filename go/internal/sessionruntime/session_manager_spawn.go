@@ -51,19 +51,20 @@ func SpawnSessionManagerObserved(ctx context.Context, delegation *DelegationSend
 	syncRepositories := updatesTx.SyncRepositories
 	shutdownTx, shutdownRx := async.NewOneshot[struct{}]()
 	manager := &sessionManager{
-		ctx:       ctx,
-		starting:  NewStartingSessions(),
-		actors:    map[string]ActorRegistration{},
-		tasks:     async.NewJoinSet[string](),
-		desired:   map[string]sessiontypes.RelaySessionTarget{},
-		waiters:   map[string][]*async.OneshotSender[async.Result[*ManagedSessionHandle]]{},
-		targets:   targetsRx,
-		commands:  commands,
-		launches:  launches,
-		committed: committed,
-		updates:   updatesTx,
-		shutdown:  shutdownRx,
-		wake:      updatesRx.Wake,
+		ctx:            ctx,
+		starting:       NewStartingSessions(),
+		actors:         map[string]ActorRegistration{},
+		tasks:          async.NewJoinSet[string](),
+		desired:        map[string]sessiontypes.RelaySessionTarget{},
+		panickedActors: map[string]sessiontypes.RelaySessionTarget{},
+		waiters:        map[string][]*async.OneshotSender[async.Result[*ManagedSessionHandle]]{},
+		targets:        targetsRx,
+		commands:       commands,
+		launches:       launches,
+		committed:      committed,
+		updates:        updatesTx,
+		shutdown:       shutdownRx,
+		wake:           updatesRx.Wake,
 	}
 	task := core.Spawn(func() struct{} {
 		manager.run()
@@ -99,10 +100,13 @@ type sessionManager struct {
 	actors   map[string]ActorRegistration
 	tasks    *async.JoinSet[string]
 	desired  map[string]sessiontypes.RelaySessionTarget
-	waiters  map[string][]*async.OneshotSender[async.Result[*ManagedSessionHandle]]
-	targets  *async.WatchReceiver[[]sessiontypes.RelaySessionTarget]
-	commands *async.MpscReceiver[ManagerCommand]
-	launches *async.Unbounded[StartingEvent]
+	// panickedActors holds each session's target identity after its actor
+	// panicked, until the target changes or leaves the desired set.
+	panickedActors map[string]sessiontypes.RelaySessionTarget
+	waiters        map[string][]*async.OneshotSender[async.Result[*ManagedSessionHandle]]
+	targets        *async.WatchReceiver[[]sessiontypes.RelaySessionTarget]
+	commands       *async.MpscReceiver[ManagerCommand]
+	launches       *async.Unbounded[StartingEvent]
 	// committed is the durable state feed; nil when this process has no
 	// database writer.
 	committed *async.WatchCell[store.CommittedPublication]
@@ -118,7 +122,7 @@ type sessionManager struct {
 func (m *sessionManager) reconcileToLatest(latest []sessiontypes.RelaySessionTarget) {
 	previous := m.desired
 	m.desired = TargetMap(latest)
-	ReconcileActors(m.ctx, m.desired, m.actors, m.tasks, m.updates)
+	reconcileActors(m.ctx, m.desired, m.actors, m.tasks, m.updates, m.panickedActors)
 	notifySessionWaiters(m.waiters, m.actors, m.desired, previous)
 }
 
@@ -261,8 +265,20 @@ func (m *sessionManager) actorTaskEnded(joined async.JoinResult[string]) {
 		m.reconcileToLatest(m.targets.Borrow())
 		slog.Warn("cancelled session relay actor was replaced", "session_id", removed)
 	default:
+		if found {
+			if target, wanted := m.desired[removed]; wanted {
+				if m.panickedActors == nil {
+					m.panickedActors = map[string]sessiontypes.RelaySessionTarget{}
+				}
+				m.panickedActors[removed] = target
+			}
+		}
 		m.reconcileToLatest(m.targets.Borrow())
-		slog.Error("session relay actor failed", "error", joined.Err)
+		if found {
+			slog.Error("session relay actor failed", "session_id", removed, "error", joined.Err)
+		} else {
+			slog.Error("session relay actor failed", "error", joined.Err)
+		}
 	}
 }
 

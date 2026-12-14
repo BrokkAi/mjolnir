@@ -178,6 +178,30 @@ func testHookDispatcher(name string) string {
 	panic(fmt.Sprintf("fake command dispatcher %s could not be located from %q", name, testHooksInitialWD))
 }
 
+// TestPython is the absolute path of a Python 3 interpreter for a fixture
+// written in Python. Being on PATH does not make one usable: Windows puts a
+// `python3` there that only says to install Python from the Microsoft Store,
+// and a fixture run by it looks like a worker that never answers, so the test
+// waits out the worker's whole startup limit. Each candidate therefore has to
+// run, and with none that does the test fails here, naming what was tried.
+var TestPython = sync.OnceValue(func() string {
+	var tried []string
+	for _, name := range []string{"python3", "python"} {
+		path, err := exec.LookPath(name)
+		if err == nil {
+			path, err = filepath.Abs(path)
+		}
+		if err == nil {
+			err = exec.Command(path, "-c", "import sys; sys.exit(sys.version_info[0] != 3)").Run()
+		}
+		if err == nil {
+			return path
+		}
+		tried = append(tried, fmt.Sprintf("%s: %v", name, err))
+	}
+	panic("this test needs Python 3: " + strings.Join(tried, "; "))
+})
+
 // FakeWorkerDispatcher is a worker stand-in carrying the build identity a
 // test binary reports. Built before tests start, so executing it cannot race
 // a test's writer. Unix only.

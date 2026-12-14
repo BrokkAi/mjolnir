@@ -291,7 +291,7 @@ func sessionConfigScript(t *testing.T, root, name, source string) string {
 }
 
 func sessionConfigLaunch(root, script string, saved core.AcceptedSessionConfig) LaunchSpec {
-	spec := acpFeaturesSpec("python3", []string{script}, map[string]string{}, root)
+	spec := acpFeaturesSpec(core.TestPython(), []string{script}, map[string]string{}, root)
 	resume := "native"
 	spec.ResumeSession = &resume
 	spec.NativeSessionHistory = NativeSessionHistoryLoadBeforeReplace

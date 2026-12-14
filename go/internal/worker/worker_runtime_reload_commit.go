@@ -5,6 +5,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1195,6 +1196,16 @@ func reconcileRetiredLoginIn(candidate, home string, record *retiredLoginRecord,
 			return err
 		}
 	}
+	restorePlan := func(destination core.Destination) core.Restore {
+		return core.RestorePlanOf(&core.RestoreFacts{
+			SharesProfileLogin:    sharesProfileLogin,
+			Receipt:               login.Bytes,
+			HasReceipt:            true,
+			SameProfileAndHarness: sameProfileAndHarness,
+			Destination:           destination,
+			Kind:                  login.Harness,
+		})
+	}
 	var destination core.Destination
 	switch {
 	case link:
@@ -1206,28 +1217,32 @@ func reconcileRetiredLoginIn(candidate, home string, record *retiredLoginRecord,
 	default:
 		destination = core.DestinationNotARegularFile{}
 	}
-	plan := core.RestorePlanOf(&core.RestoreFacts{
-		SharesProfileLogin:    sharesProfileLogin,
-		Receipt:               login.Bytes,
-		HasReceipt:            true,
-		SameProfileAndHarness: sameProfileAndHarness,
-		Destination:           destination,
-		Kind:                  login.Harness,
-	})
-	if _, write := plan.(core.RestoreWrite); write {
-		retiredCopy := core.CredentialCopyForHarness(login.Harness, login.Bytes)
-		path := filepath.Join(home, login.LoginRelativePath)
-		parent := home
-		for _, component := range components[:len(components)-1] {
-			parent = filepath.Join(parent, component)
-			if err := reloadDirectory(parent); err != nil {
-				return err
-			}
-		}
-		if err := core.RejectSymlinks(home, login.LoginRelativePath, true); err != nil {
+	if _, write := restorePlan(destination).(core.RestoreWrite); !write {
+		return nil
+	}
+	retiredCopy := core.CredentialCopyForHarness(login.Harness, login.Bytes)
+	path := filepath.Join(home, login.LoginRelativePath)
+	parent := home
+	for _, component := range components[:len(components)-1] {
+		parent = filepath.Join(parent, component)
+		if err := reloadDirectory(parent); err != nil {
 			return err
 		}
-		return atomicPrivateWrite(path, retiredCopy)
 	}
-	return nil
+	if err := core.RejectSymlinks(home, login.LoginRelativePath, true); err != nil {
+		return err
+	}
+	// The restore is decided again on the destination as it is under the
+	// harness's commit lock: a native commit may have written it since it was
+	// read above. The reload commit has no caller context, and the lock wait
+	// is bounded.
+	_, err := core.ReplaceCredentialFile(context.Background(), login.Harness, path, retiredCopy, func(current core.CredentialSnapshot, currentBytes []byte) bool {
+		var locked core.Destination = core.DestinationAbsent{}
+		if current.Present {
+			locked = core.DestinationRegular{Bytes: currentBytes}
+		}
+		_, write := restorePlan(locked).(core.RestoreWrite)
+		return write
+	})
+	return err
 }

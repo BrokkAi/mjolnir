@@ -358,6 +358,12 @@ test('composer sends prompts, shell commands, plan mode and model config', async
     await composer.getByLabel('Effort').selectOption('high');
     await expect.poll(() => postedActions(server).filter(body => body.action === 'set-config').length).toBe(2);
     expect(postedActions(server).find(body => body.key === 'effort')).toEqual({ action: 'set-config', session_id: 's1', key: 'effort', value: 'high' });
+
+    // The dock pads by the keyboard inset that the visual-viewport hook
+    // publishes. Headless Chromium has no safe-area inset, so the padding must
+    // equal the inset exactly; a second bottom padding on the dock hides it.
+    await page.evaluate(() => document.documentElement.style.setProperty('--mj-keyboard-inset', '240px'));
+    await expect.poll(() => composer.evaluate(element => getComputedStyle(element).paddingBottom)).toBe('240px');
     await guards.assertClean();
   } finally {
     await context.close();

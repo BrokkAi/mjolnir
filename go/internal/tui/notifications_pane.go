@@ -52,6 +52,9 @@ type NotificationsPane struct {
 	replies    map[string]*QuickReply
 	formErrors map[string]string
 	formArea   *uv.Rectangle
+	// formBurstPress is the press-time absorption decision for the current
+	// left-button gesture; see AbsorbsLiveFormBurstClick.
+	formBurstPress liveFormBurstPress
 	// scrollCard is the last active card, used to notice a change of card, and
 	// syncedTab the tab it was the active card of.
 	scrollCard *CardIdentity
@@ -139,8 +142,18 @@ type notificationPresentation struct {
 // notificationFormText is NotificationsPane.formText's `(text, width)`
 // pair: the inline form's message and the width it was laid out at.
 type notificationFormText struct {
-	text  string
-	width int
+	text    string
+	width   int
+	heading string
+}
+
+// liveFormBurstPress is the press-time decision of the dashboard's
+// quick-second-click guard for the left-button gesture in progress. An
+// absorbed press keeps its drag and release; any other press releases them
+// to whatever captured the gesture.
+type liveFormBurstPress struct {
+	active   bool
+	absorbed bool
 }
 
 // newNotificationsPane is NotificationsPane::default.
@@ -1399,15 +1412,42 @@ func (d *DashboardState) ConversationPointerSession(chats map[string]*chat.Activ
 	return "", false
 }
 
-// AbsorbsLiveFormBurstClick applies the live dialog's burst rule before dashboard controls.
+// AbsorbsLiveFormBurstClick decides once at left press whether the live dialog's
+// burst rule takes the pointer gesture, then keeps that decision through its
+// drag and release. A press that was not absorbed never lets a later probe
+// absorb its release; dashboard pointer capture is checked before the guard.
 func (d *DashboardState) AbsorbsLiveFormBurstClick(chats map[string]*chat.ActiveChat, mouse tea.MouseMsg) bool {
-	if d.ModalOpen() || !d.ViewingPriority() {
+	at := mouse.Mouse()
+	switch mouse.(type) {
+	case tea.MouseClickMsg:
+		if at.Button != tea.MouseLeft {
+			return false
+		}
+		absorbed := d.liveFormBurstAbsorbsPress(chats, at.X, at.Y)
+		d.notifications.formBurstPress = liveFormBurstPress{active: true, absorbed: absorbed}
+		return absorbed
+	case tea.MouseMotionMsg:
+		if !d.notifications.formBurstPress.active {
+			return false
+		}
+		return d.notifications.formBurstPress.absorbed
+	case tea.MouseReleaseMsg:
+		if at.Button != tea.MouseLeft || !d.notifications.formBurstPress.active {
+			return false
+		}
+		absorbed := d.notifications.formBurstPress.absorbed
+		d.notifications.formBurstPress = liveFormBurstPress{}
+		return absorbed
+	default:
 		return false
 	}
-	_, press := mouse.(tea.MouseClickMsg)
-	_, release := mouse.(tea.MouseReleaseMsg)
-	at := mouse.Mouse()
-	if (!press && !release) || at.Button != tea.MouseLeft {
+}
+
+func (d *DashboardState) liveFormBurstAbsorbsPress(chats map[string]*chat.ActiveChat, x, y int) bool {
+	if d.ModalOpen() || !d.ViewingPriority() || d.ComponentPointerCaptured() {
+		return false
+	}
+	if _, captured := d.ConversationPointerSession(chats); captured {
 		return false
 	}
 	session, ok := d.NotificationFormSession()
@@ -1415,7 +1455,13 @@ func (d *DashboardState) AbsorbsLiveFormBurstClick(chats map[string]*chat.Active
 		return false
 	}
 	active := chats[session]
-	return active != nil && active.HasLiveComposer() && active.AbsorbsLiveFormBurstClick(at.X, at.Y, time.Now())
+	if active == nil || !active.HasLiveComposer() {
+		return false
+	}
+	if _, captured := active.ElicitationPointerSurface(); captured {
+		return false
+	}
+	return active.AbsorbsLiveFormBurstClick(x, y, time.Now())
 }
 
 // NotificationFormMouseOwnership reports (owned, true) when this

@@ -576,3 +576,49 @@ func TestDisablingASelectedModelsProfileWarnsAndDefersRefusalToMergedSave(t *tes
 		t.Fatalf("disk %+v", disk.Profiles["grok1"])
 	}
 }
+
+// Hard-won: #2096: a long Settings notice was cut off with no way to see the rest.
+func TestSetupNoticeScrollsWhenItOutgrowsTheDialog(t *testing.T) {
+	dashboard := setupAt(t)
+	dialog := setupDialog(t, dashboard)
+	lines := []string{"Still used by live sessions:"}
+	for i := 1; i <= 35; i++ {
+		lines = append(lines, fmt.Sprintf("/tmp/blocker-%02d", i))
+	}
+	notice := strings.Join(lines, "\n")
+	dialog.notice = &notice
+
+	joined := func() string { return strings.Join(drawn(dashboard, 80, 24), "\n") }
+	first := joined()
+	if !strings.Contains(first, "/tmp/blocker-01") {
+		t.Fatalf("first blocker not shown:\n%s", first)
+	}
+	if strings.Contains(first, "/tmp/blocker-35") {
+		t.Fatalf("last blocker unexpectedly fits:\n%s", first)
+	}
+	if !strings.Contains(first, "more line") {
+		t.Fatalf("no hidden-lines indicator:\n%s", first)
+	}
+
+	// A wheel step over the notice scrolls it instead of the page.
+	at := point(drawn(dashboard, 80, 24), "/tmp/blocker-01")
+	dashboard.HandleMouse(setupWheel(true, at))
+	if after := joined(); strings.Contains(after, "/tmp/blocker-01") || !strings.Contains(after, "/tmp/blocker-03") {
+		t.Fatalf("wheel over the notice did not scroll it:\n%s", after)
+	}
+
+	dashboard.HandleKey(key(tea.KeyPgDown))
+	if after := joined(); !strings.Contains(after, "above") {
+		t.Fatalf("indicator does not say lines are above after PgDn:\n%s", after)
+	}
+
+	dashboard.HandleKey(key(tea.KeyEnd))
+	if after := joined(); !strings.Contains(after, "/tmp/blocker-35") {
+		t.Fatalf("End did not reach the last blocker:\n%s", after)
+	}
+
+	dashboard.HandleKey(key(tea.KeyHome))
+	if after := joined(); !strings.Contains(after, "/tmp/blocker-01") {
+		t.Fatalf("Home did not return to the first blocker:\n%s", after)
+	}
+}

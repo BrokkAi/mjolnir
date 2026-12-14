@@ -5,6 +5,7 @@ package controller
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -510,7 +511,7 @@ func TestARawCheckoutOnAnSSHHostCannotConvert(t *testing.T) {
 	if err == nil {
 		t.Fatal("a raw session on an SSH host resumed on podman")
 	}
-	if reason := err.Error(); reason != "this session opens /srv/project directly on the host it last ran on; resume it on a bare target on that host" {
+	if reason := err.Error(); reason != "this session opens /srv/project on the machine it last ran on; resume it on a bare target on that machine" {
 		t.Fatalf("reason = %q", reason)
 	}
 	mirrored := RawSessionOn("ssh-bare", "/srv/project")
@@ -544,8 +545,19 @@ func TestUnmanagedRawSessionsExplainWhereTheyCanResume(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 	local := RawSessionOn("local-bare", "/home/dev/project")
 	remote := RawSessionOn("ssh-bare", "/srv/project")
+	localRuntime := core.TargetRuntimeSettingsFromTemplate(config.Targets["local-bare"])
 	remoteRuntime := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
+	local.TargetRuntime = &localRuntime
 	remote.TargetRuntime = &remoteRuntime
+	oldRemote := remote
+	oldRemote.TargetRuntime = nil
+	oldRemote.Checkpoint = nil
+	repointed := ResumeCompatibilityConfig()
+	repointedSSH := repointed.Targets["ssh-bare"].(core.TargetTemplateSshBare)
+	repointedSSH.SSH.Host = "other-builder"
+	repointed.Targets["ssh-bare"] = repointedSSH
+	liveRemote := remote
+	liveRemote.Target = core.TargetLocatorSshBare{Host: "locator@builder", Workspace: "/srv/project"}
 
 	if plan, err := client.ResumeCompatibility(&local, &config, "local-bare"); err != nil || plan != client.ResumePlanInPlace {
 		t.Fatalf("local on local-bare = (%v, %v), want InPlace", plan, err)
@@ -555,43 +567,134 @@ func TestUnmanagedRawSessionsExplainWhereTheyCanResume(t *testing.T) {
 	}
 	for _, row := range []struct {
 		session *core.SessionRecord
+		config  *core.Config
 		target  string
+		plan    client.ResumePlan
 		want    string
 	}{
-		{&local, "ssh-bare", "this session opens /home/dev/project on this machine; resume it on a local bare target"},
-		{&remote, "local-bare", "this session opens /srv/project on dev@builder; resume it on a bare target on that host"},
-		{&remote, "podman", "this session opens /srv/project on dev@builder; resume it on a bare target on that host"},
+		{&local, &config, "ssh-bare", 0, "this session opens /home/dev/project on this machine; resume it on a local bare target"},
+		{&remote, &config, "local-bare", 0, "this session opens /srv/project on dev@builder; resume it on a bare target on that host"},
+		{&oldRemote, &config, "local-bare", 0, "this session opens /srv/project on the machine it last ran on; resume it on a bare target on that machine"},
+		{&remote, &repointed, "local-bare", 0, "this session opens /srv/project on dev@builder; resume it on a bare target on that host"},
+		{&liveRemote, &repointed, "local-bare", 0, "this session opens /srv/project on locator@builder; resume it on a bare target on that host"},
 	} {
-		_, err := client.ResumeCompatibility(row.session, &config, row.target)
+		plan, err := client.ResumeCompatibility(row.session, row.config, row.target)
 		if err == nil {
 			t.Fatalf("a raw session resumed on %s", row.target)
+		}
+		if plan != row.plan {
+			t.Fatalf("plan on %s = %v, want %v", row.target, plan, row.plan)
 		}
 		if _, ok := core.RefusalOf(err); !ok {
 			t.Fatalf("refusal for %s is not a core.Refusal: %T", row.target, err)
 		}
-		if reason := err.Error(); reason != row.want {
-			t.Fatalf("reason = %q, want %q", reason, row.want)
+		refusal, _ := core.RefusalOf(err)
+		if got := refusal.Words().English(); got != row.want {
+			t.Fatalf("worded refusal = %q, want %q", got, row.want)
 		}
 	}
 
-	repointed := ResumeCompatibilityConfig()
-	ssh := repointed.Targets["ssh-bare"].(core.TargetTemplateSshBare)
-	ssh.SSH.Host = "other-builder"
-	repointed.Targets["ssh-bare"] = ssh
-	if _, err := client.ResumeCompatibility(&remote, &repointed, "local-bare"); err == nil || err.Error() != "this session opens /srv/project on dev@builder; resume it on a bare target on that host" {
-		t.Fatalf("repointed target refusal = %v, want the recorded host", err)
-	}
-
-	noRecordedHost := remote
-	noRecordedHost.TargetRuntime = nil
-	const generic = "this session opens /srv/project directly on the host it last ran on; resume it on a bare target on that host"
-	if _, err := client.ResumeCompatibility(&noRecordedHost, &config, "local-bare"); err == nil || err.Error() != generic {
-		t.Fatalf("missing runtime refusal = %v, want %q", err, generic)
-	}
+	const generic = "this session opens /srv/project on the machine it last ran on; resume it on a bare target on that machine"
 	nonSSHRuntime := remote
 	nonSSHRuntime.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionLocal{}}
-	if _, err := client.ResumeCompatibility(&nonSSHRuntime, &config, "local-bare"); err == nil || err.Error() != generic {
+	plan, err := client.ResumeCompatibility(&nonSSHRuntime, &config, "local-bare")
+	if err == nil || plan != client.ResumePlanInPlace {
+		t.Fatalf("non-SSH runtime fallback = (%v, %v), want InPlace and refusal", plan, err)
+	}
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Words().English() != generic {
 		t.Fatalf("non-SSH runtime refusal = %v, want %q", err, generic)
+	}
+}
+
+// A target ID repointed after a session last ran must not move the checkout:
+// the picker decides from the placement the session recorded, not the
+// template that ID names today.
+func TestARepointedTargetDoesNotMoveARawCheckoutsPlacement(t *testing.T) {
+	config := ResumeCompatibilityConfig()
+	localRuntime := core.TargetRuntimeSettingsFromTemplate(config.Targets["local-bare"])
+	sshRuntime := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
+
+	local := RawSessionOn("box", "/home/dev/project")
+	local.TargetRuntime = &localRuntime
+	config.Targets["box"] = config.Targets["ssh-bare"]
+
+	if _, err := client.ResumeCompatibility(&local, &config, "box"); err == nil {
+		t.Fatal("a local raw checkout resumed on the repointed SSH bare target")
+	}
+	if plan, err := client.ResumeCompatibility(&local, &config, "local-bare"); err != nil || plan != client.ResumePlanInPlace {
+		t.Fatalf("local checkout on local-bare = (%v, %v), want InPlace", plan, err)
+	}
+	if plan, err := client.ResumeCompatibility(&local, &config, "podman"); err != nil || plan != client.ResumePlanRawToWorkspace {
+		t.Fatalf("local checkout on podman = (%v, %v), want RawToWorkspace", plan, err)
+	}
+
+	remote := RawSessionOn("box", "/srv/project")
+	remote.TargetRuntime = &sshRuntime
+	config.Targets["box"] = config.Targets["local-bare"]
+
+	if _, err := client.ResumeCompatibility(&remote, &config, "box"); err == nil {
+		t.Fatal("an SSH raw checkout resumed on the repointed local bare target")
+	}
+	if plan, err := client.ResumeCompatibility(&remote, &config, "ssh-bare"); err != nil || plan != client.ResumePlanInPlace {
+		t.Fatalf("SSH checkout on ssh-bare = (%v, %v), want InPlace", plan, err)
+	}
+	if _, err := client.ResumeCompatibility(&remote, &config, "podman"); err == nil {
+		t.Fatal("SSH checkout on podman resumed")
+	} else if refusal, ok := core.RefusalOf(err); !ok || refusal.Words().English() != "this session opens /srv/project on dev@builder; resume it on a bare target on that host" {
+		t.Fatalf("SSH checkout on podman refusal = %v", err)
+	}
+
+	mirroredAt := int64(1)
+	localMirrored := local
+	localMirrored.PublishedMirrorAtMs = &mirroredAt
+	config.Targets["box"] = config.Targets["ssh-bare"]
+	if plan, err := client.ResumeCompatibility(&localMirrored, &config, "podman"); err != nil || plan != client.ResumePlanRawToWorkspace {
+		t.Fatalf("mirrored local checkout on podman = (%v, %v), want RawToWorkspace", plan, err)
+	}
+	remoteMirrored := remote
+	remoteMirrored.PublishedMirrorAtMs = &mirroredAt
+	config.Targets["box"] = config.Targets["local-bare"]
+	if plan, err := client.ResumeCompatibility(&remoteMirrored, &config, "podman"); err != nil || plan != client.ResumePlanNeedsDaemonDecision {
+		t.Fatalf("mirrored SSH checkout on podman = (%v, %v), want NeedsDaemonDecision", plan, err)
+	}
+
+	// A recorded runtime still identifies the placement when its target ID
+	// was removed rather than repointed.
+	localMissing := RawSessionOn("gone", "/home/dev/project")
+	localMissing.TargetRuntime = &localRuntime
+	localMissing.PublishedMirrorAtMs = &mirroredAt
+	config.Targets = maps.Clone(config.Targets)
+	delete(config.Targets, "gone")
+	if plan, err := client.ResumeCompatibility(&localMissing, &config, "local-bare"); err != nil || plan != client.ResumePlanInPlace {
+		t.Fatalf("local checkout with removed target on local-bare = (%v, %v), want InPlace", plan, err)
+	}
+	if plan, err := client.ResumeCompatibility(&localMissing, &config, "podman"); err != nil || plan != client.ResumePlanRawToWorkspace {
+		t.Fatalf("mirrored local checkout with removed target on podman = (%v, %v), want RawToWorkspace", plan, err)
+	}
+
+	// A live locator from a not-yet-backfilled legacy record is placement
+	// evidence too.
+	legacy := RawSessionOn("box", "/home/dev/project")
+	legacy.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/legacy"}
+	config.Targets["box"] = config.Targets["ssh-bare"]
+	if plan, err := client.ResumeCompatibility(&legacy, &config, "local-bare"); err != nil || plan != client.ResumePlanInPlace {
+		t.Fatalf("legacy local checkout on local-bare = (%v, %v), want InPlace", plan, err)
+	}
+
+	// Container targets also carry local and SSH connections; the connection
+	// alone does not make one a bare project target.
+	container := RawSessionOn("box", "/home/dev/project")
+	containerRuntime := core.TargetRuntimeSettingsFromTemplate(config.Targets["podman"])
+	container.TargetRuntime = &containerRuntime
+	config.Targets["box"] = config.Targets["ssh-bare"]
+	if _, err := client.ResumeCompatibility(&container, &config, "ssh-bare"); err == nil {
+		t.Fatal("an attached checkout on a local container resumed on an SSH bare target")
+	}
+	sshContainerRuntime := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
+	sshContainerRuntime.Kind = "ssh-podman"
+	container.TargetRuntime = &sshContainerRuntime
+	if _, err := client.ResumeCompatibility(&container, &config, "ssh-bare"); err == nil {
+		t.Fatal("an attached checkout on an SSH container resumed on an SSH bare target")
 	}
 }
 

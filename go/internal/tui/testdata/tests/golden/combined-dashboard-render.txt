@@ -1769,7 +1769,7 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 │› Priority  1 decision                ││┃ │Which deployment path should be used?                                    │ │
 │  <age>     Choose a path             ││┃ │>                                                                        │ │
 │                                      ││┃ │  Confirm     Decline     Cancel                                         │ │
-│hel ──────────────────────────────────││┃ │Text 1–1/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
+│hel ──────────────────────────────────││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │  ? ACP pretty name                 ⋯ ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │  Question  podman  codex-1           ││┃  Go to Session                                                              │
 │  │ Choose a path                     ││                                                                              │

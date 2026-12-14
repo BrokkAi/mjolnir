@@ -1194,6 +1194,10 @@ func NativeWorkerBinaryPrerequisite() (WorkerBinaryAvailability, error) {
 }
 
 func WorkerBinaryForArch(arch string, requirement WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+	return workerBinaryForArch(context.Background(), arch, requirement)
+}
+
+func workerBinaryForArch(ctx context.Context, arch string, requirement WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
 	if snapshot := PinnedWorkerBinarySources.Get(); snapshot != nil {
 		pinned, pinnedErr := snapshot.Resolve(arch, requirement)
 		if PinnedSourceIsUsable(pinned, pinnedErr, isFile) {
@@ -1204,7 +1208,7 @@ func WorkerBinaryForArch(arch string, requirement WorkerBinaryRequirement) (Work
 		// session on this daemon until someone restarted it, which is
 		// #1068: a build directory that a cache reaper removed took every
 		// later session with it. Look again instead.
-		return resolveWorkerSourceAgain(arch, requirement, pinnedErr)
+		return resolveWorkerSourceAgain(ctx, arch, requirement, pinnedErr)
 	}
 	current, err := os.Executable()
 	if err != nil {
@@ -1240,13 +1244,13 @@ func PinnedSourceIsUsable(pinned WorkerBinaryAvailability, pinnedErr error, isFi
 //
 // A resolved local binary is copied into the daemon's own pinned cache, so
 // whatever removed the first one cannot remove this one too.
-func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, pinnedError error) (WorkerBinaryAvailability, error) {
+func resolveWorkerSourceAgain(ctx context.Context, arch string, requirement WorkerBinaryRequirement, pinnedError error) (WorkerBinaryAvailability, error) {
 	current, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
 	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
-	shared, err := pinnedCacheUseShared(context.Background(), cacheRoot)
+	shared, err := pinnedCacheUseShared(ctx, cacheRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -1263,6 +1267,11 @@ func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, 
 	local, ok := resolved.(WorkerBinaryAvailabilityLocal)
 	if !ok {
 		return resolved, nil
+	}
+	// Cancellation stops waiting for the cache, but a copy that has started
+	// still publishes and syncs its directory as a commit point.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	path, err := CopyWorkerSourceToCache(local.Path, cacheRoot)
 	if err != nil {

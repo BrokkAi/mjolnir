@@ -799,7 +799,7 @@ func (s SettingsText) Apply(draft *any, page []string, change SettingsEdit) (Edi
 				if kind, ok := PathKindOf(typed.Path); ok && kind == PathKindTarget {
 					needs, err := core.NeedsHome(*typed.Text)
 					if err != nil {
-						return EditResult{}, settingsError(err.Error())
+						return EditResult{}, settingsError(s.loc.Reason(err))
 					}
 					if needs {
 						return EditResult{}, settingsError(s.loc.T("Enter the full path on that machine. Only the terminal Settings resolves ~ on another machine."))

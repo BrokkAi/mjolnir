@@ -77,7 +77,7 @@ func bareHostCommand(self bareHost, args []string, env []struct {
 }, purpose string) core.CommandSpec {
 	switch host := self.(type) {
 	case bareHostLocal:
-		command := core.NewCommandSpec(args[0], args[1:]).WithPurpose(purpose)
+		command := core.NewCommandSpec(args[0], args[1:]).WithLocalSSHCommand().WithPurpose(purpose)
 		for _, pair := range env {
 			command.Env[pair.V0] = pair.V1
 		}

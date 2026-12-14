@@ -275,9 +275,7 @@ func TestInterruptedStoppedRawAndPlainSuspendsRollBack(t *testing.T) {
 	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
 		t.Fatalf("state = %v", got)
 	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("the worker was not started again: %v", err)
-	}
+	requireDetachedWorkerStarted(t, marker)
 	if _, err := os.Stat(checkout); err != nil {
 		t.Fatalf("the checkout is gone: %v", err)
 	}

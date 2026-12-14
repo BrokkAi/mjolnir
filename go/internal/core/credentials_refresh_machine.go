@@ -561,15 +561,15 @@ type NativeLockingNone struct{}
 type NativeLockingSameLocks struct{}
 
 // NativeLockingCommitOnly: the harness takes a different lock, and only while
-// it commits the file: never during the token exchange, and not the lock
-// Mjolnir takes. Two processes can spend one refresh token, and a Mjolnir
-// write is not excluded from the harness's commit. Codex 0.170.0
-// (`auth.json.lock`, `.agents/docs/login-model/codex-auth-behaviour.md`).
+// it commits the file: never during the token exchange, and not the sidecar
+// lock Mjolnir's guard takes. Two processes can spend one refresh token.
+// Codex 0.177.4 (`auth.json.lock`, `.agents/docs/login-model/codex-auth-behaviour.md`).
 //
-// This is a record, and nothing takes the lock: a hold that runs long
-// (queueing, a flush, a comparison) makes a native commit give up after Wait
-// and drop a grant it already spent, which costs far more than the
-// microsecond window the lock would close (#1839).
+// Mjolnir takes this lock for every write it makes to the file
+// (ReplaceCredentialFile), across the read, the decision and the rename only.
+// A hold that runs long makes a native commit give up after Wait and drop a
+// grant it already spent, which costs far more than the window the lock closes
+// (#1839).
 type NativeLockingCommitOnly struct {
 	Lock string
 	// Wait is how long the harness waits for the lock before it gives up and

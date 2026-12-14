@@ -21,6 +21,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // FinalizeManagedCheckout finalizes a managed checkout using its recorded
@@ -280,17 +282,17 @@ const HTTPUserinfoRemoved = "Removed credentials from the HTTP Git URL. Configur
 func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped bool, err error) {
 	value := strings.TrimSpace(url)
 	if value == "" {
-		return "", false, errors.New("Git URL is empty")
+		return "", false, l10n.NewError("Git URL is empty")
 	}
 	if value != url || strings.HasPrefix(value, "-") || strings.IndexFunc(value, unicode.IsSpace) >= 0 {
-		return "", false, fmt.Errorf("Git URL %s contains invalid whitespace or option syntax", DisplayURL(value))
+		return "", false, l10n.NewError("Git URL %s contains invalid whitespace or option syntax", DisplayURL(value))
 	}
 	if LooksLikePath(value) {
-		return "", false, fmt.Errorf("Git URL %s is a local repository path", DisplayURL(value))
+		return "", false, l10n.NewError("Git URL %s is a local repository path", DisplayURL(value))
 	}
 	for _, prefix := range []string{"ext::", "helper::", "local::", "fd::"} {
 		if strings.HasPrefix(value, prefix) {
-			return "", false, fmt.Errorf("Git URL %s uses a local or helper transport", DisplayURL(value))
+			return "", false, l10n.NewError("Git URL %s uses a local or helper transport", DisplayURL(value))
 		}
 	}
 
@@ -298,7 +300,7 @@ func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped b
 		if scheme, _, found := strings.Cut(value, ":"); found {
 			switch ASCIILowercase(scheme) {
 			case "file", "ext", "helper", "local", "fd", "http", "https", "ssh", "git":
-				return "", false, fmt.Errorf("Git URL %s uses an unsupported non-network or malformed URL transport", DisplayURL(value))
+				return "", false, l10n.NewError("Git URL %s uses an unsupported non-network or malformed URL transport", DisplayURL(value))
 			}
 		}
 	}
@@ -306,16 +308,16 @@ func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped b
 	if strings.Contains(value, "://") {
 		parsed, err := parseRustURLWithError(value)
 		if err != nil {
-			return "", false, fmt.Errorf("parse Git URL %s: %w", DisplayURL(value), err)
+			return "", false, l10n.NewError("parse Git URL %s: %s", DisplayURL(value), err)
 		}
 		scheme := parsed.scheme
 		switch scheme {
 		case "http", "https", "ssh", "git":
 		default:
-			return "", false, fmt.Errorf("Git URL %s does not use a supported network transport", DisplayURL(value))
+			return "", false, l10n.NewError("Git URL %s does not use a supported network transport", DisplayURL(value))
 		}
 		if !parsed.hasHost {
-			return "", false, fmt.Errorf("Git URL %s does not use a supported network transport", DisplayURL(value))
+			return "", false, l10n.NewError("Git URL %s does not use a supported network transport", DisplayURL(value))
 		}
 		if stripHTTPUserinfo && (scheme == "http" || scheme == "https") {
 			// Keep the path, query, fragment and escape spelling exactly as
@@ -338,17 +340,17 @@ func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped b
 	// is a local path and is rejected.
 	host, remotePath, found := strings.Cut(value, ":")
 	if !found {
-		return "", false, fmt.Errorf("Git URL %s is a local repository path", DisplayURL(value))
+		return "", false, l10n.NewError("Git URL %s is a local repository path", DisplayURL(value))
 	}
 	if host == "" || remotePath == "" || strings.HasPrefix(host, ".") || strings.Contains(host, "/") ||
 		strings.Contains(host, `\`) || (strings.Contains(host, "@") && strings.HasSuffix(host, "@")) {
-		return "", false, fmt.Errorf("Git URL %s is not a valid scp-style SSH endpoint", DisplayURL(value))
+		return "", false, l10n.NewError("Git URL %s is not a valid scp-style SSH endpoint", DisplayURL(value))
 	}
 	if at := strings.LastIndex(host, "@"); at >= 0 && (host[:at] == "" || host[at+1:] == "") {
-		return "", false, fmt.Errorf("Git URL %s is not a valid scp-style SSH endpoint", DisplayURL(value))
+		return "", false, l10n.NewError("Git URL %s is not a valid scp-style SSH endpoint", DisplayURL(value))
 	}
 	if strings.HasPrefix(remotePath, ":") {
-		return "", false, fmt.Errorf("Git URL %s uses an unsupported helper transport", DisplayURL(value))
+		return "", false, l10n.NewError("Git URL %s uses an unsupported helper transport", DisplayURL(value))
 	}
 	return value, false, nil
 }

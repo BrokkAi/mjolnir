@@ -83,6 +83,10 @@ type IsolatedTest struct {
 	// child may leave read-only (a rendered project memory is 0400 in 0500
 	// directories).
 	storeRoot string
+	// configDir is the empty configuration directory NewIsolatedTest gave
+	// the child by default, removed after the child exits. A test that sets
+	// MJ_CONFIG_DIR itself (directly or through IsolatedStore) replaces it.
+	configDir string
 }
 
 func NewIsolatedTest(name string) *IsolatedTest {
@@ -107,6 +111,18 @@ func NewIsolatedTest(name string) *IsolatedTest {
 	// session's shell, it makes the child's crash output append to the
 	// attempt file of a worker that never ran here.
 	test.EnvRemove("MJ_WORKER_ATTEMPT")
+	// The child gets its own empty configuration directory by default: an
+	// inherited MJ_CONFIG_DIR (a session's shell exports one for the
+	// default instance) would make it load the host's real config.toml,
+	// and removing the variable would fall back to the host's default
+	// configuration directory. A test that needs a configuration sets
+	// MJ_CONFIG_DIR with Env or IsolatedStore, which replaces this one.
+	configDir, err := os.MkdirTemp("", "mjolnir-isolated-test-config-*")
+	if err != nil {
+		panic(fmt.Sprintf("isolated test configuration directory: %v", err))
+	}
+	test.configDir = configDir
+	test.Env("MJ_CONFIG_DIR", configDir)
 	// Control commands run a staged current worker, so a child that
 	// exercises them needs a worker source. A test names its own with Env,
 	// which replaces this one.
@@ -154,6 +170,17 @@ func (t *IsolatedTest) environment() []string {
 		}
 	}
 	return environment
+}
+
+// removeConfigDir removes the default empty configuration directory
+// NewIsolatedTest created. It runs after the child exits, so a test that
+// replaced MJ_CONFIG_DIR through Env or IsolatedStore keeps its own
+// directory.
+func (t *IsolatedTest) removeConfigDir() {
+	if t.configDir != "" {
+		_ = os.RemoveAll(t.configDir)
+		t.configDir = ""
+	}
 }
 
 // Run runs the child and fails this test with its output if it did not

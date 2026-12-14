@@ -28,6 +28,12 @@ func setupButton(id SetupControl, label string, enabled bool) chat.ButtonSpec[Se
 // on the pages where they apply; the renderer, the inert mirror behind a
 // choice popup, and prepare all read this list so they cannot drift apart.
 func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
+	if d.managedKey != nil {
+		return []chat.ButtonSpec[SetupControl]{
+			setupButton(SetupControlBack, l10n.T("Back"), true),
+			setupButton(SetupControlManagedContinue, l10n.T("Save key"), !d.saving),
+		}
+	}
 	// The search covers the page, so the page's own actions go with it and
 	// Back means "leave the search" rather than "leave this page".
 	if d.search != nil {
@@ -191,6 +197,7 @@ func (d *SetupDialog) noticeView() setupNoticeView {
 func (d *SetupDialog) expireNotice() {
 	if d.notice == nil {
 		d.noticeAnchor = nil
+		d.noticeScroll = 0
 		return
 	}
 	text := *d.notice
@@ -199,10 +206,20 @@ func (d *SetupDialog) expireNotice() {
 		if !d.noticeAnchor.view.equal(view) {
 			d.notice = nil
 			d.noticeAnchor = nil
+			d.noticeScroll = 0
 		}
 		return
 	}
 	d.noticeAnchor = &NoticeAnchor{text: text, view: view}
+	// A new notice starts at its first line, not wherever the last one was
+	// scrolled to.
+	d.noticeScroll = 0
+}
+
+// scrollNoticeBy moves a taller-than-the-dialog notice by step lines,
+// clamped to what the renderer last computed.
+func (d *SetupDialog) scrollNoticeBy(step int) {
+	d.noticeScroll = min(max(d.noticeScroll+step, 0), d.noticeMaxScroll)
 }
 
 // choicePosition is the index of the draft's value at path among values,
@@ -308,6 +325,9 @@ func (d *SetupDialog) prepare() {
 				break
 			}
 		}
+	}
+	if d.managedKey != nil {
+		initial = SetupControlManagedContinue
 	}
 	for _, action := range actions {
 		form.DeclareWithEnabled(action.ID, chat.ControlKindButton{}, action.Enabled && !comboOpen)
@@ -417,6 +437,9 @@ type setupOpenChoice struct {
 func (d *SetupDialog) reconcileControls() {
 	previous := d.descriptors
 	d.descriptors = nil
+	if d.managedKey != nil {
+		return
+	}
 	previousID := func(matches func(control *SettingControl) bool) SetupControl {
 		for i := range previous {
 			if matches(&previous[i]) {

@@ -6,7 +6,6 @@
 package store
 
 import (
-	"database/sql"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -67,13 +66,13 @@ func recordDeliveryTargetLocked(id string) {
 // after Commit succeeds, and discard them on rollback or panic.
 var txMailboxTargets struct {
 	sync.Mutex
-	byTx map[*sql.Tx]map[string]struct{}
+	byTx map[*Transaction]map[string]struct{}
 }
 
-func trackTxMailboxTargets(tx *sql.Tx) func(committed *bool) {
+func trackTxMailboxTargets(tx *Transaction) func(committed *bool) {
 	txMailboxTargets.Lock()
 	if txMailboxTargets.byTx == nil {
-		txMailboxTargets.byTx = make(map[*sql.Tx]map[string]struct{})
+		txMailboxTargets.byTx = make(map[*Transaction]map[string]struct{})
 	}
 	txMailboxTargets.byTx[tx] = make(map[string]struct{})
 	txMailboxTargets.Unlock()
@@ -92,7 +91,7 @@ func trackTxMailboxTargets(tx *sql.Tx) func(committed *bool) {
 }
 
 func recordTxMailboxTarget(conn Queryer, targetSessionID string) {
-	tx, ok := conn.(*sql.Tx)
+	tx, ok := conn.(*Transaction)
 	if !ok || targetSessionID == "" {
 		return
 	}
