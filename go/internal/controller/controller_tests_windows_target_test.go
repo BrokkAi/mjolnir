@@ -65,6 +65,31 @@ func TestCheckpointSuspendResumeAndMoveAreRefusedForAWindowsTargetBeforeAnything
 	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(posixID, &podman, "move"))
 }
 
+func TestUnknownSSHSourceIsNotTreatedAsWindows(t *testing.T) {
+	config := windowsTargetConfig()
+	state := core.NewStateState()
+	session := store.CheckpointTestSession("unknown-ssh-source")
+	session.TargetTemplateID = "removed"
+	session.TargetRuntime = nil
+	session.Target = core.TargetLocatorSshBare{Host: "removed.test", Workspace: "/missing/unknown-ssh-source"}
+	state.Sessions.Insert(session.ID, session)
+	controller := &Controller{Config: config, State: state}
+	if err := controller.EnsureSupportedOnWindowsTarget(session.ID, nil, "move"); err != nil {
+		t.Fatalf("unknown OS refused: %v", err)
+	}
+	// A configured template alone does not record where this session ran.
+	session.Target = nil
+	session.TargetTemplateID = "winbox"
+	state.Sessions.Insert(session.ID, session)
+	if err := controller.EnsureSupportedOnWindowsTarget(session.ID, nil, "move"); err != nil {
+		t.Fatalf("unrecorded source refused: %v", err)
+	}
+	winbox := "winbox"
+	if err := controller.EnsureSupportedOnWindowsTarget(session.ID, &winbox, "move"); !IsWindowsTargetUnsupported(err) {
+		t.Fatalf("Windows destination = %v", err)
+	}
+}
+
 func TestAManagedCloneOnAWindowsTargetIsRefusedWhenTheSessionIsRegistered(t *testing.T) {
 	if !inRegistrationChild(t, "MJ_TEST_WINDOWS_MANAGED_CLONE") {
 		return

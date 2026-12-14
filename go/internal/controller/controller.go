@@ -919,16 +919,15 @@ func IsWindowsTargetUnsupported(err error) bool {
 func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destination *string, operation string) error {
 	sourceIsWindows := false
 	if session := c.State.Sessions.GetShared(sessionID); session != nil {
-		if session.Target != nil {
-			backend, err := targets.BackendLocator(session.Target, session, &c.Config)
-			if err != nil {
-				return fmt.Errorf("resolve the session target before %s: %w", operation, err)
-			}
-			sourceIsWindows = backend.HostOS().IsWindows()
-		} else if session.TargetRuntime != nil {
+		if session.TargetRuntime != nil {
 			sourceIsWindows = session.TargetRuntime.HostOS().IsWindows()
-		} else if template, ok := c.Config.Targets[session.TargetTemplateID]; ok {
-			sourceIsWindows = template.HostOS().IsWindows()
+		}
+		if session.Target != nil {
+			// Unknown target access is not evidence of Windows. Operations
+			// that need the source resolve it in their own path.
+			if backend, err := targets.BackendLocator(session.Target, session, &c.Config); err == nil {
+				sourceIsWindows = sourceIsWindows || backend.HostOS().IsWindows()
+			}
 		}
 	}
 	destinationIsWindows := false

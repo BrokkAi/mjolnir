@@ -836,7 +836,7 @@ func TestACancelledChildLaunchStillStopsWithAnIndependentExecutor(t *testing.T) 
 	if err == nil {
 		t.Fatal("a cancelled launch succeeded")
 	}
-	if !strings.Contains(alternateErrorText(err), "operation cancelled") {
+	if !errors.Is(err, context.Canceled) && !strings.Contains(alternateErrorText(err), "operation cancelled") {
 		t.Fatalf("%s", alternateErrorText(err))
 	}
 	reloaded, err := ControllerLoad()
@@ -851,7 +851,9 @@ func TestACancelledChildLaunchStillStopsWithAnIndependentExecutor(t *testing.T) 
 	if failed.LastError == nil {
 		t.Fatal("the child has no last error")
 	}
-	if !strings.HasPrefix(*failed.LastError, "sub-agent startup failed: operation cancelled") {
+	// Preparation may surface cancellation from either the executor or its
+	// context; both must leave the child archived with the cause recorded.
+	if !strings.HasPrefix(*failed.LastError, "sub-agent startup failed: operation cancelled") && !strings.HasPrefix(*failed.LastError, "sub-agent startup failed: context canceled") {
 		t.Fatalf("%s", *failed.LastError)
 	}
 	requireNoError(t, reloaded.EnsureSubagentSlotAvailable(provisionedSession, nil))

@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -749,6 +750,11 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		needsWorker := record.Target != nil && (recordState == core.SessionStateRunning || recordState == core.SessionStateDisconnected ||
 			recordState == core.SessionStateCheckpointing || recordState == core.SessionStateError)
 		if needsWorker {
+			// This path needs the existing worker; resolve its target before
+			// waiting for an actor that cannot be contacted.
+			if _, err := targets.BackendLocator(record.Target, record, &loaded.Config); err != nil {
+				return nil, err
+			}
 			reservation, err := controller.ReserveSuspendIdle(ctx, sessionAdmission, &state.sessionManager, sessionID,
 				recordState == core.SessionStateDisconnected || recordState == core.SessionStateError)
 			if err == nil {

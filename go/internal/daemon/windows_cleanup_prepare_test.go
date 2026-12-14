@@ -274,7 +274,7 @@ func TestSuspendReportsMissingTargetTemplate(t *testing.T) {
 	}
 	state := testRuntimeStateLoadingTheStore(t)
 	err = state.SuspendSession(t.Context(), session.ID)
-	if err == nil || !strings.Contains(err.Error(), "resolve the session target") || strings.Contains(err.Error(), "Windows targets") || strings.Contains(err.Error(), "mj destroy") {
+	if err == nil || !strings.Contains(err.Error(), "no recorded target access settings") || strings.Contains(err.Error(), "Windows targets") || strings.Contains(err.Error(), "mj destroy") {
 		t.Fatalf("suspend resolution error = %v", err)
 	}
 }
