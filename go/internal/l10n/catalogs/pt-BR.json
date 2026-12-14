@@ -3271,6 +3271,7 @@
     "Session sidebar position": "Posição da barra lateral de sessões",
     "Session startup failed: %s": "A inicialização da sessão falhou: %s",
     "Session stopped": "Sessão parada",
+    "Session target changed during classification; run the command again": "O destino da sessão mudou durante a classificação; execute o comando novamente",
     "Session to move. The session identity is retained by the operation": "Sessão a mover. A identidade da sessão é mantida pela operação",
     "Session whose existing container should be inspected or upgraded": "Sessão cujo contêiner existente deve ser inspecionado ou passar por upgrade",
     "Session whose legacy untracked checkpoint payloads should be removed": "Sessão cujos dados de ponto de controle legados não rastreados devem ser removidos",

@@ -459,16 +459,15 @@ func prepareWindowsSuspendTree(ctx context.Context, sessionID string, control *L
 	result := make(suspendPreparation, len(found.ids))
 	hostsByKey := make(map[string]core.TargetsTargetLocator)
 	for _, id := range found.ids {
-		if refusal := found.refusals[id]; refusal != nil {
-			result[id] = suspendPreparationEntry{err: refusal}
-			continue
-		}
 		hosts, err := windowsCleanupHostsFor(ctx, id, false, true)
 		if err != nil {
 			result[id] = suspendPreparationEntry{err: err}
 			continue
 		}
-		result[id] = suspendPreparationEntry{hosts: hosts}
+		result[id] = suspendPreparationEntry{hosts: hosts, err: found.refusals[id]}
+		if found.refusals[id] != nil {
+			continue
+		}
 		for _, host := range hosts {
 			hostsByKey[fmt.Sprintf("%#v", *host.SSH)] = host
 		}
@@ -530,6 +529,10 @@ func windowsResumeDestination(loaded *controller.Controller, sessionID, targetID
 	return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
 }
 
+func sameWindowsResumeDestination(prepared *core.TargetsTargetLocator, loaded *controller.Controller, sessionID, targetID string) bool {
+	return reflect.DeepEqual(prepared, windowsResumeDestination(loaded, sessionID, targetID))
+}
+
 // prepareWindowsResumeDestination rechecks the requested destination after
 // every transfer, before the lifecycle can be admitted.
 func prepareWindowsResumeDestination(ctx context.Context, sessionID, targetID string, control *LifecycleControl) (*core.TargetsTargetLocator, error) {
@@ -558,7 +561,7 @@ func prepareWindowsResumeDestination(ctx context.Context, sessionID, targetID st
 		if err != nil {
 			return nil, err
 		}
-		if !reflect.DeepEqual(destination, windowsResumeDestination(&current, sessionID, targetID)) {
+		if !sameWindowsResumeDestination(destination, &current, sessionID, targetID) {
 			continue
 		}
 		if prepareErr != nil {

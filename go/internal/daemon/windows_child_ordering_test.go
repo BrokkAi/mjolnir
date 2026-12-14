@@ -1598,6 +1598,139 @@ esac
 	}
 }
 
+func TestChildCloseRepreparesChangedPlacement(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "calls")
+	t.Setenv("MJ_CLOSE_RACE_CALLS", marker)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+printf '%s\n' "$*" >> "$MJ_CLOSE_RACE_CALLS"
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+esac
+`
+	installWindowsOrderingSSH(t, bin, script)
+	source := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = win
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("close handoff after preparation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range []struct {
+		name, parent, child string
+		windows             bool
+	}{
+		{"windows", "0123456789abcdef0123456789abcdef", "1123456789abcdef0123456789abcdef", true},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			parent := runtimeTestSession(spec.parent, workspace.ID, core.SessionStateRunning)
+			child := runtimeTestSession(spec.child, workspace.ID, core.SessionStateParked)
+			if spec.windows {
+				child.TargetTemplateID = "win"
+				child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `workspaces\` + parent.ID, WorkerID: &child.ID}
+				runtime := core.TargetRuntimeSettingsFromTemplate(win)
+				child.TargetRuntime = &runtime
+			} else {
+				child.TargetTemplateID = "local"
+				child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dir, "worker", child.ID)}
+				runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["local"])
+				child.TargetRuntime = &runtime
+			}
+			if err := store.SaveSession(&parent); err != nil {
+				t.Fatal(err)
+			}
+			relation := runtimeTestSubagent(child.ID, parent.ID)
+			if err := store.SaveSubagentSession(&child, &relation); err != nil {
+				t.Fatal(err)
+			}
+			state := testRuntimeStateLoadingTheStore(t)
+			reached, resume, remove := hookPair(&childClosePreparedTestHook)
+			defer remove()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done, finished := make(chan error, 1), make(chan struct{})
+			t.Cleanup(func() {
+				cancel()
+				select {
+				case resume <- struct{}{}:
+				default:
+				}
+				select {
+				case <-finished:
+				case <-time.After(10 * time.Second):
+					t.Error("close did not stop")
+				}
+			})
+			go func() { defer close(finished); done <- state.CloseSubagentRequest(ctx, child.ID, parent.ID, "race") }()
+			waitHook(t, reached, "close prepared")
+			before, err := os.ReadFile(marker)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if spec.windows && len(before) == 0 {
+				t.Fatal("Windows host was not prepared")
+			}
+			if !spec.windows && len(before) > 0 {
+				t.Fatal("local preparation contacted SSH")
+			}
+			child.Target = core.TargetLocatorSshBare{Host: "other.test", Workspace: `workspaces\` + parent.ID, WorkerID: &child.ID}
+			updated := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+			child.TargetRuntime = &updated
+			if err := store.SaveSession(&child); err != nil {
+				t.Fatal(err)
+			}
+			remove()
+			againReached, againResume, removeAgain := hookPair(&childClosePreparedTestHook)
+			defer removeAgain()
+			resume <- struct{}{}
+			waitHook(t, againReached, "reprepared child close")
+			if current, found, err := store.LoadSessionState(child.ID); err != nil || !found || current != core.SessionStateParked {
+				t.Fatalf("stale preparation committed child state: %v, %v, %v", current, found, err)
+			}
+			removeAgain()
+			againResume <- struct{}{}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("reprepared child close: %v", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("child close did not finish")
+			}
+			after, err := os.ReadFile(marker)
+			if err != nil || !strings.Contains(string(after), "other.test") {
+				t.Fatalf("new host not prepared: %s, %v", after, err)
+			}
+			if state, found, err := store.LoadSessionState(child.ID); err != nil || !found || state != core.SessionStateStopped {
+				t.Fatalf("child after retry = %v, %v, %v", state, found, err)
+			}
+		})
+		if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestWindowsWakeWithMissingPinnedWorkerGivesNeutralGuidance(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return

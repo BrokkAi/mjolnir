@@ -472,7 +472,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			return struct{}{}, err
 		}
 		target := request.TargetTemplateID
-		if replacement == nil && !reflect.DeepEqual(preparedDestination, windowsResumeDestination(&loaded, request.SessionID, target)) {
+		if replacement == nil && !sameWindowsResumeDestination(preparedDestination, &loaded, request.SessionID, target) {
 			return struct{}{}, errWindowsCreateDestinationChanged
 		}
 		if err := loaded.EnsureSupportedOnWindowsTarget(request.SessionID, &target, "resume"); err != nil {
@@ -524,6 +524,18 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			defer accepted.Close()
 			defer hold.release()
 			defer releaseBorrowerHold()
+			if replacement == nil {
+				loaded, err := blocking(ctx, controller.ControllerLoad)
+				if err != nil {
+					return nil, err
+				}
+				if !sameWindowsResumeDestination(preparedDestination, &loaded, sessionID, request.TargetTemplateID) {
+					return nil, core.RefusalPreconditionf("Session target changed during classification; run the command again")
+				}
+				if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
+					return nil, err
+				}
+			}
 			session, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
 			if err != nil {
 				return nil, err

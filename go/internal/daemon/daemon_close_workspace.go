@@ -116,18 +116,6 @@ func (r *RuntimeState) cancelWorkspaceClose(workspaceID string) error {
 }
 
 func (r *RuntimeState) CloseWorkspace(ctx context.Context, workspaceID string) error {
-	upgradeWork, err := core.UpgradeActivity("workspace close")
-	if err != nil {
-		return err
-	}
-	return r.CloseWorkspaceWithAdmission(ctx, workspaceID, upgradeWork)
-}
-
-// CloseWorkspaceWithAdmission takes over upgradeWork and releases it.
-func (r *RuntimeState) CloseWorkspaceWithAdmission(ctx context.Context, workspaceID string, upgradeWork *core.UpgradeWork) error {
-	// Hold handoff admission only while recording intent and dispatching
-	// suspends, not while waiting for them to finish.
-	defer upgradeWork.Release()
 	cancelled := new(atomic.Bool)
 	closes := r.workspaceCloses.Lock()
 	if _, closing := (*closes)[workspaceID]; closing {
@@ -145,46 +133,138 @@ func (r *RuntimeState) CloseWorkspaceWithAdmission(ctx context.Context, workspac
 		roots    []string
 		sessions []string
 	}
-	found, err := blocking(ctx, func() (closing, error) {
-		loaded, err := controller.ControllerLoad()
+	loadClosing := func() (closing, error) {
+		return blocking(ctx, func() (closing, error) {
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				return closing{}, err
+			}
+			var sessions []string
+			for session := range loaded.State.Sessions.Values() {
+				if session.WorkspaceID == workspaceID && session.State.IsActive() {
+					sessions = append(sessions, session.ID)
+				}
+			}
+			slices.Sort(sessions)
+			return closing{roots: closeRoots(&loaded.State, workspaceID), sessions: sessions}, nil
+		})
+	}
+	var found closing
+	var preparations map[string]suspendPreparation
+	var upgradeWork *core.UpgradeWork
+	for {
+		var err error
+		found, err = loadClosing()
 		if err != nil {
-			return closing{}, err
+			return err
 		}
-		var sessions []string
-		for session := range loaded.State.Sessions.Values() {
-			if session.WorkspaceID == workspaceID && session.State.IsActive() {
-				sessions = append(sessions, session.ID)
+		preparations = make(map[string]suspendPreparation, len(found.roots))
+		type preparedRoot struct {
+			id       string
+			prepared suspendPreparation
+			err      error
+		}
+		results := make(chan preparedRoot, len(found.roots))
+		cache := &windowsPreparationCache{}
+		// A workspace close is one request: local roots wait for its Windows hosts.
+		for _, id := range found.roots {
+			go func() {
+				control := NewLifecycleControl()
+				control.Cancelled = cancelled
+				prepared, err := prepareWindowsSuspendTree(ctx, id, &control, cache)
+				results <- preparedRoot{id, prepared, err}
+			}()
+		}
+		var preparationErr error
+		for range found.roots {
+			result := <-results
+			if result.err != nil && (preparationErr == nil || isUpgradeHandoffRefusal(result.err)) {
+				preparationErr = result.err
+			}
+			preparations[result.id] = result.prepared
+		}
+		if preparationErr != nil {
+			return preparationErr
+		}
+		upgradeWork, err = core.UpgradeActivityUnlessDraining("workspace close")
+		if err != nil {
+			return err
+		}
+		current, err := loadClosing()
+		if err == nil && (!slices.Equal(found.roots, current.roots) || !slices.Equal(found.sessions, current.sessions)) {
+			err = errWindowsCreateDestinationChanged
+		}
+		if err == nil {
+			loaded, loadErr := blocking(ctx, controller.ControllerLoad)
+			if loadErr != nil {
+				err = loadErr
+			}
+			if err == nil {
+				for root, prepared := range preparations {
+					ids := append([]string{root}, loaded.State.DescendantSubagentIDs(root)...)
+					if len(ids) != len(prepared) {
+						err = errWindowsCreateDestinationChanged
+						break
+					}
+					for _, id := range ids {
+						if _, ok := prepared[id]; !ok {
+							err = errWindowsCreateDestinationChanged
+							break
+						}
+					}
+				}
 			}
 		}
-		return closing{roots: closeRoots(&loaded.State, workspaceID), sessions: sessions}, nil
-	})
-	if err != nil {
-		return err
+		if err == nil {
+			for _, prepared := range preparations {
+				for id := range prepared {
+					err = checkSuspendPreparation(context.WithValue(ctx, suspendPreparationKey{}, prepared), id)
+					if err != nil {
+						break
+					}
+				}
+				if err != nil {
+					break
+				}
+			}
+		}
+		if err == nil {
+			break
+		}
+		upgradeWork.Release()
+		if !errors.Is(err, errWindowsCreateDestinationChanged) {
+			return err
+		}
 	}
-	// Uploads are restartable and must not hold the enclosing admission.
-	upgradeWork.Release()
-	cache := &windowsPreparationCache{}
+	defer upgradeWork.Release()
+	var dispatched sync.WaitGroup
+	dispatched.Add(len(found.roots))
 	failures := pmapSessions(ctx, found.roots,
 		func(ctx context.Context, sessionID string) error {
+			admitted := false
+			defer func() {
+				if !admitted {
+					dispatched.Done()
+				}
+			}()
 			if cancelled.Load() {
 				return errors.New("workspace close cancelled")
 			}
-			control := NewLifecycleControl()
-			control.Cancelled = cancelled
-			prepared, err := prepareWindowsSuspendTree(ctx, sessionID, &control, cache)
-			if err != nil {
-				return err
-			}
+			prepared := preparations[sessionID]
 			if err := prepared[sessionID].err; err != nil {
 				return err
 			}
 			ctx = context.WithValue(ctx, suspendPreparationKey{}, prepared)
-			if cancelled.Load() {
-				return errors.New("workspace close cancelled")
+			started, err := r.startSuspendSessionOrigin(ctx, sessionID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationWorkspace)
+			if err != nil {
+				return err
 			}
-			return r.suspendWorkspaceMember(ctx, sessionID)
+			admitted = true
+			dispatched.Done()
+			_, err = waitStartedLifecycle(ctx, started)
+			return err
 		},
-		upgradeWork.Release,
+		func() { dispatched.Wait(); upgradeWork.Release() },
 		func(waitCtx context.Context) struct{} {
 			poll := time.NewTicker(100 * time.Millisecond)
 			defer poll.Stop()

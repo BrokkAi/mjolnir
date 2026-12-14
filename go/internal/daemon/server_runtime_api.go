@@ -231,7 +231,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	RefreshWorkspaces(ctx context.Context) error
 	// (Rust provides a default body.)
-	CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error
+	CloseWorkspace(ctx context.Context, id string) error
 	// (Rust provides a default body.)
 	CancelWorkspaceClose(id string) error
 	// (Rust provides a default body.)
@@ -622,8 +622,8 @@ func (r *RuntimeState) RefreshWorkspaces(ctx context.Context) error {
 }
 
 // Rust: `ExportRuntime::close_workspace`.
-func (r *RuntimeState) CloseWorkspace2(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	return r.CloseWorkspaceWithAdmission(ctx, id, admission)
+func (r *RuntimeState) CloseWorkspace2(ctx context.Context, id string) error {
+	return r.CloseWorkspace(ctx, id)
 }
 
 // Rust: `ExportRuntime::cancel_workspace_close`.
@@ -5627,8 +5627,11 @@ func (a *ApiBackend) RefreshWorkspaces(ctx context.Context) error {
 }
 
 // Rust: `SubagentBackend::close_workspace`.
-func (a *ApiBackend) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	if err := a.exports.CloseWorkspace(ctx, id, admission); err != nil {
+func (a *ApiBackend) CloseWorkspace(ctx context.Context, id string) error {
+	if err := a.exports.CloseWorkspace(ctx, id); err != nil {
+		if isUpgradeHandoffRefusal(err) {
+			return server.ApiFailureHandoff()
+		}
 		return server.ApiFailureConflict(alternateText(err))
 	}
 	return nil

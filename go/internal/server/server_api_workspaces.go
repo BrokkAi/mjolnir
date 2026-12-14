@@ -154,15 +154,8 @@ func closeWorkspace(ctx context.Context, state *serverState, r *http.Request) (*
 	if err != nil {
 		return nil, err
 	}
-	admission, err := state.upgradeGate.EnterUnlessDraining("workspace close")
-	if err != nil {
-		return nil, ApiFailureHandoff()
-	}
-	// The single admission guard moves into CloseWorkspace, which releases it
-	// right after the member suspensions are dispatched instead of holding
-	// daemon handoff across slow suspensions.
 	if _, err := runDetached(ctx, "workspace close", func(ctx context.Context) (unit, error) {
-		return unit{}, backend.CloseWorkspace(ctx, id, admission)
+		return unit{}, backend.CloseWorkspace(ctx, id)
 	}); err != nil {
 		return nil, err
 	}
