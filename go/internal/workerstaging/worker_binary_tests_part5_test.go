@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -943,12 +944,21 @@ func TestAnUnchangedWorkerSourceIsNotReadAgainWhenPinning(t *testing.T) {
 
 	// Damage the pinned copy without changing its length. A pin that read
 	// the source or re-hashed the copy would notice; the indexed one does
-	// not.
+	// not. Move mtime explicitly past the coarse filesystem clock tick so the
+	// overwrite cannot share the pin's identity by landing in the same tick.
 	info, err := os.Stat(source)
 	if err != nil {
 		t.Fatal(err)
 	}
+	pinnedInfo, err := os.Stat(first)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeFixture(t, first, make([]byte, info.Size()))
+	damagedTime := pinnedInfo.ModTime().Add(time.Hour)
+	if err := os.Chtimes(first, damagedTime, damagedTime); err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := IndexedPinnedWorker(cache, first); ok {
 		t.Fatal("a damaged copy is still indexed")
 	}
