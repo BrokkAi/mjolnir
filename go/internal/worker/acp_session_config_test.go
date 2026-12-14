@@ -38,6 +38,19 @@ func TestResolveSelectorValuePrefersValueOverDisplayName(t *testing.T) {
 			}
 		}
 	}
+
+	canonical := schema.SessionConfigSelectOption{Value: "global.m:minimax:deepseek-flash:v:thinking", Name: "Thinking"}
+	displayCollision := schema.SessionConfigSelectOption{Value: "unrelated-model", Name: "m:minimax:deepseek-flash:v:thinking"}
+	for _, values := range [][]schema.SessionConfigSelectOption{{displayCollision, canonical}, {canonical, displayCollision}} {
+		options := []schema.SessionConfigOption{{
+			ID: "model", Name: "Model",
+			Select: &schema.SessionConfigSelect{Options: values},
+		}}
+		got, ok, err := resolveSelectorValue(options, core.HarnessKindMcode, "model", "m:minimax:deepseek-flash:v:thinking")
+		if err != nil || !ok || got != string(canonical.Value) {
+			t.Fatalf("order=%v canonical lookup: got %q, ok=%v, err=%v", values, got, ok, err)
+		}
+	}
 }
 
 // acpFeaturesSpec is a launch of command with the defaults these tests'
