@@ -25,7 +25,7 @@ When moving a session, choose an account the same way as in Create. Pick a provi
 - [x] (2026-12-14) Received approval to check automatic provider selection in the daemon when it accepts the Move.
 - [x] (2026-12-14) Submitted the prepared account, provider, queue choice, and interruption consent together. Focused checks verified that the daemon rejects a changed provider before acceptance and that the browser and desktop lock the submitted controls.
 - [x] (2026-12-14) Checked the current profile under the Settings configuration lock through acceptance. Focused tests passed for a mid-preflight account disable and a same-provider home change. Prepare refusals now refresh the browser and desktop picker, with regression coverage for provider changes that leave the catalog key unchanged.
-- [ ] Complete integrated validation and review, then push the current branch to `origin/master`.
+- [x] (2026-12-14) Passed integrated validation and clean merge review, compiled after the final upstream merge, and pushed the implementation to `origin/master` at `aea7badd8`.
 
 ## Surprises & Discoveries
 
@@ -68,7 +68,7 @@ The provider check reads harness-owned configuration at admission. Mjolnir Setti
 
 ## Outcomes & Retrospective
 
-The three interfaces now offer provider and named account selection. Named accounts are selectable during discovery. Terminal Move keeps its destination through configuration reloads and Add machine. Each interface asks for a new choice after a confirmed removal. Move review shows the prepared transcript-loss warning, and the scheduler keeps reviewer Moves on their source harness. The final browser bundle and desktop build passed their checks. Final Go validation and review are in progress.
+The terminal dashboard, browser viewer, and desktop app now offer provider and named account selection. Named accounts are selectable during discovery. Terminal Move keeps its destination through configuration reloads and Add machine. Each interface asks for a new choice after a confirmed removal. Move review shows the prepared transcript-loss warning, and the scheduler keeps reviewer Moves on their source harness. Daemon admission checks the prepared provider against current Settings and harness configuration before accepting the Move. Integrated validation and review passed, and the implementation is on `origin/master`.
 
 ## Context and Orientation
 
@@ -114,10 +114,10 @@ Canceling or retrying a provider lookup leaves the session intact. The lookup on
 
 Focused terminal tests passed with `go/scripts/go-dev test ./internal/tui -run 'Test.*(Move|Wizard|ProfilePicker)' -count=1`. The focused browser and Create/Move React suites passed with two and twenty tests respectively. The browser test uses Chromium against the fixture server and checks the concrete destination through the preparation handed to confirmation.
 
-After merging upstream's harness-scoped model choices and Windows lifecycle changes, the web suite passed 495 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, eligibility propagation into viewer session detail, and preserving the destination through Add machine. Controller tests change a file-backed provider, disable the prepared account, or replace its home after confirmation preflight begins and verify that the Move refuses admission without a durable operation, a changed session, or a source stop. Transport tests verify that both clients receive the provider refusal code. The merged `mj` binary compiled. Broader Go validation is in progress.
+After merging upstream's harness-scoped model choices and Windows lifecycle changes, the web suite passed 495 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, eligibility propagation into viewer session detail, and preserving the destination through Add machine. Controller tests change a file-backed provider, disable the prepared account, or replace its home after confirmation preflight begins and verify that the Move refuses admission without a durable operation, a changed session, or a source stop. Transport tests verify that both clients receive the provider refusal code. Full Go terminal, CLI, and server suites, Go localization, and pinned lint passed. After merging the upstream startup schema change, the `mj` executable compiled and the focused controller, daemon, and server Move tests passed again.
 
 ## Interfaces and Dependencies
 
 Reuse `client.ProviderProfileSelectionRequest` and the browser API functions `getProfileProviders` and `selectProviderProfile`. The selection request accepts an optional `move_session_id` so the service can apply the source session's Move eligibility before the draw. The existing `MoveSelection.ProfileID` carries the resolved account. Go's terminal dashboard and the React renderer keep their respective UI implementations, with Create and Move sharing picker behavior within each.
 
-Updated on 2026-12-14 with the approved terminal destination design, reviewer eligibility and transcript-loss checks, and preservation through Add machine.
+Completed 2026-12-14.
