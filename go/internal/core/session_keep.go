@@ -65,14 +65,15 @@ func validateSessionDirectoryName(sessionID string) error {
 }
 
 // SnapshotKeepDir is `<checkout>/.mj/keep` when sessionID is nil, otherwise
-// `<checkout>/.mj/keep/<session-id>`.
+// `<checkout>/.mj/keep/<session-id>`. The checkout may be a path on the
+// session's target, which keeps `/` on a Windows controller (see Join).
 func SnapshotKeepDir(checkout string, sessionID *string) (string, error) {
-	path := rustPathPush(rustPathPush(checkout, keepParent), keepName)
+	path := Join(Join(checkout, keepParent), keepName)
 	if sessionID != nil {
 		if err := validateSessionDirectoryName(*sessionID); err != nil {
 			return "", err
 		}
-		path = rustPathPush(path, *sessionID)
+		path = Join(path, *sessionID)
 	}
 	return path, nil
 }

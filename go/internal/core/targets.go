@@ -368,9 +368,13 @@ type CommandSpec struct {
 	// windows says which operating system's command line this is (see
 	// WindowsCommand). Executor-local, never persisted in command plans.
 	windows WindowsCommand
-	Cwd     *string
-	Purpose string
-	Stage   *ProvisionStage
+	// windowsHost is what a Windows controller runs in place of this command's
+	// script when it drives its own computer (see OnThisHost); an SSH host
+	// runs the command line. Executor-local, never persisted in command plans.
+	windowsHost []HostStep
+	Cwd         *string
+	Purpose     string
+	Stage       *ProvisionStage
 	// ParallelGroup: commands that share this marker and appear
 	// consecutively in a plan's command list may run concurrently under
 	// CommandPlan.ExecuteConcurrent. Commands without a marker, or whose
@@ -427,6 +431,10 @@ type CommandSpec struct {
 	// part of its arguments, environment, serialized plan, or debug
 	// representation.
 	sensitiveStdin *SensitiveCommandInput
+	// sensitiveEnv is environment that must reach the child without becoming
+	// part of its arguments, serialized plan or debug representation. It
+	// joins Env just before the child starts (see OnThisHost).
+	sensitiveEnv map[string]*SensitiveCommandInput
 	// KeepStdinOpen keeps the stdin pipe open after sending the initial
 	// input. On cancellation it is closed first so a cooperating command can
 	// clean up before being killed.
@@ -646,6 +654,8 @@ func (c CommandSpec) Clone() CommandSpec {
 	c.Args = slices.Clone(c.Args)
 	c.Env = maps.Clone(c.Env)
 	c.EnvRemove = slices.Clone(c.EnvRemove)
+	c.windowsHost = slices.Clone(c.windowsHost)
+	c.sensitiveEnv = maps.Clone(c.sensitiveEnv)
 	c.Cwd = clonePointer(c.Cwd)
 	if c.Stage != nil {
 		stage := *c.Stage
@@ -832,6 +842,27 @@ func (c *CommandSpec) SensitiveStdin() ([]byte, bool) {
 		return nil, false
 	}
 	return c.sensitiveStdin.bytes, true
+}
+
+// WithSensitiveEnv gives the child name=value without it appearing in argv,
+// serialization or debug output.
+func (c CommandSpec) WithSensitiveEnv(name string, value []byte) CommandSpec {
+	env := maps.Clone(c.sensitiveEnv)
+	if env == nil {
+		env = map[string]*SensitiveCommandInput{}
+	}
+	env[name] = &SensitiveCommandInput{bytes: value}
+	c.sensitiveEnv = env
+	return c
+}
+
+// SensitiveEnv is a command-owned secret variable, for test fakes.
+func (c *CommandSpec) SensitiveEnv(name string) (string, bool) {
+	value, ok := c.sensitiveEnv[name]
+	if !ok {
+		return "", false
+	}
+	return string(value.bytes), true
 }
 
 // SessionCommand is a command ready to spawn, together with the SSH session
@@ -2625,6 +2656,7 @@ func (e CancellableProcessExecutor) describeCancellation(command *CommandSpec, e
 }
 
 func configuredCommand(command *CommandSpec) *exec.Cmd {
+	command = command.OnThisHost()
 	process := exec.Command(command.Program, command.Args...)
 	if command.arg0 != nil && runtime.GOOS != "windows" {
 		process.Args[0] = *command.arg0
@@ -2646,6 +2678,7 @@ func configuredCommand(command *CommandSpec) *exec.Cmd {
 	if command.Cwd != nil {
 		process.Dir = *command.Cwd
 	}
+	ApplyLocalPodmanConnection(process, command)
 	return process
 }
 
@@ -3551,8 +3584,10 @@ func (p *CommandPlan) ProvideTargetEnvironmentSecrets(target *TargetsTargetTempl
 	}
 	var readAndExport strings.Builder
 	var input []byte
+	var names []string
 	for index, secret := range secrets {
 		name, value := secret[0], secret[1]
+		names = append(names, name)
 		if err := ValidateInheritedEnvironmentName(name); err != nil {
 			return err
 		}
@@ -3579,6 +3614,13 @@ func (p *CommandPlan) ProvideTargetEnvironmentSecrets(target *TargetsTargetTempl
 		command.Program = "sh"
 		args := command.Args
 		command.Args = append([]string{"-c", readAndExport.String() + `exec "$@"`, "mj-secret-env", program}, args...)
+		// A Windows controller reads the values before its host steps, or
+		// before running the program.
+		steps := command.windowsHost
+		if len(steps) == 0 {
+			steps = []HostStep{HostExec{Run: append([]string{program}, args...)}}
+		}
+		command.windowsHost = append([]HostStep{HostReadSecrets{Names: names}}, steps...)
 	case TargetsTargetTemplateSshPodman, TargetsTargetTemplateSshDocker,
 		TargetsTargetTemplateSshAppleContainer, TargetsTargetTemplateSshNitro:
 		if len(command.Args) == 0 {
@@ -4917,6 +4959,8 @@ func CommandOverSSH(class SshTrafficClass, command CommandSpec, ssh *SshTarget) 
 	wrapped := SSHCommandOwned(class, ssh, remote)
 	command.Program = wrapped.Program
 	command.Args = wrapped.Args
+	// The remote host runs the command line, not this computer's form of it.
+	command.windowsHost = nil
 	// The wrapped command now opens an SSH session, so it is admitted and
 	// placed on a shared connection like any other.
 	command.SSHDestination = wrapped.SSHDestination

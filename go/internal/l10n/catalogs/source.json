@@ -5109,7 +5109,7 @@
         "internal/buildcache/git_cache.go"
       ]
     },
-    "Cannot prepare host-only Git sources %s on the container host. Make sure Git and sh are available and the host has an absolute home directory.": {
+    "Cannot prepare host-only Git sources %s on the container host. Make sure Git is available and the host has an absolute home directory.": {
       "in": [
         "internal/buildcache/git_cache.go"
       ]
