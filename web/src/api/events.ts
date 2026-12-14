@@ -52,6 +52,7 @@ export function eventsUrl(cursor: RuntimeCursor | null, cardsCursor?: RuntimeCur
 
 export class ViewerEventStream {
   private source: EventSource | undefined;
+  private sourceListeners: { source: EventSource; open: EventListener; runtime: EventListener; error: EventListener } | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private timerFresh = false;
   private delay = MIN_BACKOFF_MS;
@@ -104,6 +105,23 @@ export class ViewerEventStream {
     this.connect(true);
   }
 
+  /** Reconnect from the caller's latest cursor, bypassing any pending backoff. */
+  reconnectNow(): void {
+    if (!this.running) return;
+    const fresh = this.owed?.fresh ?? (this.timer !== undefined && this.timerFresh);
+    this.clearTimer();
+    this.closeSource();
+    this.delay = MIN_BACKOFF_MS;
+    const online = this.env.isOnline();
+    const visible = this.env.isVisible();
+    if (!online || !visible) {
+      this.owed = { fresh };
+      this.setStatus(!online ? 'offline' : 'paused');
+      return;
+    }
+    this.connect(fresh);
+  }
+
   private setStatus(status: StreamStatus): void {
     if (this.status === status) return;
     this.status = status;
@@ -116,8 +134,18 @@ export class ViewerEventStream {
   }
 
   private closeSource(): void {
-    this.source?.close();
+    const source = this.source;
     this.source = undefined;
+    const listeners = this.sourceListeners;
+    this.sourceListeners = undefined;
+    if (source && listeners?.source === source) {
+      source.removeEventListener('open', listeners.open);
+      source.removeEventListener('runtime', listeners.runtime);
+      source.removeEventListener('error', listeners.error);
+      source.close();
+    } else {
+      source?.close();
+    }
   }
 
   private connect(fresh: boolean): void {
@@ -129,11 +157,11 @@ export class ViewerEventStream {
     const source = new this.env.EventSource(eventsUrl(fresh ? null : this.handlers.getCursor(), fresh ? null : this.handlers.getDecisionCardsCursor?.() ?? null));
     this.source = source;
     let applied = false;
-    source.addEventListener('open', () => {
+    const open: EventListener = () => {
       if (this.source !== source) return;
       this.setStatus('live');
-    });
-    source.addEventListener('runtime', event => {
+    };
+    const runtime: EventListener = event => {
       if (this.source !== source) return;
       try {
         this.handlers.onFrame(JSON.parse((event as MessageEvent<string>).data) as ViewerFrame);
@@ -147,18 +175,22 @@ export class ViewerEventStream {
         applied = true;
         this.delay = MIN_BACKOFF_MS;
       }
-    });
+    };
     // Close on error so each retry uses the cursor the caller has applied;
     // EventSource's own retry would keep a stale query string.
-    source.addEventListener('error', () => {
+    const error: EventListener = () => {
       if (this.source !== source) return;
       this.fail(source, false);
-    });
+    };
+    this.sourceListeners = { source, open, runtime, error };
+    source.addEventListener('open', open);
+    source.addEventListener('runtime', runtime);
+    source.addEventListener('error', error);
   }
 
   private fail(source: EventSource, fresh: boolean): void {
-    source.close();
-    this.source = undefined;
+    if (this.source !== source) return;
+    this.closeSource();
     this.scheduleReconnect(fresh);
   }
 

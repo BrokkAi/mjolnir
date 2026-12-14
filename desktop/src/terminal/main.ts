@@ -105,6 +105,11 @@ let shell: { id: string; next: number } | null = null;
 let phase: 'attaching' | 'attached' | 'ended' = 'ended';
 /** The attempt in flight; aborting it is how this page lets go of the stream. */
 let attempt: AbortController | null = null;
+/** One retry timer belongs to the current attempt; wake can cancel it. */
+let retryTimer: number | null = null;
+/** The aborted attempt's owner starts the wake reconnect in its finally block. */
+let reconnectRequested = false;
+let disposed = false;
 /** Consecutive attempts that did not attach, for the wait before the next. */
 let failures = 0;
 
@@ -156,6 +161,9 @@ async function pump(): Promise<void> {
 }
 
 function ended(message: string): void {
+  if (retryTimer !== null) window.clearTimeout(retryTimer);
+  retryTimer = null;
+  reconnectRequested = false;
   phase = 'ended';
   shell = null;
   attempt = null;
@@ -179,17 +187,40 @@ async function describe(response: Response): Promise<string> {
 function reattachLater(controller: AbortController): void {
   if (failures === 1) terminal.write(`\r\n${DIM}${t('Reconnecting to the daemon…')}${RESET}\r\n`);
   const delay = REATTACH_DELAYS[Math.min(failures, REATTACH_DELAYS.length) - 1] ?? 5000;
-  window.setTimeout(() => {
-    if (attempt === controller) void attach();
+  if (retryTimer !== null) window.clearTimeout(retryTimer);
+  retryTimer = window.setTimeout(() => {
+    retryTimer = null;
+    if (attempt === controller && !disposed) {
+      attempt = null;
+      attach();
+    }
   }, delay);
 }
 
 /** Attach to the session's shell: the one this page already shows, from where it stopped, or the session's own. */
-async function attach(): Promise<void> {
+function attach(): void {
+  // The attempt is the single owner of both the stream and its retry timer.
+  if (attempt || disposed) return;
   phase = 'attaching';
   const controller = new AbortController();
   attempt = controller;
   fit.fit();
+  void attachAttempt(controller).finally(() => {
+    if (attempt !== controller) return;
+    if (reconnectRequested && phase !== 'ended' && !disposed) {
+      reconnectRequested = false;
+      failures = 0;
+      attempt = null;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      retryTimer = null;
+      attach();
+    } else if (retryTimer === null) {
+      attempt = null;
+    }
+  });
+}
+
+async function attachAttempt(controller: AbortController): Promise<void> {
   let response: Response;
   try {
     response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal`, {
@@ -279,6 +310,9 @@ async function attach(): Promise<void> {
 /** End the shell for good, then tell the window, which removes this frame. */
 async function end(): Promise<void> {
   const ending = shell;
+  if (retryTimer !== null) window.clearTimeout(retryTimer);
+  retryTimer = null;
+  reconnectRequested = false;
   attempt?.abort();
   attempt = null;
   phase = 'ended';
@@ -354,7 +388,24 @@ for (const type of ['pointerdown', 'keydown', 'paste'] as const) {
 terminal.textarea?.addEventListener('blur', () => tell('blur'));
 window.addEventListener('message', event => {
   if (event.origin !== location.origin) return;
-  const data = event.data as { source?: unknown; command?: unknown } | null;
+  const data = event.data as { source?: unknown; command?: unknown; type?: unknown } | null;
+  if (event.source === window.parent && data?.type === 'mj-system-resume') {
+    if (disposed || phase === 'ended') return;
+    failures = 0;
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+      attempt = null;
+      attach();
+    } else if (attempt) {
+      phase = 'attaching';
+      reconnectRequested = true;
+      attempt.abort();
+    } else {
+      attach();
+    }
+    return;
+  }
   if (data?.source !== 'mj-desktop') return;
   if (data.command === 'focus') terminal.focus();
   else if (data.command === 'end') void end();
@@ -369,7 +420,14 @@ new MutationObserver(retheme).observe(window.parent.document.documentElement, { 
 window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', retheme);
 
 // Leaving the page only detaches: the shell stays with its session.
-window.addEventListener('pagehide', () => attempt?.abort());
+window.addEventListener('pagehide', () => {
+  disposed = true;
+  if (retryTimer !== null) window.clearTimeout(retryTimer);
+  retryTimer = null;
+  reconnectRequested = false;
+  attempt?.abort();
+  attempt = null;
+});
 // The frame speaks the window's language, which the window keeps in this
 // origin's storage; what it writes into the terminal waits for the catalog.
 void startLanguage()

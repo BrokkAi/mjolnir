@@ -14,7 +14,7 @@ import { DICTATE_EVENT } from '@/features/conversation/dictation';
 import { operatorAwayShown, useOperatorActivity } from '@/features/notifications/operatorPresence';
 import { AUTO, configureLanguage, t, tf, useLanguage } from '@/l10n';
 import { AwayScreen, goAfk } from './Away';
-import { bridge, type ConnectionState } from './bridge';
+import { bridge, type ConnectionState, type DesktopPrefs } from './bridge';
 import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, TitleBar } from './Chrome';
 import { Conversation, useSplitConversation } from './Conversation';
 import { openNewSession } from './newSession';
@@ -24,7 +24,7 @@ import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
 import { Sidebar, visibleSessionIds } from './Sidebar';
 import { SidePanel } from './SidePanel';
 import { openPriority, useDesktop, useFocusedSessionId } from './store';
-import { TerminalDrawer } from './TerminalDrawer';
+import { TerminalDrawer, notifyTerminalsResume } from './TerminalDrawer';
 import { Button, Divider, withElements } from './ui';
 
 function runCommand(name: string): void {
@@ -398,6 +398,7 @@ function Boot({ onConnections }: { onConnections: () => void }) {
   if (auth === 'signed_out' && !noDaemon && !finding) {
     return (
       <div className="relative h-full">
+        <div className="drag-region absolute inset-x-0 top-0 h-10" aria-hidden />
         <LoginView />
         {bridge && (
           <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2 text-[12px] text-muted">
@@ -441,9 +442,44 @@ function useConfiguredLanguage(): void {
   }, [configured]);
 }
 
+function useDesktopThemeSync(): void {
+  const theme = useUiStore(state => state.theme);
+  useEffect(() => {
+    if (!bridge) return;
+    const desktop = bridge;
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    const sync = () => desktop.setTheme(theme === 'system' ? (media.matches ? 'light' : 'dark') : theme);
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, [theme]);
+}
+
+function usePowerEvents(): void {
+  const prefsRef = useRef<DesktopPrefs | null>(null);
+  useEffect(() => {
+    if (!bridge) return;
+    let active = true;
+    let changed = false;
+    const offPrefs = bridge.onDesktopPrefs(prefs => { changed = true; prefsRef.current = prefs; });
+    void bridge.getDesktopPrefs().then(prefs => { if (active && !changed) prefsRef.current = prefs; }).catch((error: unknown) => console.error('Could not load desktop preferences:', error));
+    const offPower = bridge.onPowerEvent(event => {
+      if (event === 'resume') {
+        useSessionStore.getState().reconnectAfterResume();
+        notifyTerminalsResume();
+      } else if (prefsRef.current?.afkOnLock && useSessionStore.getState().meta !== null && !operatorAwayShown()) {
+        goAfk();
+      }
+    });
+    return () => { active = false; offPrefs(); offPower(); };
+  }, []);
+}
+
 export function App() {
   const language = useLanguage();
   useConfiguredLanguage();
+  useDesktopThemeSync();
+  usePowerEvents();
   // The menus and what the main process says follow the window's language.
   useEffect(() => bridge?.setLanguage(language), [language]);
   // What the main process has to tell the person, such as an update of Mjolnir on this computer.

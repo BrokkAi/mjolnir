@@ -2,7 +2,7 @@
 // operating-system integration. Everything about sessions lives in the
 // renderer and the daemon; this file owns only what a browser tab cannot do.
 
-import { app, BrowserWindow, ipcMain, Menu, net, Notification, protocol, safeStorage, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
@@ -13,10 +13,20 @@ import { installerFor, installMjolnir } from './installer.ts';
 import { activeLanguage, setLanguage, t, tc, tf } from './l10n.ts';
 import { forward, isDaemonPath } from './proxy.ts';
 import { MjUpdater } from './updates.ts';
+import { DesktopPrefsStore } from './prefs.ts';
+import { WindowStateStore, resolveInitialBounds, clampZoomLevel, windowAppearanceFor, ZOOM_STEP } from './windowState.ts';
+import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
+import { CrashRecoveryTracker } from './crashRecovery.ts';
 
 const SCHEME = 'mj';
 const APP_ORIGIN = `${SCHEME}://app`;
 const DEEP_LINK = 'mjolnir';
+const APP_URL = APP_ORIGIN + '/';
+const windowState = new WindowStateStore(join(app.getPath('userData'), 'window-state.json'));
+const desktopPrefs = new DesktopPrefsStore(join(app.getPath('userData'), 'desktop-prefs.json'));
+const crashRecovery = new CrashRecoveryTracker();
+let quitting = false;
+app.on('before-quit', () => { quitting = true; windowState.flushSync(); });
 const rendererRoot = join(__dirname, '..', 'dist');
 
 // Must run before the app is ready. `standard` gives the scheme real origins
@@ -304,9 +314,13 @@ function buildMenu(): Menu {
         { label: t('Toggle Terminal'), accelerator: 'Ctrl+`', click: command('toggle-terminal') },
         { label: t('Start or Stop Dictation'), accelerator: 'CmdOrCtrl+Shift+M', click: command('dictate') },
         { type: 'separator' },
-        { role: 'resetZoom', label: t('Actual Size') },
-        { role: 'zoomIn', label: t('Zoom In') },
-        { role: 'zoomOut', label: t('Zoom Out') },
+        { label: t('Actual Size'), accelerator: 'CmdOrCtrl+0', click: () => { if (window && !window.isDestroyed()) applyZoom(window, 0); } },
+        { label: t('Zoom In'), accelerator: 'CmdOrCtrl+=', click: () => { if (window && !window.isDestroyed()) applyZoom(window, window.webContents.getZoomLevel() + ZOOM_STEP); } },
+        { label: t('Zoom In'), accelerator: 'CmdOrCtrl+Plus', visible: false, click: () => { if (window && !window.isDestroyed()) applyZoom(window, window.webContents.getZoomLevel() + ZOOM_STEP); } },
+        ...(process.platform === 'darwin'
+          ? [{ label: t('Zoom In'), accelerator: 'CmdOrCtrl+Shift+=', visible: false, click: () => { if (window && !window.isDestroyed()) applyZoom(window, window.webContents.getZoomLevel() + ZOOM_STEP); } }]
+          : []),
+        { label: t('Zoom Out'), accelerator: 'CmdOrCtrl+-', click: () => { if (window && !window.isDestroyed()) applyZoom(window, window.webContents.getZoomLevel() - ZOOM_STEP); } },
         { role: 'togglefullscreen', label: t('Toggle Full Screen') },
         { type: 'separator' },
         { role: 'reload', label: t('Reload') },
@@ -336,35 +350,118 @@ function buildMenu(): Menu {
   return Menu.buildFromTemplate(template);
 }
 
+function applyZoom(target: BrowserWindow, next: number): void {
+  const clamped = clampZoomLevel(next);
+  target.webContents.setZoomLevel(clamped);
+  windowState.update({ zoomLevel: clamped });
+}
+
+function applyWindowTheme(theme: 'dark' | 'light'): void {
+  windowState.update({ resolvedTheme: theme });
+  if (window && !window.isDestroyed()) {
+    const appearance = windowAppearanceFor(theme);
+    window.setBackgroundColor(appearance.backgroundColor);
+    if (process.platform !== 'darwin' && typeof window.setTitleBarOverlay === 'function') {
+      window.setTitleBarOverlay({ color: '#00000000', symbolColor: appearance.symbolColor, height: 40 });
+    }
+  }
+}
+
 function createWindow(): void {
-  window = new BrowserWindow({
-    width: 1500,
-    height: 950,
-    minWidth: 900,
-    minHeight: 600,
-    show: false,
-    backgroundColor: '#0b0d12',
+  const initialTheme = windowState.get().resolvedTheme ?? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
+  const appearance = windowAppearanceFor(initialTheme);
+  const displays = screen.getAllDisplays().map(d => d.workArea);
+  const primary = screen.getPrimaryDisplay().workArea;
+  const ordered = [primary, ...displays.filter(d => d.x !== primary.x || d.y !== primary.y || d.width !== primary.width || d.height !== primary.height)];
+  const bounds = resolveInitialBounds(windowState.get().bounds, ordered);
+  const created = new BrowserWindow({
+    ...bounds,
+    minWidth: 900, minHeight: 600, show: false,
+    backgroundColor: appearance.backgroundColor,
     title: 'Mjolnir',
-    // On macOS the app draws its own title bar under the window buttons.
-    // macOS takes the icon from the app bundle. Elsewhere the window carries it,
-    // which is what a taskbar shows for an AppImage nobody installed.
     ...(process.platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset' as const }
-      : { autoHideMenuBar: true, icon: join(__dirname, '..', 'build', 'icon.png') }),
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } }
+      : { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#00000000', symbolColor: appearance.symbolColor, height: 40 }, autoHideMenuBar: true, icon: join(__dirname, '..', 'build', 'icon.png') }),
     webPreferences: {
-      preload: join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-      spellcheck: true,
+      preload: join(__dirname, 'preload.cjs'), contextIsolation: true,
+      sandbox: true, nodeIntegration: false, spellcheck: true,
     },
   });
+  window = created;
   rendererReady = false;
-  window.once('ready-to-show', () => window?.show());
-  window.on('closed', () => {
+  let crashReloadTimer: ReturnType<typeof setTimeout> | undefined;
+  let crashPromptOpen = false;
+  let unresponsiveTimer: ReturnType<typeof setTimeout> | undefined;
+  let unresponsivePromptOpen = false;
+  let unresponsive = false;
+  const recordBounds = () => {
+    if (!created.isDestroyed() && !created.isMinimized() && !created.isMaximized() && !created.isFullScreen()) {
+      windowState.update({ bounds: created.getNormalBounds() });
+    }
+  };
+  created.once('ready-to-show', () => { if (windowState.get().maximized) created.maximize(); created.show(); });
+  created.on('move', recordBounds);
+  created.on('resize', recordBounds);
+  created.on('maximize', () => windowState.update({ maximized: true }));
+  created.on('unmaximize', () => { windowState.update({ maximized: false }); recordBounds(); });
+  created.on('close', () => { if (!created.isMaximized()) recordBounds(); windowState.flushSync(); });
+  created.on('closed', () => {
+    if (crashReloadTimer) clearTimeout(crashReloadTimer);
+    if (unresponsiveTimer) clearTimeout(unresponsiveTimer);
     window = null;
     rendererReady = false;
   });
+  created.webContents.on('did-finish-load', () => {
+    const z = windowState.get().zoomLevel;
+    if (typeof z === 'number') created.webContents.setZoomLevel(z);
+  });
+  created.webContents.on('zoom-changed', (_event, direction) => applyZoom(created, created.webContents.getZoomLevel() + (direction === 'in' ? ZOOM_STEP : -ZOOM_STEP)));
+  created.webContents.on('context-menu', (_event, params) => {
+    const template = buildContextMenuTemplate(params, {
+      replaceMisspelling: word => created.webContents.replaceMisspelling(word),
+      addToDictionary: word => { created.webContents.session.addWordToSpellCheckerDictionary(word); },
+      openLink: url => { if (isSafeHttpUrl(url)) void shell.openExternal(url); },
+      copyText: text => clipboard.writeText(text),
+      copyImageAt: (x, y) => created.webContents.copyImageAt(x, y),
+    });
+    if (template.length > 0) Menu.buildFromTemplate(template).popup({ window: created });
+  });
+  created.webContents.on('render-process-gone', (_event, details) => {
+    if (quitting || created.isDestroyed() || window !== created) return;
+    if (crashReloadTimer) clearTimeout(crashReloadTimer);
+    if (unresponsiveTimer) clearTimeout(unresponsiveTimer);
+    unresponsiveTimer = undefined;
+    const decision = crashRecovery.record(details.reason);
+    if (decision.action === 'ignore') return;
+    console.warn('Mjolnir renderer process gone:', details.reason, details.exitCode);
+    if (decision.action === 'reload') {
+      crashReloadTimer = setTimeout(() => {
+        crashReloadTimer = undefined;
+        if (!quitting && !created.isDestroyed() && window === created) void created.loadURL(APP_URL);
+      }, decision.delayMs);
+    } else if (!crashPromptOpen) {
+      crashPromptOpen = true;
+      void dialog.showMessageBox(created, { type: 'error', title: t('Mjolnir stopped unexpectedly'), message: t('The Mjolnir window stopped unexpectedly.'), detail: tf('Reason: %s (exit code %d).', details.reason, details.exitCode), buttons: [t('Reload'), t('Quit')], defaultId: 0, cancelId: 1 }).then(({ response }) => {
+        crashPromptOpen = false;
+        if (response === 0 && !created.isDestroyed()) { crashRecovery.reset(); void created.loadURL(APP_URL); }
+        else if (!created.isDestroyed()) app.quit();
+      });
+    }
+  });
+  created.on('unresponsive', () => {
+    unresponsive = true;
+    if (quitting || unresponsivePromptOpen || unresponsiveTimer) return;
+    unresponsiveTimer = setTimeout(() => {
+      unresponsiveTimer = undefined;
+      if (!unresponsive || quitting || created.isDestroyed()) return;
+      unresponsivePromptOpen = true;
+      void dialog.showMessageBox(created, { type: 'warning', title: t('Mjolnir is not responding'), message: t('The Mjolnir window is not responding.'), detail: t('You can wait for it to recover, or reload the window (unsent local UI state may be lost).'), buttons: [t('Wait'), t('Reload')], defaultId: 0, cancelId: 0 }).then(({ response }) => {
+        unresponsivePromptOpen = false;
+        if (response === 1 && !created.isDestroyed()) void created.loadURL(APP_URL);
+      });
+    }, 15_000);
+  });
+  created.on('responsive', () => { unresponsive = false; if (unresponsiveTimer) { clearTimeout(unresponsiveTimer); unresponsiveTimer = undefined; } });
   // The window only ever shows the app. Links open in the person's browser.
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
@@ -382,6 +479,13 @@ function createWindow(): void {
 }
 
 function registerIpc(): void {
+  ipcMain.on('mj:theme', (_event, value: unknown) => { if (value === 'dark' || value === 'light') applyWindowTheme(value); });
+  ipcMain.handle('mj:prefs-get', () => desktopPrefs.get());
+  ipcMain.handle('mj:prefs-set', async (_event, patch: unknown) => {
+    const next = await desktopPrefs.update(patch);
+    send('mj:prefs-changed', next);
+    return next;
+  });
   ipcMain.on('mj:version', event => {
     event.returnValue = app.getVersion();
   });
@@ -560,6 +664,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(async () => {
+    await Promise.all([windowState.load(), desktopPrefs.load()]);
+    powerMonitor.on('resume', () => send('mj:power-event', 'resume'));
+    powerMonitor.on('lock-screen', () => send('mj:power-event', 'lock-screen'));
     protocol.handle(SCHEME, handleProtocol);
     // The renderer needs the clipboard, notifications and, for voice input,
     // the microphone. Everything else a page could ask for is refused.

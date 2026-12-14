@@ -1236,6 +1236,11 @@
         "web/src/features/new-session/MountsEditor.tsx"
       ]
     },
+    "Add to dictionary": {
+      "in": [
+        "desktop/electron/contextMenu.ts"
+      ]
+    },
     "Additional mounts": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx",
@@ -1256,6 +1261,11 @@
     "After the destination is provisioned": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "After unlocking, the AFK screen remains visible. Press Enter or Esc to return. Manual AFK is preserved.": {
+      "in": [
+        "desktop/src/app/DesktopSettings.tsx"
       ]
     },
     "Agents": {
@@ -2093,6 +2103,7 @@
     },
     "Copy": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts",
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/components/MarkdownContent.tsx"
@@ -2101,6 +2112,16 @@
     "Copy code": {
       "in": [
         "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "Copy image": {
+      "in": [
+        "desktop/electron/contextMenu.ts"
+      ]
+    },
+    "Copy link": {
+      "in": [
+        "desktop/electron/contextMenu.ts"
       ]
     },
     "Copy on write": {
@@ -2299,6 +2320,11 @@
         "desktop/electron/daemon.ts"
       ]
     },
+    "Could not save or load desktop settings.": {
+      "in": [
+        "desktop/src/app/DesktopSettings.tsx"
+      ]
+    },
     "Could not save the Git identity: %s": {
       "in": [
         "web/src/features/settings/GitIdentityCard.tsx"
@@ -2370,6 +2396,7 @@
     },
     "Cut": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts"
       ]
     },
@@ -2963,6 +2990,11 @@
     "Go AFK (%s). %s": {
       "in": [
         "desktop/src/app/Away.tsx"
+      ]
+    },
+    "Go AFK when screen locks": {
+      "in": [
+        "desktop/src/app/DesktopSettings.tsx"
       ]
     },
     "Go AFK: %s": {
@@ -3655,6 +3687,11 @@
         "desktop/electron/daemon.ts"
       ]
     },
+    "Mjolnir is not responding": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Mjolnir is upgrading. Your requests will go through when it is back.": {
       "in": [
         "web/src/components/shell/UpgradeBanner.tsx"
@@ -3688,6 +3725,11 @@
     "Mjolnir on this computer is too old to update itself from this app. Run `mj` in a terminal once and accept the update it offers.": {
       "in": [
         "desktop/electron/updates.ts"
+      ]
+    },
+    "Mjolnir stopped unexpectedly": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Mjolnir this window shows: choose to switch to Mjolnir on another computer": {
@@ -4106,6 +4148,11 @@
         "desktop/src/app/Sidebar.tsx"
       ]
     },
+    "No spelling suggestions": {
+      "in": [
+        "desktop/electron/contextMenu.ts"
+      ]
+    },
     "No sub-agents or reviewers.": {
       "in": [
         "web/src/features/conversation/SubagentsSheet.tsx"
@@ -4310,6 +4357,11 @@
         "desktop/src/app/PhoneDialog.tsx"
       ]
     },
+    "Open link": {
+      "in": [
+        "desktop/electron/contextMenu.ts"
+      ]
+    },
     "Open menu": {
       "in": [
         "web/src/components/shell/MobileHeader.tsx"
@@ -4436,6 +4488,7 @@
     },
     "Paste": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts"
       ]
     },
@@ -4792,6 +4845,11 @@
         "web/src/features/settings/GitIdentityCard.tsx"
       ]
     },
+    "Reason: %s (exit code %d).": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Recent directories": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -4814,6 +4872,7 @@
     },
     "Redo": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts"
       ]
     },
@@ -5360,6 +5419,7 @@
     },
     "Select All": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts"
       ]
     },
@@ -6129,6 +6189,16 @@
         "desktop/electron/installer.ts"
       ]
     },
+    "The Mjolnir window is not responding.": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "The Mjolnir window stopped unexpectedly.": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "The Web UI could not start on %s: %s": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
@@ -6748,6 +6818,7 @@
     },
     "Undo": {
       "in": [
+        "desktop/electron/contextMenu.ts",
         "desktop/electron/main.ts"
       ]
     },
@@ -6909,6 +6980,11 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
+    "Wait": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Wait for every attachment to finish uploading.": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -7018,6 +7094,11 @@
     "You are signed out of this daemon.": {
       "in": [
         "desktop/src/terminal/main.ts"
+      ]
+    },
+    "You can wait for it to recover, or reload the window (unsent local UI state may be lost).": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Zoom": {

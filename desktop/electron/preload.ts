@@ -3,6 +3,7 @@
 // origins, and every action is a named request the main process validates.
 
 import { contextBridge, ipcRenderer } from 'electron';
+import type { DesktopPrefs } from './prefs.ts';
 
 function listen<T>(channel: string, handler: (value: T) => void): () => void {
   const listener = (_event: unknown, value: T) => handler(value);
@@ -12,6 +13,11 @@ function listen<T>(channel: string, handler: (value: T) => void): () => void {
 
 contextBridge.exposeInMainWorld('mjDesktop', {
   platform: process.platform,
+  setTheme: (theme: 'dark' | 'light') => ipcRenderer.send('mj:theme', theme),
+  getDesktopPrefs: () => ipcRenderer.invoke('mj:prefs-get'),
+  setDesktopPrefs: (patch: Partial<DesktopPrefs>) => ipcRenderer.invoke('mj:prefs-set', patch),
+  onDesktopPrefs: (listener: (prefs: DesktopPrefs) => void) => listen('mj:prefs-changed', listener),
+  onPowerEvent: (listener: (event: 'resume' | 'lock-screen') => void) => listen('mj:power-event', listener),
   appVersion: ipcRenderer.sendSync('mj:version') as string,
   state: () => ipcRenderer.invoke('mj:state'),
   stateNow: () => ipcRenderer.invoke('mj:state-now'),
