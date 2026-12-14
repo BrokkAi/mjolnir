@@ -414,7 +414,7 @@ func resumeReplaceSearch(t *testing.T, dashboard *DashboardState, search string)
 // resumeFocusControl tabs forward until control has keyboard focus.
 func resumeFocusControl(t *testing.T, dashboard *DashboardState, control ResumeFocus) {
 	t.Helper()
-	for range 8 {
+	for range 9 {
 		if resumeOpenDialog(t, dashboard).focused() == control {
 			return
 		}
@@ -1357,6 +1357,35 @@ func TestGoldenResumeDialogTable(t *testing.T) {
 	dashboard.SetResumeFilter("mast", &blocked)
 	resumeAppendGolden(&output, "Live search with state filter", 120, 40, dashboard)
 
+	var liveSessions []core.SessionRecord
+	for _, fixture := range []struct{ id, title, updatedAt string }{
+		{"live-best", "Needle best", "2026-08-09T01:00:00Z"},
+		{"live-new", "Needle newest", "2026-08-09T03:00:00Z"},
+		{"live-metadata", "Needle metadata", "2026-08-09T02:00:00Z"},
+	} {
+		session := runningSession()
+		session.ID = fixture.id
+		session.SessionTitleOverride = &fixture.title
+		session.UpdatedAt = fixture.updatedAt
+		session.NativeSessionID = nil
+		liveSessions = append(liveSessions, session)
+	}
+	dashboard = resumeNewDashboard(config(), resumeStateWith(liveSessions))
+	publishFixtureVerdicts(dashboard)
+	openResumeDialog(dashboard, 1, nil)
+	request = resumeTypeQuery(t, dashboard, "needle")
+	resumeApplyReadyRows(t, dashboard, nil)
+	dashboard.ApplyResumeTextSearchResult(request, []client.SessionTextMatch{
+		resumeLiveTextHit("live-best"),
+		resumeLiveTextHit("live-new"),
+	}, nil)
+	resumeAppendGolden(&output, "Live search best match", 120, 40, dashboard)
+	resumeFocusControl(t, dashboard, ResumeFocusSort)
+	resumeAppendGoldenValue(&output, "Live sort action", dashboard.HandleKey(key(' ')))
+	resumeAppendGolden(&output, "Live search most recent", 120, 40, dashboard)
+	currentRequest, ok := dashboard.ResumeSearchRequestID()
+	resumeAppendGoldenValue(&output, "Live sort kept search request", ok && currentRequest == request)
+
 	progress := resumeNewDashboard(config(), resumeStateWith(nil))
 	publishFixtureVerdicts(dashboard)
 	openResumeDialog(progress, 900, nil)
@@ -1428,6 +1457,20 @@ func TestGoldenResumeDialogPreview(t *testing.T) {
 	if mode, ok := dashboard.mode.(ModeResumeDialog); ok {
 		resumeAppendGoldenValue(&output, "empty tab message", emptySearchMessage(dashboard, mode.ResumeDialog))
 	}
+
+	resumeApplyReadyRows(t, dashboard, []client.WikiRow{
+		codexHit("beta-hit", "native-3"),
+		codexHit("alpha-hit", "native-2"),
+		recordHit,
+	})
+	resumeSwitchToImport(t, dashboard)
+	resumeAppendGolden(&output, "history search best match", 120, 40, dashboard)
+	searchRequest, requestOK := dashboard.ResumeSearchRequestID()
+	resumeFocusControl(t, dashboard, ResumeFocusSort)
+	resumeAppendGoldenValue(&output, "history sort action", dashboard.HandleKey(key(tea.KeyEnter)))
+	resumeAppendGolden(&output, "history search most recent", 120, 40, dashboard)
+	currentRequest, stillOK := dashboard.ResumeSearchRequestID()
+	resumeAppendGoldenValue(&output, "history sort kept search request", requestOK && stillOK && currentRequest == searchRequest)
 
 	dashboard = resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{stoppedSession()}))
 	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile(nil)})

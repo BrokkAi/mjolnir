@@ -1177,9 +1177,11 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The shorter user message ranks ahead of the longer assistant message,
+	// rather than the sessions being returned in session-ID order.
 	assertTextMatches(t, all, textSearchMatches(
-		"assistant-only", client.SessionTextMatchKindAgent,
 		"user-said", client.SessionTextMatchKindUser,
+		"assistant-only", client.SessionTextMatchKindAgent,
 	))
 	onlyUser, err := textMatchesIn(connection, "quokka", live, true, &topLevelSnapshot{})
 	if err != nil {
@@ -1274,7 +1276,7 @@ func TestShortTokensMatchWithExplicitPrefixes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertTextMatches(t, got, textSearchMatches("a", client.SessionTextMatchKindUser, "b", client.SessionTextMatchKindAgent))
+	assertTextMatches(t, got, textSearchMatches("b", client.SessionTextMatchKindAgent, "a", client.SessionTextMatchKindUser))
 	for _, query := range []string{"P2", "v2"} {
 		got, err := textMatchesIn(connection, query, textSearchLive("a"), false, &topLevelSnapshot{})
 		if err != nil {

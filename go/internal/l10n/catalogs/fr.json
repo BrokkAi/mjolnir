@@ -3454,6 +3454,8 @@
     "Some queued work may already have been accepted; only retry on this exact destination.": "Une partie du travail en file d'attente a peut-être déjà été acceptée ; ne réessayez que vers cette même destination.",
     "Some untracked files could not be read to verify their contents.": "Certains fichiers non suivis n'ont pas pu être lus pour vérifier leur contenu.",
     "Some untracked files could not be read, so their contents cannot be verified before discarding.": "Certains fichiers non suivis n'ont pas pu être lus ; leur contenu ne peut donc pas être vérifié avant l'abandon.",
+    "Sort: Best match": "Tri : meilleure correspondance",
+    "Sort: Most recent": "Tri : plus récent",
     "Source and recovery data retained. Automatic EC2 cleanup is pending for %s; charges may continue until termination is confirmed.": "Source et données de récupération conservées. Le nettoyage EC2 automatique est en attente pour %s ; la facturation peut continuer jusqu'à la confirmation de l'arrêt.",
     "Source and recovery data retained. Automatic EC2 cleanup is pending for the recorded launch token; charges may continue until termination is confirmed.": "Source et données de récupération conservées. Le nettoyage EC2 automatique est en attente pour le jeton de lancement enregistré ; la facturation peut continuer jusqu'à la confirmation de l'arrêt.",
     "Source file, or - for stdin": "Fichier source, ou - pour l'entrée standard",

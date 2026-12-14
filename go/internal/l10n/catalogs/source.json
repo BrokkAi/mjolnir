@@ -15628,6 +15628,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Sort: Best match": {
+      "in": [
+        "internal/tui/resume.go"
+      ]
+    },
+    "Sort: Most recent": {
+      "in": [
+        "internal/tui/resume.go"
+      ]
+    },
     "Source and recovery data retained. Automatic EC2 cleanup is pending for %s; charges may continue until termination is confirmed.": {
       "in": [
         "internal/controller/controller_move_session.go"

@@ -2877,17 +2877,18 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 	return hits, nil
 }
 
-// textSearchMessageLimit is how many message rows one text search reads
-// before it stops. A term common enough to pass this can miss sessions whose
-// only match ranks past it; the person narrows the query, as with the resume
-// dialog's own search.
+// textSearchMessageLimit is how many of the best-ranked message rows one text
+// search reads before it stops. A term common enough to pass this can miss
+// sessions whose only match ranks past it; the person narrows the query, as
+// with the resume dialog's own search.
 const textSearchMessageLimit int64 = 20_000
 
 // SessionTextMatches is the live Mjolnir sessions whose user or agent
 // messages contain every query term, ignoring case; quotes group phrases.
-// User matches take precedence over agent matches. Tool messages never
-// match. Runs SQLite work, so callers on an event loop run it as blocking
-// work.
+// Matches are best match first, by each session's best-ranked message. User
+// matches take precedence over agent matches when classifying a session. Tool
+// messages never match. Runs SQLite work, so callers on an event loop run it
+// as blocking work.
 func SessionTextMatches(query string, live map[string]struct{}, userOnly bool) ([]client.SessionTextMatch, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -2921,7 +2922,7 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 	statement, err := conn.Prepare(`SELECT f.session_id, f.path, m.role, f.kind
          FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
          JOIN files f ON f.session_id = m.session_id
-         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') AND (?4 = 0 OR m.role = 'user') LIMIT ?3`)
+         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') AND (?4 = 0 OR m.role = 'user') ORDER BY rank LIMIT ?3`)
 	if err != nil {
 		return nil, err
 	}
@@ -2942,6 +2943,7 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 		return nil, fmt.Errorf("search the indexed messages: %w", err)
 	}
 	found := map[string]client.SessionTextMatchKind{}
+	order := []string{}
 	for _, row := range rows {
 		if _, isLive := live[row.sessionID]; !isLive || ownership.ownsIndexedChild(row.sessionID, row.path, mjolnirTool, row.kind) {
 			continue
@@ -2950,12 +2952,16 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 		if row.role == "user" {
 			kind = client.SessionTextMatchKindUser
 		}
-		if existing, seen := found[row.sessionID]; !seen || kind < existing {
+		existing, seen := found[row.sessionID]
+		if !seen {
+			order = append(order, row.sessionID)
+		}
+		if !seen || kind < existing {
 			found[row.sessionID] = kind
 		}
 	}
 	matches := make([]client.SessionTextMatch, 0, len(found))
-	for _, sessionID := range slices.Sorted(maps.Keys(found)) {
+	for _, sessionID := range order {
 		matches = append(matches, client.SessionTextMatch{SessionID: sessionID, Kind: found[sessionID]})
 	}
 	return matches, nil

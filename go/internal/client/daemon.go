@@ -703,7 +703,8 @@ func (k *SessionTextMatchKind) UnmarshalText(text []byte) error {
 }
 
 // SessionTextMatch is one live session whose conversation contains a search
-// query.
+// query. A SessionTextSearchPage lists matches best match first, by each
+// session's best-ranked message.
 type SessionTextMatch struct {
 	SessionID string               `json:"session_id"`
 	Kind      SessionTextMatchKind `json:"kind"`
