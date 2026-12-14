@@ -29,7 +29,6 @@ type suspendInvocation string
 
 const (
 	suspendInvocationStandalone suspendInvocation = "Standalone"
-	suspendInvocationWorkspace  suspendInvocation = "Workspace"
 	suspendInvocationParent     suspendInvocation = "Parent"
 	// A close for good of a sub-agent or an orchestrator.
 	suspendInvocationPermanentClose suspendInvocation = "PermanentClose"
@@ -550,15 +549,6 @@ func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string) 
 				r.publishRevision()
 			}
 		}
-		return err
-	}
-	_, err = waitStartedLifecycle(ctx, started)
-	return err
-}
-
-func (r *RuntimeState) suspendWorkspaceMember(ctx context.Context, sessionID string) error {
-	started, err := r.startSuspendSessionOrigin(ctx, sessionID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationWorkspace)
-	if err != nil {
 		return err
 	}
 	_, err = waitStartedLifecycle(ctx, started)

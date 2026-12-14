@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -232,6 +233,7 @@ func TestMacContainerAttachmentsAgreeInMountEditorAndLaunchPlan(t *testing.T) {
 }
 
 func TestASourceThatCannotOverlayIsMountedReadOnlyAndReported(t *testing.T) {
+	skipWhereLocalPodmanSourcesAreNotProbed(t)
 	executor := probeExecutorAnswering("nfs")
 	mounts := []core.AdditionalMount{{Source: "/nfs/share", Destination: "/mnt/share", Access: core.MountAccessCow}}
 
@@ -254,7 +256,17 @@ func TestASourceThatCannotOverlayIsMountedReadOnlyAndReported(t *testing.T) {
 	}
 }
 
+// skipWhereLocalPodmanSourcesAreNotProbed skips a test of the filesystem probe
+// for this computer's own Podman, which a Windows computer does not run.
+func skipWhereLocalPodmanSourcesAreNotProbed(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("this computer's Podman sources are Windows folders, which are not probed")
+	}
+}
+
 func TestAProbeThatCannotAnswerKeepsTheOverlayAndSaysSo(t *testing.T) {
+	skipWhereLocalPodmanSourcesAreNotProbed(t)
 	executor := probeExecutorFailing("stat: cannot read file system information")
 	mounts := []core.AdditionalMount{{Source: "/host/cache", Destination: "/mnt/cache", Access: core.MountAccessCow}}
 

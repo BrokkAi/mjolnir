@@ -98,16 +98,6 @@ func TestWorkspaceAndProjectMutationsRefuseUpgradeDraining(t *testing.T) {
 			t.Fatalf("%s %s: status = %d, want 503: %s", route.method, route.path, response.Code, response.Body.String())
 		}
 	}
-	cancelClose := request(app, http.MethodDelete, "/api/v1/workspaces/sample/close", apiBearer, "")
-	// Cancelling an in-flight close is never refused as a handoff during drain;
-	// it reaches the backend (FakeBackend has no active close implementation).
-	body := jsonBody(t, cancelClose)
-	if code, present := body["code"]; present && code != nil {
-		t.Fatalf("code = %v, want none", code)
-	}
-	if body["error"] != "workspace close cancellation is unavailable" {
-		t.Fatalf("error = %v", body["error"])
-	}
 	if call, ok, _ := server.bundles.TryRecv(); ok {
 		t.Fatalf("a refused bundle reached the backend: %+v", call)
 	}

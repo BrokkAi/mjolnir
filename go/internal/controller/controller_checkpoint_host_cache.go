@@ -985,7 +985,7 @@ func loadPackReaderIntoBareRepo(host hostCacheTarget, cacheRepo string, packRead
 		if info, err := os.Stat(cacheRepo); err != nil || !info.IsDir() {
 			return false, nil
 		}
-		command := core.NewCommandSpec("git", []string{"-C", cacheRepo, "index-pack", "--stdin"}).
+		command := core.NewCommandSpec("git", checkpoint.HostGitArguments([]string{"-C", cacheRepo, "index-pack", "--stdin"})).
 			WithPurpose("load OriginDelta pack into local clone cache")
 		output, err := executor.ExecuteWithStdin(&command, packReader)
 		if err != nil {

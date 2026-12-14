@@ -243,6 +243,7 @@ func SpawnSessionProxy(spec *core.CommandSpec, lease *core.SshSessionLease) (*Pr
 	if registration := registeredInProcessProxy(spec.Program); registration != nil {
 		return spawnInProcessProxy(spec, registration)
 	}
+	spec = spec.OnThisHost()
 	command := exec.Command(spec.Program, spec.Args...)
 	if spec.ClearEnv || len(spec.Env) > 0 || len(spec.EnvRemove) > 0 {
 		command.Env = proxyEnvironment(spec)
@@ -264,6 +265,7 @@ func SpawnSessionProxy(spec *core.CommandSpec, lease *core.SshSessionLease) (*Pr
 	if spec.Cwd != nil {
 		command.Dir = *spec.Cwd
 	}
+	core.ApplyLocalPodmanConnection(command, spec)
 	// Its own process group, so the whole tree can be torn down at once.
 	setProxyProcessGroup(command)
 	var pipes [6]*os.File

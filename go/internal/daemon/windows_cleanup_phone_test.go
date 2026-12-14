@@ -266,7 +266,7 @@ func TestWorkspaceCloseRefusesWindowsMemberWithoutHostContact(t *testing.T) {
 	}
 	state := testRuntimeStateLoadingTheStore(t)
 	err = state.CloseWorkspace(t.Context(), workspace.ID)
-	if err == nil || !strings.Contains(err.Error(), "suspend is not yet supported on Windows targets") {
+	if err == nil || !strings.Contains(err.Error(), "still has open sessions") {
 		t.Fatalf("workspace close = %v", err)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {

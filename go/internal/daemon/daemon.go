@@ -319,9 +319,7 @@ type RuntimeState struct {
 	// session. See `maybe_recover_fenced_in_place_move`.
 	fencedMoveRecovery async.Mutex[map[string]fencedMoveRecoveryState]
 	sourceStopRecovery async.Mutex[map[string]sourceStopRecoveryState]
-	// Archive refusals for unchanged session records, reset on daemon restart.
-	workspaceCloses async.Mutex[map[string]*atomic.Bool]
-	loginTerminals  async.Mutex[map[string]loginInput]
+	loginTerminals     async.Mutex[map[string]loginInput]
 	// sessionTerminals is the input connections of the session terminals
 	// viewers are attached to (daemon_session_terminal.go).
 	sessionTerminals async.Mutex[map[string]*sessionTerminalLink]

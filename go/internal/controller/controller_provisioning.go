@@ -1090,7 +1090,8 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 			}
 			exact = &buildcache.ExactCheckout{Destination: destination, Commit: session.Checkout.Commit}
 		}
-		preparedCache, err = buildcache.Prepare(&target, sessionID, bundle, &runtimeMounts, githubToken, exact, executor)
+		preparedCache, err = buildcache.Prepare(&target, sessionID, bundle, &runtimeMounts, githubToken, exact,
+			workerstaging.PublishHostWorker, executor)
 		if err != nil {
 			return provisionedTarget{}, err
 		}

@@ -437,7 +437,8 @@ esac
 	if ssh != nil {
 		command = core.SSHCommand(core.SshTrafficClassControl, ssh, args)
 	} else {
-		command = core.NewCommandSpec(args[0], args[1:])
+		command = core.NewCommandSpec(args[0], args[1:]).
+			WithWindowsHostSteps(core.HostStopContainer{Session: sessionID, Container: locator.ContainerID})
 	}
 	command = command.WithPurpose("stop exact Podman session container without removing storage").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageStoppingTarget}).
@@ -540,6 +541,7 @@ esac
 		purpose: "remove exact stopped Podman session container",
 		stage:   core.ProvisionStage{Kind: core.ProvisionStageRemovingContainer},
 		argv:    []string{"sh", "-c", removeContainerScript, "mj-remove-container", containerID, sessionID},
+		windows: core.HostRemoveContainer{Session: sessionID, Container: containerID},
 	}}
 	removingStorage := core.ProvisionStage{Kind: core.ProvisionStageRemovingStorage}
 	switch workspaceStorage.EffectiveKind() {
@@ -549,6 +551,7 @@ esac
 			purpose: "remove exact Podman session workspace volume",
 			stage:   removingStorage,
 			argv:    []string{"sh", "-c", script, "mj-remove-volume", workspaceStorage.Name, sessionID},
+			windows: core.HostRemoveVolume{Session: sessionID, Volume: workspaceStorage.Name, What: "Podman workspace volume"},
 		})
 	case core.TargetsPodmanWorkspaceLocatorHostPath:
 		helper := core.JoinRemoteCommand(workspaceStorage.Helper)
@@ -569,6 +572,7 @@ esac
 			purpose: "remove exact helper-managed Podman session workspace",
 			stage:   removingStorage,
 			argv:    []string{"sh", "-c", script, "mj-remove-host-workspace", workspaceStorage.Resource},
+			windows: core.HostRemoveWorkspace{Helper: workspaceStorage.Helper, Resource: workspaceStorage.Resource},
 		})
 	case core.TargetsPodmanWorkspaceLocatorContainerLayer:
 	}
@@ -578,13 +582,18 @@ esac
 		purpose: "remove exact Podman session temporary volume",
 		stage:   removingStorage,
 		argv:    []string{"sh", "-c", temporaryCleanup, "mj-remove-temporary-volume", temporaryVolume, sessionID},
+		windows: core.HostRemoveVolume{Session: sessionID, Volume: temporaryVolume, What: "Podman temporary volume"},
 	})
 	if removeSharedCache {
-		steps = append(steps, podmanCleanupStep{
+		snapshot := podmanCleanupStep{
 			purpose: "remove Podman session Git cache snapshot",
 			stage:   core.ProvisionStage{Kind: core.ProvisionStageCleaningCache},
 			argv:    []string{"rm", "-rf", "--", ".cache/mjolnir/git/sessions/" + sessionID},
-		})
+		}
+		if home, ok := core.UserHome(); ok {
+			snapshot.windows = core.HostRemoveTree{Path: filepath.Join(home, ".cache", "mjolnir", "git", "sessions", sessionID)}
+		}
+		steps = append(steps, snapshot)
 	}
 	var commands []core.CommandSpec
 	if ssh != nil {
@@ -601,6 +610,9 @@ esac
 	} else {
 		for index, step := range steps {
 			command := core.NewCommandSpec(step.argv[0], step.argv[1:]).WithPurpose(step.purpose).WithStage(step.stage)
+			if step.windows != nil {
+				command = command.WithWindowsHostSteps(step.windows)
+			}
 			// Only the container's removal reports warnings on success.
 			if index == 0 {
 				command = command.WithWarnOnStderr()
@@ -620,6 +632,8 @@ type podmanCleanupStep struct {
 	purpose string
 	stage   core.ProvisionStage
 	argv    []string
+	// windows is the step for a Windows controller's own Podman.
+	windows core.HostStep
 }
 
 // CleanupTargetIsConfirmedAbsent confirms that a container is absent after
@@ -735,7 +749,15 @@ esac
 	if ssh != nil {
 		command = core.SSHCommandOwned(core.SshTrafficClassControl, ssh, args)
 	} else {
-		command = core.NewCommandSpec(args[0], args[1:])
+		absent := core.HostConfirmAbsent{Container: containerID, TemporaryVolume: ContainerTemporaryVolumeName(containerID)}
+		switch workspaceStorage.EffectiveKind() {
+		case core.TargetsPodmanWorkspaceLocatorVolume:
+			absent.Volume = workspaceStorage.Name
+		case core.TargetsPodmanWorkspaceLocatorHostPath:
+			absent.Helper, absent.Resource = workspaceStorage.Helper, workspaceStorage.Resource
+		case core.TargetsPodmanWorkspaceLocatorContainerLayer:
+		}
+		command = core.NewCommandSpec(args[0], args[1:]).WithWindowsHostSteps(absent)
 	}
 	return command.WithPurpose("confirm exact Podman session resources are absent")
 }
