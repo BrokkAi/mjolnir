@@ -309,3 +309,87 @@ test('forwarded responses own their upstream body stream and propagate cancellat
   assert.equal(noContent.status, 204);
   assert.equal(noContent.body, null);
 });
+
+test('a scoped action is refused if the selected connection changes during admission', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }),
+    env: process.env,
+    load: async () => ({
+      activeId: 'remote-1',
+      remotes: [
+        { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: 'mj_session=first' },
+        { id: 'remote-2', name: 'second', origin: 'http://second.invalid', cookie: 'mj_session=second' },
+      ],
+    }),
+    save: async () => undefined,
+    onChange: () => undefined,
+  });
+  await connections.start();
+
+  let releaseAdmission!: () => void;
+  let admissionStarted!: () => void;
+  const started = new Promise<void>(resolve => { admissionStarted = resolve; });
+  const admission = new Promise<void>(resolve => { releaseAdmission = resolve; });
+  connections.settled = async () => {
+    admissionStarted();
+    await admission;
+  };
+  let sends = 0;
+  const response = forward(
+    new Request('mj://app/api/v1/action', { method: 'POST', body: 'do it' }),
+    connections,
+    async () => {
+      sends++;
+      return new Response('sent');
+    },
+    { current: () => connections.selectedId === 'remote-1' },
+  );
+
+  await started;
+  await connections.select('remote-2');
+  releaseAdmission();
+
+  const refused = await response;
+  assert.equal(refused.status, 409);
+  assert.equal(sends, 0);
+});
+
+test('a scoped request retries an ambiguous transport failure only with idempotent opt-in', async () => {
+  async function run(retryOnTransportError: boolean | undefined): Promise<number> {
+    const connections = new Connections({
+      fetch: async () => new Response(null, { status: 204 }),
+      findLocal: async () => ({ path: 'mj', prefix: [] }),
+      env: process.env,
+      // Start on a remote to avoid discovery or a listener; below, model a
+      // selected local target so the scoped retry policy is exercised.
+      load: async () => ({
+        activeId: 'remote-1',
+        remotes: [{ id: 'remote-1', name: 'first', origin: 'http://daemon.invalid', cookie: null }],
+      }),
+      save: async () => undefined,
+      onChange: () => undefined,
+    });
+    await connections.start();
+    Object.defineProperty(connections, 'activeIsLocal', { get: () => true });
+    connections.target = () => ({ origin: 'http://daemon.invalid', cookie: null });
+    connections.refreshLocal = async () => undefined;
+
+    let sends = 0;
+    const response = await forward(
+      new Request('mj://app/api/v1/action', { method: 'POST', body: 'do it' }),
+      connections,
+      async () => {
+        sends++;
+        if (sends === 1) throw new Error('connection reset after delivery');
+        return new Response('retried');
+      },
+      { current: () => true, retryOnTransportError },
+    );
+    assert.equal(response.status, retryOnTransportError ? 200 : 502);
+    return sends;
+  }
+
+  assert.equal(await run(undefined), 1);
+  assert.equal(await run(true), 2);
+});

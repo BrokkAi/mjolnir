@@ -1443,6 +1443,7 @@
     "The keep directory holds %s that will not be saved on suspend.": "Le répertoire de conservation contient %s qui ne seront pas enregistrés à la suspension.",
     "The quickest way is Tailscale: with MagicDNS and HTTPS certificates turned on for your tailnet, Mjolnir serves the Web UI to your other devices by itself, and this window shows a code to scan.": "Le plus rapide est Tailscale : avec MagicDNS et les certificats HTTPS activés pour votre tailnet, Mjolnir sert lui-même l'interface web à vos autres appareils, et cette fenêtre affiche un code à scanner.",
     "The recording failed.": "L'enregistrement a échoué.",
+    "The selected daemon changed.": "Le démon sélectionné a changé.",
     "The server reports that this replacement is not currently available.": "Le serveur indique que ce remplacement n'est pas disponible pour le moment.",
     "The server returned an invalid session detail row": "Le serveur a renvoyé une ligne de détail de session non valide",
     "The session failed.": "La session a échoué.",

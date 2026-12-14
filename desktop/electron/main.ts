@@ -394,7 +394,7 @@ function createWindow(): void {
     backgroundColor: appearance.backgroundColor,
     title: 'Mjolnir',
     ...(process.platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } }
+      ? { titleBarStyle: 'hiddenInset' as const, titleBarOverlay: true, trafficLightPosition: { x: 14, y: 14 } }
       : { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#00000000', symbolColor: appearance.symbolColor, height: 40 }, autoHideMenuBar: true, icon: join(__dirname, '..', 'build', 'icon.png') }),
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'), contextIsolation: true,
@@ -654,21 +654,30 @@ function keepUpdated(): void {
 }
 
 async function setOperatorAwayFromMain(): Promise<void> {
-  const target = connections.target();
-  if (!target?.cookie) return;
   try {
     // A screen lock belongs to the daemon selected when it happened.
-    const response = await daemonFetch(`${target.origin}/api/v1/actions`, {
+    if (connections.selectedId === null) await connections.start();
+    const id = connections.selectedId;
+    const request = new Request(`${APP_ORIGIN}/api/v1/actions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', cookie: target.cookie },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'set-operator-away', away: true }),
-      redirect: 'manual',
     });
-    await connections.noteCookies(target.origin, response);
-    await response.arrayBuffer().catch(() => undefined);
-    if (!response.ok) console.warn('Could not mark daemon AFK on screen lock:', response.status);
+    const response = await forward(request, connections, daemonFetch, {
+      current: () => id === connections.selectedId,
+      retryOnTransportError: true,
+    });
+    if (response.ok) {
+      await response.body?.cancel();
+      return;
+    }
+    const result = await response.json().catch(() => null) as { error?: string } | null;
+    throw new Error(result?.error || `HTTP ${response.status}`);
   } catch (error) {
     console.warn('Could not mark daemon AFK on screen lock:', error);
+    const text = tf('Could not go AFK: %s', error instanceof Error ? error.message : String(error));
+    // A toast could expire before the operator unlocks the screen.
+    await dialog.showMessageBox({ type: 'warning', message: text });
   }
 }
 

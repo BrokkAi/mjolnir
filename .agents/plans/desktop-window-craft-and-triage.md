@@ -20,6 +20,9 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 - [x] (2026-12-14 20:50Z) Milestone 1 implemented and focused checks/builds passed (l10n, web+desktop typecheck, 29/29 desktop unit tests, 6/6 events unit tests, web+desktop builds); pending full web suite, pre-push review, and push.
 - [ ] Milestone 2: Implement macOS template + raster tray icons, `TrayController`, `GlobalShortcutManager`, connection-scoped actionable `NotificationManager` (#2138), Windows taskbar overlay badge, Desktop Settings UI card, dictation no-session toast fallback, unit tests, l10n updates, validation, review, and push.
 
+- [x] Addressed window review findings. Native controls share the Window Controls Overlay insets across platforms. Restored windows fit the display with greatest overlap. Desktop streaming stays active in the background. Wake reconnects only known terminal IDs. Main sends lock AFK through the proxy, checking connection selection on each attempt and displaying failures.
+- [ ] Add syntax highlighting to desktop diffs, keeping the existing patch and line selection behavior.
+
 ## Surprises & Discoveries
 
 - Observation: `operator_away` on the daemon is durable global state with a monotonic `operator_away_revision` counter, not a per-window or compare-and-set value (`go/internal/daemon/daemon_snapshot.go:522-579`, `go/internal/server/server_actions.go:381-385`). Electron 45 emits `powerMonitor` `lock-screen`/`unlock-screen` only on macOS and Windows, not Linux.
@@ -91,7 +94,7 @@ Wire these into `desktop/electron/main.ts`, `desktop/electron/preload.ts`, and `
   - Use CSS Window Controls Overlay `env(titlebar-area-x, 0px)` and `env(titlebar-area-width, 100vw)` on Windows/Linux Electron windows so `TitleBar` reserves exact safe space for native window controls on either side.
   - Add a top `.drag-region` strip to the signed-out `LoginView` wrapper in `App.tsx`.
   - Sync the resolved `'dark' | 'light'` theme to `bridge.setTheme(...)` on mount, theme changes, and `prefers-color-scheme` changes.
-  - Subscribe to `bridge.onPowerEvent` in `App.tsx`: on `'resume'`, call `useSessionStore.getState().reconnectAfterResume()` and trigger terminal frame reconnects; on `'lock-screen'`, if `desktopPrefs.afkOnLock` is true and connected and `!operatorAwayShown()`, call `goAfk()`.
+  - Subscribe to `bridge.onResume` to reconnect the runtime stream and mounted terminals. Main handles lock independently of the window.
 - Add `desktop/src/app/DesktopSettings.tsx` (initially showing the macOS/Windows `Go AFK when screen locks` toggle; Milestone 2 adds tray, hotkey, and notification controls to the same card) and mount it in `desktop/src/app/Pages.tsx` when `route.name === 'settings' && route.path.length === 0 && bridge`.
 - Add pure unit tests in `desktop/test/windowState.test.ts`, `desktop/test/contextMenu.test.ts`, `desktop/test/crashRecovery.test.ts`, and `desktop/test/prefs.test.ts`, plus a focused Vitest test for `ViewerEventStream.reconnectNow` in `web/src/`. Update l10n catalogs (`source`, `es`, `fr`, `pt-BR`) and rebuild `go/internal/server/data/web/dist`.
 

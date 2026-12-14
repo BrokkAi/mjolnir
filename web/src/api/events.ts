@@ -68,7 +68,8 @@ export class ViewerEventStream {
   ) {
     this.env = {
       EventSource: env.EventSource ?? globalThis.EventSource,
-      isVisible: env.isVisible ?? (() => typeof document === 'undefined' || !document.hidden),
+      // Native alerts and the tray still consume the feed with the window hidden.
+      isVisible: env.isVisible ?? (() => typeof document === 'undefined' || !document.hidden || 'mjDesktop' in window),
       isOnline: env.isOnline ?? (() => typeof navigator === 'undefined' || navigator.onLine),
     };
     this.onVisibility = this.onVisibility.bind(this);

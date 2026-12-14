@@ -146,6 +146,11 @@ export class Connections {
     return this.activeId === LOCAL_ID;
   }
 
+  /** The selected connection, including a local daemon still being discovered. */
+  get selectedId(): string | null {
+    return this.activeId;
+  }
+
   /**
    * Find the local daemon again and sign in to it. Concurrent callers share
    * one attempt. Never rejects: a failure is kept for the window to show.

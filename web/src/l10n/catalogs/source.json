@@ -2198,6 +2198,7 @@
     },
     "Could not go AFK: %s": {
       "in": [
+        "desktop/electron/main.ts",
         "desktop/src/app/Away.tsx"
       ]
     },
@@ -6307,6 +6308,11 @@
     "The recording failed.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "The selected daemon changed.": {
+      "in": [
+        "desktop/electron/proxy.ts"
       ]
     },
     "The server reports that this replacement is not currently available.": {

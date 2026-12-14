@@ -8,11 +8,14 @@ const displays = [{ x: 0, y: 0, width: 1920, height: 1080 }, { x: -1280, y: 0, w
 test('restore on connected, disconnected and small displays', () => {
   const saved = { x: -1200, y: 50, width: 1000, height: 700 };
   assert.deepEqual(resolveInitialBounds(saved, displays), { ...saved, minWidth: 900, minHeight: 600 });
+  assert.deepEqual(resolveInitialBounds({ x: 1800, y: 50, width: 1500, height: 950 }, [displays[0]!]), { x: 420, y: 50, width: 1500, height: 950, minWidth: 900, minHeight: 600 });
+  assert.deepEqual(resolveInitialBounds({ x: -500, y: 0, width: 1000, height: 700 }, displays), { x: 0, y: 0, width: 1000, height: 700, minWidth: 900, minHeight: 600 });
+  assert.deepEqual(resolveInitialBounds({ x: -800, y: 0, width: 1000, height: 700 }, displays), { x: -1000, y: 0, width: 1000, height: 700, minWidth: 900, minHeight: 600 });
   assert.deepEqual(resolveInitialBounds({ ...saved, x: 5000 }, displays), { x: 460, y: 190, width: 1000, height: 700, minWidth: 900, minHeight: 600 });
   assert.deepEqual(resolveInitialBounds(undefined, [{ x: 0, y: 0, width: 800, height: 500 }]), { width: 800, height: 500, minWidth: 800, minHeight: 500 });
-  assert.deepEqual(resolveInitialBounds({ x: 1950, y: 0, width: 700, height: 400 }, [displays[0]!, { x: 1920, y: 0, width: 800, height: 500 }]), { x: 1950, y: 0, width: 800, height: 500, minWidth: 800, minHeight: 500 });
+  assert.deepEqual(resolveInitialBounds({ x: 1950, y: 0, width: 700, height: 400 }, [displays[0]!, { x: 1920, y: 0, width: 800, height: 500 }]), { x: 1920, y: 0, width: 800, height: 500, minWidth: 800, minHeight: 500 });
   assert.deepEqual(resolveInitialBounds(saved, []), { width: 1000, height: 700, minWidth: 900, minHeight: 600 });
-  assert.deepEqual(resolveInitialBounds({ x: -880, y: -10, width: 1000, height: 700 }, [displays[0]!]), { x: -880, y: 0, width: 1000, height: 700, minWidth: 900, minHeight: 600 });
+  assert.deepEqual(resolveInitialBounds({ x: -880, y: -10, width: 1000, height: 700 }, [displays[0]!]), { x: 0, y: 0, width: 1000, height: 700, minWidth: 900, minHeight: 600 });
 });
 test('zoom, appearance and strict normalization', () => {
   assert.equal(clampZoomLevel(NaN), 0);

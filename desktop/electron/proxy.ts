@@ -78,7 +78,13 @@ export function isDaemonPath(pathname: string): boolean {
   return pathname.startsWith('/api/') || pathname.startsWith('/auth/');
 }
 
-export async function forward(request: Request, connections: Connections, fetchImpl: Fetch): Promise<Response> {
+interface ForwardScope {
+  current(): boolean;
+  /** Only idempotent scoped actions may be sent again after a lost response. */
+  retryOnTransportError?: boolean;
+}
+
+export async function forward(request: Request, connections: Connections, fetchImpl: Fetch, scope?: ForwardScope): Promise<Response> {
   const url = new URL(request.url);
   const headers = new Headers(request.headers);
   for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);
@@ -89,6 +95,7 @@ export async function forward(request: Request, connections: Connections, fetchI
   let used: Target | null = null;
   const send = async (): Promise<Response | null> => {
     await connections.settled();
+    if (scope && !scope.current()) return failure(409, t('The selected daemon changed.'));
     const target = connections.target();
     used = target;
     if (!target) return null;
@@ -110,7 +117,7 @@ export async function forward(request: Request, connections: Connections, fetchI
    */
   const recover = async (): Promise<void> => {
     await connections.settled();
-    if (connections.target() === used) await connections.refreshLocal();
+    if ((!scope || scope.current()) && connections.target() === used) await connections.refreshLocal();
   };
 
   let response: Response | null;
@@ -126,7 +133,9 @@ export async function forward(request: Request, connections: Connections, fetchI
     }
   } catch (error) {
     if (request.signal.aborted) throw error;
-    if (!connections.activeIsLocal) return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
+    if (!connections.activeIsLocal || (scope && !scope.retryOnTransportError)) {
+      return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
+    }
     // Nothing answered at the local address: the daemon stopped, or restarted
     // on another port. Find (and if needed start) it, then try once more. A
     // connection that was never made delivered nothing, so this is safe for

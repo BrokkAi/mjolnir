@@ -30,13 +30,23 @@ export function resolveInitialBounds(saved: WindowBounds | undefined, displays: 
     return { width: clamp(Math.round(w), minWidth, aw), height: clamp(Math.round(h), minHeight, ah), minWidth, minHeight };
   };
   if (!validBounds(saved)) return fit(defaults.width, defaults.height, primary);
-  const display = displays.find(d => Math.min(saved.x + saved.width, d.x + d.width) - Math.max(saved.x, d.x) >= Math.min(120, Math.round(saved.width)) && Math.min(saved.y + saved.height, d.y + d.height) - Math.max(saved.y, d.y) >= Math.min(60, Math.round(saved.height)) && saved.y >= d.y - 20 && saved.y <= d.y + d.height - 40);
+  let display: DisplayRect | undefined;
+  let largestOverlap = 0;
+  for (const area of displays) {
+    const width = Math.max(0, Math.min(saved.x + saved.width, area.x + area.width) - Math.max(saved.x, area.x));
+    const height = Math.max(0, Math.min(saved.y + saved.height, area.y + area.height) - Math.max(saved.y, area.y));
+    const overlap = width * height;
+    if (overlap > largestOverlap) {
+      largestOverlap = overlap;
+      display = area;
+    }
+  }
   if (!display) {
     const size = fit(saved.width, saved.height, primary);
     return { x: Math.round(primary.x + (primary.width - size.width) / 2), y: Math.round(primary.y + (primary.height - size.height) / 2), ...size };
   }
   const size = fit(saved.width, saved.height, display);
-  return { x: Math.round(clamp(saved.x, display.x - size.width + Math.min(120, size.width), display.x + display.width - Math.min(120, size.width))), y: Math.round(clamp(saved.y, display.y, Math.max(display.y, display.y + display.height - 60))), ...size };
+  return { x: Math.round(clamp(saved.x, display.x, display.x + display.width - size.width)), y: Math.round(clamp(saved.y, display.y, display.y + display.height - size.height)), ...size };
 }
 export function normalizeWindowState(raw: unknown): PersistedWindowState {
   if (raw === null || typeof raw !== 'object') return {};

@@ -55,6 +55,8 @@ describe('ViewerEventStream.reconnectNow', () => {
 
   afterEach(() => {
     stream.stop();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -127,6 +129,47 @@ describe('ViewerEventStream.reconnectNow', () => {
 
     expect(TestEventSource.instances).toHaveLength(2);
     expect(TestEventSource.instances[1].url).toContain('since=inc%3A1');
+  });
+
+  it('honors a hidden wake reconnect when connectivity returns', () => {
+    vi.stubGlobal('mjDesktop', {});
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    stream = new ViewerEventStream(
+      { getCursor: () => cursor, onFrame: () => {}, onStatus: () => {} },
+      { EventSource: TestEventSource as unknown as typeof EventSource, isOnline: () => online },
+    );
+    stream.start();
+    const previous = TestEventSource.instances[0];
+    online = false;
+
+    stream.reconnectNow();
+    expect(previous.closed).toBe(true);
+    expect(TestEventSource.instances).toHaveLength(1);
+
+    online = true;
+    window.dispatchEvent(new Event('online'));
+
+    expect(TestEventSource.instances).toHaveLength(2);
+    expect(TestEventSource.instances[1].url).toContain('since=inc%3A1');
+    TestEventSource.instances[1].emit('error');
+    vi.advanceTimersByTime(MIN_BACKOFF_MS);
+    expect(TestEventSource.instances).toHaveLength(3);
+  });
+
+  it('keeps ordinary hidden-tab retries paused until the tab is visible', () => {
+    stream.start();
+    visible = false;
+    TestEventSource.instances[0].emit('error');
+
+    online = false;
+    window.dispatchEvent(new Event('offline'));
+    online = true;
+    window.dispatchEvent(new Event('online'));
+    expect(TestEventSource.instances).toHaveLength(1);
+
+    visible = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(TestEventSource.instances).toHaveLength(2);
   });
 
   it('preserves a pending fresh-snapshot reset across reconnectNow', () => {

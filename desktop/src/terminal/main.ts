@@ -19,6 +19,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { ApiError, rawFetch } from '@/api/client';
 import { startLanguage, t, tf } from '@/l10n';
+import { terminalResumeAction } from './resume';
 import './terminal.css';
 
 /** One line of the stream (`server.SessionTerminalFrame`). */
@@ -391,17 +392,19 @@ window.addEventListener('message', event => {
   const data = event.data as { source?: unknown; command?: unknown; type?: unknown } | null;
   if (event.source === window.parent && data?.type === 'mj-system-resume') {
     if (disposed || phase === 'ended') return;
+    const action = terminalResumeAction(shell !== null, retryTimer !== null, attempt !== null);
+    if (action === 'defer') return;
     failures = 0;
-    if (retryTimer !== null) {
-      window.clearTimeout(retryTimer);
+    if (action === 'reattach') {
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
       retryTimer = null;
       attempt = null;
       attach();
-    } else if (attempt) {
+    } else if (action === 'abort') {
       phase = 'attaching';
       reconnectRequested = true;
-      attempt.abort();
-    } else {
+      attempt?.abort();
+    } else if (action === 'attach') {
       attach();
     }
     return;
