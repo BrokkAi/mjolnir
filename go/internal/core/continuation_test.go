@@ -54,22 +54,34 @@ func TestMirrorReplayIdentityPreservesGeneratedAndSubagentMetadata(t *testing.T)
 		}
 		id = next
 	}
-	// Legacy caller-supplied IDs that happen to start with mirror-replay- must
-	// remain valid ordinary command IDs, and must replay cleanly.
-	for _, legacy := range []string{"mirror-replay-draft", "mirror-replay-01-foo", "mirror-replay-1-abc"} {
+	// Legacy caller-supplied IDs (<=128 bytes) that happen to start with
+	// mirror-replay- must remain valid ordinary command IDs both directly and
+	// after replay or restart.
+	for _, legacy := range []string{
+		"mirror-replay-draft",
+		"mirror-replay-01-foo",
+		"mirror-replay-1-abc",
+		"mirror-replay-1-mirror-replay-2-original-turn",
+		"mirror-replay-1-auto-continue-restart-1-original-turn",
+	} {
 		if !ValidCommandID(legacy) {
 			t.Fatalf("legacy caller ID %q rejected", legacy)
 		}
-		replayedLegacy := MirrorReplayCommandID(legacy)
-		if !ValidCommandID(replayedLegacy) {
+		if restartedLegacy := RestartContinuationID(legacy); !ValidCommandID(restartedLegacy) {
+			t.Fatalf("restarted legacy ID %q rejected", restartedLegacy)
+		}
+		if replayedLegacy := MirrorReplayCommandID(legacy); !ValidCommandID(replayedLegacy) {
 			t.Fatalf("replayed legacy ID %q rejected", replayedLegacy)
 		}
 	}
 	if ValidCommandID("mirror-replay-1-" + strings.Repeat("m", 129)) {
 		t.Fatal("129-byte replay root is valid")
 	}
-	if ValidCommandID("auto-continue-restart-1-mirror-replay-1-auto-continue-restart-1-original-turn") {
-		t.Fatal("nested restart+replay+restart is valid")
+	if ValidCommandID("auto-continue-restart-1-mirror-replay-1-auto-continue-restart-1-" + strings.Repeat("m", 100)) {
+		t.Fatal("oversized nested restart+replay+restart is valid")
+	}
+	if ValidCommandID("auto-continue-restart-1-auto-continue-restart-1-original-turn") {
+		t.Fatal("directly nested restart is valid")
 	}
 
 	// Restarting a replayed prompt keeps the mirror-replay envelope inside the
