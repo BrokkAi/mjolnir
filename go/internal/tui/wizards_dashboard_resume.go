@@ -233,9 +233,9 @@ func (d *DashboardState) requestMovePreparationForReview(wizard *ResumeWizard) D
 
 // submitPreparedMove hands the exact reviewed selection to the CLI lifecycle.
 func (d *DashboardState) submitPreparedMove(wizard *ResumeWizard) DashboardAction {
-	selection := &wizard.preparation.Selection
-	wizard.confirmationGeneration++
-	generation := wizard.confirmationGeneration
+	prepared := *wizard.preparation
+	wizard.preparation = &prepared
+	selection := &prepared.Selection
 	queue := core.ResumeQueueDispositionStart
 	if wizard.discardQueue {
 		queue = core.ResumeQueueDispositionDiscard
@@ -257,7 +257,7 @@ func (d *DashboardState) submitPreparedMove(wizard *ResumeWizard) DashboardActio
 		ClearResourceAllocation: selection.ClearResourceAllocation,
 		Queue:                   &queue,
 		PreparedMove:            wizard.preparation,
-		ConfirmationGeneration:  generation,
+		ExpectedProvider:        wizard.picker.profile.ExpectedProvider,
 	}
 	wizard.form.SetSubmissionPending(true)
 	d.mode = ModeResume{wizard}
@@ -291,22 +291,6 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 				wizard.preparation = nil
 				return d.startMovePreparation(wizard)
 			}
-		}
-		if provider := wizard.picker.profile.ExpectedProvider; provider != nil {
-			if wizard.picker.profileSelectionRequest != nil {
-				d.mode = ModeResume{wizard}
-				return DashboardActionNone{}
-			}
-			if selection.ProfileID == nil || selection.TargetTemplateID == nil || selection.SessionID != wizard.sessionID || *selection.ProfileID != profileID || *selection.TargetTemplateID != targetTemplateID {
-				return d.rejectMoveReviewSelection(wizard, nil)
-			}
-			d.invalidateSessionPreflight()
-			generation := d.SessionPreflightGeneration()
-			id, target, session := profileID, targetTemplateID, wizard.sessionID
-			request := client.ProviderProfileSelectionRequest{Provider: provider, ProfileID: &id, TargetTemplateID: &target, MoveSessionID: &session}
-			wizard.picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request, MovePreparation: wizard.preparation, MoveDiscardQueue: wizard.discardQueue}
-			d.mode = ModeResume{wizard}
-			return DashboardActionSelectProviderProfile{Request: request, Generation: generation}
 		}
 		return d.submitPreparedMove(wizard)
 	}
@@ -487,9 +471,9 @@ func (d *DashboardState) SetMovePreparationFailed(sessionID string, requestID ui
 
 // TakeMovePreparation validates the exact pending review again at the
 // synchronous boundary before the CLI begins its lifecycle operation.
-func (d *DashboardState) TakeMovePreparation(sessionID string, expected *core.MovePreparation, generation uint64) *core.MovePreparation {
+func (d *DashboardState) TakeMovePreparation(sessionID string, expected *core.MovePreparation) *core.MovePreparation {
 	mode, ok := d.mode.(ModeResume)
-	if !ok || !mode.moving || mode.sessionID != sessionID || expected == nil || mode.preparation != expected || !mode.form.SubmissionPending() || generation != mode.confirmationGeneration {
+	if !ok || !mode.moving || mode.sessionID != sessionID || expected == nil || mode.preparation != expected || !mode.form.SubmissionPending() {
 		return nil
 	}
 	wizard := mode.ResumeWizard

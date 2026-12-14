@@ -373,9 +373,12 @@ test('move prepares against a destination and confirms with the preparation', as
       subagents: { mode: 'native' },
     });
 
+    const selectionChecks = server.requests('POST', '/api/v1/profiles/select').length;
     await page.getByRole('button', { name: 'Confirm move' }).click();
     await expect.poll(() => postedActions(server).filter(body => body.action === 'move').length).toBe(1);
+    expect(server.requests('POST', '/api/v1/profiles/select')).toHaveLength(selectionChecks);
     const move = postedActions(server).find(body => body.action === 'move');
+    expect(move.request.expected_provider).toEqual({ Other: 'fake' });
     expect(move.request.preparation.fingerprint).toBe('fp-1');
     expect(move.request.preparation.selection.profile_id).toBe('p1');
     expect(move.request.acknowledge_interruption).toBe(false);

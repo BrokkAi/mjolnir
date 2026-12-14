@@ -416,6 +416,26 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 	return d.skipInitialProfile()
 }
 
+// ReopenMoveAfterProviderChange offers a fresh choice only for the same live source
+// and only while no other dialog owns the dashboard.
+func (d *DashboardState) ReopenMoveAfterProviderChange(source core.SessionRecord, choice ProfileChoice) bool {
+	if _, ok := d.mode.(ModeDashboard); !ok {
+		return false
+	}
+	current := d.SessionRecord(source.ID)
+	if current == nil || !current.State.IsActive() || current.LastProfile != source.LastProfile || current.TargetTemplateID != source.TargetTemplateID || current.HarnessKind != source.HarnessKind {
+		return false
+	}
+	choice.Invalid = true
+	d.beginMoveOfWithChoice(*current, &choice)
+	if mode, ok := d.mode.(ModeResume); ok && mode.moving && mode.sessionID == source.ID {
+		d.quotaProviders.requestRefresh()
+		d.notices.Set(l10n.F("Selected profile %s is no longer available. Choose a profile again.", choice.ID))
+		return true
+	}
+	return false
+}
+
 // BeginMoveRecovery opens the Move wizard for a retained failure while the
 // source is still live. The failed destination is prefilled so the user can
 // inspect the exact interruption and queue choice before retrying it.

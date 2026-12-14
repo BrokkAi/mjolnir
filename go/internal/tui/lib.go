@@ -517,7 +517,7 @@ type DashboardActionMoveSession struct {
 	SkipKeepPaths []string
 	SessionID     string
 	ProfileID     string
-	// ExpectedProvider validates an automatic provider choice during preparation.
+	// ExpectedProvider pins an automatic provider choice for preparation and confirmation.
 	ExpectedProvider        core.QuotaProvider
 	TargetTemplateID        string
 	AdditionalMounts        []core.AdditionalMount
@@ -528,9 +528,7 @@ type DashboardActionMoveSession struct {
 	PreparationRequestID *uint64
 	// PreparedMove binds a deferred confirmation to the reviewed preparation.
 	PreparedMove *core.MovePreparation
-	// ConfirmationGeneration prevents a deferred handoff after a review edit.
-	ConfirmationGeneration uint64
-	Queue                  *core.ResumeQueueDisposition
+	Queue        *core.ResumeQueueDisposition
 }
 
 // DashboardActionRetryMove retries a retained Move checkpoint, using the

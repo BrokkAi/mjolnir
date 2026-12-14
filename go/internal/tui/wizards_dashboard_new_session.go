@@ -171,22 +171,6 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 	}
 }
 
-// rejectMoveReviewSelection requires a fresh choice before another preparation.
-func (d *DashboardState) rejectMoveReviewSelection(wizard *ResumeWizard, err error) DashboardAction {
-	if err == nil {
-		err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", wizard.destinationProfile()))
-	}
-	invalidateMovePreparation(wizard)
-	d.quotaProviders.requestRefresh()
-	wizard.picker.profile.Invalid = true
-	wizard.step = WizardStepProfile
-	wizard.profileStepSkipped = false
-	wizard.form.Focus(WizardControlProfileList)
-	d.notices.Set(l10n.F("Could not select profile: %s", err))
-	d.mode = ModeResume{wizard}
-	return DashboardActionNone{}
-}
-
 // ApplyProviderProfileSelection: only the current provider request may
 // choose a profile or advance its page.
 func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) DashboardAction {
@@ -197,32 +181,7 @@ func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profil
 			return DashboardActionNone{}
 		}
 		picker.profileSelectionRequest = nil
-		if stamp.Request.ProfileID != nil {
-			request := &stamp.Request
-			preparation := wizard.preparation
-			if generation != d.SessionPreflightGeneration() ||
-				(wizard.step != WizardStepReview && wizard.step != WizardStepLaunching) ||
-				preparation != stamp.MovePreparation || preparation == nil || wizard.preparing ||
-				request.TargetTemplateID == nil || request.MoveSessionID == nil ||
-				*request.MoveSessionID != wizard.sessionID || *request.ProfileID != wizard.destinationProfile() ||
-				*request.TargetTemplateID != wizard.TargetID(d) || wizard.discardQueue != stamp.MoveDiscardQueue ||
-				picker.profile.ExpectedProvider != request.Provider {
-				return DashboardActionNone{}
-			}
-			if err == nil && profileID != *request.ProfileID {
-				err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", *request.ProfileID))
-			}
-			if err != nil {
-				return d.rejectMoveReviewSelection(wizard, err)
-			}
-			if !d.ensureMoveAccount(wizard) {
-				if wizard.picker.profile.Invalid {
-					d.quotaProviders.requestRefresh()
-				}
-				return DashboardActionNone{}
-			}
-			return d.submitPreparedMove(wizard)
-		}
+
 		if generation != d.SessionPreflightGeneration() || wizard.step != WizardStepProfile || picker.effectiveFocusedProvider(d) != stamp.Request.Provider || !picker.providerOffered(d, stamp.Request.Provider) {
 			return DashboardActionNone{}
 		}

@@ -22,6 +22,8 @@ When moving a session, choose an account the same way as in Create. Pick a provi
 - [x] (2026-12-14) Carried the Move choice through Settings and required deliberate reselection after an observed account or provider removal. Focused terminal and full browser checks passed.
 - [x] (2026-12-14) Preserved a sub-agent's fixed target across terminal refreshes and validated current provider membership before preparing an automatic Move. Browser and desktop also check again before dispatching confirmation.
 - [x] (2026-12-14) Kept the resolved browser account during a provider refresh and validated the exact terminal account before submission. Browser and focused Go tests passed, including cancellation and changes during the terminal handoff.
+- [x] (2026-12-14) Received approval to check automatic provider selection in the daemon when it accepts the Move.
+- [x] (2026-12-14) Submitted the prepared account, provider, queue choice, and interruption consent together. Focused checks verified that the daemon rejects a changed provider before acceptance and that the browser and desktop lock the submitted controls.
 - [ ] Complete integrated validation and review, then push the current branch to `origin/master`.
 
 ## Surprises & Discoveries
@@ -48,6 +50,8 @@ Review after the Settings fix found that a provider can remain offered even afte
 
 The next review found that an unrelated browser catalog update could still draw again, and that terminal confirmation could see a cached provider after preparation. Catalog refresh now validates the selected account by ID. Terminal confirmation performs a cancellable read-only check while the wizard owns the preparation, then submits the checked preparation through the existing lifecycle path.
 
+The next review found two gaps in separate confirmation validation. Browser queue and interruption controls could change during the lookup, and membership could change between the lookup and admission in any interface. One Move request now carries the reviewed choices and expected provider to the daemon's existing acceptance checks.
+
 ## Decision Log
 
 - Keep automatic selection scoped to a chosen provider. Create's Auto (Primary) operates across configured primary models. A Move starts from an existing session and defaults to its current profile when available. This keeps the default predictable and lets users opt into automatic selection by choosing a provider. 2026-12-14, Codex.
@@ -55,6 +59,7 @@ The next review found that an unrelated browser catalog update could still draw 
 - Offer known accounts while discovery runs and show automatic selection after a provider has an identity. The terminal's temporary groups are grouped by harness and can split when individual accounts resolve. Keeping the account selected by ID avoids carrying a temporary group's ambiguous meaning across discovery. 2026-12-14, Codex.
 - Use one destination choice throughout the terminal wizard. Resolve a provider choice to an account ID before preparing, and require a deliberate new choice if the selected account or provider disappears. Publish terminal, browser and desktop together once the fix passes review. 2026-12-14, user decision.
 - Keep the destination choice when Add machine opens Settings. Check it against current configuration and build a fresh preparation after returning. If the account or provider disappeared, wait for a deliberate new choice even if the old ID becomes available again. 2026-12-14, user decision.
+- Keep automatic Move selection and validate its provider in the daemon before accepting the confirmed request. Submit the prepared account, provider, queue choice and interruption consent together and lock the submitted controls while the request is pending. 2026-12-14, user decision.
 
 ## Outcomes & Retrospective
 
@@ -80,6 +85,8 @@ Share the reviewer and workspace-root restriction through `go/internal/core/move
 
 Use the existing Add machine return record in `go/internal/tui/wizards_dashboard_targets.go` to carry the profile choice while Settings is open. Observe config, availability, and provider discovery for that choice without advancing the wizard. Seed the rebuilt Move from the retained choice before deciding whether the profile step can be skipped. Cover both unchanged and removed choices, including removal and reappearance under the same ID. Preserve the browser's missing-choice state until explicit reselection as well.
 
+Send an optional expected provider in `core.MoveSessionRequest` for an automatic choice. Check the exact prepared account against the live provider in the admitted controller before accepting the Move. The existing read-only preparation check remains in place. Remove the separate confirmation lookup from all interfaces, lock the browser controls during submission, and use the typed provider refusal to require a fresh choice. Keep the prepared selection and stored recovery records in their existing format.
+
 ## Milestones
 
 The terminal milestone is complete when an automatic or explicit selection advances to a Move review using its concrete account, and stale replies cannot change that choice. The browser milestone is complete when the shared React pages offer the same choices and a Move preparation is available only after the currently selected provider resolves. The publication milestone includes regenerating the embedded browser bundle, passing focused and broader checks, and receiving a clean review.
@@ -102,7 +109,7 @@ Canceling or retrying a provider lookup leaves the session intact. The lookup on
 
 Focused terminal tests passed with `go/scripts/go-dev test ./internal/tui -run 'Test.*(Move|Wizard|ProfilePicker)' -count=1`. The focused browser and Create/Move React suites passed with two and twenty tests respectively. The browser test uses Chromium against the fixture server and checks the concrete destination through the preparation handed to confirmation.
 
-The full web suite passed 490 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, eligibility propagation into viewer session detail, preserving the destination through Add machine, and checking provider membership before preparation and confirmation. The full relevant Go suites, Go translation check, and `mj` compile passed on the prior integrated tree. Final terminal, CLI and server validation is in progress.
+The final web suite passed 492 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, eligibility propagation into viewer session detail, and preserving the destination through Add machine. A controller test changes a file-backed provider after confirmation preflight begins and verifies that the Move refuses admission without a durable operation, a changed session, or a source stop. Transport tests verify that both clients receive the refusal code. The full relevant Go suites, Go translation check, and `mj` compile passed on the prior integrated tree. Final terminal, CLI and server validation is in progress.
 
 ## Interfaces and Dependencies
 

@@ -1766,7 +1766,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			title:            reviewTitle,
 			submitLabel:      submitLabel,
 			moving:           wizard.moving,
-			preparing:        wizard.preparing || (wizard.picker.profileSelectionRequest != nil && wizard.picker.profileSelectionRequest.MovePreparation != nil),
+			preparing:        wizard.preparing,
 			preparationError: wizard.preparationError,
 			submitEnabled: (wizard.subagentChange(dashboard) == nil || !subagentError) &&
 				(!wizard.moving || (wizard.picker.profileSelectionRequest == nil && wizard.picker.focusedProvider == nil && wizard.picker.moveAccountEligible(dashboard) && (preparation != nil || wizard.preparationError != nil))),

@@ -258,18 +258,15 @@ describe('move session', () => {
     expect(selections).toBe(2);
   });
 
-  it('checks the pinned Auto account before preparing and confirming', async () => {
-    let rejectPinned = true;
+  it('checks the pinned Auto account before preparing, then submits once with the expected provider', async () => {
     const pinned: Array<Record<string, unknown>> = [];
     const prepared: MoveSelection[] = [];
-    const actions: Record<string, unknown>[] = [];
+    const actions: Array<{ request: Record<string, unknown> }> = [];
+    let finish: (response: Response) => void = () => {};
     mockFetch({
       '/api/v1/profiles/select': (_url, init) => {
         const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        if (request.profile_id) {
-          pinned.push(request);
-          if (rejectPinned) return new Response(JSON.stringify({ error: 'provider changed' }), { status: 409 });
-        }
+        if (request.profile_id) pinned.push(request);
         return jsonResponse('p1');
       },
       '/api/v1/moves/prepare': (_url, init) => {
@@ -277,73 +274,119 @@ describe('move session', () => {
         return jsonResponse(preparation([]));
       },
       '/api/v1/actions': (_url, init) => {
-        actions.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        return new Response('', { status: 202 });
+        actions.push(JSON.parse(String(init?.body)) as { request: Record<string, unknown> });
+        return new Promise<Response>(resolve => { finish = resolve; });
       },
     });
     render(<MoveView workspaceId="w1" sessionId="s1" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
-    expect(await screen.findByText(/provider changed/)).toBeInTheDocument();
-    expect(prepared).toHaveLength(0);
+    await screen.findByRole('heading', { name: 'Preparation' });
+    expect(pinned).toHaveLength(1);
     expect(pinned[0]).toMatchObject({ provider: 'Anthropic', profile_id: 'p1', target_template_id: 't2', move_session_id: 's1' });
+    const acknowledgement = screen.getByRole('checkbox', { name: /active turn is interrupted and the session is checkpointed/i });
+    fireEvent.click(acknowledgement);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0].request).toMatchObject({ expected_provider: 'Anthropic', acknowledge_interruption: true });
+    expect(pinned).toHaveLength(1);
+    expect(screen.getByLabelText('Target')).toBeDisabled();
+    expect(screen.getByLabelText('CPU cores')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Auto (Anthropic) → p1' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: /cache\/big\.bin/ })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: /Run queued work/ })).toBeDisabled();
+    expect(acknowledgement).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
 
-    rejectPinned = false;
-    fireEvent.click(screen.getByRole('button', { name: 'Auto (Anthropic)' }));
+    act(() => useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles: [viewerProfile('p2')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
+    } })));
+    expect(screen.getByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
+    expect(acknowledgement).toBeChecked();
+    await act(async () => finish(new Response(JSON.stringify({ error: 'provider changed', code: 'move_provider_changed' }), { status: 409 })));
+    expect(await screen.findByText(/provider changed/)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Preparation' })).not.toBeInTheDocument();
+    expect(actions).toHaveLength(1);
+  });
+
+  it('keeps an unaccepted submitted review and its error when the feed changes', async () => {
+    let finish: (response: Response) => void = () => {};
+    let started = false;
+    mockFetch({
+      '/api/v1/moves/prepare': () => jsonResponse(preparation([])),
+      '/api/v1/actions': () => new Promise<Response>(resolve => { started = true; finish = resolve; }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await screen.findByRole('heading', { name: 'Preparation' });
+    const acknowledgement = screen.getByRole('checkbox', { name: /active turn is interrupted and the session is checkpointed/i });
+    fireEvent.click(acknowledgement);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));
+    await waitFor(() => expect(started).toBe(true));
+    act(() => useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles: [], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
+    } })));
+    await act(async () => finish(new Response(JSON.stringify({ error: 'move refused' }), { status: 500 })));
+    expect(await screen.findByText('move refused')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
+    expect(acknowledgement).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+  });
+
+  it('does not reconfirm a submitted review after the Auto choice refreshes during a failed Move', async () => {
+    let finish: (response: Response) => void = () => {};
+    let started = false;
+    mockFetch({
+      '/api/v1/profiles/select': () => jsonResponse('p1'),
+      '/api/v1/moves/prepare': () => jsonResponse(preparation([])),
+      '/api/v1/actions': () => new Promise<Response>(resolve => { started = true; finish = resolve; }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await screen.findByRole('heading', { name: 'Preparation' });
-    expect(prepared).toHaveLength(1);
     fireEvent.click(screen.getByRole('checkbox', { name: /active turn is interrupted and the session is checkpointed/i }));
-    rejectPinned = true;
     fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));
-    expect(await screen.findByText(/provider changed/)).toBeInTheDocument();
-    expect(actions).toHaveLength(0);
-    expect(screen.queryByRole('button', { name: 'Confirm move' })).not.toBeInTheDocument();
-    expect(pinned).toHaveLength(3);
+    await waitFor(() => expect(started).toBe(true));
+    act(() => useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles: [{ ...viewerProfile('p1'), capabilities_key: 'changed' }],
+      targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
+    } })));
+    await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
+    await act(async () => finish(new Response(JSON.stringify({ error: 'move refused' }), { status: 500 })));
+    expect(await screen.findByText('move refused')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
+    expect(screen.getByText('The destination changed. Prepare the move again.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled();
   });
 
-  it('cannot prepare or confirm from a pinned check overtaken by a target change', async () => {
-    let pinned = 0;
-    const pending: Array<(response: Response) => void> = [];
+  it('cannot prepare from a pinned check overtaken by a target change', async () => {
+    let finish: (response: Response) => void = () => {};
     const prepared: MoveSelection[] = [];
-    const actions: Record<string, unknown>[] = [];
+    let started = false;
     mockFetch({
       '/api/v1/profiles/select': (_url, init) => {
         const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        if (!request.profile_id) return jsonResponse('p1');
-        pinned++;
-        return pinned === 2 ? jsonResponse('p1') : new Promise<Response>(resolve => pending.push(resolve));
+        return request.profile_id ? new Promise<Response>(resolve => { started = true; finish = resolve; }) : jsonResponse('p1');
       },
       '/api/v1/moves/prepare': (_url, init) => {
-        const selection = JSON.parse(String(init?.body)) as MoveSelection;
-        prepared.push(selection);
-        return jsonResponse({ ...preparation([]), selection });
-      },
-      '/api/v1/actions': (_url, init) => {
-        actions.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        return new Response('', { status: 202 });
+        prepared.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
       },
     });
     render(<MoveView workspaceId="w1" sessionId="s1" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
-    await waitFor(() => expect(pinned).toBe(1));
+    await waitFor(() => expect(started).toBe(true));
     fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
-    await act(async () => pending[0](jsonResponse('p1')));
+    await act(async () => finish(jsonResponse('p1')));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     expect(prepared).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
-    await screen.findByRole('heading', { name: 'Preparation' });
-    fireEvent.click(screen.getByRole('checkbox', { name: /active turn is interrupted and the session is checkpointed/i }));
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));
-    await waitFor(() => expect(pinned).toBe(3));
-    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
-    await act(async () => pending[1](jsonResponse('p1')));
-    expect(actions).toHaveLength(0);
-    expect(screen.queryByRole('button', { name: 'Confirm move' })).not.toBeInTheDocument();
   });
 
   it('requires a fresh provider choice after disappearance during an Auto request', async () => {
@@ -758,6 +801,7 @@ describe('move session', () => {
     };
     expect(body.action).toBe('move');
     expect(body.request.acknowledge_interruption).toBe(true);
+    expect(body.request).not.toHaveProperty('expected_provider');
     expect(body.request.queue).toBe('start');
     expect(body.request.preparation.fingerprint).toBe('fingerprint-1');
     expect(body.request.preparation.selection.skip_keep_paths).toEqual(['cache/big.bin']);

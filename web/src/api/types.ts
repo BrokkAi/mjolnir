@@ -1470,6 +1470,7 @@ export interface MovePreparation {
 }
 
 export interface MoveSessionRequest {
+  expected_provider?: QuotaProvider;
   preparation: MovePreparation;
   queue?: ResumeQueueDisposition | null;
   acknowledge_interruption: boolean;

@@ -498,6 +498,9 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		none := core.MoveOutcome{}
 		prepared := &request.Preparation
 		id := prepared.Selection.SessionID
+		if err := c.validateMoveExpectedProvider(&prepared.Selection, request.ExpectedProvider); err != nil {
+			return none, err
+		}
 		started := time.Now()
 		executor.NotifyNotice("Checking destination")
 		// The Move's hold on the source relay is released on every exit
@@ -636,6 +639,11 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		queue, lockedQueue := core.RetryQueue(request.Queue, retry)
 		updatesRetryPolicy := retry != nil &&
 			!prepareOptionalPolicyEqual(retry.Selection.Subagents, checked.Selection.Subagents)
+		// The source lease and queue checks can also wait. Check the live
+		// provider again immediately before accepting any Move intent.
+		if err := c.validateMoveExpectedProvider(&prepared.Selection, request.ExpectedProvider); err != nil {
+			return none, err
+		}
 		if retry == nil && moveChangesNothing(&source, &checked.Selection) {
 			if err := store.AcceptUnchangedMove(&checked.Selection); err != nil {
 				return none, err
@@ -754,6 +762,21 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		executed := c.ExecuteMove(ctx, admission, &operation, &checked, executor, manager, moved)
 		return c.finishMoveResultWithSubagentRecovery(ctx, admission, &operation, async.Result[struct{}]{Err: executed}, executor, manager)
 	})
+}
+
+func (c *Controller) validateMoveExpectedProvider(selection *core.MoveSelection, expected core.QuotaProvider) error {
+	if expected == nil {
+		return nil
+	}
+	id := ""
+	if selection.ProfileID != nil {
+		id = *selection.ProfileID
+	}
+	profile, enabled := c.Config.EnabledProfile(id)
+	if !enabled || profile.QuotaProvider() != expected {
+		return core.RefusalPreconditionf("Selected profile %s is no longer available. Choose a profile again.", id).WithCode(core.MoveProviderChangedCode)
+	}
+	return nil
 }
 
 // Rust: `Option<String>::clone`.

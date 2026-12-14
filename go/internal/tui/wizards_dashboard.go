@@ -78,7 +78,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 
 func invalidateMovePreparation(wizard *ResumeWizard) {
 	if wizard.moving {
-		wizard.cancelMoveReviewSelection()
+		wizard.expireMoveHandoff()
 		wizard.preparation = nil
 		wizard.preparing = false
 		wizard.preparationRequestID = nil

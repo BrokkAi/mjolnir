@@ -14775,6 +14775,8 @@
     "Selected profile %s is no longer available. Choose a profile again.": {
       "in": [
         "internal/cli/dashboard_actions.go",
+        "internal/controller/controller_move_session_prepare.go",
+        "internal/tui/wizards_dashboard_begin.go",
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },

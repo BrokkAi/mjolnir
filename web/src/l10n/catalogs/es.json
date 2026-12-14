@@ -1423,6 +1423,7 @@
     "The daemon decides the route when the move starts": "El daemon decide la ruta cuando empieza el traslado",
     "The daemon is downloading its speech model (about %d MB). This dictation is transcribed when that finishes.": "El daemon está descargando su modelo de voz (unos %d MB). Este dictado se transcribe cuando termine.",
     "The daemon that runs your sessions is starting. The first start, and the first after an update, can take a minute while it brings its data up to date.": "El daemon que ejecuta tus sesiones se está iniciando. El primer inicio, y el primero después de una actualización, puede tardar un minuto mientras pone sus datos al día.",
+    "The destination changed. Prepare the move again.": "El destino cambió. Prepara el traslado de nuevo.",
     "The destination uses a different harness or model service. Harness-private state is rebuilt from the canonical transcript.": "El destino usa otro harness o servicio de modelos. El estado privado del harness se reconstruye a partir de la transcripción canónica.",
     "The destination's default sizing was applied because no size was chosen.": "Se aplicó el dimensionamiento predeterminado del destino porque no se eligió ningún tamaño.",
     "The directory must exist on the selected target's host.": "El directorio debe existir en el host del destino seleccionado.",

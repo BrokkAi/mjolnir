@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
-import { prepareMove, selectProviderProfile } from '../../api/client';
+import { ApiError, prepareMove, selectProviderProfile } from '../../api/client';
 import {
   isSummaryRow,
   normalizeMountAccess,
@@ -131,10 +131,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const [acknowledge, setAcknowledge] = useState(false);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState('');
+  const [reviewStale, setReviewStale] = useState(false);
 
   const initialized = useRef('');
   const allocationTarget = useRef('');
   const prepareController = useRef<AbortController | null>(null);
+  const submitting = useRef(false);
 
   useEffect(() => {
     initialized.current = '';
@@ -142,6 +144,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setPreparation(null);
     setPrepareError('');
     setMoveError('');
+    setReviewStale(false);
     setAcknowledge(false);
     setSkipKeepPaths([]);
   }, [sessionId]);
@@ -226,6 +229,11 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const invalidate = useCallback(() => {
     prepareController.current?.abort();
+    if (submitting.current) {
+      setReviewStale(true);
+      return;
+    }
+    setReviewStale(false);
     setPreparation(null);
     setPrepareError('');
     setSkipKeepPaths([]);
@@ -298,7 +306,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const runPrepare = useCallback(
     async (skip: string[]) => {
-      if (!detail) return;
+      if (!detail || submitting.current) return;
       if (!targetId || !profileValid) {
         setPrepareError(t('Choose a destination profile and target.'));
         return;
@@ -316,6 +324,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       prepareController.current = controller;
       setPreparing(true);
       setPrepareError('');
+      setMoveError('');
       const expectedChoice = choiceKey;
       try {
         await validateAutoSelection(controller, expectedChoice);
@@ -323,6 +332,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         const next = await prepareMove(buildSelection(skip), controller.signal);
         if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
         setPreparation(next);
+        setReviewStale(false);
         setSkipKeepPaths(next.selection.skip_keep_paths ?? skip);
         setAcknowledge(false);
       } catch (error) {
@@ -339,6 +349,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const toggleSkip = useCallback(
     (path: string, skipped: boolean) => {
+      if (submitting.current) return;
       const next = skipped
         ? [...new Set([...skipKeepPaths, path])]
         : skipKeepPaths.filter(item => item !== path);
@@ -349,6 +360,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   );
 
   const addSkip = useCallback(() => {
+    if (submitting.current) return;
     const path = skipInput.trim();
     if (!path) return;
     const next = [...new Set([...skipKeepPaths, path])];
@@ -358,57 +370,42 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [skipInput, skipKeepPaths, runPrepare]);
 
   const confirm = useCallback(async () => {
-    if (!preparation || moving || !profileValid) return;
+    if (!preparation || submitting.current || preparing || reviewStale || !profileValid) return;
     if (preparation.active && !acknowledge) return;
-    prepareController.current?.abort();
-    const controller = new AbortController();
-    prepareController.current = controller;
-    const expectedChoice = choiceKey;
+    submitting.current = true;
     setMoving(true);
     setMoveError('');
     const queue: ResumeQueueDisposition | null =
       preparation.locked_queue ??
       (preparation.queued_commands.length ? queueChoice : null);
-    let validated = false;
     try {
-      await validateAutoSelection(controller, expectedChoice);
-      if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
-      validated = true;
       await dispatchAction({
         action: 'move',
         request: {
           preparation,
           queue,
           acknowledge_interruption: preparation.active ? acknowledge : false,
+          ...(picker.autoProvider ? { expected_provider: picker.autoProvider } : {}),
         },
       });
       pushToast('success', tf('Moving %s.', detail?.title || sessionId));
       navigate({ name: 'conversation', sessionId });
     } catch (error) {
-      if (!controller.signal.aborted && currentChoice.current === expectedChoice) {
-        if (validated) setMoveError(describe(error));
-        else {
-          setPreparation(null);
-          setPrepareError(describe(error));
-        }
+      if (error instanceof ApiError && error.code === 'move_provider_changed') {
+        setPreparation(null);
+        setReviewStale(false);
+        setAcknowledge(false);
+        picker.rejectSelection(describe(error));
+        picker.reload();
       }
+      setMoveError(describe(error));
     } finally {
-      if (prepareController.current === controller) prepareController.current = null;
+      submitting.current = false;
       setMoving(false);
     }
   }, [
-    preparation,
-    choiceKey,
-    validateAutoSelection,
-    moving,
-    profileValid,
-    acknowledge,
-    queueChoice,
-    dispatchAction,
-    pushToast,
-    detail,
-    sessionId,
-    navigate,
+    preparation, preparing, profileValid, reviewStale, acknowledge, queueChoice, picker.autoProvider,
+    picker.rejectSelection, picker.reload, dispatchAction, pushToast, detail, sessionId, navigate,
   ]);
 
   const canPrepare =
@@ -416,9 +413,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     Boolean(targetId) &&
     profileValid &&
     !preparing &&
+    !moving &&
     !allocationError &&
     !mountsIncomplete;
-  const canConfirm = Boolean(preparation) && profileValid && !preparing && !moving && (!preparation?.active || acknowledge);
+  const canConfirm = Boolean(preparation) && profileValid && !reviewStale && !preparing && !moving && (!preparation?.active || acknowledge);
 
   const compatibleTargets = useMemo(() => {
     const ids = [
@@ -502,7 +500,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
             )}
           </article>
 
-          <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
+          <fieldset disabled={moving} className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
             <h2 className="text-sm font-semibold text-fg">{t('Destination')}</h2>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1 text-xs text-muted">
@@ -663,10 +661,16 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               {preparing && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
               {t('Prepare move')}
             </button>
-          </div>
+          </fieldset>
 
+          {moveError && (
+            <p className="text-sm text-danger" role="alert">{moveError}</p>
+          )}
+          {reviewStale && (
+            <p className="text-sm text-warn">{t('The destination changed. Prepare the move again.')}</p>
+          )}
           {preparation && (
-            <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
+            <fieldset disabled={moving} className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
               <h2 className="text-sm font-semibold text-fg">{t('Preparation')}</h2>
               {preparation.source_recovery ? (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
@@ -903,11 +907,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </label>
               )}
 
-              {moveError && (
-                <p className="text-sm text-danger" role="alert">
-                  {moveError}
-                </p>
-              )}
               <button
                 type="button"
                 disabled={!canConfirm}
@@ -918,7 +917,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 {t('Confirm move')}
               </button>
               </>}
-            </div>
+            </fieldset>
           )}
 
           <p className="text-xs text-muted">

@@ -789,7 +789,7 @@ func (w *NewWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Di
 func (w *ResumeWizard) Step() WizardStep { return w.step }
 func (w *ResumeWizard) SetStep(step WizardStep) {
 	if w.step != step {
-		w.cancelMoveReviewSelection()
+		w.expireMoveHandoff()
 	}
 	w.step = step
 }
@@ -974,7 +974,7 @@ func (w *ResumeWizard) ApplyExtraInteraction(dashboard *DashboardState, interact
 		}
 	}
 	if toggle, ok := interaction.(chat.InteractionToggle[WizardControl]); ok && toggle.ID == WizardControlDiscardQueue {
-		w.cancelMoveReviewSelection()
+		w.expireMoveHandoff()
 		w.discardQueue = !w.discardQueue
 	}
 }
@@ -995,7 +995,7 @@ func (w *ResumeWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.Ke
 	}
 	press, ok := key.(tea.KeyPressMsg)
 	if ok && chat.KeyPressCode(press) == 'q' && w.step == WizardStepReview && w.hasQueuedWork(dashboard) {
-		w.cancelMoveReviewSelection()
+		w.expireMoveHandoff()
 		w.discardQueue = !w.discardQueue
 	}
 }
@@ -1090,14 +1090,9 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 		(!w.moving || (w.picker.profileSelectionRequest == nil && w.picker.focusedProvider == nil && w.picker.moveAccountEligible(dashboard) && (w.preparation != nil || w.preparationError != nil)))
 }
 
-// cancelMoveReviewSelection invalidates only the read-only check of a
-// prepared Move; the preparation itself may remain valid after queue edits.
-func (w *ResumeWizard) cancelMoveReviewSelection() {
-	if stamp := w.picker.profileSelectionRequest; stamp != nil && stamp.MovePreparation != nil {
-		w.picker.profileSelectionRequest = nil
-	}
+// expireMoveHandoff expires a deferred handoff when the draft changes.
+func (w *ResumeWizard) expireMoveHandoff() {
 	if w.moving {
-		w.confirmationGeneration++
 		w.form.SetSubmissionPending(false)
 	}
 }

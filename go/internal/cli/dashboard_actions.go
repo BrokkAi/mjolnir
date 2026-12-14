@@ -1099,7 +1099,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 // preparation the wizard retained.
 func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSession) {
 	sessionID := action.SessionID
-	preparation := c.dashboard.TakeMovePreparation(sessionID, action.PreparedMove, action.ConfirmationGeneration)
+	preparation := c.dashboard.TakeMovePreparation(sessionID, action.PreparedMove)
 	if preparation == nil {
 		c.dashboard.SetFailureNotice(l10n.T("Move confirmation expired; prepare the move again."))
 		return
@@ -1108,6 +1108,14 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 	operationID := preparation.OperationID
 	c.startupPrompts.beginMove(sessionID, &operationID)
 	request := c.beginLifecycleOperation(sessionID, tui.SessionOperationKindMoving)
+	if action.ExpectedProvider != nil {
+		if source := c.dashboard.SessionRecord(sessionID); source != nil {
+			snapshot := *source
+			operation := c.lifecycleOperations[sessionID]
+			operation.moveSource = &snapshot
+			operation.moveChoice = &tui.ProfileChoice{ID: action.ProfileID, ExpectedProvider: action.ExpectedProvider, Invalid: true}
+		}
+	}
 	c.dashboard.SetStandbyMoveOrigin(sessionID, composerMoveOrigin(&c.startupPrompts, sessionID))
 	prepared, queue := *preparation, action.Queue
 	spawnLifecycleOperation(request, c.criticalOperations, func(cancelled *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
@@ -1115,6 +1123,7 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 		return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (daemonfeed.LifecycleSuccess, error) {
 			outcome, err := submitAndFollowMove(ctx, cancelled, admission, daemonClient, sessionID, core.MoveSessionRequest{
 				Preparation:             prepared,
+				ExpectedProvider:        action.ExpectedProvider,
 				Queue:                   queue,
 				AcknowledgeInterruption: true,
 			})

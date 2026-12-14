@@ -6206,6 +6206,11 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "The destination changed. Prepare the move again.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "The destination uses a different harness or model service. Harness-private state is rebuilt from the canonical transcript.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
