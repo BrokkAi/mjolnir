@@ -811,11 +811,18 @@ func (c *Controller) recordAdoptionFailure(expected *core.SessionRecord, errorAr
 	return errorArg
 }
 
-// DestroyOrphanWorker takes the context carrying the session's worker permit
-// (Rust: the caller's worker-lifecycle scope), which its blocking work runs under.
-func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, targetID string, confirmation string, allInstances bool, executor core.CommandExecutor) error {
+// ValidateRecoveryDestroyConfirmation checks the destructive recovery consent.
+func ValidateRecoveryDestroyConfirmation(sessionID, confirmation string) error {
 	if confirmation != sessionID {
 		return errors.New("refusing destructive recovery: --confirm must exactly match the session ID")
+	}
+	return nil
+}
+
+// DestroyOrphanWorker takes the context carrying the session's worker permit.
+func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, targetID string, confirmation string, allInstances bool, executor core.CommandExecutor) error {
+	if err := ValidateRecoveryDestroyConfirmation(sessionID, confirmation); err != nil {
+		return err
 	}
 	scan := c.ScanOrphanWorkers(executor, true)
 	index := slices.IndexFunc(scan.Candidates, func(candidate core.RecoveryCandidate) bool {

@@ -75,9 +75,12 @@ func prepareWindowsCreateHosts(ctx context.Context, hosts windowsCreateHostInven
 	if hosts.prospective != nil {
 		result, err := core.SpawnBlockingIn(ctx, func() error {
 			return workerstaging.PrepareWindowsCleanupWorker(executor, hosts.prospective)
-		}).Join(ctx)
+		}).Join(context.WithoutCancel(ctx))
 		if err != nil {
 			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if result != nil {
 			return fmt.Errorf("prepare Windows launch destination: %w", result)
@@ -236,6 +239,69 @@ func prepareWindowsCleanupTree(ctx context.Context, sessionID string) error {
 	return prepareWindowsCleanupHosts(ctx, locators)
 }
 
+// A marker-only orphan can have no session or environment record.
+func prepareOrphanWindowsCleanupUnlessDraining(ctx context.Context, sessionID, targetID string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	drained, stop := watchDraining(ctx, true)
+	defer stop()
+	go func() {
+		select {
+		case <-drained:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if core.UpgradeIsDraining() {
+		return core.RefusalPreconditionf("a daemon upgrade handoff is waiting").WithCode(core.HandoffRefusalCode)
+	}
+	err := prepareOrphanWindowsCleanup(ctx, sessionID, targetID)
+	if core.UpgradeIsDraining() {
+		return core.RefusalPreconditionf("a daemon upgrade handoff is waiting").WithCode(core.HandoffRefusalCode)
+	}
+	return err
+}
+
+func prepareOrphanWindowsCleanup(ctx context.Context, sessionID, targetID string) error {
+	hosts, err := windowsCleanupHosts(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	{
+		candidate, err := blocking(ctx, func() (*core.TargetsTargetLocator, error) {
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				return nil, err
+			}
+			template, ok := loaded.Config.Targets[targetID].(core.TargetTemplateSshBare)
+			if !ok || template.SSH.Os != core.SshHostOsWindows {
+				return nil, nil
+			}
+			// Recovery discovers bare SSH candidates on this configured host,
+			// so it is also the host a marker-only candidate names. Prepare it
+			// before scanning, which can itself need the pinned helper.
+			ssh := core.SshTargetFromSshConnection(&template.SSH)
+			return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}, nil
+		})
+		if err != nil {
+			return err
+		}
+		if candidate != nil {
+			found := false
+			for _, host := range hosts {
+				if reflect.DeepEqual(host.SSH, candidate.SSH) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				hosts = append(hosts, *candidate)
+			}
+		}
+	}
+	return prepareWindowsCleanupHosts(ctx, hosts)
+}
+
 // Preparation is restartable and may wait for an upload or store lock. It
 // must not hold upgrade admission; cancellation stops its subprocesses.
 func prepareWindowsCleanupHosts(ctx context.Context, locators []core.TargetsTargetLocator) error {
@@ -247,6 +313,7 @@ func prepareWindowsCleanupHosts(ctx context.Context, locators []core.TargetsTarg
 }
 
 func prepareWindowsCleanupHostsUsing(ctx context.Context, locators []core.TargetsTargetLocator, executor core.CommandExecutor) error {
+	// Wait for cancellation to terminate and reap the executor’s subprocesses.
 	_, err := core.SpawnBlockingIn(ctx, func() struct{} {
 		for i := range locators {
 			if err := workerstaging.PrepareWindowsCleanupWorker(executor, &locators[i]); err != nil {
@@ -259,8 +326,11 @@ func prepareWindowsCleanupHostsUsing(ctx context.Context, locators []core.Target
 			}
 		}
 		return struct{}{}
-	}).Join(ctx)
-	return err
+	}).Join(context.WithoutCancel(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 // afterStartupWindowsCleanupRecovery waits without admission and abandons

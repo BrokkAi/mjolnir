@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -17,6 +18,7 @@ type RepositoriesOperations interface {
 	RepairRepositoryRemotes(ctx context.Context, request client.RepairRepositoryRemotesRequest) error
 	SessionProjectSource(ctx context.Context, request client.SessionProjectSourceRequest) (core.ProjectSourceIdentity, error)
 	ScanRecovery(ctx context.Context, request client.ScanRecoveryRequest) (core.RecoveryScan, error)
+	PrepareDestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error
 	DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error
 	ResumeRepositoryPreflight(ctx context.Context, request client.ResumeRepositoryPreflightRequest) (core.ResumeRepositorySourcePreflight, error)
 	ReplaceResumeRepositoryOrigin(ctx context.Context, request client.ReplaceResumeRepositoryOriginRequest, shutdown context.Context) (core.ResumeRepositorySourcePreflight, error)
@@ -116,14 +118,22 @@ func destroyRecovery(ctx context.Context, state *serverState, r *http.Request) (
 		return nil, err
 	}
 	recordRequestSession(ctx, request.SessionID)
-	admission, err := state.upgradeGate.EnterDestroyUnlessDraining(request.SessionID)
-	if err != nil {
+	if err := controller.ValidateRecoveryDestroyConfirmation(request.SessionID, request.Confirmation); err != nil {
+		return nil, ApiFailureFromError(ctx, err)
+	}
+	if state.upgradeGate.IsDraining() {
 		return nil, ApiFailureHandoff()
 	}
 	backend, err := dashboardBackend(state)
 	if err != nil {
-		admission.Release()
 		return nil, err
+	}
+	if err := backend.PrepareDestroyRecovery(ctx, request); err != nil {
+		return nil, ApiFailureFromError(ctx, err)
+	}
+	admission, err := state.upgradeGate.EnterDestroyUnlessDraining(request.SessionID)
+	if err != nil {
+		return nil, ApiFailureHandoff()
 	}
 	if _, err := runDetached(ctx, "destroy recovered environment", func(ctx context.Context) (unit, error) {
 		defer admission.Release()
