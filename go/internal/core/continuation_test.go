@@ -41,6 +41,70 @@ func TestRestartIdentitySurvivesRepeatedRecoveryAndMaximumRootIDs(t *testing.T) 
 	}
 }
 
+func TestMirrorReplayIdentityPreservesGeneratedAndSubagentMetadata(t *testing.T) {
+	root := strings.Repeat("m", 128)
+	id := root
+	for generation := 1; generation <= 11; generation++ {
+		next := MirrorReplayCommandID(id)
+		if want := fmt.Sprintf("mirror-replay-%d-%s", generation, root); next != want {
+			t.Fatalf("next = %q, want %q", next, want)
+		}
+		if CarriedCommand(next) != root || !ValidCommandID(next) || IsRestartContinuation(next) || !IsMirrorReplayCommand(next) {
+			t.Fatalf("invalid replay id %q", next)
+		}
+		id = next
+	}
+	if ValidCommandID("mirror-replay-01-original-turn") {
+		t.Fatal("zero-padded replay generation is valid")
+	}
+	if ValidCommandID("mirror-replay-1-auto-continue-restart-1-original-turn") {
+		t.Fatal("nested replay+restart is valid")
+	}
+	if ValidCommandID("auto-continue-restart-1-mirror-replay-1-original-turn") {
+		t.Fatal("nested restart+replay is valid")
+	}
+	if got := RestartContinuationID(MirrorReplayCommandID("original-turn")); got != "auto-continue-restart-1-original-turn" {
+		t.Fatalf("RestartContinuationID(replayed) = %q", got)
+	}
+
+	// User prompts remain user-authored.
+	userReplay := MirrorReplayCommandID("user-turn-1")
+	if IsGeneratedPrompt(userReplay) || !IsUserAuthoredMessage(&userReplay, "hello") {
+		t.Fatalf("user replay %q misclassified as generated", userReplay)
+	}
+
+	// Subagent assignments, reminders, hold follow-ups, retries, and wakes all
+	// keep their exact classification and parsed ordinals.
+	assign := GeneratedPromptSubagentSpawnID("req-12345")
+	assignReplay := MirrorReplayCommandID(assign)
+	if !GeneratedPromptIsSubagentAssignment(assignReplay) || !ReportAnswers(assignReplay, assign) {
+		t.Fatalf("assignment replay %q lost identity", assignReplay)
+	}
+	reminder := HandbackReminderCommandID(42)
+	reminderReplay := MirrorReplayCommandID(reminder)
+	if ord, ok := RemindedTurnOrdinal(reminderReplay); !ok || ord != 42 {
+		t.Fatalf("reminder replay %q ordinal = (%d, %v)", reminderReplay, ord, ok)
+	}
+	hold := HoldFollowUpCommandID(HoldFollowUpKindProcessesExited, 77)
+	holdReplay := MirrorReplayCommandID(hold)
+	if kind, ord, ok := HoldFollowUpOf(holdReplay); !ok || kind != HoldFollowUpKindProcessesExited || ord != 77 {
+		t.Fatalf("hold replay %q = (%v, %d, %v)", holdReplay, kind, ord, ok)
+	}
+	retry := GeneratedPromptServerRetry.CommandID(9)
+	retryReplay := MirrorReplayCommandID(retry)
+	if prod, ok := GeneratedPromptOf(retryReplay); !ok || prod != GeneratedPromptServerRetry {
+		t.Fatalf("retry replay %q producer = (%v, %v)", retryReplay, prod, ok)
+	}
+	if ord, ok := GeneratedPromptServerRetry.RetryOrdinal(retryReplay); !ok || ord != 9 {
+		t.Fatalf("retry replay %q ordinal = (%d, %v)", retryReplay, ord, ok)
+	}
+	wake := GeneratedPromptMailboxWake.CommandID("abc12345")
+	wakeReplay := MirrorReplayCommandID(wake)
+	if !CarriesMailboxWake(wakeReplay) || IsRestartContinuation(wakeReplay) {
+		t.Fatalf("wake replay %q lost wake classification", wakeReplay)
+	}
+}
+
 func TestJevExtractScriptListsTheSameGeneratedPromptPrefixes(t *testing.T) {
 	data, err := os.ReadFile("../../../scripts/jev-scenarios-extract.py")
 	if err != nil {

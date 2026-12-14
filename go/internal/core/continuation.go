@@ -20,10 +20,12 @@ import (
 const RestartRecoveryNote = "[HARNESS NOTE: interrupted turn recovery] Your previous turn was interrupted because this session's worker or harness restarted, and running tool calls were lost. Consult your conversation history and continue from where you left off, following the user's latest instructions. Any corrections or redirections given during the turn take precedence over the original request. Before repeating a command whose result you did not see, check whether it already took effect, especially for anything with external side effects."
 
 const restartPrefix = "auto-continue-restart-"
+const mirrorReplayPrefix = "mirror-replay-"
 
-// restartParts splits a restart continuation id into its generation and root.
-func restartParts(id string) (string, string, bool) {
-	rest, ok := strings.CutPrefix(id, restartPrefix)
+// prefixedCommandParts splits `<prefix><generation>-<root>` where generation
+// is a positive base-10 integer without leading zeroes and root is non-empty.
+func prefixedCommandParts(id, prefix string) (string, string, bool) {
+	rest, ok := strings.CutPrefix(id, prefix)
 	if !ok {
 		return "", "", false
 	}
@@ -39,25 +41,18 @@ func restartParts(id string) (string, string, bool) {
 	return generation, root, true
 }
 
-// CarriedCommand is the original command carried by a restart
-// continuation, across any number of restarts. The ID is the sole carrier;
-// no journal lookup is needed.
-func CarriedCommand(id string) string {
-	for {
-		_, root, ok := restartParts(id)
-		if !ok {
-			return id
-		}
-		id = root
-	}
+// restartParts splits a restart continuation id into its generation and root.
+func restartParts(id string) (string, string, bool) {
+	return prefixedCommandParts(id, restartPrefix)
 }
 
-func RestartContinuationID(commandID string) string {
+// mirrorReplayParts splits a mirror replay command id into its generation and root.
+func mirrorReplayParts(id string) (string, string, bool) {
+	return prefixedCommandParts(id, mirrorReplayPrefix)
+}
+
+func incrementDecimal(current string) string {
 	// Decimal increment avoids imposing a machine-integer retry budget.
-	current := "0"
-	if generation, _, ok := restartParts(commandID); ok {
-		current = generation
-	}
 	generation := []byte(current)
 	carry := true
 	for i := len(generation) - 1; i >= 0; i-- {
@@ -72,17 +67,58 @@ func RestartContinuationID(commandID string) string {
 	if carry {
 		generation = append([]byte{'1'}, generation...)
 	}
-	return restartPrefix + string(generation) + "-" + CarriedCommand(commandID)
+	return string(generation)
+}
+
+// CarriedCommand is the original command carried by a restart continuation or
+// mirror replay envelope, across any number of generations. The ID is the sole
+// carrier; no journal lookup is needed.
+func CarriedCommand(id string) string {
+	for {
+		if _, root, ok := restartParts(id); ok {
+			id = root
+			continue
+		}
+		if _, root, ok := mirrorReplayParts(id); ok {
+			id = root
+			continue
+		}
+		return id
+	}
+}
+
+func RestartContinuationID(commandID string) string {
+	current := "0"
+	if generation, _, ok := restartParts(commandID); ok {
+		current = generation
+	}
+	return restartPrefix + incrementDecimal(current) + "-" + CarriedCommand(commandID)
+}
+
+// MirrorReplayCommandID wraps a non-restart command ID in a distinct replay
+// envelope while preserving CarriedCommand and GeneratedPrompt classification.
+func MirrorReplayCommandID(commandID string) string {
+	current := "0"
+	if generation, _, ok := mirrorReplayParts(commandID); ok {
+		current = generation
+	}
+	return mirrorReplayPrefix + incrementDecimal(current) + "-" + CarriedCommand(commandID)
 }
 
 // ValidCommandID: ordinary IDs retain their 8–128 byte bound. The
-// worker-owned restart envelope adds only its prefix and generation to an
-// already valid root.
+// worker-owned restart and mirror-replay envelopes add only their prefix and
+// generation to an already valid root.
 func ValidCommandID(id string) bool {
 	root := id
 	if IsRestartContinuation(id) {
 		_, carried, ok := restartParts(id)
-		if !ok || IsRestartContinuation(carried) {
+		if !ok || IsRestartContinuation(carried) || IsMirrorReplayCommand(carried) {
+			return false
+		}
+		root = carried
+	} else if IsMirrorReplayCommand(id) {
+		_, carried, ok := mirrorReplayParts(id)
+		if !ok || IsRestartContinuation(carried) || IsMirrorReplayCommand(carried) {
 			return false
 		}
 		root = carried
@@ -102,6 +138,10 @@ func ValidCommandID(id string) bool {
 func IsRestartContinuation(commandID string) bool {
 	suffix, ok := GeneratedPromptAutoContinue.Suffix(commandID)
 	return ok && strings.HasPrefix(suffix, "restart-")
+}
+
+func IsMirrorReplayCommand(commandID string) bool {
+	return strings.HasPrefix(commandID, mirrorReplayPrefix)
 }
 
 // CarriesMailboxWake reports whether commandID is a mailbox wake, or the
@@ -406,8 +446,12 @@ func (p GeneratedPrompt) CommandID(suffix any) string {
 	return p.Prefix() + fmt.Sprint(suffix)
 }
 
-// Suffix is what follows this producer's prefix, when commandID carries it.
+// Suffix is what follows this producer's prefix, when commandID carries it
+// (transparently unwrapping any mirror-replay envelope).
 func (p GeneratedPrompt) Suffix(commandID string) (string, bool) {
+	if _, carried, ok := mirrorReplayParts(commandID); ok {
+		commandID = carried
+	}
 	return strings.CutPrefix(commandID, p.Prefix())
 }
 

@@ -732,7 +732,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
 		requireNoError(t, err)
 		requireNoError(t, seed.Validate())
-		const wantReplayedID = "queued-at-s-replay-1"
+		wantReplayedID := core.MirrorReplayCommandID("queued-at-s")
 		if len(result.Canonical.QueuedPrompts) != 2 ||
 			result.Canonical.QueuedPrompts[0].CommandID != wantReplayedID ||
 			result.Canonical.QueuedPrompts[1].CommandID != "surviving-at-s" {
@@ -878,8 +878,11 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			retryID := core.GeneratedPromptServerRetry.CommandID(7)
 			quotaID := core.GeneratedPromptQuotaRetry.CommandID(9)
 			restartID := core.RestartContinuationID("original-prompt-1")
+			assignID := core.GeneratedPromptSubagentSpawnID("req-assign-1")
+			reminderID := core.HandbackReminderCommandID(42)
+			holdID := core.HoldFollowUpCommandID(core.HoldFollowUpKindProcessesExited, 77)
 			projIDs := core.MaterializedSessionEmpty("id-minting")
-			for idx, cid := range []string{longID, retryID, quotaID, restartID} {
+			for idx, cid := range []string{longID, retryID, quotaID, restartID, assignID, reminderID, holdID} {
 				projIDs.Transcript = append(projIDs.Transcript, &core.TranscriptItem{
 					Position: uint64(idx + 1),
 					StableID: "user:" + cid,
@@ -891,6 +894,9 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				{CommandID: retryID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
 				{CommandID: quotaID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
 				{CommandID: restartID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
+				{CommandID: assignID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
+				{CommandID: reminderID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
+				{CommandID: holdID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
 			}
 			dedupeMirrorReplayQueuedPrompts(&projIDs, queuedIDs, nil)
 			if got := queuedIDs[0].CommandID; got == longID || !core.ValidCommandID(got) || !core.CarriesMailboxWake(got) || !isMirrorReplayAlias(got, longID) {
@@ -898,10 +904,12 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			}
 			// Provider/quota retries must NOT be wrapped in RestartContinuation
 			// (which replaces their captured payload with RestartRecoveryNote),
-			// while still remaining generated harness prompts.
+			// while still remaining generated harness prompts with their ordinal.
 			capturedPayload := core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("captured retry input")}}
 			if got := queuedIDs[1].CommandID; got == retryID || !core.ValidCommandID(got) || core.IsRestartContinuation(got) || !core.IsGeneratedPrompt(got) || !isMirrorReplayAlias(got, retryID) {
 				t.Fatalf("retryID minted %q", got)
+			} else if ord, ok := core.GeneratedPromptServerRetry.RetryOrdinal(got); !ok || ord != 7 {
+				t.Fatalf("retryID %q lost ordinal: (%d, %v)", got, ord, ok)
 			} else if blocks, ok := core.RelayCommandPromptBlocksForCommand(capturedPayload, got); !ok || len(blocks) != 1 || blocks[0].Text == nil || blocks[0].Text.Text != "captured retry input" {
 				t.Fatalf("retryID %q substituted payload: %+v", got, blocks)
 			}
@@ -912,6 +920,19 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			}
 			if got := queuedIDs[3].CommandID; got == restartID || !core.ValidCommandID(got) || !core.IsRestartContinuation(got) || core.CarriedCommand(got) != "original-prompt-1" || !isMirrorReplayAlias(got, restartID) {
 				t.Fatalf("restartID minted %q", got)
+			}
+			if got := queuedIDs[4].CommandID; got == assignID || !core.ValidCommandID(got) || !core.GeneratedPromptIsSubagentAssignment(got) || !core.ReportAnswers(got, assignID) || !isMirrorReplayAlias(got, assignID) {
+				t.Fatalf("assignID minted %q", got)
+			}
+			if got := queuedIDs[5].CommandID; got == reminderID || !core.ValidCommandID(got) || !isMirrorReplayAlias(got, reminderID) {
+				t.Fatalf("reminderID minted %q", got)
+			} else if ord, ok := core.RemindedTurnOrdinal(got); !ok || ord != 42 {
+				t.Fatalf("reminderID %q lost ordinal: (%d, %v)", got, ord, ok)
+			}
+			if got := queuedIDs[6].CommandID; got == holdID || !core.ValidCommandID(got) || !isMirrorReplayAlias(got, holdID) {
+				t.Fatalf("holdID minted %q", got)
+			} else if kind, ord, ok := core.HoldFollowUpOf(got); !ok || kind != core.HoldFollowUpKindProcessesExited || ord != 77 {
+				t.Fatalf("holdID %q lost hold classification: (%v, %d, %v)", got, kind, ord, ok)
 			}
 		}
 
@@ -1172,6 +1193,65 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			resLegacyCont.Canonical.Mailbox.QuotaInput.FrozenPromptContexts[contID] != "cont-frozen" ||
 			len(resLegacyCont.Canonical.Mailbox.QuotaInput.Claimed[contID]) != 1 {
 			t.Fatalf("continuation mailbox = %+v, want re-keyed under %q", resLegacyCont.Canonical.Mailbox, contID)
+		}
+
+		// 4g: Legacy mirror where prompt-run was interrupted in (S, F] and its
+		// restart continuation ALREADY STARTED before target loss must still
+		// carry prompt-run's captured mail/quota context into PendingPromptContext
+		// across both initial restore and retry.
+		const idLegacyRunningCont = "legacy-s-lt-f-running-continuation"
+		sessionLegacyRunningCont := store.CheckpointTestSession(idLegacyRunningCont)
+		stateLegacyRunningCont := core.NewStateState()
+		stateLegacyRunningCont.Sessions.Insert(idLegacyRunningCont, sessionLegacyRunningCont)
+		requireNoError(t, store.SaveState(&stateLegacyRunningCont))
+
+		projLegacyRunningCont := core.MaterializedSessionEmpty(idLegacyRunningCont)
+		mirrorCanonicalApply(t, &projLegacyRunningCont, core.RelayObservationCommandQueued{
+			CommandID:   "prompt-run",
+			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}},
+			CreatedAtMs: 100,
+		})
+		mirrorCanonicalApply(t, &projLegacyRunningCont, core.RelayObservationCommandStarted{CommandID: "prompt-run", StartedAtMs: 100})
+		sLegacyRunningContOrdinal := projLegacyRunningCont.AppliedEventOrdinal
+		runContID := core.RestartContinuationID("prompt-run")
+		mirrorCanonicalApply(t, &projLegacyRunningCont, core.RelayObservationCommandInterrupted{
+			CommandID:      "prompt-run",
+			Command:        core.RelayCommandKindPrompt,
+			Message:        "worker restarted",
+			Reason:         &reasonRestart,
+			ContinuationID: &runContID,
+		})
+		mirrorCanonicalApply(t, &projLegacyRunningCont, core.RelayObservationCommandStarted{CommandID: runContID, StartedAtMs: 200})
+		requireNoError(t, store.SaveMaterializedSession(&projLegacyRunningCont))
+
+		fieldsLegacyRunningCont := core.SyncWorkerFields{
+			Ordinal: sLegacyRunningContOrdinal,
+			Mailbox: core.CheckpointMailboxRead{
+				Mailbox: core.CanonicalMailbox{
+					DeliveredEventKeys: map[string]uint64{"peer-msg-run": sLegacyRunningContOrdinal},
+					PromptContexts:     map[string]string{"prompt-run": "running-cont-mail"},
+					QuotaInput: core.CanonicalQuotaInput{
+						Claimed:              map[string][]json.RawMessage{"prompt-run": {rawBlock("run-claimed")}},
+						FrozenPromptContexts: map[string]string{"prompt-run": "run-frozen"},
+					},
+				},
+				WakePrompts: map[string][]json.RawMessage{},
+			},
+		}
+		for attempt := 1; attempt <= 2; attempt++ {
+			resLegacyRunningCont, err := prepareMirrorCanonicalWithFields(idLegacyRunningCont, fieldsLegacyRunningCont)
+			requireNoError(t, err)
+			requireNoError(t, resLegacyRunningCont.Canonical.Validate())
+			wantCtx := "running-cont-mail\n\nrun-frozen"
+			if resLegacyRunningCont.Canonical.PendingPromptContext == nil || *resLegacyRunningCont.Canonical.PendingPromptContext != wantCtx {
+				t.Fatalf("attempt %d: PendingPromptContext = %v, want %q", attempt, resLegacyRunningCont.Canonical.PendingPromptContext, wantCtx)
+			}
+			if resLegacyRunningCont.Canonical.Mailbox == nil || len(resLegacyRunningCont.Canonical.Mailbox.QuotaInput.Pending) != 1 {
+				t.Fatalf("attempt %d: QuotaInput.Pending = %+v, want 1 block", attempt, resLegacyRunningCont.Canonical.Mailbox)
+			}
+			if len(resLegacyRunningCont.Canonical.Mailbox.PromptContexts) != 0 {
+				t.Fatalf("attempt %d: PromptContexts = %+v, want pruned", attempt, resLegacyRunningCont.Canonical.Mailbox.PromptContexts)
+			}
 		}
 	}
 
@@ -1487,7 +1567,7 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	if active {
 		t.Fatal("active = true, want false for captured retry")
 	}
-	const wantID = "queued-at-s-replay-1"
+	wantID := core.MirrorReplayCommandID("queued-at-s")
 	if len(confirmed) != 1 || confirmed[0].CommandID != wantID {
 		t.Fatalf("confirmed queue = %+v, want [%q]", confirmed, wantID)
 	}

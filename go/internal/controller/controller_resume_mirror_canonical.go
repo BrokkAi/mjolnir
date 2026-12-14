@@ -5,8 +5,6 @@
 package controller
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -215,15 +213,24 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	}
 	droppedWakes := restoreQueue(&canonical.QueuedPrompts, fields.Mailbox.WakePrompts)
 	seedMailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
-	if fields.QueuedPrompts == nil && activeToSettle == "" && projection.LastTurnOutcome != nil {
-		if ordinal, ok := projection.LastTurnOutcome.InterruptionOrdinal(); ok &&
-			fields.Ordinal < ordinal && ordinal <= originalFrontier &&
-			projection.LastTurnOutcome.CommandID != "" {
-			interruptedID := projection.LastTurnOutcome.CommandID
-			if continuationID := queuedRestartContinuationID(canonical.QueuedPrompts, interruptedID); continuationID != "" {
-				rekeyMirrorMailboxCommands(&seedMailbox, map[string]string{interruptedID: continuationID})
-			} else {
-				activeToSettle = interruptedID
+	if fields.QueuedPrompts == nil {
+		if activeToSettle != "" && core.IsRestartContinuation(activeToSettle) {
+			// A legacy mirror may have captured context under an earlier
+			// generation of the active turn before a restart continuation
+			// started in (S, F]. Re-key any ancestor generation onto the
+			// active continuation so reconciliation carries its claimed mail.
+			rekeyMirrorMailboxAncestors(&seedMailbox, activeToSettle)
+		} else if activeToSettle == "" && projection.LastTurnOutcome != nil {
+			if ordinal, ok := projection.LastTurnOutcome.InterruptionOrdinal(); ok &&
+				fields.Ordinal < ordinal && ordinal <= originalFrontier &&
+				projection.LastTurnOutcome.CommandID != "" {
+				interruptedID := projection.LastTurnOutcome.CommandID
+				if continuationID := queuedRestartContinuationID(canonical.QueuedPrompts, interruptedID); continuationID != "" {
+					rekeyMirrorMailboxAncestors(&seedMailbox, continuationID)
+				} else {
+					rekeyMirrorMailboxAncestors(&seedMailbox, interruptedID)
+					activeToSettle = interruptedID
+				}
 			}
 		}
 	}
@@ -502,40 +509,13 @@ func projectionUsedCommandIDs(projection *core.MaterializedSession) map[string]s
 	return used
 }
 
-func mirrorReplayBase(oldID string) string {
-	// Digit-ordinal provider retry producers (server-retry-<N>,
-	// capacity-retry-<N>, auth-retry-<N>) are recognized only when their suffix
-	// is purely digits. Prefixing them with auto-continue- (without restart-)
-	// keeps them classified as generated harness prompts without triggering
-	// RestartRecoveryNote payload substitution in RelayCommandPromptBlocksForCommand.
-	if producer, generated := core.GeneratedPromptOf(oldID); generated && producer.IsRetry() {
-		return core.GeneratedPromptAutoContinue.CommandID(oldID)
-	}
-	return oldID
-}
-
 func mintMirrorReplayCommandID(oldID string, reserved map[string]struct{}) string {
-	if core.IsRestartContinuation(oldID) {
-		candidate := oldID
-		for {
+	candidate := oldID
+	for {
+		if core.IsRestartContinuation(oldID) {
 			candidate = core.RestartContinuationID(candidate)
-			if _, taken := reserved[candidate]; !taken {
-				reserved[candidate] = struct{}{}
-				return candidate
-			}
-		}
-	}
-	base := mirrorReplayBase(oldID)
-	for attempt := 1; ; attempt++ {
-		suffix := fmt.Sprintf("-replay-%d", attempt)
-		var candidate string
-		if len(base)+len(suffix) <= 128 {
-			candidate = base + suffix
 		} else {
-			sum := sha256.Sum256([]byte(oldID))
-			tag := "-" + hex.EncodeToString(sum[:6]) + suffix
-			keep := 128 - len(tag)
-			candidate = base[:keep] + tag
+			candidate = core.MirrorReplayCommandID(candidate)
 		}
 		if _, taken := reserved[candidate]; !taken {
 			reserved[candidate] = struct{}{}
@@ -551,28 +531,7 @@ func isMirrorReplayAlias(candidate, original string) bool {
 	if core.IsRestartContinuation(original) {
 		return core.IsRestartContinuation(candidate) && core.CarriedCommand(candidate) == core.CarriedCommand(original)
 	}
-	base := mirrorReplayBase(original)
-	if rest, ok := strings.CutPrefix(candidate, base+"-replay-"); ok {
-		return isPositiveReplayDecimal(rest)
-	}
-	sum := sha256.Sum256([]byte(original))
-	marker := "-" + hex.EncodeToString(sum[:6]) + "-replay-"
-	if idx := strings.LastIndex(candidate, marker); idx > 0 && idx < len(base) && len(candidate) == 128 && candidate[:idx] == base[:idx] {
-		return isPositiveReplayDecimal(candidate[idx+len(marker):])
-	}
-	return false
-}
-
-func isPositiveReplayDecimal(text string) bool {
-	if text == "" || text[0] == '0' {
-		return false
-	}
-	for i := 0; i < len(text); i++ {
-		if text[i] < '0' || text[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return core.IsMirrorReplayCommand(candidate) && core.CarriedCommand(candidate) == core.CarriedCommand(original)
 }
 
 func adoptConfirmedMirrorReplayIDs(accepted *core.MovePreparation, queued []core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox) bool {
@@ -621,6 +580,47 @@ func queuedRestartContinuationID(queued []core.CanonicalQueuedPrompt, commandID 
 		}
 	}
 	return ""
+}
+
+func rekeyMirrorMailboxAncestors(mailbox *core.CanonicalMailbox, targetID string) {
+	if mailbox == nil || targetID == "" {
+		return
+	}
+	root := core.CarriedCommand(targetID)
+	rekeyStrings := func(values *map[string]string) {
+		if len(*values) == 0 {
+			return
+		}
+		if _, exists := (*values)[targetID]; exists {
+			return
+		}
+		for id, value := range *values {
+			if id != targetID && core.CarriedCommand(id) == root {
+				(*values)[targetID] = value
+				delete(*values, id)
+				return
+			}
+		}
+	}
+	rekeyBlocks := func(values *map[string][]json.RawMessage) {
+		if len(*values) == 0 {
+			return
+		}
+		if _, exists := (*values)[targetID]; exists {
+			return
+		}
+		for id, value := range *values {
+			if id != targetID && core.CarriedCommand(id) == root {
+				(*values)[targetID] = value
+				delete(*values, id)
+				return
+			}
+		}
+	}
+	rekeyStrings(&mailbox.PromptContexts)
+	rekeyStrings(&mailbox.QuotaInput.FrozenPromptContexts)
+	rekeyBlocks(&mailbox.QuotaInput.Claimed)
+	rekeyBlocks(&mailbox.QuotaInput.Steered)
 }
 
 func rekeyMirrorMailboxCommands(mailbox *core.CanonicalMailbox, renames map[string]string) {
