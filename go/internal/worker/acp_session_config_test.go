@@ -51,6 +51,17 @@ func TestResolveSelectorValuePrefersValueOverDisplayName(t *testing.T) {
 			t.Fatalf("order=%v canonical lookup: got %q, ok=%v, err=%v", values, got, ok, err)
 		}
 	}
+
+	// Explicit region qualifiers must not be stripped to match another region.
+	usOnly := []schema.SessionConfigOption{{
+		ID: "model", Name: "Model",
+		Select: &schema.SessionConfigSelect{Options: []schema.SessionConfigSelectOption{
+			{Value: "us.openai.gpt-6-luna", Name: "GPT-6 Luna"},
+		}},
+	}}
+	if got, ok, err := resolveSelectorValue(usOnly, core.HarnessKindCodex, "model", "global.openai.gpt-6-luna"); err == nil || ok || got != "" {
+		t.Fatalf("explicit region qualifier should be refused when absent: got %q, ok=%v, err=%v", got, ok, err)
+	}
 }
 
 // acpFeaturesSpec is a launch of command with the defaults these tests'

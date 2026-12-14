@@ -239,10 +239,9 @@ func resolveSelectorValue(options []schema.SessionConfigOption, harness core.Har
 		}
 	}
 	if key == "model" {
-		normalized := core.NormalizeModel(wanted)
-		for i := range choices {
-			if core.ChoiceModelID(&choices[i]) == normalized {
-				return choices[i].Value, true, nil
+		if normalized := core.NormalizeModel(wanted); sessionConfigEqualIgnoreASCIICase(wanted, normalized) {
+			if offer, matched := core.Offer(choices, normalized, wanted); matched {
+				return offer.Value, true, nil
 			}
 		}
 	}
