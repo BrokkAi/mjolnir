@@ -460,7 +460,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 	sessionID := request.SessionID
 	profileID := request.ProfileID
 	targetTemplateID := request.TargetTemplateID
-	admissionTargetTemplateID := targetTemplateID
 	workspaceID := request.WorkspaceID
 	rebindWorkspaceID := workspaceID
 	operationSessionID := sessionID
@@ -482,6 +481,9 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 		lifecycleStartRequest(key, &workspaceID, &control),
 		acceptance,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			// Check local refusals under admission, then take the running no-op.
+			// Provisioning prepares its helper, rechecks the prepared destination
+			// after cleanup, reassigns the workspace, and refreshes state only.
 			// The acceptance sender ends with the work, accepted or not.
 			defer accepted.Close()
 			defer hold.release()
@@ -536,6 +538,28 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return daemonLifecycleResultDone{}, nil
 				}
 			}
+			checked, err := blocking(ctx, controller.ControllerLoad)
+			if err != nil {
+				return nil, err
+			}
+			if replacement == nil {
+				if err := checked.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
+					return nil, err
+				}
+			}
+			effectiveTarget := request.TargetTemplateID
+			if effectiveTarget == "" {
+				if current := checked.State.Sessions.GetShared(sessionID); current != nil {
+					effectiveTarget = current.TargetTemplateID
+				}
+			}
+			if effectiveTarget != "" {
+				releaseEc2Guard, err := state.acquireEc2AdmissionGuard(&checked.Config, effectiveTarget)
+				if err != nil {
+					return nil, err
+				}
+				defer releaseEc2Guard()
+			}
 			attached := false
 			if session != nil && session.State == core.SessionStateRunning {
 				handle, err := state.sessionManager.FindSession(ctx, sessionID)
@@ -544,31 +568,17 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}
 				attached = handle != nil && handle.CurrentView().Connected
 			}
-			// A stopped raw checkout has no live locator. Only a
-			// mirror-backed conversion needs its retained host classified;
-			// an ordinary in-place Resume must keep its existing path.
+			// Only a mirror-backed conversion needs its retained host classified.
 			stoppedConversion := false
 			if session != nil && session.State == core.SessionStateStopped && session.Target == nil {
-				converting, err := blocking(ctx, func() (bool, error) {
-					loaded, err := controller.ControllerLoad()
+				if current := checked.State.Sessions.GetShared(sessionID); current != nil {
+					checkout, err := checked.State.Checkout(sessionID)
 					if err != nil {
-						return false, err
+						return nil, err
 					}
-					record := loaded.State.Sessions.GetShared(sessionID)
-					if record == nil {
-						return false, nil
-					}
-					checkout, err := loaded.State.Checkout(sessionID)
-					if err != nil {
-						return false, err
-					}
-					plan, err := client.ResumeCompatibilityWithCheckout(record, checkout, &loaded.Config, admissionTargetTemplateID)
-					return err == nil && plan == client.ResumePlanNeedsDaemonDecision, nil
-				})
-				if err != nil {
-					return nil, err
+					plan, err := client.ResumeCompatibilityWithCheckout(current, checkout, &checked.Config, effectiveTarget)
+					stoppedConversion = err == nil && plan == client.ResumePlanNeedsDaemonDecision
 				}
-				stoppedConversion = converting
 			}
 			if session != nil && session.State == core.SessionStateRunning &&
 				(attached || !controller.RecordedPlacementIsRemote(session.Target)) {
@@ -640,7 +650,13 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			if err != nil {
 				return nil, err
 			}
-			if replacement == nil && !sameWindowsResumeDestination(preparedDestination, &loaded, sessionID, request.TargetTemplateID) {
+			// The held EC2 admission belongs to the config checked before preparation.
+			// Do not provision a different identity if the configuration changed.
+			if state.ec2IdentityForTargetInConfig(&checked.Config, effectiveTarget) != state.ec2IdentityForTargetInConfig(&loaded.Config, effectiveTarget) {
+				return nil, &ec2AdmissionError{target: effectiveTarget}
+			}
+			if replacement == nil && (!sameWindowsResumeDestination(preparedDestination, &checked, sessionID, request.TargetTemplateID) ||
+				!sameWindowsResumeDestination(preparedDestination, &loaded, sessionID, request.TargetTemplateID)) {
 				return nil, core.RefusalPreconditionf("The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session")
 			}
 			if replacement == nil {
@@ -669,19 +685,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			loaded.State, err = blocking(ctx, store.LoadState)
 			if err != nil {
 				return nil, err
-			}
-			effectiveTarget := request.TargetTemplateID
-			if effectiveTarget == "" {
-				if current := loaded.State.Sessions.GetShared(sessionID); current != nil {
-					effectiveTarget = current.TargetTemplateID
-				}
-			}
-			if effectiveTarget != "" {
-				releaseEc2Guard, err := state.acquireEc2AdmissionGuard(&loaded.Config, effectiveTarget)
-				if err != nil {
-					return nil, err
-				}
-				defer releaseEc2Guard()
 			}
 			// The replacement request retains the session's workspace, so no rebind is needed.
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
