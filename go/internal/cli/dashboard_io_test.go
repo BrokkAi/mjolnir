@@ -1002,12 +1002,18 @@ func lifecycleSession(id, workspaceID string, state core.SessionState) core.Sess
 }
 
 func TestWorkspaceRefusalThroughCriticalSaveDoesNotLogError(t *testing.T) {
+	unconfirmed := client.DeliveryUnconfirmedCode
+	internal := &client.HttpApiError{Status: http.StatusInternalServerError, Message: "internal failure"}
 	for _, test := range []struct {
 		failure   error
 		wantError bool
 	}{
 		{core.RefusalPrecondition("open sessions"), false},
 		{&client.HttpApiError{Status: http.StatusConflict, Message: "open sessions"}, false},
+		{&client.HttpApiError{Status: http.StatusForbidden, Message: "not allowed"}, false},
+		{&client.HttpApiError{Status: http.StatusConflict, Code: &unconfirmed}, true},
+		{internal, true},
+		{client.DaemonRefusal{Message: internal.Message}, true},
 		{fmt.Errorf("connection lost"), true},
 	} {
 		failure := test.failure

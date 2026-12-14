@@ -338,12 +338,8 @@ func dashboardExpectedRefusal(err error) bool {
 	if _, ok := core.RefusalOf(err); ok {
 		return true
 	}
-	var refusal client.DaemonRefusal
-	if errors.As(err, &refusal) {
-		return !refusal.DeliveryUnconfirmed()
-	}
 	var response *client.HttpApiError
-	return errors.As(err, &response) && (response.Status == http.StatusBadRequest || response.Status == http.StatusConflict) && (response.Code == nil || *response.Code != client.DeliveryUnconfirmedCode)
+	return errors.As(err, &response) && (response.Status >= http.StatusBadRequest && response.Status < http.StatusInternalServerError) && (response.Code == nil || *response.Code != client.DeliveryUnconfirmedCode)
 }
 
 func spawnCriticalAsync[T any](
