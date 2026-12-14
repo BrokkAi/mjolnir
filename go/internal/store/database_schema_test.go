@@ -5549,3 +5549,20 @@ func TestAFailureSentenceIsStoredInPiecesAndBelongsToItsText(t *testing.T) {
 		t.Fatalf("a replaced error kept the facts of the sentence before it: %+v", replaced.LastFailure)
 	}
 }
+
+func TestAcceptedCommandsForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection := schemaTestWriter(t, path)
+	record := session("legacy-accepted-command", "project")
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	schemaTestExec(t, connection, "DROP TABLE materialized_accepted_commands")
+	stampSchemaVersion(t, path, phoneEligibleRevision)
+	connection.Close()
+	migrated := schemaTestWriter(t, path)
+	defer migrated.Close()
+	schemaTestExpectState(t, schemaTestState(t, migrated), schemaVersion, minimumCompatibleVersion)
+	schemaTestExec(t, migrated, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES ('legacy-accepted-command','command',1,'digest')`)
+	if got := schemaTestText(t, migrated, `SELECT command_digest FROM materialized_accepted_commands WHERE session_id='legacy-accepted-command'`); got != "digest" {
+		t.Fatal(got)
+	}
+}

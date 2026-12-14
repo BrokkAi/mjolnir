@@ -105,6 +105,15 @@ func (m Message) WithArg(index int, value any) Message {
 	return changed
 }
 
+// StringArg returns the string argument at index, when present.
+func (m Message) StringArg(index int) (string, bool) {
+	if index < 0 || index >= len(m.args) {
+		return "", false
+	}
+	value, ok := m.args[index].(string)
+	return value, ok
+}
+
 // IsZero is whether m holds no message.
 func (m Message) IsZero() bool { return m.format == "" }
 
