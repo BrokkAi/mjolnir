@@ -1744,6 +1744,11 @@ func waitForLifecycleResult(ctx context.Context, result lifecycleWatch, timeout 
 	}
 }
 
+// autoSuspendedResumeRequest is the stored placement the mailbox wake uses.
+func autoSuspendedResumeRequest(record *core.SessionRecord) client.ResumeSessionRequest {
+	return client.ResumeSessionRequest{SessionID: record.ID, WorkspaceID: record.WorkspaceID, ProfileID: record.LastProfile, TargetTemplateID: record.TargetTemplateID}
+}
+
 func (r *RuntimeState) resumeAutoSuspendedChild(ctx context.Context, childSessionID string) error {
 	request, err := blocking(ctx, func() (*client.ResumeSessionRequest, error) {
 		loaded, err := controller.ControllerLoad()
@@ -1760,7 +1765,8 @@ func (r *RuntimeState) resumeAutoSuspendedChild(ctx context.Context, childSessio
 		if record.State == core.SessionStateRunning {
 			return nil, nil
 		}
-		return &client.ResumeSessionRequest{SessionID: childSessionID, WorkspaceID: record.WorkspaceID, ProfileID: record.LastProfile, TargetTemplateID: record.TargetTemplateID}, nil
+		request := autoSuspendedResumeRequest(record)
+		return &request, nil
 	})
 	if err != nil || request == nil {
 		return err

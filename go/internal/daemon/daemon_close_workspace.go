@@ -163,33 +163,22 @@ func (r *RuntimeState) CloseWorkspaceWithAdmission(ctx context.Context, workspac
 	}
 	// Uploads are restartable and must not hold the enclosing admission.
 	upgradeWork.Release()
-	cache := make(map[string]error)
-	prepared := make(map[string]suspendPreparation, len(found.roots))
-	prepErrors := make(map[string]error)
-	prepControl := NewLifecycleControl()
-	prepControl.Cancelled = cancelled
-	for _, id := range found.roots {
-		value, prepErr := prepareWindowsSuspendTree(ctx, id, &prepControl, cache)
-		if isUpgradeHandoffRefusal(prepErr) || errors.Is(prepErr, context.Canceled) {
-			return prepErr
-		}
-		if prepErr != nil {
-			prepErrors[id] = prepErr
-		} else {
-			prepared[id] = value
-		}
-	}
-	upgradeWork, err = core.UpgradeActivity("workspace close")
-	if err != nil {
-		return err
-	}
-	defer upgradeWork.Release()
+	cache := &windowsPreparationCache{}
 	failures := pmapSessions(ctx, found.roots,
 		func(ctx context.Context, sessionID string) error {
-			if err := prepErrors[sessionID]; err != nil {
+			if cancelled.Load() {
+				return errors.New("workspace close cancelled")
+			}
+			control := NewLifecycleControl()
+			control.Cancelled = cancelled
+			prepared, err := prepareWindowsSuspendTree(ctx, sessionID, &control, cache)
+			if err != nil {
 				return err
 			}
-			ctx = context.WithValue(ctx, suspendPreparationKey{}, prepared[sessionID])
+			if err := prepared[sessionID].err; err != nil {
+				return err
+			}
+			ctx = context.WithValue(ctx, suspendPreparationKey{}, prepared)
 			if cancelled.Load() {
 				return errors.New("workspace close cancelled")
 			}

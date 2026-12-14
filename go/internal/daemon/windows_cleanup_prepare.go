@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -397,9 +398,43 @@ type suspendPreparationEntry struct {
 }
 type suspendPreparation map[string]suspendPreparationEntry
 
+type windowsPreparationEntry struct {
+	done chan struct{}
+	err  error
+}
+type windowsPreparationCache struct {
+	mu      sync.Mutex
+	entries map[string]*windowsPreparationEntry
+}
+
+// prepare shares one in-flight operation per host; unrelated hosts never wait.
+func (c *windowsPreparationCache) prepare(ctx context.Context, key string, step func() error) error {
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = make(map[string]*windowsPreparationEntry)
+	}
+	entry, found := c.entries[key]
+	if !found {
+		entry = &windowsPreparationEntry{done: make(chan struct{})}
+		c.entries[key] = entry
+	}
+	c.mu.Unlock()
+	if !found {
+		entry.err = step()
+		close(entry.done)
+		return entry.err
+	}
+	select {
+	case <-entry.done:
+		return entry.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // prepareWindowsSuspendTree prepares each host once and keeps failures tied to
 // the session whose close would need that host.
-func prepareWindowsSuspendTree(ctx context.Context, sessionID string, control *LifecycleControl, cache map[string]error) (suspendPreparation, error) {
+func prepareWindowsSuspendTree(ctx context.Context, sessionID string, control *LifecycleControl, cache *windowsPreparationCache) (suspendPreparation, error) {
 	type inventory struct {
 		ids      []string
 		refusals map[string]error
@@ -422,6 +457,7 @@ func prepareWindowsSuspendTree(ctx context.Context, sessionID string, control *L
 		return nil, err
 	}
 	result := make(suspendPreparation, len(found.ids))
+	hostsByKey := make(map[string]core.TargetsTargetLocator)
 	for _, id := range found.ids {
 		if refusal := found.refusals[id]; refusal != nil {
 			result[id] = suspendPreparationEntry{err: refusal}
@@ -432,16 +468,39 @@ func prepareWindowsSuspendTree(ctx context.Context, sessionID string, control *L
 			result[id] = suspendPreparationEntry{err: err}
 			continue
 		}
-		entry := suspendPreparationEntry{hosts: hosts}
-		for i := range hosts {
-			key := fmt.Sprintf("%#v", *hosts[i].SSH)
-			prepErr, found := cache[key]
-			if !found {
-				_, prepErr = prepareWindowsBeforeAdmission(ctx, control.shutdown, control.Cancelled, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
-					return struct{}{}, workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &hosts[i])
+		result[id] = suspendPreparationEntry{hosts: hosts}
+		for _, host := range hosts {
+			hostsByKey[fmt.Sprintf("%#v", *host.SSH)] = host
+		}
+	}
+	type hostResult struct {
+		key string
+		err error
+	}
+	completed := make(chan hostResult, len(hostsByKey))
+	for key, host := range hostsByKey {
+		go func() {
+			prepErr := cache.prepare(ctx, key, func() error {
+				_, err := prepareWindowsBeforeAdmission(ctx, control.shutdown, control.Cancelled, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+					return struct{}{}, workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &host)
 				})
-				cache[key] = prepErr
-			}
+				return err
+			})
+			completed <- hostResult{key: key, err: prepErr}
+		}()
+	}
+	hostErrors := make(map[string]error, len(hostsByKey))
+	for range hostsByKey {
+		done := <-completed
+		hostErrors[done.key] = done.err
+	}
+	for _, id := range found.ids {
+		entry := result[id]
+		if entry.err != nil {
+			continue
+		}
+		for _, host := range entry.hosts {
+			prepErr := hostErrors[fmt.Sprintf("%#v", *host.SSH)]
 			if isUpgradeHandoffRefusal(prepErr) || errors.Is(prepErr, context.Canceled) || errors.Is(prepErr, core.ErrOperationCancelled) {
 				return nil, prepErr
 			}

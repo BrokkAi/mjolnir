@@ -102,10 +102,7 @@ func (s *idleParkedSuspender) launchSweep(ctx context.Context) error {
 			if !ok || now.Sub(since) < s.cfg.threshold {
 				continue
 			}
-			refusal := loaded.EnsureSupportedOnWindowsTarget(id, nil, "suspend")
-			if refusal == nil {
-				refusal = loaded.EnsureSupportedOnWindowsTarget(id, nil, "resume")
-			}
+			refusal := idleParkedSupportRefusal(&loaded, record)
 			out = append(out, idleParkedCandidate{id: id, parentID: meta.ParentSessionID, taskName: meta.TaskName, episode: episode, refusal: refusal})
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
@@ -160,6 +157,15 @@ func (s *idleParkedSuspender) launchSweep(ctx context.Context) error {
 		}(c)
 	}
 	return nil
+}
+
+// idleParkedSupportRefusal checks the target the mailbox wake will use.
+func idleParkedSupportRefusal(loaded *controller.Controller, record *core.SessionRecord) error {
+	if err := loaded.EnsureSupportedOnWindowsTarget(record.ID, nil, "suspend"); err != nil {
+		return err
+	}
+	request := autoSuspendedResumeRequest(record)
+	return loaded.EnsureSupportedOnWindowsTarget(record.ID, &request.TargetTemplateID, "resume")
 }
 
 func (s *idleParkedSuspender) finishInFlight(id string) {

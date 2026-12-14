@@ -386,7 +386,7 @@ func (r *RuntimeState) SuspendPreflight(ctx context.Context, sessionID string, d
 		return core.SuspendPreflight{}, err
 	}
 	control := NewLifecycleControl()
-	prepared, err := prepareWindowsSuspendTree(ctx, sessionID, &control, make(map[string]error))
+	prepared, err := prepareWindowsSuspendTree(ctx, sessionID, &control, &windowsPreparationCache{})
 	if err != nil {
 		return core.SuspendPreflight{}, err
 	}
@@ -593,7 +593,7 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 	}
 	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
 	if invocation != suspendInvocationParent && invocation != suspendInvocationWorkspace {
-		prepared, err = prepareWindowsSuspendTree(ctx, sessionID, &control, make(map[string]error))
+		prepared, err = prepareWindowsSuspendTree(ctx, sessionID, &control, &windowsPreparationCache{})
 		if err != nil {
 			return startedLifecycle{}, err
 		}
@@ -1559,7 +1559,7 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 		return err
 	}
 	control := NewLifecycleControl()
-	prepared, err := prepareWindowsSuspendTree(ctx, sessionID, &control, make(map[string]error))
+	prepared, err := prepareWindowsSuspendTree(ctx, sessionID, &control, &windowsPreparationCache{})
 	if err != nil {
 		return err
 	}

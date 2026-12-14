@@ -247,11 +247,30 @@ func TestWorkspaceCloseReportsWindowsPreparationFailure(t *testing.T) {
 	}
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "ssh-called")
-	script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
+	release := filepath.Join(bin, "release")
+	exited := filepath.Join(bin, "exited")
+	pidPath := filepath.Join(bin, "pid")
+	t.Setenv("MJ_TEST_CLOSE_PROBE", marker)
+	t.Setenv("MJ_TEST_CLOSE_RELEASE", release)
+	t.Setenv("MJ_TEST_CLOSE_EXITED", exited)
+	t.Setenv("MJ_TEST_FAKE_SSH_PID", pidPath)
+	releaseFakeSSH(t, release, marker, exited, pidPath)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done; exit 255;;
+esac
+`
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	source := filepath.Join(bin, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
 	workspace, err := store.CreateWorkspace("Windows workspace member")
 	if err != nil {
 		t.Fatal(err)
@@ -263,8 +282,27 @@ func TestWorkspaceCloseReportsWindowsPreparationFailure(t *testing.T) {
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
+	local := runtimeTestSession("workspace-local-member", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&local); err != nil {
+		t.Fatal(err)
+	}
 	state := testRuntimeStateLoadingTheStore(t)
-	err = state.CloseWorkspace(t.Context(), workspace.ID)
+	done := make(chan error, 1)
+	go func() { done <- state.CloseWorkspace(t.Context(), workspace.ID) }()
+	pollDaemonTest(t, daemonTestWait, "blocked Windows preparation", func() bool { _, err := os.Stat(marker); return err == nil })
+	pollDaemonTest(t, daemonTestWait, "local root suspension while Windows is blocked", func() bool {
+		current, err := store.LoadSessionRecord(local.ID)
+		return err == nil && current != nil && current.State == core.SessionStateStopped
+	})
+	select {
+	case err := <-done:
+		t.Fatalf("workspace close finished while Windows was blocked: %v", err)
+	default:
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
 	if err == nil || !strings.Contains(err.Error(), "Workspace retained") {
 		t.Fatalf("workspace close = %v", err)
 	}

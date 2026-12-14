@@ -1596,3 +1596,31 @@ func TestIdleParkedWindowsRefusalNotifiesOnce(t *testing.T) {
 	}
 
 }
+
+func TestIdleParkedChecksWakeDestination(t *testing.T) {
+	const id = "22222222222222222222222222222222"
+	original := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = original
+	session := runtimeTestSession(id, "workspace", core.SessionStateParked)
+	session.TargetTemplateID = "win"
+	settings := core.TargetRuntimeSettingsFromTemplate(original)
+	session.TargetRuntime = &settings
+	state := core.NewStateState()
+	state.Sessions.Insert(id, session)
+	loaded := &controller.Controller{Config: config, State: state}
+	if err := idleParkedSupportRefusal(loaded, &session); err != nil {
+		t.Fatal(err)
+	}
+	moved := original
+	moved.SSH.Host = "other.test"
+	loaded.Config.Targets["win"] = moved
+	if err := idleParkedSupportRefusal(loaded, &session); err == nil {
+		t.Fatal("accepted repointed Windows target")
+	}
+	moved.SSH.Os = core.SshHostOsPosix
+	loaded.Config.Targets["win"] = moved
+	if err := idleParkedSupportRefusal(loaded, &session); err == nil || !strings.Contains(err.Error(), "#1957") {
+		t.Fatalf("cross-OS refusal = %v", err)
+	}
+}

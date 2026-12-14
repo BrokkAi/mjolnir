@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -853,5 +854,42 @@ func TestWindowsResumePreparesBeforeAdmission(t *testing.T) {
 	saved := resumeDurableRecord(t, session.ID)
 	if saved.State != core.SessionStateStopped {
 		t.Fatalf("state changed before preparation: %v", saved.State)
+	}
+}
+
+func TestWindowsPreparationCacheSharesAHostAndRunsOthers(t *testing.T) {
+	cache := &windowsPreparationCache{}
+	enteredA, enteredB := make(chan struct{}), make(chan struct{})
+	releaseA := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseA:
+		default:
+			close(releaseA)
+		}
+	}()
+	results := make(chan error, 3)
+	var calls atomic.Int32
+	go func() {
+		results <- cache.prepare(t.Context(), "host-a", func() error { calls.Add(1); close(enteredA); <-releaseA; return nil })
+	}()
+	<-enteredA
+	go func() {
+		results <- cache.prepare(t.Context(), "host-a", func() error { calls.Add(1); return errors.New("duplicate host preparation") })
+	}()
+	go func() { results <- cache.prepare(t.Context(), "host-b", func() error { close(enteredB); return nil }) }()
+	select {
+	case <-enteredB:
+	case <-time.After(daemonTestWait):
+		t.Fatal("unrelated host waited for host-a")
+	}
+	close(releaseA)
+	for range 3 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("host-a prepared %d times", calls.Load())
 	}
 }
