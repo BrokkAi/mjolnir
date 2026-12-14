@@ -848,10 +848,26 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 	} else if info, err := os.Stat(parent); err != nil || !info.IsDir() {
 		return fmt.Errorf("directory %s is missing", parent)
 	}
+	temporary, err := stageReplacement(path, body, LeftoverScratch)
+	if err != nil {
+		return err
+	}
+	if err := replaceFile(temporary, path); err != nil {
+		RemoveLeftover(temporary, LeftoverScratch)
+		return fmt.Errorf("replace %s with %s: %w", path, temporary, err)
+	}
+	return SyncDirectory(parent)
+}
 
+// stageReplacement writes body to a new private temporary file beside path and
+// flushes it to disk, and returns the temporary's name for the caller to rename
+// over path or to remove. A failed stage removes its own temporary file; leftover
+// says how loudly a failed removal is reported.
+func stageReplacement(path string, body []byte, leftover Leftover) (string, error) {
+	parent := filepath.Dir(path)
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return fmt.Errorf("generate temporary filename: %w", err)
+		return "", fmt.Errorf("generate temporary filename: %w", err)
 	}
 	name := filepath.Base(path)
 	if name == "." || name == string(filepath.Separator) {
@@ -881,15 +897,13 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 		if err := file.Close(); err != nil {
 			return fmt.Errorf("write %s: %w", temporary, err)
 		}
-		if err := replaceFile(temporary, path); err != nil {
-			return fmt.Errorf("replace %s with %s: %w", path, temporary, err)
-		}
-		return SyncDirectory(parent)
+		return nil
 	}()
 	if err != nil {
-		RemoveLeftover(temporary, LeftoverScratch)
+		RemoveLeftover(temporary, leftover)
+		return "", err
 	}
-	return err
+	return temporary, nil
 }
 
 // decodeTOMLDocument parses a TOML document into generic values (Rust's
