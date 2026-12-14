@@ -1048,7 +1048,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct
 	return candidates, nil
 }
 
-func (a *ApiBackend) reviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) reviewerCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	candidates, err := a.profileCatalogField.Candidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
@@ -1058,6 +1058,9 @@ func (a *ApiBackend) reviewerCandidates(ctx context.Context) (accounts.SubagentC
 		V1 core.HarnessKind
 	}, 0, len(candidates))
 	for _, candidate := range candidates {
+		if len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind) {
+			continue
+		}
 		ids = append(ids, struct {
 			V0 string
 			V1 core.HarnessKind
@@ -5699,17 +5702,20 @@ func (a *ApiBackend) ProfileCapabilitiesSnapshot() *core.ProfileCapabilitiesSnap
 }
 
 // Rust: `SubagentBackend::subagent_candidates`.
-func (a *ApiBackend) SubagentCandidates(ctx context.Context, parentProfile string) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) SubagentCandidates(ctx context.Context, parentProfile string, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	ids, err := a.profileCatalogField.Candidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
+	ids = slices.DeleteFunc(ids, func(candidate profilecatalog.ProfileCandidate) bool {
+		return len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind)
+	})
 	return a.discoverProfileCandidates(ctx, profileKindPairs(ids), "sub-agent")
 }
 
 // Rust: `SubagentBackend::reviewer_candidates`.
-func (a *ApiBackend) ReviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
-	return a.reviewerCandidates(ctx)
+func (a *ApiBackend) ReviewerCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+	return a.reviewerCandidates(ctx, harnesses)
 }
 
 // Rust: `SubagentBackend::reviewer_candidates_for_model`.
@@ -5942,11 +5948,14 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string, 
 }
 
 // Rust: `SubagentBackend::session_profile_candidates`.
-func (a *ApiBackend) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	ids, err := a.profileCatalogField.ConfiguredCandidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
+	ids = slices.DeleteFunc(ids, func(candidate profilecatalog.ProfileCandidate) bool {
+		return len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind)
+	})
 	return a.discoverProfileCandidates(ctx, profileKindPairs(ids), "configured")
 }
 

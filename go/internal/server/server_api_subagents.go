@@ -399,7 +399,7 @@ type poolRefusal struct{ failure *ApiFailure }
 func (r poolRefusal) Error() string { return r.failure.Message }
 
 func loadSessionProfileCandidates(ctx context.Context, backend SubagentBackend) (accounts.SubagentCandidates, error) {
-	candidates, err := backend.SessionProfileCandidates(ctx)
+	candidates, err := backend.SessionProfileCandidates(ctx, nil)
 	if err != nil {
 		var none *NoAvailableProfilesError
 		if !errors.As(err, &none) {
@@ -640,6 +640,24 @@ type choiceKey struct {
 	hasEffort                bool
 }
 
+// selectionHarnesses narrows discovery only when every choice pins a harness.
+func selectionHarnesses(choices []core.SubagentChoice, category *string) ([]core.HarnessKind, bool) {
+	var harnesses []core.HarnessKind
+	for _, choice := range choices {
+		if choice.Harness == nil {
+			return nil, true
+		}
+		h := *choice.Harness
+		if category != nil && *category == "orchestrator" && !h.SupportsDelegationTools() {
+			continue
+		}
+		if !slices.Contains(harnesses, h) {
+			harnesses = append(harnesses, h)
+		}
+	}
+	return harnesses, len(harnesses) > 0
+}
+
 func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choices []core.SubagentChoice, source modelProfileCandidateSource, category *string) (SubagentSelection, error) {
 	for _, choice := range choices {
 		if choice.Effort != nil && *choice.Effort == "adaptive" {
@@ -657,22 +675,25 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	if len(choices) == 0 {
 		return SubagentSelection{}, ApiFailureBadRequestf("no model choices configured")
 	}
+	harnesses, possible := selectionHarnesses(choices, category)
 	var (
 		candidates accounts.SubagentCandidates
 		err        error
 	)
-	switch source.kind {
-	case candidateSourceSession:
-		candidates, err = backend.SessionProfileCandidates(ctx)
-	case candidateSourceReviewers:
-		candidates, err = backend.ReviewerCandidates(ctx)
-	case candidateSourceReviewersReady:
-		candidates, err = backend.ReviewerReadyCandidates(ctx, choices[0].Model, choices[0].Harness)
-	case candidateSourceSubagents:
-		candidates, err = backend.SubagentCandidates(ctx, source.parentProfile)
-	}
-	if err != nil {
-		return SubagentSelection{}, ApiFailureFromError(ctx, err)
+	if possible {
+		switch source.kind {
+		case candidateSourceSession:
+			candidates, err = backend.SessionProfileCandidates(ctx, harnesses)
+		case candidateSourceReviewers:
+			candidates, err = backend.ReviewerCandidates(ctx, harnesses)
+		case candidateSourceReviewersReady:
+			candidates, err = backend.ReviewerReadyCandidates(ctx, choices[0].Model, choices[0].Harness)
+		case candidateSourceSubagents:
+			candidates, err = backend.SubagentCandidates(ctx, source.parentProfile, harnesses)
+		}
+		if err != nil {
+			return SubagentSelection{}, ApiFailureFromError(ctx, err)
+		}
 	}
 	offered, unavailable := candidates.Offered, candidates.Unavailable
 	now := nowEpochSeconds()
@@ -782,8 +803,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 			}
 			effort = &requested
 		}
-		selected := selection(entry.candidate.ProfileID, entry.model.Value, effort)
-		selected.SelectedHarness = entry.candidate.Harness
+		selected := selection(entry.candidate.Harness, entry.candidate.ProfileID, entry.model.Value, effort)
 		selected.Reservation = reservation
 		return selected, nil
 	}
@@ -1014,7 +1034,7 @@ func withCouldNotCheck(failure *ApiFailure, unavailable [][2]string, alreadyList
 // only a model its profile offers, as the profile's allow-list filters it.
 // Its configured effort needs no discovery: the harness reports a value it
 // rejects.
-func ResolvePinnedReviewerModelProfileSelection(ctx context.Context, backend SubagentBackend, profile, model string, effort *string) (SubagentSelection, error) {
+func ResolvePinnedReviewerModelProfileSelection(ctx context.Context, backend SubagentBackend, profile string, harness core.HarnessKind, model string, effort *string) (SubagentSelection, error) {
 	timed, cancel := context.WithTimeout(ctx, reviewerDiscoveryTimeout)
 	defer cancel()
 	choices, err := backend.ProfileConfig(timed, profile, nil, false)
@@ -1029,7 +1049,7 @@ func ResolvePinnedReviewerModelProfileSelection(ctx context.Context, backend Sub
 	if err := ValidateSelectors(&choices, &model, nil); err != nil {
 		return SubagentSelection{}, ApiFailureFromError(ctx, err)
 	}
-	return selection(profile, model, cloneOptionalString(effort)), nil
+	return selection(harness, profile, model, cloneOptionalString(effort)), nil
 }
 
 func resolveModelProfileSelectionMatching(
@@ -1043,26 +1063,33 @@ func resolveModelProfileSelectionMatching(
 	category *string,
 	reviewerChoice *core.SubagentChoice,
 ) (SubagentSelection, error) {
+	choices := []core.SubagentChoice{{}}
+	if reviewerChoice != nil {
+		choices[0] = *reviewerChoice
+	}
+	harnesses, possible := selectionHarnesses(choices, category)
 	var (
 		candidates accounts.SubagentCandidates
 		err        error
 	)
-	switch source.kind {
-	case candidateSourceSession:
-		candidates, err = backend.SessionProfileCandidates(ctx)
-	case candidateSourceReviewers:
-		candidates, err = backend.ReviewerCandidatesForModel(ctx, model, []string{}, reviewerChoice)
-	case candidateSourceReviewersReady:
-		var harness *core.HarnessKind
-		if reviewerChoice != nil {
-			harness = reviewerChoice.Harness
+	if possible {
+		switch source.kind {
+		case candidateSourceSession:
+			candidates, err = backend.SessionProfileCandidates(ctx, harnesses)
+		case candidateSourceReviewers:
+			candidates, err = backend.ReviewerCandidatesForModel(ctx, model, []string{}, reviewerChoice)
+		case candidateSourceReviewersReady:
+			var harness *core.HarnessKind
+			if reviewerChoice != nil {
+				harness = reviewerChoice.Harness
+			}
+			candidates, err = backend.ReviewerReadyCandidates(ctx, model, harness)
+		case candidateSourceSubagents:
+			candidates, err = backend.SubagentCandidates(ctx, source.parentProfile, harnesses)
 		}
-		candidates, err = backend.ReviewerReadyCandidates(ctx, model, harness)
-	case candidateSourceSubagents:
-		candidates, err = backend.SubagentCandidates(ctx, source.parentProfile)
-	}
-	if err != nil {
-		return SubagentSelection{}, ApiFailureFromError(ctx, err)
+		if err != nil {
+			return SubagentSelection{}, ApiFailureFromError(ctx, err)
+		}
 	}
 	return resolveModelProfileSelectionFrom(ctx, backend, candidates, profileID, model, requirement, inheritedEffort, source, category, reviewerChoice)
 }
@@ -1222,8 +1249,7 @@ func resolveModelProfileSelectionFrom(
 			reservation.Release()
 			continue
 		}
-		selected := selection(candidate.candidate.ProfileID, candidate.model.Value, effort)
-		selected.SelectedHarness = candidate.candidate.Harness
+		selected := selection(candidate.candidate.Harness, candidate.candidate.ProfileID, candidate.model.Value, effort)
 		selected.Reservation = reservation
 		return selected, nil
 	}
@@ -1326,13 +1352,14 @@ func modelEfforts(ctx context.Context, backend SubagentBackend, candidate *accou
 	return choices.Efforts, nil
 }
 
-func selection(profileID, model string, effort *string) SubagentSelection {
+func selection(harness core.HarnessKind, profileID, model string, effort *string) SubagentSelection {
 	return SubagentSelection{
-		ProfileID:   profileID,
-		Model:       model,
-		Effort:      effort,
-		FastMode:    core.IsLunaModel(model),
-		Reservation: ReservationSlot{},
+		SelectedHarness: harness,
+		ProfileID:       profileID,
+		Model:           model,
+		Effort:          effort,
+		FastMode:        core.IsLunaModel(model),
+		Reservation:     ReservationSlot{},
 	}
 }
 

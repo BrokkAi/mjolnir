@@ -31,7 +31,7 @@ func TestAReleasedReviewerReservationGivesItsQuotaPlacementBack(t *testing.T) {
 	}
 	backend, telemetry := reviewerSelectionBackend(t)
 
-	reviewers, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{{Model: "luna"}}, nil, false)
+	reviewers, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{{Model: "luna"}}, nil, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestAReviewerThatCannotBeResolvedReleasesTheReservationsChosenBeforeIt(t *t
 	}
 	backend, telemetry := reviewerSelectionBackend(t)
 
-	_, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{{Model: "luna"}, {Model: "no-such-model"}}, nil, false)
+	_, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{{Model: "luna"}, {Model: "no-such-model"}}, nil, "", false)
 
 	if err == nil {
 		t.Fatal("a model no profile offers was resolved")
@@ -73,7 +73,7 @@ func TestReviewChoicesRetainSelectedHarness(t *testing.T) {
 	}
 	backend, _ := reviewerSelectionBackend(t)
 	choice := core.SubagentChoice{Model: "luna"}
-	reviewers, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{choice}, nil, false)
+	reviewers, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{choice}, nil, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,5 +87,28 @@ func TestReviewChoicesRetainSelectedHarness(t *testing.T) {
 		if selection.Harness == nil || *selection.Harness != core.HarnessKindCodex {
 			t.Fatalf("selection %s harness = %v, want Codex", selection.Profile, selection.Harness)
 		}
+	}
+}
+
+func TestReviewPinnedSelectionRetainsHarness(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, _ := reviewerSelectionBackend(t)
+	profile := "codex-healthy"
+	// Use the actual enabled profile offered by this fixture.
+	candidates, err := backend.SessionProfileCandidates(t.Context(), nil)
+	if err != nil || len(candidates.Offered) == 0 {
+		t.Fatalf("candidates: %v %v", candidates, err)
+	}
+	profile = candidates.Offered[0].ProfileID
+	harness := candidates.Offered[0].Harness
+	reviewers, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{{Model: "luna"}}, &profile, harness, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reviewers[0].Reservation.Release()
+	if reviewers[0].Harness == nil || *reviewers[0].Harness != harness {
+		t.Fatalf("harness = %v, want %v", reviewers[0].Harness, harness)
 	}
 }

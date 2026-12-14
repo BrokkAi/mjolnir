@@ -142,10 +142,10 @@ type SubagentBackend interface {
 	// remaining quota. It waits for pending discovery; a profile whose
 	// discovery fails is reported as unavailable rather than failing the whole
 	// answer.
-	SubagentCandidates(ctx context.Context, parentProfile string) (accounts.SubagentCandidates, error)
+	SubagentCandidates(ctx context.Context, parentProfile string, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error)
 	// ReviewerCandidates are the enabled profiles available to review
 	// children, with current quota and health.
-	ReviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error)
+	ReviewerCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error)
 	// ReviewerCandidatesForModel waits for a profile not in tried to report
 	// that it offers model, then returns the ready candidates that were not
 	// tried. A profile whose capability check fails is reported in
@@ -162,7 +162,7 @@ type SubagentBackend interface {
 	// user-created session, with its discovered choices and remaining quota.
 	// This is independent of the enabled profile set available for sub-agent
 	// use.
-	SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error)
+	SessionProfileCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error)
 	StartSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error)
 	ListSubagents(ctx context.Context, parentSessionID string) ([]core.SubagentRecord, error)
 	// SubagentHandedBack is whether a sub-agent child has handed back its
@@ -465,11 +465,11 @@ func (SubagentBackendDefaults) ProfileCapabilitiesSnapshot() *core.ProfileCapabi
 	return nil
 }
 
-func (SubagentBackendDefaults) SubagentCandidates(ctx context.Context, parentProfile string) (accounts.SubagentCandidates, error) {
+func (SubagentBackendDefaults) SubagentCandidates(ctx context.Context, parentProfile string, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errors.New("sub-agent profiles are unavailable")
 }
 
-func (SubagentBackendDefaults) ReviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+func (SubagentBackendDefaults) ReviewerCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errors.New("reviewer profiles are unavailable")
 }
 
@@ -477,7 +477,7 @@ func (SubagentBackendDefaults) CachedModelEfforts(profile, model string) *[]core
 	return nil
 }
 
-func (SubagentBackendDefaults) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+func (SubagentBackendDefaults) SessionProfileCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errors.New("session profile selection is unavailable")
 }
 
@@ -615,19 +615,27 @@ func DefaultUnrestrictedProfileConfig(ctx context.Context, backend SubagentBacke
 // DefaultReviewerCandidatesForModel is the default of
 // ReviewerCandidatesForModel: ReviewerCandidates.
 func DefaultReviewerCandidatesForModel(ctx context.Context, backend SubagentBackend, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
-	return backend.ReviewerCandidates(ctx)
+	var harnesses []core.HarnessKind
+	if choice != nil && choice.Harness != nil {
+		harnesses = []core.HarnessKind{*choice.Harness}
+	}
+	return backend.ReviewerCandidates(ctx, harnesses)
 }
 
 // DefaultReviewerAutoconfigureCandidates is the default of
 // ReviewerAutoconfigureCandidates: ReviewerCandidates.
 func DefaultReviewerAutoconfigureCandidates(ctx context.Context, backend SubagentBackend) (accounts.SubagentCandidates, error) {
-	return backend.ReviewerCandidates(ctx)
+	return backend.ReviewerCandidates(ctx, nil)
 }
 
 // DefaultReviewerReadyCandidates is the default of ReviewerReadyCandidates:
 // ReviewerCandidates.
 func DefaultReviewerReadyCandidates(ctx context.Context, backend SubagentBackend, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error) {
-	return backend.ReviewerCandidates(ctx)
+	var harnesses []core.HarnessKind
+	if harness != nil {
+		harnesses = []core.HarnessKind{*harness}
+	}
+	return backend.ReviewerCandidates(ctx, harnesses)
 }
 
 // DefaultSubagentHandedBack is the default of SubagentHandedBack: it reads the

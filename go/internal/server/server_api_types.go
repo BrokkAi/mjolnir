@@ -293,8 +293,7 @@ type StartSessionRequest struct {
 type ResumeSessionRequest struct {
 	// ProfileID is the profile to resume on. Defaults to the one the session
 	// last ran.
-	ProfileID *string           `json:"profile_id" serde:"default"`
-	Harness   *core.HarnessKind `json:"harness,omitempty"`
+	ProfileID *string `json:"profile_id" serde:"default"`
 	// TargetID is the target template to provision. Defaults to the
 	// session's own.
 	TargetID *string `json:"target_id" serde:"default"`

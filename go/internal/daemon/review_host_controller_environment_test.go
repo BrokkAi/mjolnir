@@ -165,3 +165,53 @@ func TestReviewRegistrationRejectsChangedHarness(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewLegacyPinnedProfileRegistersChild(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	root := t.TempDir()
+	config := core.DefaultConfig()
+	profile := "codex-high"
+	config.Profiles[profile] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("legacy review registration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, parent.ID)}
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	backend, _ := selectionBackend(t, sameModels)
+	settings := core.ReviewConfig{Legacy: &core.LegacyReview{Profile: &profile}}
+	handle := &sessionruntime.ManagedSessionHandle{SessionID: parent.ID}
+	reviewers, err := resolve(t.Context(), handle, &settings, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reviewers) == 0 || reviewers[0].Harness == nil || *reviewers[0].Harness != core.HarnessKindCodex {
+		t.Fatalf("reviewers = %+v", reviewers)
+	}
+	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Shutdown.Close()
+	control := remote.Control
+	env := &ControllerEnvironment{manager: &control, runtimeField: new(async.OnceLock[*RuntimeState])}
+	child, err := env.RegisterChild(parent.ID, &reviewers[0], core.ReviewChildRoleReviewer, "review", "legacy-review", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child == "" {
+		t.Fatal("no child registered")
+	}
+	for i := 1; i < len(reviewers); i++ {
+		reviewers[i].Reservation.Release()
+	}
+}

@@ -770,7 +770,7 @@ func (b *FakeBackend) SubmitHumanPromptWithID(ctx context.Context, sessionID, te
 
 // SubagentCandidates is the parent's own profile, offering what ProfileConfig
 // reports.
-func (b *FakeBackend) SubagentCandidates(ctx context.Context, parentProfile string) (accounts.SubagentCandidates, error) {
+func (b *FakeBackend) SubagentCandidates(ctx context.Context, parentProfile string, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	if b.subagentModelCandidates != nil {
 		return *b.subagentModelCandidates, nil
 	}
@@ -790,7 +790,7 @@ func (b *FakeBackend) SubagentCandidates(ctx context.Context, parentProfile stri
 	}, nil
 }
 
-func (b *FakeBackend) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+func (b *FakeBackend) SessionProfileCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	if b.sessionModelCandidates == nil {
 		return accounts.SubagentCandidates{}, errors.New("session profile candidates are unavailable")
 	}

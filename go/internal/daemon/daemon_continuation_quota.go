@@ -1043,7 +1043,7 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 	var candidates []accounts.SubagentCandidate
 	var haveCandidates bool
 	if backend := state.quotaReportBackend(); backend != nil {
-		offered, err := backend.SessionProfileCandidates(ctx)
+		offered, err := backend.SessionProfileCandidates(ctx, []core.HarnessKind{harness})
 		if err != nil {
 			slog.Warn("quota Move candidates unavailable", "session_id", id, "error", err.Error())
 		} else {

@@ -53,12 +53,14 @@ func resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, s
 		}
 	}
 	var pinnedProfile *string
+	var pinnedHarness core.HarnessKind
 	if autoconfigured && review.Legacy != nil && review.Legacy.Profile != nil {
-		if _, enabled := controllerArg.Config.EnabledProfile(*review.Legacy.Profile); enabled {
+		if profile, enabled := controllerArg.Config.EnabledProfile(*review.Legacy.Profile); enabled {
+			pinnedHarness = profile.Kind
 			pinnedProfile = review.Legacy.Profile
 		}
 	}
-	return resolveReviewers(ctx, backend, choices, pinnedProfile, autoconfigured)
+	return resolveReviewers(ctx, backend, choices, pinnedProfile, pinnedHarness, autoconfigured)
 }
 
 // resolveReviewers resolves each choice to a profile, reserving a placement
@@ -66,7 +68,7 @@ func resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, s
 // placements reserved for the choices before it go back: Rust drops the
 // vector of them, and a Go slice has no drop. The one deferred release
 // covers every exit that does not hand the reviewers on, a panic included.
-func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choices []core.SubagentChoice, pinnedProfile *string, autoconfigured bool) ([]core.ResolvedReviewSettings, error) {
+func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choices []core.SubagentChoice, pinnedProfile *string, pinnedHarness core.HarnessKind, autoconfigured bool) ([]core.ResolvedReviewSettings, error) {
 	selections := make([]core.ResolvedReviewSettings, 0, len(choices))
 	handedOn := false
 	defer func() {
@@ -80,7 +82,7 @@ func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choic
 		var selected server.SubagentSelection
 		var selectErr error
 		if pinnedProfile != nil {
-			selected, selectErr = server.ResolvePinnedReviewerModelProfileSelection(ctx, backend, *pinnedProfile, choice.Model, choice.Effort)
+			selected, selectErr = server.ResolvePinnedReviewerModelProfileSelection(ctx, backend, *pinnedProfile, pinnedHarness, choice.Model, choice.Effort)
 		} else {
 			selected, selectErr = server.ResolveReviewerChoiceProfileSelection(ctx, backend, choice, "reviewer")
 		}

@@ -145,7 +145,7 @@ func pendingUntilDone[T any](ctx context.Context) (T, error) {
 	return zero, ctx.Err()
 }
 
-func (b *fakeSelectionBackend) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+func (b *fakeSelectionBackend) SessionProfileCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	if b.candidatesErr != nil {
 		return accounts.SubagentCandidates{}, b.candidatesErr
 	}
@@ -239,11 +239,11 @@ func (b *fakeSelectionBackend) UnrestrictedProfileConfig(ctx context.Context, pr
 	return DefaultUnrestrictedProfileConfig(ctx, b, profile)
 }
 
-func (b *fakeSelectionBackend) SubagentCandidates(ctx context.Context, parentProfile string) (accounts.SubagentCandidates, error) {
+func (b *fakeSelectionBackend) SubagentCandidates(ctx context.Context, parentProfile string, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return b.candidates, nil
 }
 
-func (b *fakeSelectionBackend) ReviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+func (b *fakeSelectionBackend) ReviewerCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	if b.readyFirst {
 		return pendingUntilDone[accounts.SubagentCandidates](ctx)
 	}
@@ -252,7 +252,7 @@ func (b *fakeSelectionBackend) ReviewerCandidates(ctx context.Context) (accounts
 
 func (b *fakeSelectionBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
 	if b.staged == nil {
-		return b.ReviewerCandidates(ctx)
+		return b.ReviewerCandidates(ctx, nil)
 	}
 	var elapsed uint64
 	for _, stage := range b.staged {
@@ -909,7 +909,7 @@ func TestLegacyPinnedReviewerKeepsItsProfileWhenAnotherOffersTheModel(t *testing
 			},
 		},
 	}
-	selected, err := ResolvePinnedReviewerModelProfileSelection(context.Background(), backend, "pinned", "fixed", ptr("high"))
+	selected, err := ResolvePinnedReviewerModelProfileSelection(context.Background(), backend, "pinned", core.HarnessKindCodex, "fixed", ptr("high"))
 	if got := requireSelected(t, selected, err).ProfileID; got != "pinned" {
 		t.Fatalf("profile = %s, want pinned", got)
 	}
@@ -1366,7 +1366,7 @@ func TestTheSubagentListApiExcludesReviewerChildren(t *testing.T) {
 
 type copiedFailBackend struct{ *fakeSelectionBackend }
 
-func (b copiedFailBackend) SessionProfileCandidates(context.Context) (accounts.SubagentCandidates, error) {
+func (b copiedFailBackend) SessionProfileCandidates(context.Context, []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return accounts.SubagentCandidates{}, errors.New("discovery failed")
 }
 
@@ -1564,9 +1564,9 @@ type countingCandidatesBackend struct {
 	calls int
 }
 
-func (b *countingCandidatesBackend) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+func (b *countingCandidatesBackend) SessionProfileCandidates(ctx context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
 	b.calls++
-	return b.fakeSelectionBackend.SessionProfileCandidates(ctx)
+	return b.fakeSelectionBackend.SessionProfileCandidates(ctx, harnesses)
 }
 
 func TestCopiedPlacementLoadsCandidatesOnceAcrossWidening(t *testing.T) {
@@ -1694,5 +1694,57 @@ func TestReviewerRetryPreservesHarnessChoice(t *testing.T) {
 		if choice.Harness == nil || *choice.Harness != harness || choice.Effort == nil || *choice.Effort != high {
 			t.Fatalf("lost choice: %+v", choice)
 		}
+	}
+}
+
+type recordingFilterBackend struct {
+	*fakeSelectionBackend
+	calls  int
+	filter []core.HarnessKind
+}
+
+func (b *recordingFilterBackend) SessionProfileCandidates(_ context.Context, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+	b.calls++
+	b.filter = slices.Clone(harnesses)
+	return b.candidates, nil
+}
+
+func (b *recordingFilterBackend) SubagentCandidates(_ context.Context, _ string, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+	b.calls++
+	b.filter = slices.Clone(harnesses)
+	return b.candidates, nil
+}
+
+func TestSelectionDiscoveryHarnessFilter(t *testing.T) {
+	codex, kimi := core.HarnessKindCodex, core.HarnessKindKimi
+	for _, tc := range []struct {
+		name     string
+		source   candidateSourceKind
+		choices  []core.SubagentChoice
+		category string
+		want     []core.HarnessKind
+		calls    int
+	}{
+		{"session pinned", candidateSourceSession, []core.SubagentChoice{{Model: "luna", Harness: &codex}}, "primary", []core.HarnessKind{codex}, 1},
+		{"child pinned", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna", Harness: &codex}}, "worker", []core.HarnessKind{codex}, 1},
+		{"unconstrained union", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna", Harness: &codex}, {Model: "nova"}}, "worker", nil, 1},
+		{"incapable orchestrator", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna", Harness: &kimi}}, "orchestrator", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &recordingFilterBackend{fakeSelectionBackend: &fakeSelectionBackend{}}
+			_, err := resolveChoicesSelection(t.Context(), backend, tc.choices, modelProfileCandidateSource{kind: tc.source}, &tc.category)
+			if err == nil {
+				t.Fatal("expected refusal from empty candidate set")
+			}
+			if backend.calls != tc.calls || !slices.Equal(backend.filter, tc.want) {
+				t.Fatalf("discovery calls=%d filter=%v, want %d %v", backend.calls, backend.filter, tc.calls, tc.want)
+			}
+		})
+	}
+}
+
+func TestResumeRequestRejectsHarness(t *testing.T) {
+	if _, err := DecodeJSONBody[ResumeSessionRequest]([]byte(`{"harness":"codex"}`), true); err == nil {
+		t.Fatal("resume accepted an unknown harness field")
 	}
 }

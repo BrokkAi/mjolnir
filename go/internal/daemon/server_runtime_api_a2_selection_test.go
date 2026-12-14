@@ -319,7 +319,7 @@ func TestAProfileThatCannotBeDiscoveredIsLeftOutNotFatal(t *testing.T) {
 	}
 	backend, exports := selectionBackend(t, map[string][]string{"parent": {"luna"}, "deepseek": {"flash"}})
 
-	candidates, err := backend.SubagentCandidates(t.Context(), "parent")
+	candidates, err := backend.SubagentCandidates(t.Context(), "parent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,4 +574,58 @@ func TestReviewerDiscoveryWaitsForRequestedHarness(t *testing.T) {
 	if len(candidates.Offered) != 1 || candidates.Offered[0].ProfileID != "parent" {
 		t.Fatalf("candidates = %+v", candidates)
 	}
+}
+
+func TestSessionProfileAndSubagentFilterBeforeProbe(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, _ := selectionBackend(t, sameModels)
+	config := profilecatalog.TestConfig([]profilecatalog.ProfileCandidate{{ID: "selected", Kind: core.HarnessKindCodex}, {ID: "unrelated", Kind: core.HarnessKindKimi}})
+	profile := config.Profiles["selected"]
+	profile.Environment = core.EnvironmentFromSources(map[string]core.EnvironmentValue{"CODEX_API_KEY": core.EnvironmentValueLiteral{Value: "test-key"}})
+	config.Profiles["selected"] = profile
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	base := modelsProbe(map[string][]string{"selected": {"luna"}, "unrelated": {"luna"}})
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(id string) profilecatalog.ProbeRun {
+		if id == "unrelated" {
+			return func(ctx context.Context) (core.ProfileConfig, error) {
+				close(started)
+				select {
+				case <-release:
+					return core.ProfileConfig{}, errors.New("released")
+				case <-ctx.Done():
+					return core.ProfileConfig{}, ctx.Err()
+				}
+			}
+		}
+		return base(id)
+	})
+	catalog.Sync(&config)
+	<-started
+	replacement := backend.WithProfileCatalog(catalog)
+	for _, discover := range []func(context.Context) (accounts.SubagentCandidates, error){
+		func(ctx context.Context) (accounts.SubagentCandidates, error) {
+			return replacement.SessionProfileCandidates(ctx, []core.HarnessKind{core.HarnessKindCodex})
+		},
+		func(ctx context.Context) (accounts.SubagentCandidates, error) {
+			return replacement.SubagentCandidates(ctx, "selected", []core.HarnessKind{core.HarnessKindCodex})
+		},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		candidates, err := discover(ctx)
+		cancel()
+		if err != nil || len(candidates.Offered) != 1 || candidates.Offered[0].ProfileID != "selected" {
+			t.Fatalf("discovery = %+v, %v", candidates, err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, _ = replacement.SessionProfileCandidates(ctx, nil)
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatal("unconstrained discovery did not wait for blocked profile")
+	}
+
 }
