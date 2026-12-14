@@ -1023,6 +1023,46 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	if recent[0].Ended == nil || *recent[0].Ended != "2026-03-01T00:00:00Z" {
 		t.Fatalf("recent row ended = %v", recent[0].Ended)
 	}
+
+	// A session whose title names the term but whose messages never do
+	// competes on activity, not on leftover room: it is newest, so it takes
+	// the one-row recent page, while the ranked page still prefers the
+	// message match.
+	TagsTestingIndexRow(t, connection, "newest-titled", "codex")
+	queryTestInsertMessage(t, connection, "newest-titled", "user", "unrelated words")
+	if _, err := connection.Exec("UPDATE files SET title = 'restic notes', started = '2026-03-02T00:00:00Z', ended = '2026-04-01T00:00:00Z' WHERE session_id = 'newest-titled'"); err != nil {
+		t.Fatal(err)
+	}
+	recent, err = queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, false, false, true, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recent) != 1 || recent[0].ID != "newest-titled" {
+		t.Fatalf("recent page = %+v, want the newest title match", recent)
+	}
+
+	// A live Mjolnir session is newer still, but the Live tab has its own
+	// search; by activity it would take the page the history tabs read.
+	TagsTestingIndexRow(t, connection, "live-now", mjolnirTool)
+	queryTestInsertMessage(t, connection, "live-now", "user", "restic today")
+	if _, err := connection.Exec("UPDATE files SET started = '2026-05-01T00:00:00Z', ended = '2026-05-02T00:00:00Z' WHERE session_id = 'live-now'"); err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]struct{}{"live-now": {}}
+	recent, err = queryRowsFrom(connection, "restic", 1, live, false, false, true, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recent) != 1 || recent[0].ID != "newest-titled" {
+		t.Fatalf("recent page = %+v, want the newest session that is not live", recent)
+	}
+	ranked, err = queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, false, false, false, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ranked) != 1 || ranked[0].ID != "older-strong" {
+		t.Fatalf("ranked page = %+v, want the older strong match", ranked)
+	}
 }
 
 // Text search against SessionWiki's real schema and query implementation.

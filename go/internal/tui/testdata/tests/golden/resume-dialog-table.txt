@@ -950,7 +950,7 @@ Live sort started a new search: true
 │ C  │  Ativas · 3   Suspensas · 0   Importação · 0   │    ▐
 │    │                                                │    ▐
 │he  │ Pesquisa: needle                               │  ──▐
-│    │ ☐ Somente mensagens  Ordenação: mais recente   │  ⋯ ▐
+│    │ ☐ Somente mensagens do   Ordenação: mais recen │  ⋯ ▐
 │    │                                                │    │
 │    │ ╭ ? Sincronizando o índice de sessões… ──────╮ │  ⋯ │
 ╰──  │ │  ESPAÇO…   ÚLTIMA…   SESSÃO                │ │  ──╯

@@ -2742,6 +2742,11 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	// session grouping. Native-child filtering still happens here, so
 	// over-fetch to keep children ranked first from shortening a page.
 	searchLimit := MaxWikiLimit
+	if recent {
+		// The recent page skips live sessions below, at most one candidate
+		// each, so they cannot shorten it either.
+		searchLimit += len(live)
+	}
 	// One representative message per session, in rank or activity order. The
 	// snippet is built later, only for the sessions that make the page, because
 	// building it for every duplicate message is the expensive part.
@@ -2778,54 +2783,82 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 		found[row.SessionID] = struct{}{}
 		rows = append(rows, wikiRow(row, nil, live))
 	}
-	if matchExpression != nil {
-		snippetOf, err := conn.Prepare("SELECT snippet(msgs, 0, char(2), char(3), char(8230), 18) FROM msgs WHERE msgs.rowid = ?1 AND msgs MATCH ?2")
-		if err != nil {
-			return nil, err
-		}
-		defer snippetOf.Close()
-		for _, hit := range hits {
-			if len(rows) >= limit {
-				break
-			}
-			if _, seen := found[hit.row.SessionID]; seen || visibility.isChildLenient(&hit.row) {
-				continue
-			}
-			var snippet string
-			if err := snippetOf.QueryRow(hit.messageID, *matchExpression).Scan(&snippet); err != nil {
-				return nil, err
-			}
-			plain := strings.NewReplacer("\u0002", "", "\u0003", "").Replace(snippet)
-			if redacted := brokksessionwiki.Redact(plain); redacted != plain {
-				snippet = redacted
-			}
-			found[hit.row.SessionID] = struct{}{}
-			rows = append(rows, wikiRow(hit.row, &snippet, live))
-		}
-	}
 	// SessionWiki searches message text alone, so a session known by a title
-	// or a project that is never said out loud would be unfindable. Those
-	// matches follow the full-text ones rather than displacing them.
-	if len(rows) < limit && !userOnly {
+	// or a project that is never said out loud would be unfindable. By rank,
+	// those matches follow the full-text ones rather than displacing them;
+	// by activity, both kinds compete for the page on when they were last
+	// active. A title match carries no message (messageID 0), so no snippet.
+	candidates := hits
+	if !userOnly {
 		titled, err := namedLike(conn, query)
 		if err != nil {
 			return nil, err
 		}
+		candidates = slices.Clone(hits)
 		for _, row := range titled {
-			if len(rows) >= limit {
-				break
-			}
-			if _, seen := found[row.SessionID]; seen || visibility.isChildLenient(&row) {
-				continue
-			}
-			found[row.SessionID] = struct{}{}
-			rows = append(rows, wikiRow(row, nil, live))
+			candidates = append(candidates, searchCandidate{row: row})
 		}
+	}
+	if recent {
+		// Stable, so a session found both ways keeps its message match.
+		slices.SortStableFunc(candidates, func(left, right searchCandidate) int {
+			if order := cmp.Compare(lastActivityOf(&right.row), lastActivityOf(&left.row)); order != 0 {
+				return order
+			}
+			return cmp.Compare(left.row.SessionID, right.row.SessionID)
+		})
+	}
+	var snippetOf *sql.Stmt
+	if matchExpression != nil {
+		snippetOf, err = conn.Prepare("SELECT snippet(msgs, 0, char(2), char(3), char(8230), 18) FROM msgs WHERE msgs.rowid = ?1 AND msgs MATCH ?2")
+		if err != nil {
+			return nil, err
+		}
+		defer snippetOf.Close()
+	}
+	for _, hit := range candidates {
+		if len(rows) >= limit {
+			break
+		}
+		if _, seen := found[hit.row.SessionID]; seen || visibility.isChildLenient(&hit.row) {
+			continue
+		}
+		// Live sessions are the newest and have their own search, so by
+		// activity they would fill the page the history tabs read.
+		if recent && liveSessionIDOf(&hit.row, live) != nil {
+			continue
+		}
+		found[hit.row.SessionID] = struct{}{}
+		if hit.messageID == 0 || snippetOf == nil {
+			rows = append(rows, wikiRow(hit.row, nil, live))
+			continue
+		}
+		var snippet string
+		if err := snippetOf.QueryRow(hit.messageID, *matchExpression).Scan(&snippet); err != nil {
+			return nil, err
+		}
+		plain := strings.NewReplacer("\u0002", "", "\u0003", "").Replace(snippet)
+		if redacted := brokksessionwiki.Redact(plain); redacted != plain {
+			snippet = redacted
+		}
+		rows = append(rows, wikiRow(hit.row, &snippet, live))
 	}
 	if err := fillSessionTags(conn, rows); err != nil {
 		return nil, err
 	}
 	return rows, nil
+}
+
+// lastActivityOf is when an indexed session was last active, as the recent
+// search orders it in SQL: its last message, else its start.
+func lastActivityOf(row *brokksessionwiki.SessionRow) string {
+	if row.Ended != nil {
+		return *row.Ended
+	}
+	if row.Started != nil {
+		return *row.Started
+	}
+	return ""
 }
 
 // searchCandidate is one session's representative message for a search.
@@ -3796,16 +3829,23 @@ func visibleRowByID(conn store.Queryer, id string, ownership *topLevelSnapshot, 
 	return row, nil
 }
 
-func wikiRow(row brokksessionwiki.SessionRow, snippet *string, live map[string]struct{}) client.WikiRow {
-	// Only this daemon's own sessions can be live here, and only under the key
-	// shape the adapter writes: the checkpoint directory and the session id.
-	var helSessionID *string
-	if row.Tool == mjolnirTool {
-		sessionID := row.Path[strings.LastIndex(row.Path, "/")+1:]
-		if _, isLive := live[sessionID]; isLive {
-			helSessionID = &sessionID
-		}
+// liveSessionIDOf is the Mjolnir session id of an indexed row when that
+// session is live in this daemon. Only this daemon's own sessions can be live
+// here, and only under the key shape the adapter writes: the checkpoint
+// directory and the session id.
+func liveSessionIDOf(row *brokksessionwiki.SessionRow, live map[string]struct{}) *string {
+	if row.Tool != mjolnirTool {
+		return nil
 	}
+	sessionID := row.Path[strings.LastIndex(row.Path, "/")+1:]
+	if _, isLive := live[sessionID]; !isLive {
+		return nil
+	}
+	return &sessionID
+}
+
+func wikiRow(row brokksessionwiki.SessionRow, snippet *string, live map[string]struct{}) client.WikiRow {
+	helSessionID := liveSessionIDOf(&row, live)
 	var nativeID *string
 	if id, ok := brokksessionwiki.NativeIDOf(row.Path); ok {
 		nativeID = &id

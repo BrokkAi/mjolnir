@@ -2978,6 +2978,25 @@ const (
 	resumeDialogHeight = 29
 )
 
+// shareControlsRow splits the search controls row between the checkbox and
+// the sort button. Each keeps its full width when both fit; otherwise the
+// shorter keeps its width up to half the row and the other takes the rest,
+// so neither loses more than half the row and neither label disappears.
+func shareControlsRow(row, first, second int) (int, int) {
+	if first+second <= row {
+		return first, second
+	}
+	half := row / 2
+	switch {
+	case first <= second:
+		first = min(first, half)
+		return first, row - first
+	default:
+		second = min(second, row-half)
+		return row - second, second
+	}
+}
+
 // resumeBands is the dialog body split into its bands: tabs, search, the
 // search controls, list, preview, footer. The preview band is present only when the dialog has
 // something to show in it, so the list keeps the whole height when it does
@@ -3050,9 +3069,12 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		chat.TextFieldRender(frame, fieldArea, &dialog.search, &form.Form, ResumeFocusSearch)
 	}
 	sortLabel := dialog.sortLabel()
-	sortWidth := min(chat.RawLine("  "+sortLabel+"  ").Width(), rows[2].Dx())
 	userOnlyLabel := l10n.T("User messages only")
-	userOnlyWidth := min(chat.RawLine(chat.CheckboxMarker(dialog.userOnly)+" "+userOnlyLabel).Width()+2, max(rows[2].Dx()-sortWidth, 0))
+	userOnlyWidth, sortWidth := shareControlsRow(
+		rows[2].Dx(),
+		chat.RawLine(chat.CheckboxMarker(dialog.userOnly)+" "+userOnlyLabel).Width()+2,
+		chat.RawLine("  "+sortLabel+"  ").Width(),
+	)
 	userOnlyArea := uv.Rect(rows[2].Min.X, rows[2].Min.Y, userOnlyWidth, rows[2].Dy())
 	chat.CheckboxRender(frame, userOnlyArea, userOnlyLabel, dialog.userOnly, dialog.searchEnabled(), &form.Form, ResumeFocusUserOnly)
 	sortArea := uv.Rect(rows[2].Min.X+userOnlyWidth, rows[2].Min.Y, sortWidth, rows[2].Dy())
