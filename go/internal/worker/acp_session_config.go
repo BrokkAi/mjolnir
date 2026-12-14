@@ -234,7 +234,12 @@ func resolveSelectorValue(options []schema.SessionConfigOption, harness core.Har
 	choices := core.SessionConfigChoices(options, key)
 	wanted := strings.TrimSpace(value)
 	for _, choice := range choices {
-		if sessionConfigEqualIgnoreASCIICase(choice.Value, wanted) || sessionConfigEqualIgnoreASCIICase(choice.Name, wanted) {
+		if sessionConfigEqualIgnoreASCIICase(choice.Value, wanted) {
+			return choice.Value, true, nil
+		}
+	}
+	for _, choice := range choices {
+		if sessionConfigEqualIgnoreASCIICase(choice.Name, wanted) {
 			return choice.Value, true, nil
 		}
 	}

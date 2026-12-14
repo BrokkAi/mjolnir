@@ -1635,3 +1635,17 @@ func TestResumeAndContextRestorePreserveOnlyActivePlanUnderGuardian(t *testing.T
 		runtime.stop(t)
 	}
 }
+
+func TestResolveSelectorValuePrefersInsensitiveValueOverEarlierName(t *testing.T) {
+	options := []schema.SessionConfigOption{runtimeRelayModelOption("default",
+		[2]string{"name-winner", "Exact-ID"},
+		[2]string{"exact-id", "Other"},
+	)}
+	resolved, ok, err := resolveSelectorValue(options, core.HarnessKindKimi, "model", "EXACT-ID")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || resolved != "exact-id" {
+		t.Fatalf("resolved = %q, %v", resolved, ok)
+	}
+}
