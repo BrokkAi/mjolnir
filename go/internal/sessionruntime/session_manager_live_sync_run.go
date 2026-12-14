@@ -100,7 +100,11 @@ type SyncPublication struct {
 // RunLiveSync runs a sync while the caller holds the session's sync
 // exclusion (guard). nil publication means nothing needed publishing.
 func RunLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs) (*SyncPublication, error) {
-	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, nil, nil)
+	return runLiveSync(ctx, target, guard, trigger, inputs, nil)
+}
+
+func runLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, keepS3Provider KeepS3SyncProvider) (*SyncPublication, error) {
+	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, nil, nil, keepS3Provider)
 }
 
 // ProjectionRequest asks the actor to catch its projection up to an ordinal;
@@ -111,7 +115,7 @@ type ProjectionRequest struct {
 }
 
 func runFinalLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *async.Unbounded[ProjectionRequest]) (SyncPublication, error) {
-	publication, err := runLiveSyncInner(ctx, target, guard, trigger, inputs, historyOnly, projection, nil)
+	publication, err := runLiveSyncInner(ctx, target, guard, trigger, inputs, historyOnly, projection, nil, nil)
 	if err != nil {
 		return SyncPublication{}, err
 	}
@@ -134,7 +138,7 @@ func (e *liveSyncContextError) Unwrap() error { return e.cause }
 
 // runLiveSyncInner is the shared body of the live and final syncs. A nil
 // projection is a plain sync; measurement is the test-only counter.
-func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *async.Unbounded[ProjectionRequest], measurement *liveSyncMeasurement) (*SyncPublication, error) {
+func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *async.Unbounded[ProjectionRequest], measurement *liveSyncMeasurement, keepS3Provider KeepS3SyncProvider) (*SyncPublication, error) {
 	sessionID := target.SessionID
 	isFinal := projection != nil
 	record, err := store.LoadPublishedGeneration(sessionID)
@@ -351,6 +355,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		return nil, fmt.Errorf("unknown publish outcome %T", outcome)
 	}
 	receipt, resultErr := result()
+	syncKeepS3AfterPublication(ctx, sessionID, client, isFinal, receipt, resultErr, keepS3Provider)
 	if ctx.Err() != nil {
 		return receipt, resultErr
 	}
@@ -373,6 +378,15 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		return nil, resultErr
 	default:
 		return nil, &liveSyncContextError{context: fmt.Sprintf("also failed to release staging: %s", releaseErr), cause: resultErr}
+	}
+}
+
+func syncKeepS3AfterPublication(ctx context.Context, sessionID string, client *RelayClient, isFinal bool, receipt *SyncPublication, resultErr error, provider KeepS3SyncProvider) {
+	if isFinal || resultErr != nil || receipt == nil || provider == nil || client.ProtocolVersion() < core.RelayKeepS3Protocol {
+		return
+	}
+	if err := provider(ctx, sessionID, client); err != nil && ctx.Err() == nil {
+		slog.Warn("EC2 keep S3 sync failed; the published live mirror is intact and a later live sync will retry", "session_id", sessionID, "error", err)
 	}
 }
 

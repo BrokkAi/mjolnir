@@ -1,0 +1,320 @@
+//go:build unix
+
+package worker
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func TestKeepS3Scan(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "keep")
+	files, err := keepS3Scan(context.Background(), dir, nil)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("missing: %v %v", files, err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	files, err = keepS3Scan(context.Background(), dir, nil)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("empty: %v %v", files, err)
+	}
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("one"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	files, err = keepS3Scan(context.Background(), dir, nil)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("scan: %v %v", files, err)
+	}
+	known := []core.KeepS3KnownFile{files[0]}
+	known[0].SHA256 = "cached"
+	files, err = keepS3Scan(context.Background(), dir, known)
+	if err != nil || files[0].SHA256 != "cached" {
+		t.Fatalf("cache: %v %v", files, err)
+	}
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(file, later, later); err != nil {
+		t.Fatal(err)
+	}
+	files, err = keepS3Scan(context.Background(), dir, known)
+	if err != nil || files[0].SHA256 == "cached" {
+		t.Fatalf("rehash: %v %v", files, err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	files, err = keepS3Scan(context.Background(), dir, nil)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("fifo: %v %v", files, err)
+	}
+	if err := os.Symlink(file, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keepS3Scan(context.Background(), dir, nil); err == nil {
+		t.Fatal("accepted symlink")
+	}
+}
+
+func TestKeepS3Upload(t *testing.T) {
+	dir := t.TempDir()
+	contents := []byte("abcdef")
+	if err := os.WriteFile(filepath.Join(dir, "file"), contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "empty"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum := func(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+	server := newKeepS3TestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if r.ContentLength != int64(len(data)) {
+			t.Errorf("length %d vs %d", r.ContentLength, len(data))
+		}
+		switch r.URL.Path {
+		case "/forbidden":
+			w.WriteHeader(http.StatusForbidden)
+		case "/redirect":
+			http.Redirect(w, r, "/target", http.StatusFound)
+		case "/target":
+			t.Error("redirect followed")
+		case "/part1":
+			if string(data) != "abc" {
+				t.Errorf("part1 %q", data)
+			}
+			w.Header().Set("ETag", "one")
+		case "/part2":
+			if string(data) != "def" {
+				t.Errorf("part2 %q", data)
+			}
+			w.Header().Set("ETag", "two")
+		default:
+			w.Header().Set("ETag", "single")
+		}
+	}))
+	defer server.Close()
+	items := []core.KeepS3UploadItem{{Path: "empty", SHA256: sum(nil), URL: server.URL}, {Path: "file", Size: 6, SHA256: sum(contents), URL: server.URL}, {Path: "file", Size: 6, SHA256: sum(contents), Parts: []core.KeepS3UploadPart{{PartNumber: 1, Size: 3, URL: server.URL + "/part1"}, {PartNumber: 2, Offset: 3, Size: 3, URL: server.URL + "/part2"}}}}
+	got, err := keepS3Upload(context.Background(), dir, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].ETag != "single" || got[1].ETag != "single" || len(got[2].Parts) != 2 || got[2].Parts[1].ETag != "two" {
+		t.Fatalf("results %+v", got)
+	}
+	for _, tc := range []struct{ endpoint, want string }{{"/forbidden?secret=hidden", "403"}, {"/redirect?secret=hidden", "302"}} {
+		item := items[1]
+		item.URL = server.URL + tc.endpoint
+		_, err = keepS3Upload(context.Background(), dir, []core.KeepS3UploadItem{item})
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "hidden") || strings.Contains(err.Error(), server.URL) {
+			t.Fatalf("sanitization: %v", err)
+		}
+	}
+	bad := items[2]
+	bad.Parts[1].Offset = 4
+	if _, err = keepS3Upload(context.Background(), dir, []core.KeepS3UploadItem{bad}); err == nil {
+		t.Fatal("accepted gap")
+	}
+	changed := items[1]
+	changed.Size = 7
+	got, err = keepS3Upload(context.Background(), dir, []core.KeepS3UploadItem{changed})
+	if err != nil || !got[0].Changed {
+		t.Fatalf("changed: %+v %v", got, err)
+	}
+	changed = items[1]
+	changed.Path = "missing"
+	got, err = keepS3Upload(context.Background(), dir, []core.KeepS3UploadItem{changed})
+	if err != nil || !got[0].Changed {
+		t.Fatalf("missing: %+v %v", got, err)
+	}
+}
+
+func TestKeepS3UploadMutation(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	data := []byte("abc")
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	server := newKeepS3TestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if err := os.Remove(file); err != nil {
+			t.Error(err)
+		}
+		if err := os.WriteFile(file, []byte("xyz"), 0600); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("ETag", "tag")
+	}))
+	defer server.Close()
+	got, err := keepS3Upload(context.Background(), dir, []core.KeepS3UploadItem{{Path: "file", Size: 3, SHA256: hex.EncodeToString(sum[:]), URL: server.URL}})
+	if err != nil || !got[0].Changed {
+		t.Fatalf("mutation: %+v %v", got, err)
+	}
+}
+
+func TestKeepS3UploadCancellation(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	server := newKeepS3TestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(started); <-r.Context().Done() }))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := keepS3Upload(ctx, dir, []core.KeepS3UploadItem{{Path: "file", Size: 1, URL: server.URL}})
+		done <- err
+	}()
+	<-started
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
+	}
+}
+
+type keepS3RoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f keepS3RoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type keepS3TestServer struct{ URL string }
+
+func (s keepS3TestServer) Close() {}
+func newKeepS3TestServer(t *testing.T, handler http.Handler) keepS3TestServer {
+	t.Helper()
+	old := keepS3HTTPClient
+	keepS3HTTPClient = &http.Client{Transport: keepS3RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, r)
+		return recorder.Result(), nil
+	})}
+	t.Cleanup(func() { keepS3HTTPClient = old })
+	return keepS3TestServer{URL: "http://keep.test"}
+}
+
+func TestKeepS3Symlinks(t *testing.T) {
+	for _, component := range []string{".mj", ".mj/keep", ".mj/keep/session"} {
+		t.Run(component, func(t *testing.T) {
+			cwd := t.TempDir()
+			link := filepath.Join(cwd, component)
+			if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), link); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := core.ResolveSessionKeepDir(cwd, "session"); err == nil {
+				t.Fatal("accepted symlink")
+			}
+			if _, err := keepS3Scan(context.Background(), filepath.Join(cwd, ".mj", "keep", "session"), nil); err == nil {
+				t.Fatal("scan followed keep path symlink")
+			}
+		})
+	}
+	for _, isDir := range []bool{false, true} {
+		t.Run(fmt.Sprint(isDir), func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(t.TempDir(), "target")
+			if isDir {
+				if err := os.Mkdir(target, 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(target, []byte("x"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(dir, "link")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := keepS3Scan(context.Background(), dir, nil); err == nil {
+				t.Fatal("scan accepted symlink")
+			}
+			if _, err := keepS3Upload(context.Background(), dir, []core.KeepS3UploadItem{{Path: "link", URL: "http://keep.test"}}); err == nil {
+				t.Fatal("upload accepted symlink")
+			}
+		})
+	}
+}
+
+func TestKeepS3InvalidUpload(t *testing.T) {
+	for _, name := range []string{"", "/absolute", "../escape", "a/../b", "a\\b", "a//b", "a\x00b"} {
+		if err := keepS3Validate(core.KeepS3UploadItem{Path: name, URL: "http://keep.test"}); err == nil {
+			t.Errorf("accepted %q", name)
+		}
+	}
+	for _, raw := range []string{"", "file:///tmp/a", "https:///nohost", "http://user:secret@host"} {
+		if err := keepS3Validate(core.KeepS3UploadItem{Path: "a", URL: raw}); err == nil {
+			t.Errorf("accepted URL %q", raw)
+		}
+	}
+}
+
+func TestKeepS3Response(t *testing.T) {
+	root := t.TempDir()
+	cwd := t.TempDir()
+	id := runtimeRelayTestsSessionID
+	launch := map[string]any{"session_id": id, "harness": "antigravity", "harness_home": t.TempDir(), "bridge_command": "bridge", "bridge_args": []string{}, "environment": map[string]string{}, "cwd": cwd, "execution_policy": "configured_approvals"}
+	encoded, err := json.Marshal(launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, runtimeReloadLayout().settings), encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	relay := runtimeRelayCell(t, root, "fixture")
+	request := func(r core.RelayRequest) core.RelayRequestEnvelope {
+		return core.RelayRequestEnvelope{RequestID: "test", ProtocolVersion: core.RelayProtocolVersion, Request: r}
+	}
+	response, frame := keepS3Response(context.Background(), relay, request(core.RelayRequestKeepS3Scan{}), nil)
+	if frame != nil {
+		t.Fatal("unexpected frame")
+	}
+	ok, valid := response.Body.(core.RelayResponseBodyOk)
+	if !valid {
+		t.Fatalf("response: %+v", response.Body)
+	}
+	if scan, isScan := ok.Payload.(core.RelayResponsePayloadKeepS3Scanned); !isScan || len(scan.Files) != 0 {
+		t.Fatalf("scan: %+v", ok.Payload)
+	}
+	keepDir := filepath.Join(cwd, ".mj", "keep", id)
+	if err = os.MkdirAll(keepDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(keepDir, "f"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	server := newKeepS3TestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { close(started); <-r.Context().Done() }))
+	defer server.Close()
+	frames := make(chan connectionFrame)
+	done := make(chan *connectionFrame, 1)
+	go func() {
+		_, interrupted := keepS3Response(context.Background(), relay, request(core.RelayRequestKeepS3Upload{Uploads: []core.KeepS3UploadItem{{Path: "f", Size: 1, URL: server.URL}}}), frames)
+		done <- interrupted
+	}()
+	<-started
+	frames <- connectionFrame{ok: false}
+	if got := <-done; got == nil || got.ok {
+		t.Fatalf("missing disconnect: %+v", got)
+	}
+}

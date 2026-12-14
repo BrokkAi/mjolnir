@@ -127,8 +127,28 @@ func (s *ec2ReplacementService) stop() {
 }
 func (s *ec2ReplacementService) notifyTargetUnreachable(n string) { s.wakes.unreachable(n) }
 func (s *ec2ReplacementService) notifyTargetReconnected(n string) { s.wakes.reconnected(n) }
-func (s *ec2ReplacementService) notifySpotHint(n string)          { s.wakes.wake(n, true) }
-func (s *ec2ReplacementService) emitNotice(m string)              { s.cfg.notify(m) }
+func (s *ec2ReplacementService) notifySpotHint(n string) {
+	s.mu.Lock()
+	operations := make([]string, 0, len(s.imdsWatchers))
+	for key := range s.imdsWatchers {
+		if key.target == n {
+			operations = append(operations, key.operation)
+		}
+	}
+	s.mu.Unlock()
+	if len(operations) == 0 {
+		cfg := WithConfigOf(s.state, func(c *core.Config) core.Config { return *c })
+		for operation, target := range ec2ConfiguredOperations(cfg, s.cfg.recordsRoot) {
+			if target == n {
+				operations = append(operations, operation)
+			}
+		}
+	}
+	for _, operation := range operations {
+		s.wakeImdsReplacement(n, operation)
+	}
+}
+func (s *ec2ReplacementService) emitNotice(m string) { s.cfg.notify(m) }
 func (s *ec2ReplacementService) claimEIPDeps() ec2ClaimEIPDeps {
 	return ec2ClaimEIPDeps{recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
 }
@@ -464,7 +484,7 @@ func (r *RuntimeState) NotifySessionUnreachable(id string) {
 		target := r.ec2ReplacementSessionTarget(id)
 		if target.name != "" {
 			if target.operation != "" && s.isInterruptionNoticed(target.operation) {
-				s.wakes.wake(target.name, true)
+				s.wakeImdsReplacement(target.name, target.operation)
 			} else {
 				s.notifyTargetUnreachable(target.name)
 			}

@@ -4382,8 +4382,21 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			}
 			switch envelope.Request.(type) {
 			case core.RelayRequestKeepS3Scan, core.RelayRequestKeepS3Upload:
-				response := core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion, Body: core.RelayError(core.RelayErrorCodeInvalidState, "keep S3 is not supported by this worker", false, nil)}
+				response, interrupted := keepS3Response(ctx, relay, envelope, frames)
 				releaseMutation()
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if interrupted != nil {
+					ended, err := interrupted.disconnected()
+					if err != nil {
+						return err
+					}
+					if ended {
+						return nil
+					}
+					return errors.New("protocol error: received a request before the keep S3 response")
+				}
 				if err := writeLoggedResponse(writer, &response, sessionID, core.RelayRequestMethodName(envelope.Request)); err != nil {
 					return err
 				}

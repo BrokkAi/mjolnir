@@ -5651,9 +5651,10 @@ type KeepS3UploadedPart struct {
 	ETag       string `json:"etag"`
 }
 type KeepS3UploadedItem struct {
-	Path  string               `json:"path"`
-	ETag  string               `json:"etag"`
-	Parts []KeepS3UploadedPart `json:"parts"`
+	Path    string               `json:"path"`
+	ETag    string               `json:"etag"`
+	Parts   []KeepS3UploadedPart `json:"parts"`
+	Changed bool                 `json:"changed,omitempty"`
 }
 
 func (v KeepS3UploadedItem) MarshalJSON() ([]byte, error) {

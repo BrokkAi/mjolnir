@@ -43,6 +43,7 @@ type SessionManagerControl struct {
 	GuardianStage1     *async.OnceLock[GuardianStage1]
 	GuardianStats      *async.OnceLock[GuardianStatsRecorder]
 	SyncRepositories   *async.OnceLock[SyncRepositoryProvider]
+	KeepS3Sync         *async.OnceLock[KeepS3SyncProvider]
 	ModelPolicies      *async.WatchSender[map[string]SessionModelPolicy]
 	SessionCPU         *async.WatchReceiver[SessionCpuTable]
 	Commands           async.MpscSender[ManagerCommand]
@@ -159,9 +160,17 @@ func (c SessionManagerControl) HoldLiveSync(ctx context.Context, sessionID strin
 	return c.SessionGate.ProjectMemorySyncSlot(sessionID).Checkpoint(ctx)
 }
 
+type KeepS3SyncProvider func(ctx context.Context, sessionID string, client *RelayClient) error
+
 func (c SessionManagerControl) InstallSyncRepositoryProvider(provider SyncRepositoryProvider) {
 	if !c.SyncRepositories.Set(provider) {
 		panic("sync repository provider installed once")
+	}
+}
+
+func (c SessionManagerControl) InstallKeepS3SyncProvider(provider KeepS3SyncProvider) {
+	if !c.KeepS3Sync.Set(provider) {
+		panic("keep S3 sync provider installed once")
 	}
 }
 
