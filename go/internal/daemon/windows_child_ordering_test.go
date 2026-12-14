@@ -1367,3 +1367,106 @@ esac
 		t.Fatalf("fresh wake probes = %q, %v", data, err)
 	}
 }
+
+func TestWindowsChildStartRefusesDrainAfterPreparation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "calls")
+	t.Setenv("MJ_START_RACE_CALLS", marker)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+printf '%s\n' "$*" >> "$MJ_START_RACE_CALLS"
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *ensure-directory*) printf 'C:\\work\\reports\n'; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+ *windows-store*'"--operation" "ensure"'*) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+ *) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	source := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = win
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(dir, "codex"))
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("child start handoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	parent.TargetTemplateID = "win"
+	parent.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `workspaces\` + parent.ID}
+	runtime := core.TargetRuntimeSettingsFromTemplate(win)
+	parent.TargetRuntime = &runtime
+	parent.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	project := `C:\work\repo`
+	parent.ProjectDirectory = &project
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	completed := runtimeTestSession("2123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateStopped)
+	relation := runtimeTestSubagent(completed.ID, parent.ID)
+	relation.RequestKey = "completed"
+	if err := store.SaveSubagentSession(&completed, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	request := sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: parent.ID, RequestKey: "race", TaskName: "task", ProfileID: "codex", InitialPrompt: "work", Category: "straightforward"}
+	prepared, err := prepareChildReportHost(t.Context(), request)
+	if err != nil || prepared.locator == nil {
+		t.Fatalf("preparation = %+v, %v", prepared, err)
+	}
+	before, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.UpgradeGate().BeginDraining()
+	t.Cleanup(core.UpgradeGate().ExpireDrainForTest)
+	replayed, err := state.StartSubagentSession(t.Context(), sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: parent.ID, RequestKey: "completed"})
+	if err != nil || replayed.ChildSessionID != completed.ID {
+		t.Fatalf("completed replay during drain = %v, %v", replayed, err)
+	}
+	_, err = state.StartSubagentSession(t.Context(), sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindReviewer, ParentSessionID: parent.ID, RequestKey: "review", TaskName: "review", ProfileID: "codex", InitialPrompt: "review"})
+	if !isUpgradeHandoffRefusal(err) {
+		t.Fatalf("new report-free reviewer during drain = %v", err)
+	}
+	_, err = state.startSubagentSessionPrepared(t.Context(), request, prepared)
+	if !isUpgradeHandoffRefusal(err) {
+		t.Fatalf("start during drain = %v", err)
+	}
+	after, err := os.ReadFile(marker)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("SSH during admission: before=%q after=%q, %v", before, after, err)
+	}
+	children, err := store.ListSubagentIDs(parent.ID)
+	if err != nil || len(children) != 1 || children[0] != completed.ID {
+		t.Fatalf("children during drain = %v, %v", children, err)
+	}
+	core.UpgradeGate().ExpireDrainForTest()
+	child, err := state.StartSubagentSession(t.Context(), request)
+	if err != nil {
+		t.Fatalf("replay after drain: %v", err)
+	}
+	children, err = store.ListSubagentIDs(parent.ID)
+	if err != nil || len(children) != 2 || child.ChildSessionID == completed.ID {
+		t.Fatalf("replayed children = %v, %v", children, err)
+	}
+}

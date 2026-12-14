@@ -562,7 +562,24 @@ func (r *RuntimeState) StartSubagentSession(ctx context.Context, request session
 }
 
 func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request sessiontypes.RegisterSubagentRequest, prepared childReportPreparation) (core.SubagentRecord, error) {
-	upgradeWork, err := core.UpgradeActivity("subagent admission")
+	// A registered child already owns durable work that must still finish
+	// scheduling during handoff. New registrations must not enter the gate
+	// after it starts draining.
+	existing, err := blocking(ctx, func() (*core.SubagentRecord, error) {
+		return store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
+	})
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	var upgradeWork *core.UpgradeWork
+	if existing != nil {
+		upgradeWork, err = core.UpgradeActivity("subagent admission")
+	} else {
+		upgradeWork, err = core.UpgradeActivityUnlessDraining("subagent admission")
+		if isUpgradeHandoffRefusal(err) {
+			return core.SubagentRecord{}, windowsPreparationHandoffRefusal()
+		}
+	}
 	if err != nil {
 		return core.SubagentRecord{}, err
 	}
@@ -578,6 +595,7 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 			defer gate.RUnlock()
 		}
 	}
+	existingAtAdmission := existing != nil
 	type registration struct {
 		relation          core.SubagentRecord
 		needsProvisioning bool
@@ -608,6 +626,11 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 				}
 			}
 			return registration{relation: *existing, needsProvisioning: needsProvisioning, registeredHere: false}, nil
+		}
+		// The replay observed before admission vanished. Re-evaluate admission
+		// before this attempt can become a new registration.
+		if existingAtAdmission {
+			return registration{}, errWindowsCreateDestinationChanged
 		}
 		// The parent's report root is made before the child exists, so the
 		// child's first prompt can name its own directory under it. A
