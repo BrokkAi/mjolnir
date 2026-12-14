@@ -49,19 +49,15 @@ type backgroundPolicyState struct {
 	idleReplacementBlockers []string
 }
 
-func (r *RuntimeState) removedHostObservations() []struct {
-	V0 string
-	V1 string
-} {
-	return withOwner(r, func(owner *runtimeStateOwner) []struct {
-		V0 string
-		V1 string
-	} {
+type removedHostObservation struct {
+	id        string
+	updatedAt string
+}
+
+func (r *RuntimeState) removedHostObservations() []removedHostObservation {
+	return withOwner(r, func(owner *runtimeStateOwner) []removedHostObservation {
 		ctrl := owner.controller()
-		var observed []struct {
-			V0 string
-			V1 string
-		}
+		var observed []removedHostObservation
 		for session := range ctrl.State.Sessions.Values() {
 			if session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected {
 				continue
@@ -73,10 +69,7 @@ func (r *RuntimeState) removedHostObservations() []struct {
 			if !controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &ctrl.Config) {
 				continue
 			}
-			observed = append(observed, struct {
-				V0 string
-				V1 string
-			}{session.ID, session.UpdatedAt})
+			observed = append(observed, removedHostObservation{id: session.ID, updatedAt: session.UpdatedAt})
 		}
 		return observed
 	})
