@@ -355,13 +355,11 @@ func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonic
 	build := projectionBuild
 	if build == nil {
 		var queue *[]core.MaterializedQueuedPrompt
-		if !preserveMoveQueue {
-			if discardQueuedPrompts {
-				queue = &[]core.MaterializedQueuedPrompt{}
-			} else if mirrorMailbox != nil {
-				prompts := transcript.MaterializedQueuedPromptsFromCanonical(canonicalSession.QueuedPrompts)
-				queue = &prompts
-			}
+		if discardQueuedPrompts && !preserveMoveQueue {
+			queue = &[]core.MaterializedQueuedPrompt{}
+		} else if mirrorMailbox != nil {
+			prompts := transcript.MaterializedQueuedPromptsFromCanonical(canonicalSession.QueuedPrompts)
+			queue = &prompts
 		}
 		advanced, err := store.AdvanceProjectionGenerationIfFrontierWithMirror(
 			sessionID,
@@ -394,7 +392,8 @@ func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonic
 	if discardQueuedPrompts && !preserveMoveQueue {
 		restoredProjection.QueuedPrompts = []core.MaterializedQueuedPrompt{}
 	}
-	return store.SaveRestoredMaterializedSession(&restoredProjection, preserveMoveQueue, mirror)
+	preserveQueueInStore := preserveMoveQueue && mirrorMailbox == nil
+	return store.SaveRestoredMaterializedSession(&restoredProjection, preserveQueueInStore, mirror)
 }
 
 func rawConversionPreviewForBody(session *core.SessionRecord, checkout core.Checkout, config *core.Config, executor core.CommandExecutor) (core.RawConversionPreview, error) {

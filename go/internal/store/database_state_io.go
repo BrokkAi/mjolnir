@@ -912,15 +912,21 @@ func writeMaterializedSession(tx *Transaction, materialized *core.MaterializedSe
 		return err
 	}
 	if !preserveQueue {
-		for i := range materialized.QueuedPrompts {
-			if _, isConfig := materialized.QueuedPrompts[i].Kind.(core.QueuedCommandKindSetConfig); isConfig {
-				if _, err := tx.Exec("DELETE FROM api_config_results WHERE session_id = ?1 AND command_id = ?2", sessionID, materialized.QueuedPrompts[i].CommandID); err != nil {
-					return err
+		if advanceGeneration {
+			if err := replaceRestoredMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts); err != nil {
+				return err
+			}
+		} else {
+			for i := range materialized.QueuedPrompts {
+				if _, isConfig := materialized.QueuedPrompts[i].Kind.(core.QueuedCommandKindSetConfig); isConfig {
+					if _, err := tx.Exec("DELETE FROM api_config_results WHERE session_id = ?1 AND command_id = ?2", sessionID, materialized.QueuedPrompts[i].CommandID); err != nil {
+						return err
+					}
 				}
 			}
-		}
-		if err := replaceMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts); err != nil {
-			return err
+			if err := replaceMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts); err != nil {
+				return err
+			}
 		}
 	}
 	// Retain obsolete usage for accounting without masking restored live input.
@@ -1017,6 +1023,50 @@ func upsertTranscriptItem(tx *Transaction, sessionID string, item *core.Transcri
 	default:
 		return err
 	}
+}
+
+// replaceRestoredMaterializedQueue replaces a restored session's projected
+// queue while preserving AcceptedOrdinal for commands that survived restore,
+// clearing stale api_config_results for restored queued SetConfig commands,
+// and deleting pending materialized_accepted_commands receipts for queued
+// commands dropped by restore so a caller retrying with the same request ID
+// resubmits instead of receiving a stale acceptance ordinal.
+func replaceRestoredMaterializedQueue(tx *Transaction, sessionID string, nextQueue []core.MaterializedQueuedPrompt) error {
+	existing, err := readMaterializedQueuedPrompts(tx, sessionID)
+	if err != nil {
+		return err
+	}
+	existingAccepted := make(map[string]*uint64, len(existing))
+	for i := range existing {
+		if existing[i].AcceptedOrdinal != nil {
+			ordinal := *existing[i].AcceptedOrdinal
+			existingAccepted[existing[i].CommandID] = &ordinal
+		}
+	}
+	updated := slices.Clone(nextQueue)
+	kept := make(map[string]struct{}, len(updated))
+	for i := range updated {
+		kept[updated[i].CommandID] = struct{}{}
+		if updated[i].AcceptedOrdinal == nil {
+			if ordinal := existingAccepted[updated[i].CommandID]; ordinal != nil {
+				copied := *ordinal
+				updated[i].AcceptedOrdinal = &copied
+			}
+		}
+		if _, isConfig := updated[i].Kind.(core.QueuedCommandKindSetConfig); isConfig {
+			if _, err := tx.Exec("DELETE FROM api_config_results WHERE session_id = ?1 AND command_id = ?2", sessionID, updated[i].CommandID); err != nil {
+				return err
+			}
+		}
+	}
+	for i := range existing {
+		if _, stillKept := kept[existing[i].CommandID]; !stillKept {
+			if _, err := tx.Exec("DELETE FROM materialized_accepted_commands WHERE session_id = ?1 AND command_id = ?2 AND discarded = 0 AND terminal_ordinal IS NULL", sessionID, existing[i].CommandID); err != nil {
+				return err
+			}
+		}
+	}
+	return replaceMaterializedQueue(tx, sessionID, updated)
 }
 
 func replaceMaterializedQueue(tx *Transaction, sessionID string, queuedPrompts []core.MaterializedQueuedPrompt) error {

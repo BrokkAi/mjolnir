@@ -617,6 +617,12 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("at-s")}},
 			CreatedAtMs: 100,
 		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID:   "surviving-at-s",
+			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("still-queued")}},
+			CreatedAtMs: 110,
+		})
+		survivingAcceptedOrdinal := projection.AppliedEventOrdinal
 		sOrdinal := projection.AppliedEventOrdinal
 		// Advance F beyond S with a new started turn and a post-S queued prompt.
 		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: "queued-at-s", StartedAtMs: 150})
@@ -624,12 +630,38 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			CommandID: "queued-at-s",
 			Outcome:   core.RelayCommandOutcomePrompt{StopReason: string(acpschema.StopReasonEndTurn)},
 		})
-		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
-			CommandID:   "post-s-queued",
-			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("after-s")}},
-			CreatedAtMs: 200,
-		})
+		postSCmd := core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("after-s")}}
 		requireNoError(t, store.SaveMaterializedSession(&projection))
+		// Project post-s-queued through store.ApplyProjectionEvent so SQLite
+		// records its materialized_accepted_commands row at F just as live
+		// projection does.
+		loadedBeforePostS, genBeforePostS, err := store.LoadMaterializedSessionWithGeneration(id)
+		requireNoError(t, err)
+		postSEvent := core.RelayEvent{
+			Format:         core.RelayEventFormatV1,
+			Ordinal:        loadedBeforePostS.AppliedEventOrdinal + 1,
+			PreviousDigest: loadedBeforePostS.AppliedEventDigest,
+			RecordedAtMs:   200,
+			Observation: core.RelayObservationCommandQueued{
+				CommandID:   "post-s-queued",
+				Command:     postSCmd,
+				CreatedAtMs: 200,
+			},
+		}
+		postSDigest, err := core.RelayEventDigest(&postSEvent)
+		requireNoError(t, err)
+		postSEvent.Digest = postSDigest
+		projectedPostS, err := transcript.ProjectRelayEvent(loadedBeforePostS, &postSEvent)
+		requireNoError(t, err)
+		postSOutcome, err := store.ApplyProjectionEvent(id, genBeforePostS, postSEvent.Ordinal, loadedBeforePostS.AppliedEventDigest, postSEvent.Digest, &projectedPostS.Mutation)
+		requireNoError(t, err)
+		if postSOutcome != core.ProjectionApplyOutcomeApplied {
+			t.Fatalf("post-s-queued apply outcome = %v, want Applied", postSOutcome)
+		}
+		requireNoError(t, transcript.ApplyCommittedProjectionEvent(&projection, &postSEvent, projectedPostS.Mutation))
+		if prePostS, err := store.ActorSubmissionCheckForCommand(id, nil, "post-s-queued", postSCmd); err != nil || prePostS.Command != (store.CommandSubmissionStateAccepted{Value: postSEvent.Ordinal}) {
+			t.Fatalf("pre-restore post-s-queued submission = %#v, %v", prePostS.Command, err)
+		}
 
 		// Enqueue two outbox events: one delivered at <= S, one accepted after S.
 		beforeS := core.MailboxEvent{
@@ -663,12 +695,20 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			t.Fatalf("pre-restore afterS state = %#v, %v", preAfter, err)
 		}
 
-		sQueue := []core.CanonicalQueuedPrompt{{
-			CommandID:  "queued-at-s",
-			Kind:       core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
-			Content:    []json.RawMessage{rawBlock("at-s")},
-			QueuedAtMs: 100,
-		}}
+		sQueue := []core.CanonicalQueuedPrompt{
+			{
+				CommandID:  "queued-at-s",
+				Kind:       core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+				Content:    []json.RawMessage{rawBlock("at-s")},
+				QueuedAtMs: 100,
+			},
+			{
+				CommandID:  "surviving-at-s",
+				Kind:       core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+				Content:    []json.RawMessage{rawBlock("still-queued")},
+				QueuedAtMs: 110,
+			},
+		}
 		fields := core.SyncWorkerFields{
 			Ordinal:       sOrdinal,
 			QueuedPrompts: &sQueue,
@@ -693,8 +733,10 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		requireNoError(t, err)
 		requireNoError(t, seed.Validate())
 		const wantReplayedID = "queued-at-s-replay-1"
-		if len(result.Canonical.QueuedPrompts) != 1 || result.Canonical.QueuedPrompts[0].CommandID != wantReplayedID {
-			t.Fatalf("QueuedPrompts = %+v, want re-keyed %q", result.Canonical.QueuedPrompts, wantReplayedID)
+		if len(result.Canonical.QueuedPrompts) != 2 ||
+			result.Canonical.QueuedPrompts[0].CommandID != wantReplayedID ||
+			result.Canonical.QueuedPrompts[1].CommandID != "surviving-at-s" {
+			t.Fatalf("QueuedPrompts = %+v, want [%q, surviving-at-s]", result.Canonical.QueuedPrompts, wantReplayedID)
 		}
 		if result.Canonical.Mailbox == nil ||
 			result.Canonical.Mailbox.PromptContexts[wantReplayedID] != "mail-for-s" ||
@@ -712,8 +754,16 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 
 		reloaded, generation, err := store.LoadMaterializedSessionWithGeneration(id)
 		requireNoError(t, err)
-		if len(reloaded.QueuedPrompts) != 1 || reloaded.QueuedPrompts[0].CommandID != wantReplayedID {
-			t.Fatalf("SQLite QueuedPrompts after restore = %+v, want %q", reloaded.QueuedPrompts, wantReplayedID)
+		if len(reloaded.QueuedPrompts) != 2 ||
+			reloaded.QueuedPrompts[0].CommandID != wantReplayedID ||
+			reloaded.QueuedPrompts[1].CommandID != "surviving-at-s" {
+			t.Fatalf("SQLite QueuedPrompts after restore = %+v, want [%q, surviving-at-s]", reloaded.QueuedPrompts, wantReplayedID)
+		}
+		if reloaded.QueuedPrompts[1].AcceptedOrdinal == nil || *reloaded.QueuedPrompts[1].AcceptedOrdinal != survivingAcceptedOrdinal {
+			t.Fatalf("surviving-at-s AcceptedOrdinal = %v, want preserved %d", reloaded.QueuedPrompts[1].AcceptedOrdinal, survivingAcceptedOrdinal)
+		}
+		if postRestorePostS, err := store.ActorSubmissionCheckForCommand(id, nil, "post-s-queued", postSCmd); err != nil || postRestorePostS.Command != (store.CommandSubmissionStatePending{}) {
+			t.Fatalf("post-restore post-s-queued submission = %#v, %v; want Pending after receipt invalidation", postRestorePostS.Command, err)
 		}
 		// Projecting CommandStarted for the replayed prompt on the restored
 		// worker must succeed without colliding with user:queued-at-s in SQLite.
@@ -843,16 +893,24 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				{CommandID: restartID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
 			}
 			dedupeMirrorReplayQueuedPrompts(&projIDs, queuedIDs, nil)
-			if got := queuedIDs[0].CommandID; got == longID || !core.ValidCommandID(got) || !core.CarriesMailboxWake(got) {
+			if got := queuedIDs[0].CommandID; got == longID || !core.ValidCommandID(got) || !core.CarriesMailboxWake(got) || !isMirrorReplayAlias(got, longID) {
 				t.Fatalf("longID minted %q", got)
 			}
-			if got := queuedIDs[1].CommandID; got == retryID || !core.ValidCommandID(got) || core.CarriedCommand(got) != retryID {
+			// Provider/quota retries must NOT be wrapped in RestartContinuation
+			// (which replaces their captured payload with RestartRecoveryNote),
+			// while still remaining generated harness prompts.
+			capturedPayload := core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("captured retry input")}}
+			if got := queuedIDs[1].CommandID; got == retryID || !core.ValidCommandID(got) || core.IsRestartContinuation(got) || !core.IsGeneratedPrompt(got) || !isMirrorReplayAlias(got, retryID) {
 				t.Fatalf("retryID minted %q", got)
+			} else if blocks, ok := core.RelayCommandPromptBlocksForCommand(capturedPayload, got); !ok || len(blocks) != 1 || blocks[0].Text == nil || blocks[0].Text.Text != "captured retry input" {
+				t.Fatalf("retryID %q substituted payload: %+v", got, blocks)
 			}
-			if got := queuedIDs[2].CommandID; got == quotaID || !core.ValidCommandID(got) || core.CarriedCommand(got) != quotaID {
+			if got := queuedIDs[2].CommandID; got == quotaID || !core.ValidCommandID(got) || core.IsRestartContinuation(got) || !core.IsGeneratedPrompt(got) || !isMirrorReplayAlias(got, quotaID) {
 				t.Fatalf("quotaID minted %q", got)
+			} else if blocks, ok := core.RelayCommandPromptBlocksForCommand(capturedPayload, got); !ok || len(blocks) != 1 || blocks[0].Text == nil || blocks[0].Text.Text != "captured retry input" {
+				t.Fatalf("quotaID %q substituted payload: %+v", got, blocks)
 			}
-			if got := queuedIDs[3].CommandID; got == restartID || !core.ValidCommandID(got) || !core.IsRestartContinuation(got) || core.CarriedCommand(got) != "original-prompt-1" {
+			if got := queuedIDs[3].CommandID; got == restartID || !core.ValidCommandID(got) || !core.IsRestartContinuation(got) || core.CarriedCommand(got) != "original-prompt-1" || !isMirrorReplayAlias(got, restartID) {
 				t.Fatalf("restartID minted %q", got)
 			}
 		}
@@ -1215,7 +1273,8 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	requireNoError(t, store.SaveState(&state))
 
 	// S captured queued-at-s while queued; projection F later ran and completed
-	// queued-at-s, leaving SQLite's materialized queue empty at F.
+	// queued-at-s and also accepted a post-capture prompt (post-s-move) that is
+	// NOT in the mirror at S.
 	projection := core.MaterializedSessionEmpty(id)
 	mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
 		CommandID:   "queued-at-s",
@@ -1229,6 +1288,31 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 		Outcome:   core.RelayCommandOutcomePrompt{StopReason: string(acpschema.StopReasonEndTurn)},
 	})
 	requireNoError(t, store.SaveMaterializedSession(&projection))
+	postMoveCmd := core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("post-s-move-body")}}
+	loadedMoveProj, moveGen, err := store.LoadMaterializedSessionWithGeneration(id)
+	requireNoError(t, err)
+	postMoveEvent := core.RelayEvent{
+		Format:         core.RelayEventFormatV1,
+		Ordinal:        loadedMoveProj.AppliedEventOrdinal + 1,
+		PreviousDigest: loadedMoveProj.AppliedEventDigest,
+		RecordedAtMs:   180,
+		Observation: core.RelayObservationCommandQueued{
+			CommandID:   "post-s-move",
+			Command:     postMoveCmd,
+			CreatedAtMs: 180,
+		},
+	}
+	postMoveDigest, err := core.RelayEventDigest(&postMoveEvent)
+	requireNoError(t, err)
+	postMoveEvent.Digest = postMoveDigest
+	projPostMove, err := transcript.ProjectRelayEvent(loadedMoveProj, &postMoveEvent)
+	requireNoError(t, err)
+	postMoveApply, err := store.ApplyProjectionEvent(id, moveGen, postMoveEvent.Ordinal, loadedMoveProj.AppliedEventDigest, postMoveEvent.Digest, &projPostMove.Mutation)
+	requireNoError(t, err)
+	if postMoveApply != core.ProjectionApplyOutcomeApplied {
+		t.Fatalf("post-s-move apply outcome = %v, want Applied", postMoveApply)
+	}
+	requireNoError(t, transcript.ApplyCommittedProjectionEvent(&projection, &postMoveEvent, projPostMove.Mutation))
 
 	rawPrompt, err := core.SerdeJSON(mirrorCanonicalText("at-s"))
 	requireNoError(t, err)
@@ -1300,6 +1384,27 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	requireNoError(t, err)
 	if len(admitted) != 1 || admitted[0].CommandID != wantID {
 		t.Fatalf("admitted queue = %+v, want [%q]", admitted, wantID)
+	}
+
+	// 1b. During mirror-backed Move restore (preserveMoveQueue=true,
+	// discardQueuedPrompts=true), restoreArchiveProjectionBody must replace
+	// SQLite's queue with the mirror's captured queue (dropping post-s-move and
+	// invalidating its pending acceptance receipt) so post-capture prompts do
+	// not linger after the destination drains its real queue.
+	moveCanonical, err := prepareMirrorCanonicalWithFields(id, fields)
+	requireNoError(t, err)
+	moveMirrorCut := struct {
+		V0 core.CanonicalMailbox
+		V1 uint64
+	}{V0: moveCanonical.SeedMailbox, V1: fields.Ordinal}
+	requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &moveCanonical.Canonical, nil, true, true, &moveMirrorCut))
+	reloadedMove, err := store.LoadMaterializedSession(id)
+	requireNoError(t, err)
+	if len(reloadedMove.QueuedPrompts) != 1 || reloadedMove.QueuedPrompts[0].CommandID != wantID {
+		t.Fatalf("Move projection queue after mirror restore = %+v, want [%q] (without post-s-move)", reloadedMove.QueuedPrompts, wantID)
+	}
+	if postMoveState, err := store.ActorSubmissionCheckForCommand(id, nil, "post-s-move", postMoveCmd); err != nil || postMoveState.Command != (store.CommandSubmissionStatePending{}) {
+		t.Fatalf("post-s-move receipt after Move mirror restore = %#v, %v; want Pending", postMoveState.Command, err)
 	}
 
 	// 2. Once QueueAdmissionStarted is true and the destination starts

@@ -490,11 +490,20 @@ func projectionUsedCommandIDs(projection *core.MaterializedSession) map[string]s
 	return used
 }
 
+func mirrorReplayBase(oldID string) string {
+	// Digit-ordinal provider retry producers (server-retry-<N>,
+	// capacity-retry-<N>, auth-retry-<N>) are recognized only when their suffix
+	// is purely digits. Prefixing them with auto-continue- (without restart-)
+	// keeps them classified as generated harness prompts without triggering
+	// RestartRecoveryNote payload substitution in RelayCommandPromptBlocksForCommand.
+	if producer, generated := core.GeneratedPromptOf(oldID); generated && producer.IsRetry() {
+		return core.GeneratedPromptAutoContinue.CommandID(oldID)
+	}
+	return oldID
+}
+
 func mintMirrorReplayCommandID(oldID string, reserved map[string]struct{}) string {
-	producer, generated := core.GeneratedPromptOf(oldID)
-	useRestartEnvelope := core.IsRestartContinuation(oldID) ||
-		(generated && (producer.IsRetry() || producer == core.GeneratedPromptQuotaRetry))
-	if useRestartEnvelope {
+	if core.IsRestartContinuation(oldID) {
 		candidate := oldID
 		for {
 			candidate = core.RestartContinuationID(candidate)
@@ -504,16 +513,17 @@ func mintMirrorReplayCommandID(oldID string, reserved map[string]struct{}) strin
 			}
 		}
 	}
+	base := mirrorReplayBase(oldID)
 	for attempt := 1; ; attempt++ {
 		suffix := fmt.Sprintf("-replay-%d", attempt)
 		var candidate string
-		if len(oldID)+len(suffix) <= 128 {
-			candidate = oldID + suffix
+		if len(base)+len(suffix) <= 128 {
+			candidate = base + suffix
 		} else {
 			sum := sha256.Sum256([]byte(oldID))
 			tag := "-" + hex.EncodeToString(sum[:6]) + suffix
 			keep := 128 - len(tag)
-			candidate = oldID[:keep] + tag
+			candidate = base[:keep] + tag
 		}
 		if _, taken := reserved[candidate]; !taken {
 			reserved[candidate] = struct{}{}
@@ -526,15 +536,16 @@ func isMirrorReplayAlias(candidate, original string) bool {
 	if candidate == original {
 		return true
 	}
-	if core.IsRestartContinuation(candidate) && core.CarriedCommand(candidate) == core.CarriedCommand(original) {
-		return true
+	if core.IsRestartContinuation(original) {
+		return core.IsRestartContinuation(candidate) && core.CarriedCommand(candidate) == core.CarriedCommand(original)
 	}
-	if rest, ok := strings.CutPrefix(candidate, original+"-replay-"); ok {
+	base := mirrorReplayBase(original)
+	if rest, ok := strings.CutPrefix(candidate, base+"-replay-"); ok {
 		return isPositiveReplayDecimal(rest)
 	}
 	sum := sha256.Sum256([]byte(original))
 	marker := "-" + hex.EncodeToString(sum[:6]) + "-replay-"
-	if idx := strings.LastIndex(candidate, marker); idx > 0 && idx < len(original) && len(candidate) == 128 && candidate[:idx] == original[:idx] {
+	if idx := strings.LastIndex(candidate, marker); idx > 0 && idx < len(base) && len(candidate) == 128 && candidate[:idx] == base[:idx] {
 		return isPositiveReplayDecimal(candidate[idx+len(marker):])
 	}
 	return false

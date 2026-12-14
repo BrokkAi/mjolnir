@@ -182,7 +182,7 @@ func advanceProjectionGenerationIfFrontierWith(tx *Transaction, sessionID string
 		return false, nil
 	}
 	if replaceQueue != nil {
-		if err := replaceMaterializedQueue(tx, sessionID, *replaceQueue); err != nil {
+		if err := replaceRestoredMaterializedQueue(tx, sessionID, *replaceQueue); err != nil {
 			return false, err
 		}
 	}
