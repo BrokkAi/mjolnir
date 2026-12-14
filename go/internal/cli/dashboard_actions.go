@@ -1129,6 +1129,37 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 	})
 }
 
+// validateMoveProvider checks the automatic choice against the live provider
+// without drawing another account. Named profiles do not need this check.
+func validateMoveProvider(ctx context.Context, api *client.HttpDaemonClient, provider core.QuotaProvider, selection *core.MoveSelection) error {
+	if provider == nil {
+		return nil
+	}
+	if selection.ProfileID == nil {
+		return errors.New(l10n.T("Move confirmation expired; prepare the move again."))
+	}
+	selected, err := api.SelectProviderProfile(ctx, client.ProviderProfileSelectionRequest{
+		Provider:         provider,
+		ProfileID:        selection.ProfileID,
+		TargetTemplateID: selection.TargetTemplateID,
+		MoveSessionID:    &selection.SessionID,
+	})
+	if err != nil {
+		return err
+	}
+	if selected != *selection.ProfileID {
+		return errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", *selection.ProfileID))
+	}
+	return nil
+}
+
+func prepareMoveWithProvider(ctx context.Context, api *client.HttpDaemonClient, provider core.QuotaProvider, selection core.MoveSelection) (core.MovePreparation, error) {
+	if err := validateMoveProvider(ctx, api, provider, &selection); err != nil {
+		return core.MovePreparation{}, err
+	}
+	return api.PrepareMoveSession(ctx, selection)
+}
+
 // startMoveRetry prepares and submits a retried move, or reopens recovery
 // for an operation whose queue was not admitted yet.
 func startMoveRetry(c *dashboardContext, operation core.MoveOperation) {
@@ -1295,7 +1326,7 @@ func startMovePreparation(c *dashboardContext, action tui.DashboardAction) {
 	core.Spawn(func() struct{} {
 		ctx := context.Background()
 		preparation, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.MovePreparation, error) {
-			return api.PrepareMoveSession(ctx, selection)
+			return prepareMoveWithProvider(ctx, api, move.ExpectedProvider, selection)
 		})
 		report("preparing a move", updates, dashboardIoUpdate(dashboardIoUpdateMovePrepared{
 			sessionID: sessionID, requestID: requestID, preparation: preparation, err: err,

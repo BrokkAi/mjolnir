@@ -173,6 +173,54 @@ func TestRestartDispatchSendsOneDaemonRestartAction(t *testing.T) {
 	}
 }
 
+func TestMoveProviderValidationPinsThePreparedAccount(t *testing.T) {
+	var calls atomic.Int32
+	var reply atomic.Value
+	reply.Store("codex-2")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/profiles/select" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		var request client.ProviderProfileSelectionRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if request.Provider != (core.QuotaProviderOpenAI{}) || request.ProfileID == nil || *request.ProfileID != "codex-2" || request.MoveSessionID == nil || *request.MoveSessionID != "session-1" || request.TargetTemplateID == nil || *request.TargetTemplateID != "local" {
+			t.Errorf("unexpected selection request: %+v", request)
+		}
+		calls.Add(1)
+		if err := json.NewEncoder(w).Encode(reply.Load().(string)); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	api, err := client.NewHttpDaemonClient(server.URL, "move-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, target := "codex-2", "local"
+	selection := core.MoveSelection{SessionID: "session-1", ProfileID: &profile, TargetTemplateID: &target}
+	if err := validateMoveProvider(t.Context(), api, nil, &selection); err != nil || calls.Load() != 0 {
+		t.Fatalf("named account should not query the provider: %v, calls %d", err, calls.Load())
+	}
+	if err := validateMoveProvider(t.Context(), api, core.QuotaProviderOpenAI{}, &selection); err != nil {
+		t.Fatal(err)
+	}
+	reply.Store("codex-other")
+	if err := validateMoveProvider(t.Context(), api, core.QuotaProviderOpenAI{}, &selection); err == nil {
+		t.Fatal("a different account must not replace the prepared account")
+	}
+	if _, err := prepareMoveWithProvider(t.Context(), api, core.QuotaProviderOpenAI{}, selection); err == nil {
+		t.Fatal("a different account must not reach Move preparation")
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("calls = %d, want 3", calls.Load())
+	}
+}
+
 // Launch finding R5-6: the dictation chord's reason went to the
 // conversation's own status line, one line cut at the pane's edge, and never
 // reached Recent messages. It now goes to the shared notices, like the other

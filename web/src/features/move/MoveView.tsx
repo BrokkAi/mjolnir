@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
-import { prepareMove } from '../../api/client';
+import { prepareMove, selectProviderProfile } from '../../api/client';
 import {
   isSummaryRow,
   normalizeMountAccess,
@@ -113,6 +113,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     .sort((a, b) => a[0].localeCompare(b[0]))), [eligibleProfiles]);
   const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision });
   const { profileOffered, actionReady: profileValid } = picker;
+  const choiceKey = JSON.stringify([sessionId, targetId, profileId, catalogRevision, picker.autoProvider, profileValid]);
+  const currentChoice = useRef(choiceKey);
+  currentChoice.current = choiceKey;
   const [clearAllocation, setClearAllocation] = useState(false);
   const [cpuText, setCpuText] = useState('');
   const [memoryText, setMemoryText] = useState('');
@@ -233,6 +236,24 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     if (!profileValid) invalidate();
   }, [profileValid, invalidate]);
 
+  const validateAutoSelection = useCallback(async (controller: AbortController, expectedChoice: string) => {
+    if (!picker.autoProvider) return;
+    try {
+      const selected = await selectProviderProfile({
+        provider: picker.autoProvider,
+        profile_id: profileId,
+        target_template_id: targetId,
+        move_session_id: sessionId,
+      }, controller.signal);
+      if (selected !== profileId) throw new Error(t('The selected account is no longer available.'));
+    } catch (error) {
+      if (!controller.signal.aborted && currentChoice.current === expectedChoice) {
+        picker.rejectSelection(describe(error));
+      }
+      throw error;
+    }
+  }, [picker.autoProvider, picker.rejectSelection, profileId, targetId, sessionId]);
+
   const buildSelection = useCallback(
     (skip: string[]): MoveSelection => {
       let subagents: SubagentPolicy;
@@ -295,14 +316,17 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       prepareController.current = controller;
       setPreparing(true);
       setPrepareError('');
+      const expectedChoice = choiceKey;
       try {
+        await validateAutoSelection(controller, expectedChoice);
+        if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
         const next = await prepareMove(buildSelection(skip), controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
         setPreparation(next);
         setSkipKeepPaths(next.selection.skip_keep_paths ?? skip);
         setAcknowledge(false);
       } catch (error) {
-        if (!controller.signal.aborted) setPrepareError(describe(error));
+        if (!controller.signal.aborted && currentChoice.current === expectedChoice) setPrepareError(describe(error));
       } finally {
         if (prepareController.current === controller) {
           prepareController.current = null;
@@ -310,7 +334,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         }
       }
     },
-    [detail, targetId, profileValid, allocationError, mountsIncomplete, buildSelection],
+    [detail, targetId, profileValid, allocationError, mountsIncomplete, buildSelection, choiceKey, validateAutoSelection],
   );
 
   const toggleSkip = useCallback(
@@ -336,12 +360,20 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const confirm = useCallback(async () => {
     if (!preparation || moving || !profileValid) return;
     if (preparation.active && !acknowledge) return;
+    prepareController.current?.abort();
+    const controller = new AbortController();
+    prepareController.current = controller;
+    const expectedChoice = choiceKey;
     setMoving(true);
     setMoveError('');
     const queue: ResumeQueueDisposition | null =
       preparation.locked_queue ??
       (preparation.queued_commands.length ? queueChoice : null);
+    let validated = false;
     try {
+      await validateAutoSelection(controller, expectedChoice);
+      if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
+      validated = true;
       await dispatchAction({
         action: 'move',
         request: {
@@ -353,12 +385,21 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       pushToast('success', tf('Moving %s.', detail?.title || sessionId));
       navigate({ name: 'conversation', sessionId });
     } catch (error) {
-      setMoveError(describe(error));
+      if (!controller.signal.aborted && currentChoice.current === expectedChoice) {
+        if (validated) setMoveError(describe(error));
+        else {
+          setPreparation(null);
+          setPrepareError(describe(error));
+        }
+      }
     } finally {
+      if (prepareController.current === controller) prepareController.current = null;
       setMoving(false);
     }
   }, [
     preparation,
+    choiceKey,
+    validateAutoSelection,
     moving,
     profileValid,
     acknowledge,

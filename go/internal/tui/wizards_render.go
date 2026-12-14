@@ -1673,7 +1673,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	if session != nil {
 		bundleID = session.BundleID
 	}
-	targetID := nthKey(config.Targets, wizard.target)
+	targetID := wizard.TargetID(dashboard)
 	var reusedProjectDirectory *string
 	if session != nil {
 		checkout, err := dashboard.state.Get().Checkout(session.ID)

@@ -17,6 +17,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
+// fixedMoveTargetID names a sub-agent's source target, which Move cannot edit.
+func (d *DashboardState) fixedMoveTargetID(sessionID string) (string, bool) {
+	if !d.state.Get().Subagents.ContainsKey(sessionID) {
+		return "", false
+	}
+	if session := d.SessionRecord(sessionID); session != nil {
+		return session.TargetTemplateID, true
+	}
+	return "", true
+}
+
 func (d *DashboardState) selectWizardTarget(wizard WizardDraft, index int) DashboardAction {
 	if wizard.Target(d) != index {
 		wizard.NoteDraftChange(d, DraftChangeTargetSelected)

@@ -39,7 +39,7 @@ export function useProfilePicker(
   const [retry, setRetry] = useState(0);
   const [autoProvider, setAutoProvider] = useState<QuotaProvider | null>(null);
   const [invalidated, setInvalidated] = useState<{ sessionId: string; choice: string } | null>(null);
-  const [resolution, setResolution] = useState<{ target: string; revision?: string; sessionId?: string } | null>(null);
+  const [resolution, setResolution] = useState<{ id: string; target: string; revision?: string; sessionId?: string } | null>(null);
   const resolvedTarget = resolution && resolution.revision === catalogRevision && resolution.sessionId === moveSessionId
     ? resolution.target : null;
   const [error, setError] = useState('');
@@ -87,7 +87,7 @@ export function useProfilePicker(
   };
   const targetChanging = () => {
     generation.current += 1;
-    setResolution(null);
+    if (!moveSessionId) setResolution(null);
   };
 
   const providersCurrent = loaded && providerRevision === catalogRevision;
@@ -115,8 +115,15 @@ export function useProfilePicker(
   const accountAvailable = selectedGroup?.profiles.some(profile => profile.id === profileId) ?? false;
   const profileOffered = profiles.some(profile => profile.id === profileId);
   const choice = JSON.stringify(autoProvider ? ['provider', autoProvider] : ['profile', profileId]);
+  const resolvedAccount = resolution?.sessionId === moveSessionId ? resolution?.id : undefined;
+  const resolvedProvider = resolvedAccount ? providerForProfile(currentProviders, resolvedAccount) : undefined;
+  const resolvedAccountMissing = Boolean(autoProvider && resolvedAccount && (
+    !profiles.some(profile => profile.id === resolvedAccount) ||
+    (providersCurrent && !lookupError && resolvedProvider &&
+      JSON.stringify(resolvedProvider) !== JSON.stringify(autoProvider))
+  ));
   const confirmedMissing = Boolean(moveSessionId && (autoProvider
-    ? providersCurrent && !lookupError && ungrouped.length === 0 && !providerAvailable
+    ? resolvedAccountMissing || (providersCurrent && !lookupError && ungrouped.length === 0 && !providerAvailable)
     : profileId && !profileOffered));
   const choiceInvalid = confirmedMissing || (invalidated !== null && invalidated.sessionId === moveSessionId && invalidated.choice === choice);
   const pending = autoProvider !== null && (!providerAvailable || resolvedTarget !== targetId || !accountAvailable);
@@ -131,7 +138,7 @@ export function useProfilePicker(
     if (!autoProvider || !providerAvailable || choiceInvalid) return;
     const controller = new AbortController();
     const request = ++generation.current;
-    setResolution(null);
+    if (!moveSessionId) setResolution(null);
     setError('');
     selectProviderProfile({
       provider: autoProvider, profile_id: null, target_template_id: targetId || null,
@@ -140,7 +147,7 @@ export function useProfilePicker(
       .then(id => {
         if (!controller.signal.aborted && generation.current === request) {
           setProfileId(id);
-          setResolution({ target: targetId, revision: catalogRevision, sessionId: moveSessionId });
+          setResolution({ id, target: targetId, revision: catalogRevision, sessionId: moveSessionId });
         }
       })
       .catch(failure => {
@@ -156,9 +163,17 @@ export function useProfilePicker(
     setExpanded(current => current.includes(key) ? current : [...current, key]);
   }, [currentProviders, profileId, autoProvider]);
 
+  const rejectSelection = (reason: string) => {
+    if (!moveSessionId) return;
+    generation.current += 1;
+    setInvalidated({ sessionId: moveSessionId, choice });
+    setError(reason);
+  };
+
   return {
+    rejectSelection,
     providers: currentProviders, loaded: providersCurrent, picked, autoProvider, error, providerAvailable, accountAvailable, resolvedTarget,
-    profileOffered, choiceInvalid, actionReady, lookupError,
+    profileOffered, choiceInvalid, actionReady, lookupError, resolvedAccountMissing,
     expanded, setExpanded, groups, ungrouped, notice, chooseProfile, chooseProvider, retrySelection, targetChanging,
     pending,
     reload: () => setReload(value => value + 1),
@@ -197,7 +212,9 @@ export function ProfilePicker({ picker, profileId, primary, onChange }: {
         const label = providerLabel(group.provider);
         const selected = autoProvider !== null && JSON.stringify(autoProvider) === key;
         const isExpanded = expanded.includes(key);
-        const selectionError = selected && ((picker.choiceInvalid ? t('Select this account again to continue.') : '') || error || (picker.resolvedTarget !== null && !picker.accountAvailable
+        const selectionError = selected && (error || (picker.choiceInvalid
+          ? [picker.resolvedAccountMissing ? t('The selected account is no longer available.') : '', t('Select this account again to continue.')].filter(Boolean).join(' ')
+          : '') || (picker.resolvedTarget !== null && !picker.accountAvailable
           ? t('The selected account is no longer available.') : ''));
         return (
           <div key={key} className="rounded-lg border border-line">

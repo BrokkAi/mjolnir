@@ -356,8 +356,8 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 
 func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retained *ProfileChoice) DashboardAction {
 	d.wantAvailabilityCheck()
-	isSubagent := d.state.Get().Subagents.ContainsKey(session.ID)
-	lockedTarget := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), session.TargetTemplateID)
+	lockedID, isSubagent := d.fixedMoveTargetID(session.ID)
+	lockedTarget := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), lockedID)
 	compatible := d.moveProfiles(session.ID)
 	noTarget := len(d.offeredTargetIndices()) == 0
 	if isSubagent {

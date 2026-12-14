@@ -251,7 +251,7 @@ func (d *DashboardState) resumeWizardSelection() *wiretypes.DaemonPair[*string, 
 			id := mode.picker.profile.ID
 			profile = &id
 		}
-		return &wiretypes.DaemonPair[*string, string]{First: profile, Second: nthKey(d.config.Get().Targets, mode.target)}
+		return &wiretypes.DaemonPair[*string, string]{First: profile, Second: mode.TargetID(d)}
 	}
 	return nil
 }
@@ -278,7 +278,15 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	launching := mode.step == WizardStepLaunching || (mode.moving && mode.form.SubmissionPending())
 	targetKeys := availabilityTargetKeys(d.config.Get())
 	firstTarget := slices.IndexFunc(targetKeys, d.targetOffered)
-	if !launching && ((!mode.moving && len(profiles) == 0) || firstTarget < 0) {
+	sourceTarget, lockedTarget := "", false
+	if mode.moving {
+		sourceTarget, lockedTarget = d.fixedMoveTargetID(mode.sessionID)
+	}
+	previousTarget := targetID
+	if lockedTarget {
+		targetID = sourceTarget
+	}
+	if !launching && ((!mode.moving && len(profiles) == 0) || (!lockedTarget && firstTarget < 0)) {
 		d.closeWizardWithoutChoices(profileID, targetID, len(profiles) == 0)
 		return
 	}
@@ -297,8 +305,25 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	}
 	targetIndex := slices.Index(targetKeys, targetID)
 	target := -1
-	if targetIndex >= 0 && d.targetOffered(targetID) {
+	if targetIndex >= 0 && (lockedTarget || d.targetOffered(targetID)) {
 		target = targetIndex
+	}
+	if lockedTarget && !launching && target < 0 {
+		invalidateMovePreparation(mode.ResumeWizard)
+		mode.picker.profileSelectionRequest = nil
+		mode.target = -1
+		mode.step = WizardStepProfile
+		mode.profileStepSkipped = false
+		mode.form.Focus(WizardControlProfileList)
+		d.notices.Set(subagentMoveTargetMissing.T())
+		return
+	}
+	if lockedTarget && !launching && previousTarget != targetID {
+		invalidateMovePreparation(mode.ResumeWizard)
+		mode.picker.profileSelectionRequest = nil
+		mode.step = WizardStepProfile
+		mode.profileStepSkipped = false
+		mode.form.Focus(WizardControlProfileList)
 	}
 	var gone *WizardStep
 	if !launching && (profileGone || target < 0) {

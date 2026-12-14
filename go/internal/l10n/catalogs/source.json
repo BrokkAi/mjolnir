@@ -14774,6 +14774,7 @@
     },
     "Selected profile %s is no longer available. Choose a profile again.": {
       "in": [
+        "internal/cli/dashboard_actions.go",
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
@@ -17223,6 +17224,7 @@
     },
     "The sub-agent's current target is no longer configured.": {
       "in": [
+        "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },

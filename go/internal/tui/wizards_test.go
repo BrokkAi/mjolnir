@@ -6829,6 +6829,9 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		if move.TargetTemplateID != "localhost" {
 			t.Fatalf("target %q", move.TargetTemplateID)
 		}
+		if move.ExpectedProvider != nil {
+			t.Fatal("named accounts must not carry an automatic provider expectation")
+		}
 		if !wzEqual(move.AdditionalMounts, mounts) {
 			t.Fatalf("mounts %#v", move.AdditionalMounts)
 		}
@@ -7999,5 +8002,190 @@ func TestMoveAddMachineDropsOldPreparation(t *testing.T) {
 	}
 	if d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
 		t.Fatal("old preparation must be ignored after reopening")
+	}
+}
+
+func TestBorrowedMoveRefreshKeepsLockedTarget(t *testing.T) {
+	for _, alternate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("alternate=%t", alternate), func(t *testing.T) {
+			session := runningSession()
+			session.TargetTemplateID = "localhost"
+			d := dashboardWithSession(session)
+			config := standardLocalTargetsConfig()
+			config.DisabledTargets = map[string]struct{}{"localhost": {}, "podman": {}, "docker": {}}
+			if alternate {
+				delete(config.DisabledTargets, "docker")
+			}
+			d.SetConfig(config)
+			state := *d.state.Get()
+			parent := session
+			parent.ID = "parent"
+			state.Sessions.Insert(parent.ID, parent)
+			state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+			state.EnvironmentOwners.Insert(session.ID, parent.ID)
+			state.Subagents.Insert(session.ID, wzWorkerRelation(&session, parent.ID))
+			d.SetState(state)
+			d.FocusSessions()
+			wzAction(t, d.beginMove(), DashboardActionNone{})
+			readyKey(d, key(tea.KeyUp))
+			selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+			if !ok {
+				t.Fatal("provider selection did not start")
+			}
+			action := d.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
+			move, ok := action.(DashboardActionMoveSession)
+			if !ok || move.PreparationRequestID == nil || move.TargetTemplateID != "localhost" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
+				t.Fatalf("preparation %#v", action)
+			}
+			preparation := movePreparation()
+			preparation.Selection.ProfileID = wzPtr("codex-2")
+			preparation.Selection.TargetTemplateID = wzPtr("localhost")
+			if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+				t.Fatal("preparation was not applied")
+			}
+			w := resumeWizard(d)
+			d.SetState(*d.state.Get())
+			availability := availabilityAnswer(d, nil, nil)
+			availability.Targets["localhost"] = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "not available"}
+			d.SetRuntimeConfig(*d.config.Get(), core.NewSharedSnapshot(availability))
+			profile := d.config.Get().Profiles["codex-1"]
+			handle := &providerTaskHandle{done: make(chan struct{}), provider: core.QuotaProviderOpenAI{}}
+			close(handle.done)
+			if d.quotaProviders.tasks == nil {
+				d.quotaProviders.tasks = make(map[string]*ProviderTask)
+			}
+			d.quotaProviders.tasks["codex-1"] = &ProviderTask{profile: profile, generation: d.quotaProviders.generation, handle: handle}
+			terminal := newWizardsTerminal(120, 30)
+			renderCombinedWithThemeAndSymbols(chat.NewFrame(terminal.buffer), d, map[string]*chat.ActiveChat{}, ConversationAccess{opening: map[PaneId]string{}, canShow: func(PaneId, string) bool { return true }}, false, chat.Resolve(d.config.Get().Theme, false, nil).Theme, core.SymbolSetUnicode)
+			if mode, ok := d.mode.(ModeResume); !ok || mode.ResumeWizard != w {
+				t.Fatal("refresh dismissed the Move")
+			}
+			if w.step != WizardStepReview || !w.targetStepSkipped || w.TargetID(d) != "localhost" || nthKey(d.config.Get().Targets, w.target) != "localhost" || w.preparation == nil {
+				t.Fatal("refresh changed the locked target or discarded valid preparation")
+			}
+			confirmed := d.preflightResumeSessionAction(w)
+			final, ok := confirmed.(DashboardActionMoveSession)
+			if !ok || final.TargetTemplateID != "localhost" || final.ExpectedProvider != nil {
+				t.Fatalf("confirmation %#v", confirmed)
+			}
+		})
+	}
+}
+
+func TestBorrowedMoveRemovedTargetRefusesWithoutFallback(t *testing.T) {
+	session := runningSession()
+	session.TargetTemplateID = "localhost"
+	d := dashboardWithSession(session)
+	d.SetConfig(standardLocalTargetsConfig())
+	state := *d.state.Get()
+	parent := session
+	parent.ID = "parent"
+	state.Sessions.Insert(parent.ID, parent)
+	state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state.EnvironmentOwners.Insert(session.ID, parent.ID)
+	state.Subagents.Insert(session.ID, wzWorkerRelation(&session, parent.ID))
+	d.SetState(state)
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	action := readyKey(d, key(tea.KeyEnter))
+	move, ok := action.(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID == nil {
+		t.Fatalf("preparation %#v", action)
+	}
+	preparation := movePreparation()
+	preparation.Selection.TargetTemplateID = wzPtr("localhost")
+	if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("preparation not applied")
+	}
+	w := resumeWizard(d)
+	config := *d.config.Get()
+	config.Targets = maps.Clone(config.Targets)
+	original := config.Targets["localhost"]
+	delete(config.Targets, "localhost")
+	d.SetConfig(config)
+	if _, ok := d.mode.(ModeResume); !ok || w.step != WizardStepProfile || w.target != -1 || w.TargetID(d) != "localhost" || w.preparation != nil {
+		t.Fatal("removed locked target must not fall back")
+	}
+	notice, _ := d.notices.Current()
+	wzContains(t, notice, "The sub-agent's current target is no longer configured.")
+	capturedDrawn(d, 120, 30)
+	if action := d.advanceResumeWizard(w); !wizardActionIsNone(action) {
+		t.Fatalf("removed target prepared %#v", action)
+	}
+	config.Targets = maps.Clone(config.Targets)
+	config.Targets["localhost"] = original
+	d.SetConfig(config)
+	action = d.advanceResumeWizard(w)
+	retry, ok := action.(DashboardActionMoveSession)
+	if !ok || retry.TargetTemplateID != "localhost" || retry.PreparationRequestID == nil || *retry.PreparationRequestID == *move.PreparationRequestID {
+		t.Fatalf("restored target retry %#v", action)
+	}
+}
+
+func TestBorrowedMoveRemovedLastTargetKeepsVisibleRefusal(t *testing.T) {
+	session := runningSession()
+	session.TargetTemplateID = "podman"
+	d := dashboardWithSession(session)
+	state := *d.state.Get()
+	parent := session
+	parent.ID = "parent"
+	state.Sessions.Insert(parent.ID, parent)
+	state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state.EnvironmentOwners.Insert(session.ID, parent.ID)
+	state.Subagents.Insert(session.ID, wzWorkerRelation(&session, parent.ID))
+	d.SetState(state)
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	w := resumeWizard(d)
+	config := *d.config.Get()
+	config.Targets = map[string]core.TargetTemplate{}
+	d.SetConfig(config)
+	if _, ok := d.mode.(ModeResume); !ok || w.target != -1 || w.TargetID(d) != "podman" {
+		t.Fatal("missing locked target must stay visible without fallback")
+	}
+	capturedDrawn(d, 120, 30)
+	if action := d.advanceResumeWizard(w); !wizardActionIsNone(action) {
+		t.Fatalf("missing target prepared %#v", action)
+	}
+	notice, _ := d.notices.Current()
+	wzContains(t, notice, "The sub-agent's current target is no longer configured.")
+}
+
+func TestBorrowedMoveSourceTargetChangeInvalidatesPreparation(t *testing.T) {
+	session := runningSession()
+	session.TargetTemplateID = "localhost"
+	d := dashboardWithSession(session)
+	d.SetConfig(standardLocalTargetsConfig())
+	state := *d.state.Get()
+	parent := session
+	parent.ID = "parent"
+	state.Sessions.Insert(parent.ID, parent)
+	state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state.EnvironmentOwners.Insert(session.ID, parent.ID)
+	state.Subagents.Insert(session.ID, wzWorkerRelation(&session, parent.ID))
+	d.SetState(state)
+	d.FocusSessions()
+	d.beginMove()
+	move := readyKey(d, key(tea.KeyEnter)).(DashboardActionMoveSession)
+	preparation := movePreparation()
+	preparation.Selection.TargetTemplateID = wzPtr("localhost")
+	if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("preparation not applied")
+	}
+	w := resumeWizard(d)
+	state = *d.state.Get()
+	session.TargetTemplateID = "docker"
+	state.Sessions.Insert(session.ID, session)
+	d.SetState(state)
+	if w.step != WizardStepProfile || w.preparation != nil || w.TargetID(d) != "docker" || nthKey(d.config.Get().Targets, w.target) != "docker" {
+		t.Fatal("new locked source target must invalidate the old preparation")
+	}
+	action := d.advanceResumeWizard(w)
+	retry, ok := action.(DashboardActionMoveSession)
+	if !ok || retry.TargetTemplateID != "docker" || retry.PreparationRequestID == nil || *retry.PreparationRequestID == *move.PreparationRequestID {
+		t.Fatalf("preparation for changed source target %#v", action)
+	}
+	if d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("old source target preparation must be ignored")
 	}
 }

@@ -510,13 +510,15 @@ type DashboardActionResumeSession struct {
 type DashboardActionMoveSession struct {
 	// Subagents is the delegation policy for the destination; nil keeps the
 	// session's.
-	Subagents               *core.SubagentPolicy
-	Oracle                  *bool
-	OracleChoice            *core.SubagentChoice
-	Consent                 core.SuspendConsent
-	SkipKeepPaths           []string
-	SessionID               string
-	ProfileID               string
+	Subagents     *core.SubagentPolicy
+	Oracle        *bool
+	OracleChoice  *core.SubagentChoice
+	Consent       core.SuspendConsent
+	SkipKeepPaths []string
+	SessionID     string
+	ProfileID     string
+	// ExpectedProvider validates an automatic provider choice during preparation.
+	ExpectedProvider        core.QuotaProvider
 	TargetTemplateID        string
 	AdditionalMounts        []core.AdditionalMount
 	ResourceAllocation      core.SessionResourceAllocation

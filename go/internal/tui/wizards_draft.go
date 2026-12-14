@@ -803,6 +803,11 @@ func (w *ResumeWizard) SelectionPending() bool {
 func (w *ResumeWizard) Target(_ *DashboardState) int           { return w.target }
 func (w *ResumeWizard) SetTarget(_ *DashboardState, index int) { w.target = index }
 func (w *ResumeWizard) TargetID(dashboard *DashboardState) string {
+	if w.moving {
+		if id, locked := dashboard.fixedMoveTargetID(w.sessionID); locked {
+			return id
+		}
+	}
 	return nthKey(dashboard.config.Get().Targets, w.target)
 }
 
@@ -1066,7 +1071,7 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 		w.subagents.declare(form)
 	}
 	config := dashboard.config.Get()
-	target := config.Targets[nthKey(config.Targets, w.target)]
+	target := config.Targets[w.TargetID(dashboard)]
 	if core.OffersAttachedDirectories(target) {
 		declareReviewAttachments(form, &w.mounts)
 	}

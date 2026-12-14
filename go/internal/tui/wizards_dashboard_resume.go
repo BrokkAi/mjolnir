@@ -23,10 +23,22 @@ const archiveRestoreInFlight l10n.Text = "Restore already started."
 // press's check is still running.
 const resumeInFlight l10n.Text = "Resume already started."
 
+const subagentMoveTargetMissing l10n.Text = "The sub-agent's current target is no longer configured."
+
 func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardAction {
 	targets := d.config.Get().Targets
 	switch wizard.step {
 	case WizardStepProfile:
+		targetID, locked := d.fixedMoveTargetID(wizard.sessionID)
+		target := -1
+		if wizard.moving && locked {
+			target = slices.Index(slices.Sorted(maps.Keys(targets)), targetID)
+			if target < 0 {
+				d.notices.Set(subagentMoveTargetMissing.T())
+				d.mode = ModeResume{wizard}
+				return DashboardActionNone{}
+			}
+		}
 		if wizard.moving {
 			if !wizard.ProfileAdvanceEnabled(d) {
 				d.mode = ModeResume{wizard}
@@ -43,16 +55,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 				return DashboardActionSelectProviderProfile{Request: request, Generation: generation}
 			}
 		}
-		if wizard.moving && d.state.Get().Subagents.ContainsKey(wizard.sessionID) {
-			target := -1
-			if session := d.SessionRecord(wizard.sessionID); session != nil {
-				target = slices.Index(slices.Sorted(maps.Keys(targets)), session.TargetTemplateID)
-			}
-			if target < 0 {
-				d.notices.Set(l10n.T("The sub-agent's current target is no longer configured."))
-				d.mode = ModeResume{wizard}
-				return DashboardActionNone{}
-			}
+		if wizard.moving && locked {
 			wizard.target = target
 			wizard.targetStepSkipped = true
 			wizard.step = WizardStepReview
@@ -121,6 +124,20 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 // ensureMoveAccount is shared by preparation, preparation replies and
 // confirmation so a changed provider cannot reuse an earlier decision.
 func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
+	if targetID, locked := d.fixedMoveTargetID(wizard.sessionID); locked {
+		target := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), targetID)
+		if target < 0 {
+			invalidateMovePreparation(wizard)
+			wizard.target = -1
+			wizard.step = WizardStepProfile
+			wizard.profileStepSkipped = false
+			wizard.form.Focus(WizardControlProfileList)
+			d.notices.Set(subagentMoveTargetMissing.T())
+			d.mode = ModeResume{wizard}
+			return false
+		}
+		wizard.target = target
+	}
 	wizard.picker.observeMoveAccount(d)
 	if wizard.picker.focusedProvider == nil && wizard.picker.moveAccountEligible(d) {
 		return true
@@ -171,6 +188,7 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 		Consent:                 core.SuspendConsent{},
 		SessionID:               wizard.sessionID,
 		ProfileID:               profileID,
+		ExpectedProvider:        wizard.picker.profile.ExpectedProvider,
 		TargetTemplateID:        targetTemplateID,
 		AdditionalMounts:        mounts,
 		ResourceAllocation:      wizard.resourceAllocation,
@@ -214,7 +232,7 @@ func (d *DashboardState) requestMovePreparationForReview(wizard *ResumeWizard) D
 
 func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) DashboardAction {
 	profileID := wizard.destinationProfile()
-	targetTemplateID := nthKey(d.config.Get().Targets, wizard.target)
+	targetTemplateID := wizard.TargetID(d)
 	mounts := slices.Clone(wizard.mounts.mounts)
 	queue := core.ResumeQueueDispositionStart
 	if wizard.discardQueue {
