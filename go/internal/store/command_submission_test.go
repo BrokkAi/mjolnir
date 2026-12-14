@@ -1,11 +1,13 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -35,6 +37,13 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session',?1,?2,1,1,'{}')`, id, i+40)
 	}
 	mailboxTestExec(t, db, `UPDATE materialized_transcript_items SET body_json='{"kind":"user","content":[]}' WHERE stable_id='user:legacy'`)
+	mailboxTestExec(t, db, `UPDATE materialized_transcript_items SET body_json='{"kind":"system","text":"Shell · queued\n$ "}' WHERE stable_id='shell:shell'`)
+	words := l10n.Msg("Shell · %s\n$ %s%s%s%s", "done", "echo words", "", "", "")
+	body, err := json.Marshal(core.TranscriptBodySystem{Text: words.English(), Words: &words})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session','shell:words',45,1,1,?1), ('session','shell:old',46,1,1,?2)`, string(body), `{"kind":"system","text":"Shell · done\n$ echo old\n\nstdout:\nhello\n\nstderr:\nnoise"}`)
 	prompt := core.RelayCommandPrompt{}
 	textPrompt := func(text string) core.RelayCommandPrompt {
 		return core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}}}
@@ -45,7 +54,7 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		command core.RelayCommand
 		ordinal int
 	}{
-		{"removed", textPrompt("hello"), 50}, {"clear-all", core.RelayCommandClearQueuedPrompts{}, 51}, {"new-clear", core.RelayCommandClearContext{}, 52},
+		{"pending-clear", core.RelayCommandClearQueuedPrompts{}, 53}, {"removed", textPrompt("hello"), 50}, {"clear-all", core.RelayCommandClearQueuedPrompts{}, 51}, {"new-clear", core.RelayCommandClearContext{}, 52},
 	} {
 		digest, err := core.RelayCommandIdentityDigest(row.command)
 		if err != nil {
@@ -53,6 +62,7 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		}
 		mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES ('session',?1,?2,?3)`, row.id, row.ordinal, digest)
 	}
+	mailboxTestExec(t, db, `UPDATE materialized_accepted_commands SET terminal=1 WHERE command_id='clear-all'`)
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','old-prompt',60,'{"accepted_ordinal":59}')`)
 	mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session','user:old-prompt',60,1,1,'{"kind":"user","content":[{"type":"text","text":"old"}]}')`)
 	cases := []struct {
@@ -73,6 +83,12 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		{"oldclear", clearPrompt, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"oldclear", core.RelayCommandClearContext{}, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"shell", core.RelayCommandRunUserShell{}, CommandSubmissionStateAccepted{Value: 44}},
+		{"words", core.RelayCommandRunUserShell{Command: "echo words"}, CommandSubmissionStateAccepted{Value: 45}},
+		{"words", core.RelayCommandRunUserShell{Command: "other"}, CommandSubmissionStateConflict{}},
+		{"old", core.RelayCommandRunUserShell{Command: "echo old"}, CommandSubmissionStateAccepted{Value: 46}},
+		{"old", core.RelayCommandRunUserShell{Command: "other"}, CommandSubmissionStateConflict{}},
+		{"pending-clear", core.RelayCommandClearQueuedPrompts{}, CommandSubmissionStatePending{}},
+		{"pending-clear", textPrompt("different"), CommandSubmissionStateConflict{}},
 		{"new", prompt, CommandSubmissionStatePending{}},
 		{"removed", textPrompt("hello"), CommandSubmissionStateAccepted{Value: 50}},
 		{"removed", textPrompt("different"), CommandSubmissionStateConflict{}},
@@ -126,7 +142,7 @@ func TestAcceptedCommandsSurviveQueueRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	empty := []core.MaterializedQueuedPrompt{}
-	second := core.MaterializedSessionMutation{QueuedPrompts: &empty, AcceptedCommands: []core.MaterializedAcceptedCommand{{CommandID: "clear", AcceptedOrdinal: 2, CommandDigest: "different"}}}
+	second := core.MaterializedSessionMutation{QueuedPrompts: &empty, CompletedCommandIDs: []string{"clear"}, AcceptedCommands: []core.MaterializedAcceptedCommand{{CommandID: "clear", AcceptedOrdinal: 2, CommandDigest: "different"}}}
 	if _, err := applyProjectionEventTest(database, "acceptance", 2, EventDigest(1), EventDigest(2), &second); err != nil {
 		t.Fatal(err)
 	}

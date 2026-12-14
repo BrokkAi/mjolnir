@@ -791,6 +791,7 @@ func projectCommandCompleted(
 	mutation *core.MaterializedSessionMutation,
 ) error {
 	commandID := observation.CommandID
+	mutation.CompletedCommandIDs = append(mutation.CompletedCommandIDs, commandID)
 	queue := slices.DeleteFunc(slices.Clone(current.QueuedPrompts), func(queued core.MaterializedQueuedPrompt) bool {
 		return queued.CommandID == commandID
 	})
@@ -873,10 +874,12 @@ func projectCommandCompleted(
 		closeStreams(index, mutation, event.RecordedAtMs)
 		setExecution(mutation, core.MaterializedExecutionStateClosed{})
 	case core.RelayCommandOutcomeQueueChanged:
+		mutation.CompletedCommandIDs = append(mutation.CompletedCommandIDs, outcome.RemovedCommandIds...)
 		queue = slices.DeleteFunc(queue, func(queued core.MaterializedQueuedPrompt) bool {
 			return slices.Contains(outcome.RemovedCommandIds, queued.CommandID)
 		})
 	case core.RelayCommandOutcomeSteered:
+		mutation.CompletedCommandIDs = append(mutation.CompletedCommandIDs, outcome.QueuedCommandID)
 		if err := projectSteeredPrompt(current, index, event, &queue, outcome.QueuedCommandID, mutation); err != nil {
 			return err
 		}
@@ -936,6 +939,7 @@ func projectCommandFailure(
 	mutation *core.MaterializedSessionMutation,
 ) {
 	commandID := failure.commandID
+	mutation.CompletedCommandIDs = append(mutation.CompletedCommandIDs, commandID)
 	command := failure.command
 	message := failure.message
 	if command == core.RelayCommandKindClearContext {

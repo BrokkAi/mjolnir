@@ -797,14 +797,14 @@ func loadPromptAcceptanceStateWith(connection Queryer, sessionID, commandID stri
 // legacyCommandConflict uses only evidence whose original command kind or prompt
 // content is still available in pre-ledger projections.
 func legacyCommandConflict(connection Queryer, sessionID, commandID string, command core.RelayCommand) (bool, error) {
-	var queued, queuedKind, userBody *string
-	var clear, shell bool
+	var queued, queuedKind, userBody, shellBody *string
+	var clear bool
 	err := connection.QueryRow(`SELECT
   (SELECT content_json FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2),
   (SELECT kind_json FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2),
   (SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?3),
   EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id IN (?4,?5)),
-  EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?6)`, sessionID, commandID, "user:"+commandID, core.ClearContextQueuedItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, core.UserShellItemPrefix+commandID).Scan(&queued, &queuedKind, &userBody, &clear, &shell)
+  (SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?6)`, sessionID, commandID, "user:"+commandID, core.ClearContextQueuedItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, core.UserShellItemPrefix+commandID).Scan(&queued, &queuedKind, &userBody, &clear, &shellBody)
 	if err != nil {
 		return false, err
 	}
@@ -821,9 +821,40 @@ func legacyCommandConflict(connection Queryer, sessionID, commandID string, comm
 	normalized := core.NormalizeRelayCommand(command)
 	_, isClear := normalized.(core.RelayCommandClearContext)
 	blocks, isPrompt := core.RelayCommandPromptBlocks(normalized)
-	_, isShell := normalized.(core.RelayCommandRunUserShell)
+	shellCommand, isShell := normalized.(core.RelayCommandRunUserShell)
+	shell := shellBody != nil
 	if clear && !isClear || shell && !isShell || (queued != nil || userBody != nil) && !isPrompt {
 		return true, nil
+	}
+	if shell && isShell {
+		body, err := core.DecodeTranscriptBody([]byte(*shellBody))
+		if err != nil {
+			return false, err
+		}
+		system, ok := body.(core.TranscriptBodySystem)
+		if !ok {
+			return false, fmt.Errorf("invalid shell transcript body for command %s", commandID)
+		}
+		var stored string
+		if system.Words != nil && !system.Words.IsZero() {
+			var ok bool
+			stored, ok = system.Words.StringArg(1)
+			if !ok {
+				return false, fmt.Errorf("missing shell command in transcript for %s", commandID)
+			}
+		} else {
+			_, text, ok := strings.Cut(system.Text, "\n$ ")
+			if !ok {
+				return false, fmt.Errorf("missing shell command in transcript for %s", commandID)
+			}
+			stored = text
+			for _, suffix := range []string{"\n\nstdout:\n", "\n\nstderr:\n", "\nerror: "} {
+				if i := strings.Index(stored, suffix); i >= 0 {
+					stored = stored[:i]
+				}
+			}
+		}
+		return stored != shellCommand.Command, nil
 	}
 	if !isPrompt {
 		return false, nil
@@ -888,7 +919,8 @@ func loadCommandAcceptanceStateWith(connection Queryer, sessionID, commandID str
 	}
 	var acceptedOrdinal uint64
 	var storedDigest string
-	err := connection.QueryRow("SELECT accepted_ordinal, command_digest FROM materialized_accepted_commands WHERE session_id=?1 AND command_id=?2", sessionID, commandID).Scan(&acceptedOrdinal, &storedDigest)
+	var terminal bool
+	err := connection.QueryRow("SELECT accepted_ordinal, command_digest, terminal FROM materialized_accepted_commands WHERE session_id=?1 AND command_id=?2", sessionID, commandID).Scan(&acceptedOrdinal, &storedDigest, &terminal)
 	if err == nil {
 		digest, err := core.RelayCommandIdentityDigest(command)
 		if err != nil {
@@ -896,6 +928,9 @@ func loadCommandAcceptanceStateWith(connection Queryer, sessionID, commandID str
 		}
 		if digest != storedDigest {
 			return CommandSubmissionStateConflict{}, nil
+		}
+		if !terminal && core.RelayCommandNeedsRetryFinish(core.NormalizeRelayCommand(command)) {
+			return CommandSubmissionStatePending{}, nil
 		}
 		return CommandSubmissionStateAccepted{Value: acceptedOrdinal}, nil
 	}
@@ -3275,6 +3310,7 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 	}
 	p.pending.ConfigResults = append(p.pending.ConfigResults, mutation.ConfigResults...)
 	p.pending.AcceptedCommands = append(p.pending.AcceptedCommands, mutation.AcceptedCommands...)
+	p.pending.CompletedCommandIDs = append(p.pending.CompletedCommandIDs, mutation.CompletedCommandIDs...)
 	if mutation.ActiveTurn != nil {
 		turn := *mutation.ActiveTurn
 		if turn != nil && turn.SteeredInto == nil {
@@ -3466,6 +3502,11 @@ func (p *ProjectionPage) Flush() error {
 	}
 	for _, accepted := range p.pending.AcceptedCommands {
 		if _, err := tx.Exec("INSERT OR IGNORE INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest) VALUES (?1, ?2, ?3, ?4)", sessionID, accepted.CommandID, accepted.AcceptedOrdinal, accepted.CommandDigest); err != nil {
+			return err
+		}
+	}
+	for _, commandID := range p.pending.CompletedCommandIDs {
+		if _, err := tx.Exec("UPDATE materialized_accepted_commands SET terminal = 1 WHERE session_id = ?1 AND command_id = ?2", sessionID, commandID); err != nil {
 			return err
 		}
 	}

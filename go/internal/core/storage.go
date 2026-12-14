@@ -305,13 +305,14 @@ type MaterializedSessionMutation struct {
 	ClearTurnOutcome bool
 	// ClearMailbox discards pending mailbox delivery when a new conversation
 	// is adopted.
-	ClearMailbox      bool
-	LastTurnOutcome   *MaterializedTurnOutcome
-	LastCommandResult *CommandResult
-	ConfigResults     []MaterializedConfigResult
-	AcceptedCommands  []MaterializedAcceptedCommand
-	ProviderCost      *ProviderCost
-	APIEvents         []ApiEventData
+	ClearMailbox        bool
+	LastTurnOutcome     *MaterializedTurnOutcome
+	LastCommandResult   *CommandResult
+	ConfigResults       []MaterializedConfigResult
+	AcceptedCommands    []MaterializedAcceptedCommand
+	CompletedCommandIDs []string
+	ProviderCost        *ProviderCost
+	APIEvents           []ApiEventData
 }
 
 // ClientSessionState is one viewer's stored state for one session.

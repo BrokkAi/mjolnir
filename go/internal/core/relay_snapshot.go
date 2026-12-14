@@ -246,6 +246,20 @@ func RelayCommandIsRelayLocal(command RelayCommand) bool {
 	}
 }
 
+// RelayCommandNeedsRetryFinish reports whether a non-terminal duplicate
+// submit must still reach the worker so it can resume relay-local completion.
+func RelayCommandNeedsRetryFinish(command RelayCommand) bool {
+	if RelayCommandIsRelayLocal(command) {
+		return true
+	}
+	switch command.(type) {
+	case RelayCommandCancelTurn, RelayCommandCancelTurnTarget:
+		return true
+	default:
+		return false
+	}
+}
+
 func RelayCommandIsEffectfulACP(command RelayCommand) bool {
 	switch command.(type) {
 	case RelayCommandClearContext, RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp,

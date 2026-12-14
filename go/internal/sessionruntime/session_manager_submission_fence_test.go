@@ -768,7 +768,7 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES (?1,?2,?3,?4)`, core.LeasedRelaySession, row.id, row.ordinal, digest); err != nil {
+		if _, err := db.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal) VALUES (?1,?2,?3,?4,1)`, core.LeasedRelaySession, row.id, row.ordinal, digest); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -828,4 +828,46 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	if got := latest(); got != before {
 		t.Fatalf("worker ordinal changed from %d to %d", before, got)
 	}
+	// A queued but unfinished relay-local command must reach its owner to finish.
+	const pendingID = "12345678-1234-4234-8234-123456789abe"
+	relay.mu.Lock()
+	queuedOrdinal, err := relay.relay.RecordObservation(core.RelayObservationCommandQueued{CommandID: pendingID, Command: core.RelayCommandClearQueuedPrompts{}, CreatedAtMs: 1})
+	relay.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := store.ActorSubmissionCheckForCommand(target.SessionID, nil, pendingID, core.RelayCommandClearQueuedPrompts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := snapshot.Command.(store.CommandSubmissionStatePending); !ok {
+		t.Fatalf("unfinished command: %#v", snapshot.Command)
+	}
+	got, err := SubmitActorCommand(ctx, gate, &target, &connection, pendingID, core.RelayCommandClearQueuedPrompts{}, &repairWaiting)
+	if err != nil || got != queuedOrdinal {
+		t.Fatalf("unfinished retry: ordinal %d, want %d, error %v", got, queuedOrdinal, err)
+	}
+	if latest() <= queuedOrdinal {
+		t.Fatal("worker did not finish queued command")
+	}
+	relay.mu.Lock()
+	remaining := len(relay.relay.OperationalState().QueuedPrompts)
+	relay.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("relay-local retry did not clear queue: %d remain", remaining)
+	}
+	if _, err := connection.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = store.ActorSubmissionCheckForCommand(target.SessionID, nil, pendingID, core.RelayCommandClearQueuedPrompts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted, ok := snapshot.Command.(store.CommandSubmissionStateAccepted); !ok || accepted.Value != queuedOrdinal {
+		t.Fatalf("completed command: %#v", snapshot.Command)
+	}
+
 }

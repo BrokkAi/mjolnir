@@ -3732,3 +3732,31 @@ func TestCommandQueuedRecordsAcceptanceIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalCommandProjection(t *testing.T) {
+	cases := []struct {
+		name        string
+		observation core.RelayObservation
+		want        []string
+	}{
+		{"completion", core.RelayObservationCommandCompleted{CommandID: "done", Outcome: core.RelayCommandOutcomeCancelled{}}, []string{"done"}},
+		{"rejection", core.RelayObservationCommandRejected{CommandID: "rejected", Command: core.RelayCommandKindPrompt, Message: "no"}, []string{"rejected"}},
+		{"interruption", core.RelayObservationCommandInterrupted{CommandID: "interrupted", Command: core.RelayCommandKindPrompt, Message: "stop"}, []string{"interrupted"}},
+		{"queue removal", core.RelayObservationCommandCompleted{CommandID: "clear", Outcome: core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: []string{"first", "second"}}}, []string{"clear", "first", "second"}},
+		{"steering", core.RelayObservationCommandCompleted{CommandID: "steer", Outcome: core.RelayCommandOutcomeSteered{QueuedCommandID: "queued"}}, []string{"steer", "queued"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("terminal")
+			session.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "queued", Content: []any{}, QueuedAtMs: 1}}
+			event := projectionEvent(t, &session, tc.observation)
+			projected, err := ProjectRelayEvent(&session, &event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(projected.Mutation.CompletedCommandIDs, tc.want) {
+				t.Fatalf("got %v want %v", projected.Mutation.CompletedCommandIDs, tc.want)
+			}
+		})
+	}
+}
