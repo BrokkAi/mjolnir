@@ -893,8 +893,8 @@ Terminal Light after save acknowledgement: rendered colors: text fg=Reset bg=Res
   │ Meta account through Muse Code's own `muse acp` server; container use is supported           │
   │   OpenCode                                                                                   │
   │ OpenCode provider login or an API key                                                        │
-  │                                                                                              │
-  │                                                                                              │
+  │   Antigravity                                                                                │
+  │ Google OAuth login                                                                           │
   │                                                                                              │
   │                                                                                              │
   │ Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple      │
