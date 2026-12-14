@@ -1000,8 +1000,37 @@ func deliverSessionEventsWithWakeRunner(ctx context.Context, state mailboxRecipi
 		}
 		var event core.MailboxEvent
 		if err := json.Unmarshal([]byte(entry.EventJSON), &event); err != nil {
-			slog.Error("mailbox outbox row contains an invalid event", "session_id", sessionID, "event_key", entry.EventKey, "error", err)
-			core.DeliveryStep(machine, core.DeliveryEventAttemptSkipped{})
+			// A row whose event cannot be decoded can never be delivered.
+			// Persist a terminal failure before logging, so neither this
+			// error nor the row is retried on every wake. The row keeps its
+			// key and raw JSON for inspection.
+			reason := "This queued mailbox event was unreadable and could not be delivered."
+			persist, ok := lastEffect(core.DeliveryStep(machine, core.DeliveryEventAttemptResult{Result: core.AttemptResultFailed{Reason: reason}})).(core.DeliveryEffectPersistRow)
+			if !ok {
+				panic("invalid event failure must be persisted")
+			}
+			failed, ok := persist.Event.(core.RowEventFailed)
+			if !ok {
+				panic("invalid event failure must be persisted")
+			}
+			_, workErr, taskErr := mailboxBlocking(ctx, func() (struct{}, error) {
+				return struct{}{}, store.MarkMailboxEventFailed(persist.Key, failed.Reason)
+			})
+			switch {
+			case taskErr != nil:
+				slog.Warn("mailbox invalid-event disposition task failed; event remains pending",
+					"session_id", sessionID, "event_key", entry.EventKey, "error", taskErr)
+				core.DeliveryStep(machine, core.DeliveryEventRowCommitFailed{})
+				return entry.EventKey, true
+			case workErr != nil:
+				slog.Warn("failed to persist invalid mailbox event disposition; event remains pending",
+					"session_id", sessionID, "event_key", entry.EventKey, "error", workErr)
+				core.DeliveryStep(machine, core.DeliveryEventRowCommitFailed{})
+				return entry.EventKey, true
+			}
+			core.DeliveryStep(machine, core.DeliveryEventRowCommitted{})
+			slog.Error("mailbox outbox row contains an invalid event",
+				"session_id", sessionID, "event_key", entry.EventKey, "error", err)
 			continue
 		}
 		createdAtMs := event.CreatedAtMs
