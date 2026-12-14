@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// Hard-won: #2093: cleanup must wait for startup create recovery before removing its fixture directory.
 func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.T) {
 	for _, replay := range []bool{false, true} {
 		for _, oldHost := range []bool{false, true} {
@@ -160,19 +161,30 @@ esac
 						t.Fatalf("intents=%+v err=%v", intents, err)
 					}
 					state := testRuntimeStateLoadingTheStore(t)
-					// Startup create recovery runs in the background and writes
-					// under root during rollback. Let it settle before t.TempDir
-					// removal, which runs after cleanup functions.
-					t.Cleanup(func() {
-						pollDaemonTest(t, 10*time.Second, "startup create recovery to settle", func() bool {
-							return withOwner(state, func(owner *runtimeStateOwner) bool {
-								active := owner.lifecycle[session.ID]
-								return active == nil || !active.isRunning()
-							})
-						})
-					})
 					ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 					defer cancel()
+					// Startup create recovery runs in the background and writes
+					// under root during rollback. Cancel it, release any test
+					// hook or fake command holding it, and wait for it before
+					// t.TempDir removal, which runs after cleanup functions.
+					recoveryCtx, cancelRecovery := context.WithCancel(ctx)
+					t.Cleanup(func() {
+						cancelRecovery()
+						for _, name := range []string{
+							"allow",
+							"windows_create_prepared.continue",
+							"windows_create_replay_before_admission.continue",
+							"windows_create_settle_before_admission.continue",
+						} {
+							_ = os.WriteFile(filepath.Join(root, name), nil, 0o600)
+						}
+						waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Second)
+						defer waitCancel()
+						if err := state.joinStartupCreateRecovery(waitCtx); err != nil {
+							t.Error("startup create recovery did not settle during cleanup:", err)
+						}
+					})
+					defer cancelRecovery()
 					retryDone := make(chan error, 1)
 					var startup *core.UpgradeWork
 					if replay {
@@ -181,7 +193,7 @@ esac
 							t.Fatal(err)
 						}
 						defer startup.Release()
-						if _, err := state.recoverCreatesUsing(ctx, ctx, intents, state.startCreateLifecycle); err != nil {
+						if _, err := state.recoverCreatesUsing(recoveryCtx, recoveryCtx, intents, state.startCreateLifecycle); err != nil {
 							t.Fatal(err)
 						}
 						if _, err := os.Stat(filepath.Join(root, "uploads")); !os.IsNotExist(err) {
