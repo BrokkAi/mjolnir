@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -25,9 +24,9 @@ func historyActions(ctx context.Context, state *serverState, r *http.Request) (*
 }
 
 func historyPost(ctx context.Context, state *serverState, r *http.Request, tool string) (*Response, error) {
-	body, err := io.ReadAll(r.Body)
+	body, err := ExtractBytes(r)
 	if err != nil {
-		return nil, ApiFailureBadRequest(err.Error())
+		return nil, err
 	}
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 {

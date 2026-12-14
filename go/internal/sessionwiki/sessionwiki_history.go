@@ -538,7 +538,7 @@ func historyQuery(request *core.HistoryRequest, budget *historyQueryBudget, call
 	// The constant source and coverage prose lives in the `search_history`
 	// and `read_session` tool descriptions, so their responses omit it.
 	switch request.Query.(type) {
-	case core.HistoryQuerySearchHistory, core.HistoryQueryReadSession:
+	case core.HistoryQuerySearchHistory, core.HistoryQueryReadSession, core.HistoryQueryQueryActions:
 		return jsonvalue.Object{{Key: "data", Value: value}, {Key: "index_state", Value: string(state)}}, nil
 	default:
 	}

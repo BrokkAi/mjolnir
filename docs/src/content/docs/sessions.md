@@ -614,6 +614,27 @@ message, each with its index and a bounded window of text around the match.
 message, in order, so `sed` and `jq` can select and truncate the part worth
 reading.
 
+Sessions also expose exactly three history tools through the `mj-memory` MCP
+server: `search_history`, `read_session`, and `query_actions`. These query the
+controller's history and action index; they do not add tools for each kind of
+history operation.
+
+- `search_history` does full-text search, or lists recent sessions when
+  `query` is omitted or empty. `project`, `since`, and `until` filter the
+  session set; the time bounds are inclusive and accept RFC3339 or UTC dates.
+- `read_session` reads a selected session with Python-style signed
+  `slice_begin` and exclusive `slice_end` indices. Negative indices count from
+  the end. Set `aggregate=true` to get a compact summary of the selected
+  messages, action counts, bounded failure/slow-action examples, and usage
+  totals instead of transcript text.
+- `query_actions` first lists or summarizes structured tool-call metadata.
+  Use an `action_id` from that result to request one action's retained input or
+  output, with an output byte limit. Protected Mjolnir MCP calls withhold raw
+  payloads. Compact action metadata is kept durably, including after transcript
+  archival; full input/output is available only while retained in warm `.mjtd`
+  detail files or a verified untrimmed checkpoint. Archived action records
+  therefore keep metadata but may no longer have full details.
+
 ### Session metadata in the index
 
 Mjolnir tags each of its own indexed sessions with the target template it ran

@@ -237,6 +237,12 @@ func historyExecute(ctx context.Context, api historyAPI, command historyCommand)
 }
 
 func historyDecode(data json.RawMessage, target any) error {
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(data, &envelope) == nil {
+		if payload, ok := envelope["data"]; ok && string(payload) != "null" {
+			data = payload
+		}
+	}
 	if err := json.Unmarshal(data, target); err != nil {
 		return l10n.Errorf("decode the history response: %w", err)
 	}

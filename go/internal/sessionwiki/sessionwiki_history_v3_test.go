@@ -318,3 +318,31 @@ func TestHistoryV3AggregateRootAndTreeUsage(t *testing.T) {
 		t.Fatalf("usage %#v", usage)
 	}
 }
+
+func TestHistoryAggregateForeignMjolnirObservationDrilldown(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	TagsTestingIndexRow(t, db, "foreign-observation", mjolnirTool)
+	historyExec(t, db, `INSERT INTO messages(session_id,role,text) VALUES ('foreign-observation','tool','output')`)
+	historyExec(t, db, `INSERT INTO mj_tool_actions_sessions(session_id,path,mtime,size,msg_count,archived) SELECT session_id,path,mtime,size,msg_count,0 FROM files WHERE session_id='foreign-observation'`)
+	historyExec(t, db, `INSERT INTO mj_tool_actions(session_id,msg_index,stable_id,tool_name,preview,is_error) VALUES ('foreign-observation',0,'tool:one','shell','command',1)`)
+	result, err := historyQueryIn(db, historyTestRequest(core.HistoryQueryReadSession{SessionID: "foreign-observation", Aggregate: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	observations := testJSONArray(t, testJSONAt(testJSONOf(t, result), "observations"))
+	if len(observations) == 0 {
+		t.Fatal("no observations")
+	}
+	samples := testJSONArray(t, testJSONAt(observations[0], "samples"))
+	encoded := testJSONString(t, testJSONAt(samples[0], "action_id"))
+	id, err := decodeHistoryActionID(encoded)
+	if err != nil || id.Kind != "w" {
+		t.Fatalf("id %#v: %v", id, err)
+	}
+	_, err = historyQueryIn(db, historyTestRequest(core.HistoryQueryQueryActions{ActionID: &encoded}))
+	if err != nil {
+		t.Fatal(err)
+	}
+}

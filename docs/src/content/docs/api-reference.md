@@ -1535,6 +1535,11 @@ All paths below are relative to `/api/v1`. These routes accept the API authentic
 
 | Method and path | Request and response |
 | --- | --- |
+| `POST /history/search` | JSON history query fields such as `query`, `project`, `session_ids`, `role`, `since`, `until`, `order`, `limit`, `context_messages`, `max_chars`, and `cursor`; omit `query` to list sessions. |
+| `POST /history/read` | JSON `read_session` query, including required `session_id` and optional `slice_begin`, `slice_end`, `aggregate`, `role`, `offset`, `max_chars`, and `max_message_chars`. Slices use Python-style signed indices. |
+| `POST /history/actions` | JSON `query_actions` filters such as `session_id`, `session_ids`, `include_subagents`, `project`, `tool`, `command`, `search`, `failed_only`, `exit_code`, `min_duration_ms`, `since`, `until`, `summary_only`, `limit`, and `cursor`. |
+| `GET /history/actions/{action_id}` | Drill into one action. Optional query parameters: `include_input=true|false`, `include_output=true|false`, and `output_limit` (1–262144 bytes; requires `include_output=true`). |
+| `GET /usage/rollup` | Optional `project`, `workspace`, `provider`, `profile`, `since`, `until`, `top` (default 5; 0 means all), `active_only=true|false`, and `details=true|false`. Returns multi-session usage, valuation assumptions, and coverage. |
 | `GET /usage/report` | Optional `profile`, `hour_start_ms`, comma-separated `hour_starts_ms`, and `include_suspended` query parameters; returns the session usage report. `hour_starts_ms` overrides `hour_start_ms`. See [usage and quota](/usage-and-quota/). |
 | `GET /sessions/{id}/usage/tree` | Returns the session's usage tree, or 404 when no accounting identity exists. |
 | `GET /sessions/{id}/notices` | Returns an array of retained runtime notices, including cleanup notices after destruction. |
@@ -1567,3 +1572,12 @@ All paths below are relative to `/api/v1`. These routes accept the API authentic
 | `GET /wiki/sessions/{id}/hits` | Required `q`; optional `context_messages` and `per_message_chars`; returns matching transcript passages. |
 | `POST /wiki/sessions/{id}/restore` | JSON requires `profile_id` and `target_id`; optional `workspace_id`, `project_directory`, `model`, `effort`, `additional_mounts`, `resource_allocation`, and `include_registration`. Returns `session_id` and, when requested, `registered`. `additional_mounts`, `resource_allocation`, and `include_registration` require direct loopback authentication. |
 | `GET /prove?nonce=...` | Unauthenticated identity proof: returns `{"mac":"..."}` computed with the loopback token. Invalid or missing nonce returns 400; an empty loopback token returns 404. |
+
+The history routes are authenticated and accept the same query fields as the
+`mj-memory` history tools, using JSON `snake_case` names. History request bodies
+are decoded strictly: unknown fields, malformed values, and caller-supplied
+session context are rejected. HTTP history queries always execute with no
+caller session (`callerSessionID = nil`), so they do not inherit an agent's
+`self` identity. Responses contain redacted, bounded history and action
+payloads; requesting input or output does not bypass the detail limits or the
+protected Mjolnir MCP withholding policy.

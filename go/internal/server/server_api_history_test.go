@@ -2,6 +2,8 @@ package server
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -104,6 +106,24 @@ func TestHistoryActionRouteParsesStrictDetailQuery(t *testing.T) {
 		}
 		if backend.historyQueries.Len() != before {
 			t.Errorf("%s reached backend", path)
+		}
+	}
+}
+
+func TestHistorySearchBodyLimit(t *testing.T) {
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	for _, chunked := range []bool{false, true} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/history/search", strings.NewReader(strings.Repeat("x", defaultBodyLimit+1)))
+		for k, v := range jsonAPIHeaders {
+			req.Header.Set(k, v)
+		}
+		if chunked {
+			req.ContentLength = -1
+		}
+		response := httptest.NewRecorder()
+		app.ServeHTTP(response, req)
+		if response.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("chunked=%v: status %d", chunked, response.Code)
 		}
 	}
 }

@@ -156,7 +156,7 @@ func historyReadAggregate(conn store.Queryer, deps *HistoryDeps, ownership *topL
 		samples := []any{}
 		for _, a := range group.items[:min(5, len(group.items))] {
 			id := historyActionID{Kind: "w", Session: row.SessionID, Index: &a.i, Hash: historyActionHash(a.tool, a.preview)}
-			if row.Tool == mjolnirTool && a.stable != "" {
+			if row.Tool == mjolnirTool && ownsMjolnirSession(row.Path) && a.stable != "" {
 				id = historyActionID{Kind: "m", Session: row.SessionID, ID: a.stable}
 			}
 			encoded, err := encodeHistoryActionID(id)

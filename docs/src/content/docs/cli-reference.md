@@ -376,7 +376,24 @@ mj stop-task --session <id> (<task-id> | --all) [--json]
 mj api-info [--json]
 mj api-token
 mj events [--session <id>] [--workspace-id <id>] [--workspace <name>] [--after-seq <seq>]
-mj usage --session <id> [--after-seq <seq>] [--limit <count>] [--json]
+mj usage [--session <id> | --parent <id>] [--project <path>] [--workspace <name>]
+         [--provider <name>] [--profile <id>] [--since <time>] [--until <time>]
+         [--top <count>] [--active-only] [--details] [--json]
+mj history search [<query>] [--project <path>] [--session <id>...] [--role <role>]
+                  [--since <time>] [--until <time>] [--order newest|oldest]
+                  [--limit <count>] [--context <count>] [--max-chars <count>]
+                  [--cursor <cursor>] [--json]
+mj history read <session-id> [--begin <index>] [--end <index>] [--role <role>]
+                 [--offset <chars>] [--max-chars <count>]
+                 [--max-message-chars <count>] [--aggregate] [--json]
+mj history summary <session-id> [--begin <index>] [--end <index>]
+                    [--role <role>] [--json]
+mj history actions [--session <id>...] [--parent <id>] [--project <path>]
+                   [--tool <name>] [--command <text>] [--search <text>]
+                   [--failed] [--exit-code <code>] [--min-duration-ms <ms>]
+                   [--since <time>] [--until <time>] [--summary]
+                   [--limit <count>] [--cursor <cursor>] [--json]
+mj history action <action-id> [--input] [--output] [--output-limit <bytes>] [--json]
 mj put-file --session <id> --path <workspace-relative path> [--overwrite] [--json] <source>|-
 mj elicitations --session <id> [--json]
 mj respond --session <id> --elicitation <id> [<response JSON>|-] [--response-file <path>]
@@ -497,7 +514,42 @@ mj new --workspace eval --bundle product --target builder \
   it implies the `agent` role when no role is given.
 - `mj events` prints durable session events as line-delimited JSON, following
   new events until you stop it. `--after-seq` replays from that sequence first.
-- `mj usage` reads recorded token usage for a session.
+- `mj usage` without `--session` or `--parent` rolls up usage across sessions.
+  Filter the rollup by `--project`, `--workspace`, `--provider`, `--profile`,
+  `--since`, or `--until`; `--top` defaults to 5, and `--top 0` shows all
+  matching sessions. `--active-only` limits it to active sessions and
+  `--details` shows every matching session. With `--session`, it reads one
+  session's usage entries (`--after-seq` and `--limit` page those entries);
+  with `--parent`, it shows the parent and its descendants. These scope modes
+  cannot be combined with rollup filters. The rollup reports coverage gaps
+  separately from valuation assumptions: API list-rate baseline dated
+  2026-10-14 with later model additions, subscription profiles valued at
+  API-equivalent rates, catalog alias repricing, requested-model fallback
+  turns, and turns whose billing is unknown. Unknown billing is reported
+  explicitly rather than presumed API-billed.
+- `mj history search` searches indexed session transcripts; omit the query to
+  list sessions. `--project` and inclusive `--since`/`--until` filter the
+  session set, while `--session` can be repeated to scope a search. Results
+  page with `--cursor`; `--role`, `--order`, `--limit`, `--context`, and
+  `--max-chars` control matching and the bounded page. Times accept RFC3339 or
+  UTC dates (`YYYY-MM-DD`).
+- `mj history read` prints a page or slice of one session's messages. `--begin`
+  is an inclusive start and `--end` an exclusive end; both use Python-style
+  signed indices, so negative values count from the end (`--begin -1` selects
+  the final message). `--role` filters the message sequence before slicing.
+  `--offset`, `--max-chars`, and `--max-message-chars` bound the text returned.
+  `--aggregate` summarizes the selected messages instead. `mj history summary`
+  returns that structural summary directly, with optional slice and role
+  filters.
+- `mj history actions` lists tool calls across retained sessions, or scopes
+  them with repeatable `--session` or `--parent` (the parent includes retained
+  descendants). Filter with `--project`, `--tool`, `--command`, `--search`,
+  `--failed`, `--exit-code`, `--min-duration-ms`, `--since`, and `--until`.
+  `--summary` prints counts and per-tool totals; otherwise results are bounded
+  and can be paged with `--cursor`. `mj history action <action-id>` drills into
+  one result; `--input` and `--output` request retained redacted details, and
+  `--output-limit` sets the output byte limit when `--output` is given. All
+  history commands support `--json`.
 - `mj put-file` uploads a file, or standard input with `-`, into an idle
   session's workspace. It refuses to replace a file unless you pass
   `--overwrite`.

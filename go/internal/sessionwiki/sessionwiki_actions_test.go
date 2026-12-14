@@ -629,3 +629,19 @@ func TestHistoryActionDetailCheckpointFallback(t *testing.T) {
 		t.Fatalf("trimmed detail: %s", encoded)
 	}
 }
+
+func TestHistoryActionDetailRedactsCredentialFields(t *testing.T) {
+	f := newActionDetailFixture(t)
+	body := detailTestBody(t, "shell", map[string]any{"password": "hunter2", "nested": map[string]any{"api_key": "opaque-secret-value"}}, "ok")
+	v, err := f.run(t, historyActionID{Kind: "m", Session: f.root, ID: "tool:one"}, core.HistoryQueryQueryActions{IncludeInput: true}, detailLoader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := jsonvalue.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "hunter2") || strings.Contains(string(encoded), "opaque-secret-value") || !strings.Contains(string(encoded), "[redacted:secret]") {
+		t.Fatalf("detail: %s", encoded)
+	}
+}

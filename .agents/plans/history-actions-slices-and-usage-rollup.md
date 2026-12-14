@@ -26,7 +26,7 @@ You will be able to see it working end-to-end in an isolated daemon (`--instance
 - [x] (2026-12-14 21:33Z) Milestone 2: Unified valuation (`ValuationMetadata`, tri-state billing via `wiretypes.ProfileQuotaBillingFor`), `store.LoadUsageRollup`, `GET /api/v1/usage/rollup`, and `mj usage` rollup mode + updated text/JSON valuation framing.
 - [x] (2026-12-14 22:25Z) Milestone 3: Shared history engine (`read_session` Python slices + `aggregate`, `search_history` listing/filters, `query_actions` with encoded `action_id`, sub-agent merging, and redacted `.mjtd` drill-down) + Relay Protocol 120 + 3-tool `mj-memory` MCP + goldens (landed atomically).
 - [x] (2026-12-14 23:16Z) Milestone 4: Daemon `/api/v1/history/*` HTTP routes (`SubagentBackend`), `mj history` CLI command group (`search`, `read`, `summary`, `actions`, `action`) with `allowHyphenValues` signed slice flags, help goldens, and `l10n` catalogs.
-- [ ] Milestone 5: Isolated-daemon E2E validation, real mixed-fixture archive/index size measurement, `EXPLAIN QUERY PLAN` check, standalone `sessionwiki 0.34.30` coexistence verification, and `docs/` updates.
+- [x] (2026-12-14 23:37Z) Milestone 5: Isolated-daemon E2E validation, real mixed-fixture archive/index size measurement, `EXPLAIN QUERY PLAN` check, standalone `sessionwiki 0.34.30` contract coexistence verification, and `docs/` updates.
 
 ## Surprises & Discoveries
 
@@ -99,7 +99,15 @@ You will be able to see it working end-to-end in an isolated daemon (`--instance
 
 ## Outcomes & Retrospective
 
-Pending implementation. This section will be updated as each milestone lands and is validated.
+All five milestones are implemented, validated, and documented:
+
+- **Storage & retention measurements (synthetic 4-call mixed fixture with 102,400-byte shell output, file edit diff, failing command with error snippet, and protected Mjolnir MCP call):** Pre-trim serialized tool-body JSON was 208,560 bytes; post-compaction JSON was 1,349 bytes (99.35% shrinkage), of which the four new `ToolCallPresentation` metadata fields (`exit_code`, `signal`, `duration_ms`, `command_preview`) contributed 230 bytes total (vs 1,119 bytes without them). The untrimmed `.hel.zip` checkpoint was 10,439 bytes. In the matching SessionWiki index (`index.db` 118,784 bytes), `PRAGMA user_version` remained `10`, `meta.durable_version` remained `2`, all five `archive.transcript` entries stayed 2/3-tuples, and `mj_tool_actions`, `mj_tool_actions_sessions`, and their indexes occupied 6 SQLite pages (24,576 bytes total).
+- **Query plans (`EXPLAIN QUERY PLAN`):** `LoadUsageRollup`'s `reportTurnsSQL` uses `SEARCH u USING INDEX session_turn_usage_completed_time (<expr>>? AND <expr><?)` for both narrow and full time ranges; `mj_tool_actions` lookups use `sqlite_autoindex_mj_tool_actions_1` (`session_id`), `idx_mj_tool_actions_started` (`started_at_ms`), and `idx_mj_tool_actions_session_stable` (`session_id, stable_id WHERE stable_id <> ''`).
+- **Validation & bugs caught before push:**
+  - `go/scripts/build.sh`, `go/scripts/go-dev vet ./...`, `go -C go/scripts/l10ncheck run . ../..`, `gofmt`, `git diff --check`, and all 14 targeted Go packages (`core`, `transcript`, `brokksessionwiki`, `sessionwiki`, `store`, `worker`, `workermcp`, `workerstaging`, `sessionruntime`, `server`, `client`, `daemon`, `cli`, `logfmt`) passed.
+  - Isolated-daemon E2E smoke testing (`go/bin/mj --instance history-smoke-e2e`) caught a real CLI text-decoding bug where `historyDecode` did not unwrap the daemon's `{"data": ..., "index_state": ...}` envelope; fixed and re-verified on the real isolated daemon across `mj history search` (listing & FTS), `read --begin -1`, `summary`, `actions`, `action`, and `mj usage`.
+  - Code review rounds 1 and 2 caught and resolved witness preservation across `rehydrateArchive`/cache rebuild, subagent backfill exemption, forced destroy snapshot override of archive restore, Windows `..` path resolution, Codex `Wall time` duration parsing, structured credential & JSON credential-key redaction, bounded request body extraction (`ExtractBytes`) on `/api/v1/history/*` POSTs, and `ownsMjolnirSession` gating on foreign-instance observation IDs.
+- **Remaining limits:** Standalone `brokk-sessionwiki 0.34.30` was not installed on this host (`0.34.5` is on PATH), so standalone coexistence was verified against the exact 0.34.30 SQLite schema/archive/rewrite contract in unit tests and `sqlite3` inspection rather than running a 0.34.30 binary directly. Live `.mjtd` -> `.hel.zip` checkpoint fallback, subagent merging, protected MCP withholding, and mixed usage valuation were verified thoroughly in Go integration/unit tests (`sessionwiki_actions_test.go`, `database_usage_rollup_test.go`, `server_runtime_usage_rollup_test.go`) rather than a multi-worker live harness launch in the isolated smoke script.
 
 ## Context and Orientation
 

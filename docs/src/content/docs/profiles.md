@@ -94,6 +94,16 @@ region, or long-context premiums. Only completed turns with complete usage
 reports enter the estimates. A **+** marks partial accounting, and **unpriced**
 marks models or counters that cannot be priced from the recorded information.
 
+The `mj usage` multi-session rollup labels its valuation assumptions separately
+from its coverage gaps. It classifies a profile as subscription or API-billed
+from the cached quota billing metadata; if billing is unknown, it reports the
+profile and affected turns as unknown rather than assuming they were API-paid.
+Subscription turns are valued at API-equivalent list rates. The report names
+the API pricing baseline (2026-10-14, with later model additions), and counts
+catalog alias repricing and requested-model fallback turns. Coverage separately
+counts turns with missing usage reports, missing cost data, or unfinished
+status, so an assumed price is not presented as missing telemetry.
+
 ## Quota history
 
 For the dashboard and quota selection, see [Usage and quota](/usage-and-quota/). The database details below are for advanced inspection.

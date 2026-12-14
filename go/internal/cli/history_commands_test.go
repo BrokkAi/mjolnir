@@ -81,10 +81,10 @@ func TestHistoryParentConflictsWithSessionAndBuildsTreeQuery(t *testing.T) {
 
 func TestHistoryExecuteEverySubcommand(t *testing.T) {
 	api := &fakeHistoryAPI{results: map[string]json.RawMessage{
-		"search":  json.RawMessage(`{"mode":"list","total_matched":1,"sessions":[{"session_id":"s","title":"Title","total_messages":2}]}`),
-		"read":    json.RawMessage(`{"session_id":"s","title":"Title","total_messages":1,"messages":[{"i":0,"role":"user","text":"hello"}],"next":null,"earlier":null}`),
-		"actions": json.RawMessage(`{"total_matched":1,"actions_coverage":"complete","summary":{"total":1,"by_tool":[]},"actions":[{"action_id":"a","tool":"shell","preview":"echo ok","is_error":false}]}`),
-		"action":  json.RawMessage(`{"action_id":"a","tool":"shell","source":"wiki","session_id":"s","owner_session_id":"s","preview":"echo ok","is_error":false}`),
+		"search":  json.RawMessage(`{"data":{"mode":"list","total_matched":1,"sessions":[{"session_id":"s","title":"Title","total_messages":2}]},"index_state":"ready"}`),
+		"read":    json.RawMessage(`{"data":{"session_id":"s","title":"Title","total_messages":1,"messages":[{"i":0,"role":"user","text":"hello"}],"next":null,"earlier":null},"index_state":"ready"}`),
+		"actions": json.RawMessage(`{"data":{"total_matched":1,"actions_coverage":"complete","summary":{"total":1,"by_tool":[]},"actions":[{"action_id":"a","tool":"shell","preview":"echo ok","is_error":false}]},"index_state":"ready"}`),
+		"action":  json.RawMessage(`{"data":{"action_id":"a","tool":"shell","source":"wiki","session_id":"s","owner_session_id":"s","preview":"echo ok","is_error":false},"index_state":"ready"}`),
 	}}
 	for _, test := range []struct {
 		name    string
@@ -114,13 +114,13 @@ func TestHistorySummaryAliasAggregatesAndRendersUsage(t *testing.T) {
 	if !command.request().Aggregate {
 		t.Fatal("summary did not set aggregate")
 	}
-	api := &fakeHistoryAPI{results: map[string]json.RawMessage{"read": json.RawMessage(`{
+	api := &fakeHistoryAPI{results: map[string]json.RawMessage{"read": json.RawMessage(`{"data":{
 		"session_id":"s","title":"Summary","slice_scope":"full","slice":{"begin":0,"end":2},
 		"message_counts":{"user":1,"assistant":1,"tool":0,"total":2},
 		"actions_coverage":"complete","actions":{"total":1,"errors":0,"with_exit_code":1,"non_zero_exit":0,"total_duration_ms":12,"unknown_duration":0,"by_tool":[{"tool":"shell","calls":1,"errors":0,"total_duration_ms":12,"max_duration_ms":12}]},
 		"observations":[{"kind":"slow_actions","count":1,"samples":[{"i":1,"action_id":"a","tool":"shell","preview":"sleep","duration_ms":12}]}],
 		"session_usage":{"root_usage":{"scope":"session_total","totals":{"input_tokens":{"tokens":10,"reported_turns":1}},"coverage":{"recorded_turns":1,"full_turn_reports":1},"turn_cost_usd_ticks":42000000},"valuation":{"pricing_schedule":"test","cost_sources":{},"assumptions":{}}}
-	}`)}}
+	},"index_state":"ready"}`)}}
 	output := captureStdout(t, func() error { return historyExecute(context.Background(), api, command) })
 	for _, want := range []string{"Messages: 2 total", "Actions: 1 total", "shell  1", "slow_actions", "Action", "a  shell", "Usage (session_total)", "10 tokens", "0.0042", "Assumptions:"} {
 		if !strings.Contains(output, want) {
@@ -170,5 +170,13 @@ func TestHistoryHumanRenderingSanitizesEverySurface(t *testing.T) {
 		if text := strings.Join(lines, "\n"); strings.Contains(text, "\x1b") {
 			t.Errorf("%s emitted terminal escape: %q", name, text)
 		}
+	}
+}
+
+func TestHistorySearchFTSEnvelopeRendersHits(t *testing.T) {
+	api := &fakeHistoryAPI{results: map[string]json.RawMessage{"search": json.RawMessage(`{"data":{"mode":"search","total_matched":1,"sessions":[{"session_id":"s","title":"Found session","hits":[{"i":1,"role":"user","excerpt":"needle found"}]}]},"index_state":"ready"}`)}}
+	output := captureStdout(t, func() error { return historyExecute(context.Background(), api, historyCommandSearch{query: "needle"}) })
+	if !strings.Contains(output, "needle found") || !strings.Contains(output, "Found session") {
+		t.Fatalf("output: %s", output)
 	}
 }

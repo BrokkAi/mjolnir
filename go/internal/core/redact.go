@@ -63,6 +63,7 @@ func credentialKey(key string) bool {
 		}
 		return false
 	}
+	key = strings.ReplaceAll(key, "-", "_")
 	for _, suffix := range []string{"SECRET", "SECRET_KEY", "SECRET_ACCESS_KEY", "SESSION_TOKEN", "API_KEY", "APIKEY", "ACCESS_KEY", "ACCESS_TOKEN", "AUTH_TOKEN", "TOKEN", "PASSWORD", "PASSWD", "PRIVATE_KEY"} {
 		if key == suffix || strings.HasSuffix(key, "_"+suffix) {
 			return true
@@ -138,6 +139,39 @@ func redactStructuredSecrets(s string) string {
 	return s
 }
 
+func literalCredentialJSONValue(value string) bool {
+	if value == "" || strings.HasPrefix(value, "$") || strings.HasPrefix(value, "[redacted:") {
+		return false
+	}
+	switch strings.ToLower(value) {
+	case "true", "false", "0", "1", "null", "nil", "none":
+		return false
+	}
+	return true
+}
+
+func redactCredentialValue(value any) any {
+	switch value := value.(type) {
+	case string:
+		redacted := RedactSecrets(value)
+		if redacted != value {
+			return redacted
+		}
+		if literalCredentialJSONValue(strings.TrimSpace(value)) {
+			return "[redacted:secret]"
+		}
+		return value
+	case []any:
+		redacted := make([]any, len(value))
+		for i, element := range value {
+			redacted[i] = redactCredentialValue(element)
+		}
+		return redacted
+	default:
+		return RedactJSONValue(value)
+	}
+}
+
 // RedactJSONValue redacts every string and object key while preserving the
 // JSON value's types and container shape.
 func RedactJSONValue(value any) any {
@@ -153,13 +187,23 @@ func RedactJSONValue(value any) any {
 	case jsonvalue.Object:
 		redacted := make(jsonvalue.Object, len(value))
 		for i, member := range value {
-			redacted[i] = jsonvalue.Member{Key: RedactSecrets(member.Key), Value: RedactJSONValue(member.Value)}
+			var element any
+			if credentialKey(member.Key) {
+				element = redactCredentialValue(member.Value)
+			} else {
+				element = RedactJSONValue(member.Value)
+			}
+			redacted[i] = jsonvalue.Member{Key: RedactSecrets(member.Key), Value: element}
 		}
 		return redacted
 	case map[string]any:
 		redacted := make(map[string]any, len(value))
 		for key, element := range value {
-			redacted[RedactSecrets(key)] = RedactJSONValue(element)
+			if credentialKey(key) {
+				redacted[RedactSecrets(key)] = redactCredentialValue(element)
+			} else {
+				redacted[RedactSecrets(key)] = RedactJSONValue(element)
+			}
 		}
 		return redacted
 	}

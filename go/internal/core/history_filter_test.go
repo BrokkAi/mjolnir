@@ -61,3 +61,26 @@ func TestRedactJSONValueRedactsKeysWithoutChangingShape(t *testing.T) {
 		t.Fatalf("nested = %#v", nested)
 	}
 }
+
+func TestRedactJSONCredentialValues(t *testing.T) {
+	input := map[string]any{"password": "hunter2", "db_password": "p@ss(word)123", "nested": map[string]any{"api_key": "opaque-secret-value", "api-key": []any{"secret-one", "$ENV", false}}, "token": "sk-abcdefghijklmnopqrstuvwxyz123456", "safe": map[string]any{"password": false, "api_key": "$ENV"}}
+	got := RedactJSONValue(input).(map[string]any)
+	if got["password"] != "[redacted:secret]" || got["db_password"] != "[redacted:secret]" {
+		t.Fatalf("password: %#v", got)
+	}
+	nested := got["nested"].(map[string]any)
+	if nested["api_key"] != "[redacted:secret]" {
+		t.Fatalf("nested: %#v", got)
+	}
+	array := nested["api-key"].([]any)
+	if array[0] != "[redacted:secret]" || array[1] != "$ENV" || array[2] != false {
+		t.Fatalf("array: %#v", array)
+	}
+	if got["token"] == input["token"] {
+		t.Fatalf("token leaked: %#v", got)
+	}
+	safe := got["safe"].(map[string]any)
+	if safe["password"] != false || safe["api_key"] != "$ENV" {
+		t.Fatalf("safe: %#v", safe)
+	}
+}
