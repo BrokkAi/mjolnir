@@ -78,9 +78,9 @@ type WindowsStoreRunner struct {
 
 // NewWindowsStoreRunner ensures the build once; later calls only ensure again
 // if the start marker proves the command did not begin.
-func NewWindowsStoreRunner(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (*WindowsStoreRunner, error) {
+func NewWindowsStoreRunner(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (_ *WindowsStoreRunner, err error) {
 	ctx, cancel := workerDownloadContext(context.Background(), executor)
-	defer cancel()
+	defer cancel(&err)
 	return newWindowsStoreRunner(ctx, executor, locator, source)
 }
 

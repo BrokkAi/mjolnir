@@ -43,15 +43,22 @@ func (r preparationReader) Read(p []byte) (int, error) {
 
 // Worker downloads share the cancellation owner of the executor used for
 // the surrounding staging operation, including flag-based cancellation.
-func workerDownloadContext(parent context.Context, executor core.CommandExecutor) (context.Context, context.CancelFunc) {
+func workerDownloadContext(parent context.Context, executor core.CommandExecutor) (context.Context, func(*error)) {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
+	// The poller records the cause before cancelling; done publishes it.
+	var executorStopped, executorCancelled bool
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
 		for {
+			if ctx.Err() != nil {
+				return
+			}
 			if executor.CancellationRequested() {
+				executorStopped = true
+				executorCancelled = executor.CancellationRequestedWithoutDeadline()
 				cancel()
 				return
 			}
@@ -62,7 +69,17 @@ func workerDownloadContext(parent context.Context, executor core.CommandExecutor
 			}
 		}
 	}()
-	return ctx, func() { cancel(); <-done }
+	return ctx, func(err *error) {
+		cancel()
+		<-done
+		if executorStopped && errors.Is(*err, context.Canceled) {
+			if executorCancelled {
+				*err = errors.Join(core.OperationCancelled("operation cancelled"), *err)
+			} else {
+				*err = errors.Join(fmt.Errorf("worker staging timed out: %w", context.DeadlineExceeded), *err)
+			}
+		}
+	}
 }
 
 // DisplayPath: Linux appends " (deleted)" to `/proc/<pid>/exe` for a
@@ -163,9 +180,9 @@ func PreflightWorkerBinary(template core.TargetTemplate, executor core.CommandEx
 
 // PreflightHostWorkerBinary is PreflightWorkerBinary without trusting a
 // release's image: a worker of this build must be available from the host.
-func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.CommandExecutor) error {
+func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.CommandExecutor) (err error) {
 	ctx, cancel := workerDownloadContext(context.Background(), executor)
-	defer cancel()
+	defer cancel(&err)
 	if sshBare, ok := template.(core.TargetTemplateSshBare); ok {
 		platform, err := sshPlatformProbe(executor, sshBare)
 		if err != nil {
@@ -291,9 +308,9 @@ type RecoveryWorkerSource struct{ Path, Digest string }
 
 // WindowsRecoveryWorkerSource uses the startup pin without rereading it. A
 // remote pin is verified by DownloadWorker the first time it is materialized.
-func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (RecoveryWorkerSource, error) {
+func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (_ RecoveryWorkerSource, err error) {
 	ctx, cancel := workerDownloadContext(context.Background(), executor)
-	defer cancel()
+	defer cancel(&err)
 	platform, err := TargetPlatform(locator, executor)
 	if err != nil {
 		return RecoveryWorkerSource{}, err
@@ -336,9 +353,9 @@ func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor co
 	}
 }
 
-func WorkerBinaryFor(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (string, error) {
+func WorkerBinaryFor(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (_ string, err error) {
 	ctx, cancel := workerDownloadContext(context.Background(), executor)
-	defer cancel()
+	defer cancel(&err)
 	platform, err := TargetPlatform(locator, executor)
 	if err != nil {
 		return "", err
