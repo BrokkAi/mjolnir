@@ -112,7 +112,7 @@ func TestKeepS3Upload(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	items := []core.KeepS3UploadItem{{Path: "empty", SHA256: sum(nil), URL: server.URL}, {Path: "file", Size: 6, SHA256: sum(contents), URL: server.URL}, {Path: "file", Size: 6, SHA256: sum(contents), Parts: []core.KeepS3UploadPart{{PartNumber: 1, Size: 3, URL: server.URL + "/part1"}, {PartNumber: 2, Offset: 3, Size: 3, URL: server.URL + "/part2"}}}}
+	items := []core.KeepS3UploadItem{{Path: "empty", SHA256: sum(nil), URL: server.URL}, {Path: "file", Size: 6, SHA256: sum(contents), URL: server.URL}, {Path: "file", Size: 6, SHA256: sum(contents), Final: true, Parts: []core.KeepS3UploadPart{{PartNumber: 1, Size: 3, URL: server.URL + "/part1"}, {PartNumber: 2, Offset: 3, Size: 3, URL: server.URL + "/part2"}}}}
 	got, err := keepS3Upload(context.Background(), dir, items)
 	if err != nil {
 		t.Fatal(err)
@@ -333,5 +333,122 @@ func TestKeepS3Response(t *testing.T) {
 	frames <- connectionFrame{ok: false}
 	if got := <-done; got == nil || got.ok {
 		t.Fatalf("missing disconnect: %+v", got)
+	}
+}
+
+func TestKeepS3ScanChangedContentWithRestoredMtime(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "file")
+	if err := os.WriteFile(name, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Stat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := keepS3Scan(context.Background(), dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ensure the filesystem records a distinct change time for the overwrite.
+	time.Sleep(20 * time.Millisecond)
+	f, err := os.OpenFile(name, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(name, original.ModTime(), original.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	second, err := keepS3Scan(context.Background(), dir, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("new"))
+	if second[0].SHA256 != hex.EncodeToString(sum[:]) || second[0].Inode != first[0].Inode {
+		t.Fatalf("incorrect scan: %+v", second[0])
+	}
+	if err := os.Chmod(name, 0700); err != nil {
+		t.Fatal(err)
+	}
+	third, err := keepS3Scan(context.Background(), dir, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first[0].Executable || !third[0].Executable {
+		t.Fatalf("incorrect executable bits: %+v %+v", first[0], third[0])
+	}
+}
+
+func TestKeepS3ScanPageOrder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "a"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"a-b", "a/b", "z"} {
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(p), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var names []string
+	after := ""
+	for {
+		files, truncated, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) != 1 {
+			t.Fatalf("page: %+v", files)
+		}
+		names = append(names, files[0].Path)
+		after = files[0].Path
+		if !truncated {
+			break
+		}
+	}
+	if strings.Join(names, ",") != "a-b,a/b,z" {
+		t.Fatal(names)
+	}
+}
+
+func TestKeepS3MultipartWindows(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "file")
+	if err := os.WriteFile(name, []byte("abcdef"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := keepS3Scan(t.Context(), dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newKeepS3TestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("ETag", "part")
+	}))
+	file := files[0]
+	item := core.KeepS3UploadItem{Path: file.Path, Size: file.Size, SHA256: file.SHA256, Inode: file.Inode, MtimeNs: file.MtimeNs, CtimeNs: file.CtimeNs, Parts: []core.KeepS3UploadPart{{PartNumber: 1, Size: 3, URL: srv.URL}}}
+	result, err := keepS3Upload(t.Context(), dir, []core.KeepS3UploadItem{item})
+	if err != nil || len(result[0].HashState) == 0 {
+		t.Fatalf("first batch: %+v %v", result, err)
+	}
+	item.HashState = result[0].HashState
+	item.Final = true
+	item.Parts = []core.KeepS3UploadPart{{PartNumber: 2, Offset: 3, Size: 3, URL: srv.URL}}
+	result, err = keepS3Upload(t.Context(), dir, []core.KeepS3UploadItem{item})
+	if err != nil || result[0].Changed {
+		t.Fatalf("final batch: %+v %v", result, err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := os.WriteFile(name, []byte("xyzdef"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = keepS3Upload(t.Context(), dir, []core.KeepS3UploadItem{item})
+	if err != nil || !result[0].Changed {
+		t.Fatalf("mutation: %+v %v", result, err)
 	}
 }

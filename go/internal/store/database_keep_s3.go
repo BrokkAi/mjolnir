@@ -7,12 +7,14 @@ import (
 )
 
 type KeepS3ManifestFile struct {
-	Path    string `json:"path"`
-	Size    uint64 `json:"size"`
-	MtimeNs int64  `json:"mtime_ns"`
-	Inode   uint64 `json:"inode"`
-	SHA256  string `json:"sha256"`
-	ETag    string `json:"etag,omitempty"`
+	Path       string `json:"path"`
+	Size       uint64 `json:"size"`
+	MtimeNs    int64  `json:"mtime_ns"`
+	CtimeNs    int64  `json:"ctime_ns,omitempty"`
+	Executable bool   `json:"executable,omitempty"`
+	Inode      uint64 `json:"inode"`
+	SHA256     string `json:"sha256"`
+	ETag       string `json:"etag,omitempty"`
 }
 
 type KeepS3Manifest struct {

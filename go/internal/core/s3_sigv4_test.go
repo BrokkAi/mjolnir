@@ -276,3 +276,29 @@ func verifyS3TestSignature(t *testing.T, r *http.Request, body []byte) {
 		t.Error("bad header signature")
 	}
 }
+
+func TestS3ResolveBucketRegion(t *testing.T) {
+	for _, tc := range []struct {
+		status       int
+		header, want string
+		fail         bool
+	}{
+		{301, "eu-central-1", "eu-central-1", false}, {403, "eu-central-1", "eu-central-1", false},
+		{200, "", "us-west-2", false}, {404, "", "", true}, {301, "Invalid/secret", "", true},
+	} {
+		t.Run(fmt.Sprintf("%d-%s", tc.status, tc.header), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.header != "" {
+					w.Header().Set("X-Amz-Bucket-Region", tc.header)
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			client := S3Client{Region: "us-west-2", Endpoint: srv.URL, Credentials: S3Credentials{AccessKeyID: "key", SecretAccessKey: "secret"}}
+			got, err := client.ResolveBucketRegion(t.Context(), "bucket")
+			if got != tc.want || (err != nil) != tc.fail {
+				t.Fatalf("got %q, %v", got, err)
+			}
+		})
+	}
+}

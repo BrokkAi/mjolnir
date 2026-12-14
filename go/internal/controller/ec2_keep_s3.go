@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,30 +25,42 @@ const (
 	ec2KeepS3MultipartThreshold = 16 * 1024 * 1024
 	ec2KeepS3PartSize           = 16 * 1024 * 1024
 	ec2KeepS3PresignTTL         = 10 * time.Minute
+	ec2KeepS3BatchBytes         = 64 * 1024 * 1024
 )
 
 var ec2KeepS3Hooks = struct {
-	endpoint           string
-	httpClient         *http.Client
-	executor           core.CommandExecutor
-	now                func() time.Time
-	multipartThreshold uint64
-	partSize           uint64
-	exportCredentials  func(context.Context, *string, core.CommandExecutor) (core.S3Credentials, error)
-	restoreViaWorker   func(*core.TargetsTargetLocator, string, []byte, core.CommandExecutor) error
-	lookupEc2Host      func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool)
+	endpoint            string
+	httpClient          *http.Client
+	executor            core.CommandExecutor
+	now                 func() time.Time
+	maxFrameBytes       int
+	batchBytes          uint64
+	credRefreshInterval time.Duration
+	multipartThreshold  uint64
+	partSize            uint64
+	exportCredentials   func(context.Context, *string, core.CommandExecutor) (core.S3Credentials, error)
+	restoreViaWorker    func(*core.TargetsTargetLocator, string, []byte, core.CommandExecutor) error
+	lookupEc2Host       func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool)
 }{
-	multipartThreshold: ec2KeepS3MultipartThreshold,
-	partSize:           ec2KeepS3PartSize,
-	exportCredentials:  targets.ExportAwsProcessCredentials,
-	restoreViaWorker:   targets.RestoreKeepS3ViaWorker,
-	lookupEc2Host:      core.LookupEc2HostForLocator,
+	maxFrameBytes:       core.KeepS3MaxFramePayloadBytes,
+	batchBytes:          ec2KeepS3BatchBytes,
+	credRefreshInterval: 4 * time.Minute,
+	multipartThreshold:  ec2KeepS3MultipartThreshold,
+	partSize:            ec2KeepS3PartSize,
+	exportCredentials:   targets.ExportAwsProcessCredentials,
+	restoreViaWorker:    targets.RestoreKeepS3ViaWorker,
+	lookupEc2Host:       core.LookupEc2HostForLocator,
 }
 
 var ec2KeepS3DefaultBuckets = struct {
 	sync.Mutex
 	verified map[ec2KeepS3BucketKey]struct{}
 }{verified: map[ec2KeepS3BucketKey]struct{}{}}
+
+var ec2KeepS3BucketRegions = struct {
+	sync.Mutex
+	regions map[struct{ endpoint, bucket string }]string
+}{regions: map[struct{ endpoint, bucket string }]string{}}
 
 type ec2KeepS3BucketKey struct{ endpoint, account, region, bucket string }
 
@@ -121,84 +135,174 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	}
 	prefix := policy.SessionPrefix(sessionID)
 	matchingSaved := saved != nil && saved.Bucket == policy.Bucket && saved.Prefix == prefix
+	resolvedRegion := policy.Region
+	if matchingSaved && !policy.IsDefaultBucket && saved.Region != "" {
+		resolvedRegion = saved.Region
+	}
 	var known []core.KeepS3KnownFile
 	if matchingSaved {
 		known = make([]core.KeepS3KnownFile, 0, len(saved.Manifest.Files))
 		for _, file := range saved.Manifest.Files {
-			known = append(known, core.KeepS3KnownFile{Path: file.Path, Size: file.Size, MtimeNs: file.MtimeNs, Inode: file.Inode, SHA256: file.SHA256})
+			known = append(known, core.KeepS3KnownFile{Path: file.Path, Size: file.Size, MtimeNs: file.MtimeNs, CtimeNs: file.CtimeNs, Executable: file.Executable, Inode: file.Inode, SHA256: file.SHA256})
 		}
 	}
-	response, err := client.Call(ctx, core.RelayRequestKeepS3Scan{Known: known})
-	if err != nil {
-		return err
+	slices.SortFunc(known, func(a, b core.KeepS3KnownFile) int { return strings.Compare(a.Path, b.Path) })
+	scanned := core.RelayResponsePayloadKeepS3Scanned{}
+	after := ""
+	for {
+		req := core.RelayRequestKeepS3Scan{After: after}
+		frame, err := json.Marshal(req)
+		if err != nil {
+			return err
+		}
+		frameBytes := len(frame)
+		for _, file := range known {
+			if file.Path <= after {
+				continue
+			}
+			encoded, err := json.Marshal(file)
+			if err != nil {
+				return err
+			}
+			additional := len(encoded)
+			if len(req.Known) > 0 {
+				additional++
+			}
+			if frameBytes+additional > ec2KeepS3Hooks.maxFrameBytes {
+				break
+			}
+			req.Known = append(req.Known, file)
+			frameBytes += additional
+		}
+
+		response, err := client.Call(ctx, req)
+		if err != nil {
+			return err
+		}
+		page, ok := response.(core.RelayResponsePayloadKeepS3Scanned)
+		if !ok {
+			return errors.New("unexpected keep S3 scan response")
+		}
+		cursor := after
+		for _, file := range page.Files {
+			if file.Path <= cursor {
+				return errors.New("keep S3 scan did not advance")
+			}
+			cursor = file.Path
+		}
+		if page.Truncated && cursor == after {
+			return errors.New("keep S3 scan did not advance")
+		}
+		scanned.Files = append(scanned.Files, page.Files...)
+		if !page.Truncated {
+			break
+		}
+		after = cursor
 	}
-	scanned, ok := response.(core.RelayResponsePayloadKeepS3Scanned)
-	if !ok {
-		return errors.New("unexpected keep S3 scan response")
-	}
+
 	if len(scanned.Files) == 0 {
 		if saved == nil {
 			return nil
 		}
-		if err := deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(nil)); err != nil {
+		if err := store.DeleteSessionKeepS3(sessionID); err != nil {
 			return err
 		}
-		return store.DeleteSessionKeepS3(sessionID)
+		if err := deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(nil)); err != nil {
+			slog.Warn("could not delete EC2 keep S3 destination", "session_id", sessionID, "bucket", saved.Bucket, "prefix", saved.Prefix, "error", err)
+		}
+		return nil
 	}
-
 	previous := map[string]store.KeepS3ManifestFile{}
+	previousBlobs := map[string]string{}
 	if matchingSaved {
 		for _, file := range saved.Manifest.Files {
 			previous[file.Path] = file
+			previousBlobs[file.SHA256] = file.ETag
 		}
 	}
-	current := map[string]core.KeepS3ScannedFile{}
-	for _, file := range scanned.Files {
-		current[file.Path] = file
-	}
 	var toUpload []core.KeepS3ScannedFile
+	plannedHashes := map[string]bool{}
 	for _, file := range scanned.Files {
-		old, found := previous[file.Path]
-		if !found || old.SHA256 != file.SHA256 || old.Size != file.Size {
+		if _, found := previousBlobs[file.SHA256]; !found && !plannedHashes[file.SHA256] {
+			plannedHashes[file.SHA256] = true
 			toUpload = append(toUpload, file)
 		}
 	}
-	var toDelete []string
-	if matchingSaved {
-		for _, file := range saved.Manifest.Files {
-			if _, found := current[file.Path]; !found {
-				toDelete = append(toDelete, file.Path)
-			}
-		}
+	makeFile := func(file core.KeepS3ScannedFile, etag string) store.KeepS3ManifestFile {
+		return store.KeepS3ManifestFile{Path: file.Path, Size: file.Size, MtimeNs: file.MtimeNs, CtimeNs: file.CtimeNs, Inode: file.Inode, Executable: file.Executable, SHA256: file.SHA256, ETag: etag}
 	}
-	if len(toUpload) == 0 && len(toDelete) == 0 {
-		metadataChanged := saved == nil
+	if matchingSaved && len(toUpload) == 0 {
 		files := make([]store.KeepS3ManifestFile, 0, len(scanned.Files))
 		for _, file := range scanned.Files {
-			old := previous[file.Path]
-			metadataChanged = metadataChanged || old.MtimeNs != file.MtimeNs || old.Inode != file.Inode
-			files = append(files, store.KeepS3ManifestFile{Path: file.Path, Size: file.Size, MtimeNs: file.MtimeNs, Inode: file.Inode, SHA256: file.SHA256, ETag: old.ETag})
+			files = append(files, makeFile(file, previousBlobs[file.SHA256]))
 		}
-		if !metadataChanged {
+		if slices.Equal(files, saved.Manifest.Files) {
 			return nil
 		}
-		return store.SaveSessionKeepS3(&store.SessionKeepS3Record{
-			SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: policy.Region,
-			Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket,
-			Manifest: store.KeepS3Manifest{Files: files}, UpdatedAtMs: ec2KeepS3Now().UnixMilli(),
-		})
+		if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion, Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket, Manifest: store.KeepS3Manifest{Files: files}, UpdatedAtMs: ec2KeepS3Now().UnixMilli()}); err != nil {
+			return err
+		}
+		referenced := map[string]bool{}
+		for _, file := range files {
+			referenced[file.SHA256] = true
+		}
+		var obsolete []string
+		for hash := range previousBlobs {
+			if !referenced[hash] {
+				obsolete = append(obsolete, keepS3BlobKey(prefix, hash))
+			}
+		}
+		if len(obsolete) == 0 {
+			return nil
+		}
+		executor := ec2KeepS3Executor(nil)
+		creds, err := ec2KeepS3Hooks.exportCredentials(ctx, policy.AwsProfile, executor)
+		if err != nil {
+			slog.Warn("could not delete obsolete EC2 keep S3 blobs", "session_id", sessionID, "error", err)
+			return nil
+		}
+		owner := ""
+		if policy.IsDefaultBucket {
+			owner = policy.ExpectedAccount
+		}
+		s3 := ec2KeepS3Client(resolvedRegion, creds, owner)
+		if err := s3.DeleteObjects(ctx, policy.Bucket, obsolete); err != nil {
+			slog.Warn("could not delete obsolete EC2 keep S3 blobs", "session_id", sessionID, "error", err)
+		}
+		return nil
 	}
 
 	executor := ec2KeepS3Executor(nil)
-	credentials, err := ec2KeepS3Hooks.exportCredentials(ctx, policy.AwsProfile, executor)
-	if err != nil {
-		return err
-	}
 	expectedOwner := ""
 	if policy.IsDefaultBucket {
 		expectedOwner = policy.ExpectedAccount
 	}
-	s3 := ec2KeepS3Client(policy.Region, credentials, expectedOwner)
+	creds := &keepS3CredSession{profile: policy.AwsProfile, region: resolvedRegion, expectedOwner: expectedOwner, executor: executor}
+	s3, err := creds.client(ctx)
+	if err != nil {
+		return err
+	}
+	if !policy.IsDefaultBucket && !(matchingSaved && saved.Region != "") {
+		key := struct{ endpoint, bucket string }{s3.Endpoint, policy.Bucket}
+		ec2KeepS3BucketRegions.Lock()
+		region := ec2KeepS3BucketRegions.regions[key]
+		ec2KeepS3BucketRegions.Unlock()
+		if region == "" {
+			if s3.Region == "" {
+				s3.Region = "us-east-1"
+			}
+			region, err = s3.ResolveBucketRegion(ctx, policy.Bucket)
+			if err != nil {
+				return err
+			}
+			ec2KeepS3BucketRegions.Lock()
+			ec2KeepS3BucketRegions.regions[key] = region
+			ec2KeepS3BucketRegions.Unlock()
+		}
+		resolvedRegion = region
+		creds.region = region
+		s3 = ec2KeepS3Client(region, creds.creds, expectedOwner)
+	}
 	if policy.IsDefaultBucket && len(toUpload) > 0 {
 		if err := ensureDefaultKeepBucket(ctx, &s3, policy); err != nil {
 			return err
@@ -206,73 +310,28 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	}
 
 	manifest := map[string]store.KeepS3ManifestFile{}
-	for path, file := range previous {
-		if _, found := current[path]; found {
-			manifest[path] = file
-		}
-	}
-	uploads, active, err := planKeepS3Uploads(ctx, &s3, policy.Bucket, prefix, toUpload)
+	uploadedBlobs, uploadChanged, err := uploadKeepS3Batches(ctx, client, creds, policy.Bucket, prefix, toUpload)
 	if err != nil {
 		return err
 	}
-	defer abortKeepS3Uploads(&s3, policy.Bucket, active)
+	s3, err = creds.client(ctx)
+	if err != nil {
+		return err
+	}
 
-	uploadedByPath := map[string]core.KeepS3UploadedItem{}
-	if len(uploads) > 0 {
-		response, err := client.Call(ctx, core.RelayRequestKeepS3Upload{Uploads: uploads})
-		if err != nil {
-			return err
-		}
-		uploaded, ok := response.(core.RelayResponsePayloadKeepS3Uploaded)
-		if !ok {
-			return errors.New("unexpected keep S3 upload response")
-		}
-		for _, item := range uploaded.Uploads {
-			uploadedByPath[item.Path] = item
-		}
-		if len(uploadedByPath) != len(uploaded.Uploads) || len(uploadedByPath) != len(uploads) {
-			return errors.New("keep S3 upload response did not match the request")
-		}
-	}
-	uploadChanged := false
-	for _, planned := range uploads {
-		file := current[planned.Path]
-		uploaded, found := uploadedByPath[planned.Path]
-		if !found {
-			return errors.New("keep S3 upload response did not match the request")
-		}
-		if uploaded.Changed {
-			uploadChanged = true
-			if upload := active[planned.Path]; upload != nil {
-				abortKeepS3Upload(&s3, policy.Bucket, upload)
-			}
-			continue
-		}
-		etag := uploaded.ETag
-		if upload := active[planned.Path]; upload != nil {
-			parts := make([]core.S3CompletedPart, 0, len(uploaded.Parts))
-			for _, part := range uploaded.Parts {
-				parts = append(parts, core.S3CompletedPart{PartNumber: part.PartNumber, ETag: part.ETag})
-			}
-			if err := s3.CompleteMultipartUpload(ctx, policy.Bucket, upload.key, upload.id, parts); err != nil {
-				return err
-			}
-			upload.done = true
-		}
-		manifest[planned.Path] = store.KeepS3ManifestFile{Path: file.Path, Size: file.Size, MtimeNs: file.MtimeNs, Inode: file.Inode, SHA256: file.SHA256, ETag: etag}
-	}
 	if saved != nil && !matchingSaved && uploadChanged {
 		return nil
 	}
-	if len(toDelete) > 0 {
-		keys := make([]string, 0, len(toDelete))
-		for _, path := range toDelete {
-			keys = append(keys, prefix+path)
-		}
-		if err := s3.DeleteObjects(ctx, policy.Bucket, keys); err != nil {
-			return err
+	for _, file := range scanned.Files {
+		if etag, ok := uploadedBlobs[file.SHA256]; ok {
+			manifest[file.Path] = makeFile(file, etag)
+		} else if etag, ok := previousBlobs[file.SHA256]; ok {
+			manifest[file.Path] = makeFile(file, etag)
+		} else if old, ok := previous[file.Path]; ok {
+			manifest[file.Path] = old
 		}
 	}
+
 	files := make([]store.KeepS3ManifestFile, 0, len(manifest))
 	for _, file := range manifest {
 		files = append(files, file)
@@ -283,11 +342,28 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 			return err
 		}
 	} else if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{
-		SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: policy.Region,
+		SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion,
 		Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket,
 		Manifest: store.KeepS3Manifest{Files: files}, UpdatedAtMs: ec2KeepS3Now().UnixMilli(),
 	}); err != nil {
 		return err
+	}
+	if matchingSaved {
+		referenced := map[string]bool{}
+		for _, file := range files {
+			referenced[file.SHA256] = true
+		}
+		var obsolete []string
+		for hash := range previousBlobs {
+			if !referenced[hash] {
+				obsolete = append(obsolete, keepS3BlobKey(prefix, hash))
+			}
+		}
+		if len(obsolete) > 0 {
+			if err := s3.DeleteObjects(ctx, policy.Bucket, obsolete); err != nil {
+				slog.Warn("could not delete obsolete EC2 keep S3 blobs", "session_id", sessionID, "error", err)
+			}
+		}
 	}
 	if saved != nil && !matchingSaved {
 		if err := deleteKeepS3Record(ctx, saved, executor); err != nil {
@@ -297,58 +373,215 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	return nil
 }
 
+func keepS3BlobKey(prefix, hash string) string { return prefix + "blobs/" + hash }
+
+type keepS3CredSession struct {
+	profile               *string
+	region, expectedOwner string
+	executor              core.CommandExecutor
+	creds                 core.S3Credentials
+	exportedAt            time.Time
+	initialized           bool
+}
+
+func (c *keepS3CredSession) client(ctx context.Context) (core.S3Client, error) {
+	now := ec2KeepS3Now()
+	if !c.initialized || now.Sub(c.exportedAt) >= ec2KeepS3Hooks.credRefreshInterval || (c.creds.Expiration != nil && now.Add(2*time.Minute).After(*c.creds.Expiration)) {
+		creds, err := ec2KeepS3Hooks.exportCredentials(ctx, c.profile, c.executor)
+		if err != nil {
+			return core.S3Client{}, err
+		}
+		c.creds, c.exportedAt, c.initialized = creds, now, true
+	}
+	return ec2KeepS3Client(c.region, c.creds, c.expectedOwner), nil
+}
+
+func keepS3UploadCall(ctx context.Context, relay keepS3RelayClient, items []core.KeepS3UploadItem) (map[string]core.KeepS3UploadedItem, error) {
+	response, err := relay.Call(ctx, core.RelayRequestKeepS3Upload{Uploads: items})
+	if err != nil {
+		return nil, err
+	}
+	uploaded, ok := response.(core.RelayResponsePayloadKeepS3Uploaded)
+	if !ok || len(uploaded.Uploads) != len(items) {
+		return nil, errors.New("keep S3 upload response did not match the request")
+	}
+	result := make(map[string]core.KeepS3UploadedItem, len(items))
+	for _, item := range uploaded.Uploads {
+		if _, exists := result[item.Path]; exists {
+			return nil, errors.New("duplicate keep S3 upload response")
+		}
+		result[item.Path] = item
+	}
+	for _, item := range items {
+		if _, ok := result[item.Path]; !ok {
+			return nil, errors.New("missing keep S3 upload response")
+		}
+	}
+	return result, nil
+}
+
+func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *keepS3CredSession, bucket, prefix string, files []core.KeepS3ScannedFile) (map[string]string, bool, error) {
+	uploaded := map[string]string{}
+	changed := false
+	for i := 0; i < len(files); {
+		file := files[i]
+		s3, err := creds.client(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		if file.Size <= ec2KeepS3Hooks.multipartThreshold {
+			var items []core.KeepS3UploadItem
+			var batchBytes uint64
+			start := i
+			for i < len(files) && files[i].Size <= ec2KeepS3Hooks.multipartThreshold {
+				f := files[i]
+				if len(items) > 0 && batchBytes+f.Size > ec2KeepS3Hooks.batchBytes {
+					break
+				}
+				url, err := s3.PresignPutObject(bucket, keepS3BlobKey(prefix, f.SHA256), ec2KeepS3PresignTTL)
+				if err != nil {
+					return nil, false, err
+				}
+				item := core.KeepS3UploadItem{Path: f.Path, Size: f.Size, SHA256: f.SHA256, URL: url}
+				candidate := append(append([]core.KeepS3UploadItem(nil), items...), item)
+				frame, err := json.Marshal(core.RelayRequestKeepS3Upload{Uploads: candidate})
+				if err != nil {
+					return nil, false, err
+				}
+				if len(frame) > ec2KeepS3Hooks.maxFrameBytes {
+					if len(items) == 0 {
+						return nil, false, errors.New("keep S3 upload item exceeds relay budget")
+					}
+					break
+				}
+				items = candidate
+				batchBytes += f.Size
+				i++
+			}
+			response, err := keepS3UploadCall(ctx, relay, items)
+			if err != nil {
+				return nil, false, err
+			}
+			for _, f := range files[start:i] {
+				item := response[f.Path]
+				if item.Changed {
+					changed = true
+				} else {
+					uploaded[f.SHA256] = item.ETag
+				}
+			}
+			continue
+		}
+		key := keepS3BlobKey(prefix, file.SHA256)
+		id, err := s3.CreateMultipartUpload(ctx, bucket, key)
+		if err != nil {
+			return nil, false, err
+		}
+		active := &ec2KeepS3ActiveUpload{key: key, id: id}
+		err = func() error {
+			defer func() {
+				if !active.done {
+					abortCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					client := s3
+					if fresh, err := creds.client(abortCtx); err == nil {
+						client = fresh
+					}
+					abortKeepS3Upload(&client, bucket, active)
+				}
+			}()
+			partSize := ec2KeepS3Hooks.partSize
+			if partSize == 0 {
+				return errors.New("keep S3 multipart part size is zero")
+			}
+			if file.Size/partSize >= 10000 {
+				partSize = (file.Size + 9999) / 10000
+			}
+			var offset uint64
+			number := 1
+			var hashState []byte
+			var completed []core.S3CompletedPart
+			for offset < file.Size {
+				s3, err = creds.client(ctx)
+				if err != nil {
+					return err
+				}
+				item := core.KeepS3UploadItem{Path: file.Path, Size: file.Size, SHA256: file.SHA256, MtimeNs: file.MtimeNs, CtimeNs: file.CtimeNs, Inode: file.Inode, HashState: hashState}
+				var batchBytes uint64
+				for offset < file.Size {
+					size := min(partSize, file.Size-offset)
+					if len(item.Parts) > 0 && batchBytes+size > ec2KeepS3Hooks.batchBytes {
+						break
+					}
+					url, err := s3.PresignUploadPart(bucket, key, id, number, ec2KeepS3PresignTTL)
+					if err != nil {
+						return err
+					}
+					part := core.KeepS3UploadPart{PartNumber: number, Offset: offset, Size: size, URL: url}
+					candidate := item
+					candidate.Parts = append(append([]core.KeepS3UploadPart(nil), item.Parts...), part)
+					candidate.Final = offset+size == file.Size
+					encoded, err := json.Marshal(core.RelayRequestKeepS3Upload{Uploads: []core.KeepS3UploadItem{candidate}})
+					if err != nil {
+						return err
+					}
+					if len(encoded) > ec2KeepS3Hooks.maxFrameBytes {
+						if len(item.Parts) == 0 {
+							return errors.New("keep S3 part exceeds relay budget")
+						}
+						break
+					}
+					item = candidate
+					offset += size
+					number++
+					batchBytes += size
+				}
+				result, err := keepS3UploadCall(ctx, relay, []core.KeepS3UploadItem{item})
+				if err != nil {
+					return err
+				}
+				entry := result[file.Path]
+				if entry.Changed {
+					changed = true
+					return nil
+				}
+				if len(entry.Parts) != len(item.Parts) {
+					return errors.New("keep S3 part response did not match the request")
+				}
+				for j, part := range entry.Parts {
+					if part.PartNumber != item.Parts[j].PartNumber || part.ETag == "" {
+						return errors.New("keep S3 part response did not match the request")
+					}
+					completed = append(completed, core.S3CompletedPart{PartNumber: part.PartNumber, ETag: part.ETag})
+				}
+				hashState = entry.HashState
+				if !item.Final && len(hashState) == 0 {
+					return errors.New("missing keep S3 hash state")
+				}
+			}
+			s3, err = creds.client(ctx)
+			if err != nil {
+				return err
+			}
+			if err := s3.CompleteMultipartUpload(ctx, bucket, key, id, completed); err != nil {
+				return err
+			}
+			active.done = true
+			uploaded[file.SHA256] = ""
+			return nil
+		}()
+		if err != nil {
+			return nil, false, err
+		}
+		i++
+	}
+	return uploaded, changed, nil
+}
+
 type ec2KeepS3ActiveUpload struct {
 	key  string
 	id   string
 	done bool
-}
-
-func planKeepS3Uploads(ctx context.Context, s3 *core.S3Client, bucket, prefix string, files []core.KeepS3ScannedFile) ([]core.KeepS3UploadItem, map[string]*ec2KeepS3ActiveUpload, error) {
-	uploads := make([]core.KeepS3UploadItem, 0, len(files))
-	active := map[string]*ec2KeepS3ActiveUpload{}
-	for _, file := range files {
-		item := core.KeepS3UploadItem{Path: file.Path, Size: file.Size, SHA256: file.SHA256, Parts: []core.KeepS3UploadPart{}}
-		key := prefix + file.Path
-		if file.Size > ec2KeepS3Hooks.multipartThreshold {
-			uploadID, err := s3.CreateMultipartUpload(ctx, bucket, key)
-			if err != nil {
-				abortKeepS3Uploads(s3, bucket, active)
-				return nil, nil, err
-			}
-			state := &ec2KeepS3ActiveUpload{key: key, id: uploadID}
-			active[file.Path] = state
-			partSize := ec2KeepS3Hooks.partSize
-			if partSize == 0 {
-				abortKeepS3Uploads(s3, bucket, active)
-				return nil, nil, errors.New("keep S3 multipart part size is zero")
-			}
-			if file.Size/partSize >= 10000 {
-				partSize = (file.Size + 9999) / 10000
-				if partSize <= ec2KeepS3Hooks.partSize {
-					partSize = ec2KeepS3Hooks.partSize + 1
-				}
-			}
-			for offset, number := uint64(0), 1; offset < file.Size; number++ {
-				size := min(partSize, file.Size-offset)
-				url, err := s3.PresignUploadPart(bucket, key, uploadID, number, ec2KeepS3PresignTTL)
-				if err != nil {
-					abortKeepS3Uploads(s3, bucket, active)
-					return nil, nil, err
-				}
-				item.Parts = append(item.Parts, core.KeepS3UploadPart{PartNumber: number, Offset: offset, Size: size, URL: url})
-				offset += size
-			}
-		} else {
-			url, err := s3.PresignPutObject(bucket, key, ec2KeepS3PresignTTL)
-			if err != nil {
-				abortKeepS3Uploads(s3, bucket, active)
-				return nil, nil, err
-			}
-			item.URL = url
-		}
-		uploads = append(uploads, item)
-	}
-	return uploads, active, nil
 }
 
 func abortKeepS3Upload(s3 *core.S3Client, bucket string, upload *ec2KeepS3ActiveUpload) {
@@ -360,12 +593,6 @@ func abortKeepS3Upload(s3 *core.S3Client, bucket string, upload *ec2KeepS3Active
 	defer cancel()
 	if err := s3.AbortMultipartUpload(ctx, bucket, upload.key, upload.id); err != nil && !isMissingKeepS3Bucket(err) {
 		slog.Warn("could not abort an incomplete EC2 keep S3 multipart upload", "error", err)
-	}
-}
-
-func abortKeepS3Uploads(s3 *core.S3Client, bucket string, uploads map[string]*ec2KeepS3ActiveUpload) {
-	for _, upload := range uploads {
-		abortKeepS3Upload(s3, bucket, upload)
 	}
 }
 
@@ -415,28 +642,107 @@ func (c *Controller) RestoreSessionKeepFromS3(ctx context.Context, sessionID str
 		return err
 	}
 	executor = ec2KeepS3Executor(executor)
-	credentials, err := ec2KeepS3Hooks.exportCredentials(ctx, saved.AwsProfile, executor)
-	if err != nil {
-		return err
-	}
 	expectedOwner := ""
 	if saved.IsDefaultBucket {
 		expectedOwner = saved.Account
 	}
-	s3 := ec2KeepS3Client(saved.Region, credentials, expectedOwner)
-	spec := checkpoint.KeepS3RestoreSpec{DestinationKeepDir: destKeepDir, Files: make([]checkpoint.KeepS3RestoreFile, 0, len(saved.Manifest.Files))}
+	creds := &keepS3CredSession{profile: saved.AwsProfile, region: saved.Region, expectedOwner: expectedOwner, executor: executor}
+	var total uint64
+	fitsBytes := true
 	for _, file := range saved.Manifest.Files {
-		url, err := s3.PresignGetObject(saved.Bucket, saved.Prefix+file.Path, ec2KeepS3PresignTTL)
+		if file.Size > ec2KeepS3Hooks.batchBytes || total > ec2KeepS3Hooks.batchBytes-file.Size {
+			fitsBytes = false
+			break
+		}
+		total += file.Size
+	}
+	if fitsBytes || len(saved.Manifest.Files) == 1 {
+		s3, err := creds.client(ctx)
 		if err != nil {
 			return err
 		}
-		spec.Files = append(spec.Files, checkpoint.KeepS3RestoreFile{Path: file.Path, Size: file.Size, SHA256: file.SHA256, URL: url})
+		single := checkpoint.KeepS3RestoreSpec{DestinationKeepDir: destKeepDir, Files: make([]checkpoint.KeepS3RestoreFile, 0, len(saved.Manifest.Files))}
+		for _, file := range saved.Manifest.Files {
+			url, err := s3.PresignGetObject(saved.Bucket, keepS3BlobKey(saved.Prefix, file.SHA256), ec2KeepS3PresignTTL)
+			if err != nil {
+				return err
+			}
+			single.Files = append(single.Files, checkpoint.KeepS3RestoreFile{Path: file.Path, Size: file.Size, SHA256: file.SHA256, Executable: file.Executable, URL: url})
+		}
+		encodedSingle, err := json.Marshal(single)
+		if err != nil {
+			return fmt.Errorf("encode keep S3 restore spec: %w", err)
+		}
+		if len(encodedSingle) <= ec2KeepS3Hooks.maxFrameBytes {
+			return ec2KeepS3Hooks.restoreViaWorker(destLocator, sessionID, encodedSingle, executor)
+		}
 	}
-	encoded, err := json.Marshal(spec)
-	if err != nil {
-		return fmt.Errorf("encode keep S3 restore spec: %w", err)
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return err
 	}
-	return ec2KeepS3Hooks.restoreViaWorker(destLocator, sessionID, encoded, executor)
+	hostOS := core.SshHostOsPosix
+	if destLocator != nil {
+		hostOS = destLocator.HostOS()
+	}
+	stage := core.JoinForSSH(hostOS, core.ParentForSSH(hostOS, destKeepDir), ".mj-keep-s3-stage-"+hex.EncodeToString(random[:]))
+	defer func() {
+		if stage != "" {
+			payload, _ := json.Marshal(checkpoint.KeepS3RestoreSpec{DestinationKeepDir: destKeepDir, StageDir: stage, StageMode: "abort"})
+			if err := ec2KeepS3Hooks.restoreViaWorker(destLocator, sessionID, payload, executor); err != nil {
+				slog.Warn("could not remove staged EC2 keep restore", "session_id", sessionID, "error", err)
+			}
+		}
+	}()
+	files := saved.Manifest.Files
+	for i := 0; i < len(files); {
+		s3, err := creds.client(ctx)
+		if err != nil {
+			return err
+		}
+		spec := checkpoint.KeepS3RestoreSpec{DestinationKeepDir: destKeepDir, StageDir: stage, StageMode: "commit"}
+		var batchBytes uint64
+		var encoded []byte
+		for i < len(files) {
+			file := files[i]
+			if len(spec.Files) > 0 && (file.Size > ec2KeepS3Hooks.batchBytes || batchBytes > ec2KeepS3Hooks.batchBytes-file.Size) {
+				break
+			}
+			url, err := s3.PresignGetObject(saved.Bucket, keepS3BlobKey(saved.Prefix, file.SHA256), ec2KeepS3PresignTTL)
+			if err != nil {
+				return err
+			}
+			rf := checkpoint.KeepS3RestoreFile{Path: file.Path, Size: file.Size, SHA256: file.SHA256, Executable: file.Executable, URL: url}
+			candidate := spec
+			candidate.Files = append(append([]checkpoint.KeepS3RestoreFile(nil), spec.Files...), rf)
+			encodedCandidate, err := json.Marshal(candidate)
+			if err != nil {
+				return fmt.Errorf("encode keep S3 restore spec: %w", err)
+			}
+			if len(encodedCandidate) > ec2KeepS3Hooks.maxFrameBytes {
+				if len(spec.Files) == 0 {
+					return errors.New("keep S3 restore item exceeds frame budget")
+				}
+				break
+			}
+			spec = candidate
+			encoded = encodedCandidate
+			batchBytes += file.Size
+			i++
+		}
+		if i < len(files) {
+			spec.StageMode = "stage"
+			encoded, err = json.Marshal(spec)
+			if err != nil {
+				return fmt.Errorf("encode keep S3 restore spec: %w", err)
+			}
+		}
+		if err := ec2KeepS3Hooks.restoreViaWorker(destLocator, sessionID, encoded, executor); err != nil {
+			return err
+		}
+	}
+	stage = ""
+	return nil
 }
 
 func (c *Controller) DeleteSessionKeepFromS3(ctx context.Context, sessionID string, executor core.CommandExecutor) error {

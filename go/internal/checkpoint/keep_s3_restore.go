@@ -17,13 +17,16 @@ import (
 )
 
 type KeepS3RestoreFile struct {
-	Path   string `json:"path"`
-	Size   uint64 `json:"size"`
-	SHA256 string `json:"sha256"`
-	URL    string `json:"url"`
+	Executable bool   `json:"executable,omitempty"`
+	Path       string `json:"path"`
+	Size       uint64 `json:"size"`
+	SHA256     string `json:"sha256"`
+	URL        string `json:"url"`
 }
 
 type KeepS3RestoreSpec struct {
+	StageDir           string              `json:"stage_dir,omitempty"`
+	StageMode          string              `json:"stage_mode,omitempty"`
 	DestinationKeepDir string              `json:"destination_keep_dir"`
 	Files              []KeepS3RestoreFile `json:"files"`
 }
@@ -32,6 +35,29 @@ type KeepS3RestoreSpec struct {
 func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *http.Client) error {
 	if spec == nil || spec.DestinationKeepDir == "" || !filepath.IsAbs(spec.DestinationKeepDir) {
 		return errors.New("invalid keep restore destination")
+	}
+	dest := filepath.Clean(spec.DestinationKeepDir)
+	switch spec.StageMode {
+	case "":
+		if spec.StageDir != "" {
+			return errors.New("invalid keep restore stage")
+		}
+	case "stage", "commit", "abort":
+		clean := filepath.Clean(spec.StageDir)
+		if !filepath.IsAbs(spec.StageDir) || filepath.Dir(clean) != filepath.Dir(dest) || !strings.HasPrefix(filepath.Base(clean), ".mj-keep-s3-stage-") {
+			return errors.New("invalid keep restore stage")
+		}
+		if err := ensureNoSymlinkedKeepAncestors(clean); err != nil {
+			return err
+		}
+		if spec.StageMode == "abort" {
+			if len(spec.Files) != 0 {
+				return errors.New("invalid keep restore abort")
+			}
+			return os.RemoveAll(clean)
+		}
+	default:
+		return errors.New("invalid keep restore stage mode")
 	}
 	paths := make(map[string]bool, len(spec.Files))
 	for _, file := range spec.Files {
@@ -70,7 +96,6 @@ func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *htt
 			}
 		}
 	}
-	dest := filepath.Clean(spec.DestinationKeepDir)
 	if err := ensureNoSymlinkedKeepAncestors(dest); err != nil {
 		return err
 	}
@@ -81,11 +106,27 @@ func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *htt
 	if err := ensureNoSymlinkedKeepAncestors(dest); err != nil {
 		return err
 	}
-	stage, err := os.MkdirTemp(parent, ".mj-keep-s3-stage-*")
+	var stage string
+	var err error
+	if spec.StageMode == "" {
+		stage, err = os.MkdirTemp(parent, ".mj-keep-s3-stage-*")
+	} else {
+		stage = filepath.Clean(spec.StageDir)
+		err = os.Mkdir(stage, 0700)
+		if errors.Is(err, os.ErrExist) {
+			err = nil
+		}
+		if err == nil {
+			err = ensureNoSymlinkedKeepAncestors(stage)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.RemoveAll(stage) }()
+	if spec.StageMode != "stage" {
+		defer func() { _ = os.RemoveAll(stage) }()
+	}
+
 	client := http.Client{}
 	if httpClient != nil {
 		client = *httpClient
@@ -95,6 +136,9 @@ func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *htt
 		if err := restoreKeepS3File(ctx, &client, stage, file); err != nil {
 			return err
 		}
+	}
+	if spec.StageMode == "stage" {
+		return nil
 	}
 	if err := ensureNoSymlinkedKeepAncestors(dest); err != nil {
 		return err
@@ -140,7 +184,11 @@ func restoreKeepS3File(ctx context.Context, client *http.Client, stage string, f
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("keep restore download returned status %d", resp.StatusCode)
 	}
-	out, err := os.OpenFile(filepath.Join(dir, components[len(components)-1]), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	mode := os.FileMode(0600)
+	if file.Executable {
+		mode = 0700
+	}
+	out, err := os.OpenFile(filepath.Join(dir, components[len(components)-1]), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return fmt.Errorf("create staged keep file: %w", err)
 	}
@@ -151,6 +199,9 @@ func restoreKeepS3File(ctx context.Context, client *http.Client, stage string, f
 	}
 	if copyErr == nil && hex.EncodeToString(hash.Sum(nil)) != file.SHA256 {
 		copyErr = errors.New("keep restore hash mismatch")
+	}
+	if copyErr == nil {
+		copyErr = out.Chmod(mode)
 	}
 	if copyErr == nil {
 		copyErr = out.Sync()

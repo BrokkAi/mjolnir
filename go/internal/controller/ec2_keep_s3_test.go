@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -16,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -65,6 +67,7 @@ type fakeKeepS3Server struct {
 	download500     map[string]bool
 	corruptDownload map[string]bool
 	nextUpload      int
+	region          string
 }
 
 func newFakeKeepS3Server(t *testing.T) *fakeKeepS3Server {
@@ -113,11 +116,11 @@ func fakeKeepS3HMAC(key []byte, value string) []byte {
 	return h.Sum(nil)
 }
 
-func fakeKeepS3Signature(date, canonical string) string {
+func fakeKeepS3Signature(date, canonical, region string) string {
 	day := strings.Split(date, "T")[0]
-	scope := day + "/" + fakeKeepS3Region + "/s3/aws4_request"
+	scope := day + "/" + region + "/s3/aws4_request"
 	key := fakeKeepS3HMAC([]byte("AWS4"+fakeKeepS3Secret), day)
-	key = fakeKeepS3HMAC(key, fakeKeepS3Region)
+	key = fakeKeepS3HMAC(key, region)
 	key = fakeKeepS3HMAC(key, "s3")
 	key = fakeKeepS3HMAC(key, "aws4_request")
 	hash := sha256.Sum256([]byte(canonical))
@@ -125,7 +128,7 @@ func fakeKeepS3Signature(date, canonical string) string {
 	return hex.EncodeToString(fakeKeepS3HMAC(key, stringToSign))
 }
 
-func fakeKeepS3VerifySignature(r *http.Request, body []byte) bool {
+func fakeKeepS3VerifySignature(r *http.Request, body []byte, region string) bool {
 	if r.URL.Query().Get("X-Amz-Algorithm") != "" {
 		query := r.URL.Query()
 		supplied := query.Get("X-Amz-Signature")
@@ -135,8 +138,13 @@ func fakeKeepS3VerifySignature(r *http.Request, body []byte) bool {
 			return false
 		}
 		date := query.Get("X-Amz-Date")
+		when, err := time.Parse("20060102T150405Z", date)
+		expiry, expiryErr := strconv.Atoi(query.Get("X-Amz-Expires"))
+		if err != nil || expiryErr != nil || expiry <= 0 || ec2KeepS3Now().After(when.Add(time.Duration(expiry)*time.Second)) {
+			return false
+		}
 		canonical := r.Method + "\n" + r.URL.EscapedPath() + "\n" + fakeKeepS3Query(query) + "\nhost:" + r.Host + "\n\nhost\nUNSIGNED-PAYLOAD"
-		return hmac.Equal([]byte(fakeKeepS3Signature(date, canonical)), []byte(supplied))
+		return hmac.Equal([]byte(fakeKeepS3Signature(date, canonical, region)), []byte(supplied))
 	}
 	authorization := r.Header.Get("Authorization")
 	if !strings.HasPrefix(authorization, "AWS4-HMAC-SHA256 Credential="+fakeKeepS3AccessKey+"/") || r.Header.Get("X-Amz-Security-Token") != fakeKeepS3Token {
@@ -169,7 +177,7 @@ func fakeKeepS3VerifySignature(r *http.Request, body []byte) bool {
 	}
 	date := r.Header.Get("X-Amz-Date")
 	canonical := r.Method + "\n" + r.URL.EscapedPath() + "\n" + r.URL.RawQuery + "\n" + canonicalHeaders.String() + "\n" + signedHeaders + "\n" + payloadHash
-	return hmac.Equal([]byte(fakeKeepS3Signature(date, canonical)), []byte(supplied))
+	return hmac.Equal([]byte(fakeKeepS3Signature(date, canonical, region)), []byte(supplied))
 }
 
 func fakeKeepS3Error(w http.ResponseWriter, status int, code string) {
@@ -195,7 +203,17 @@ func (f *fakeKeepS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	operation := r.Method + " " + key
 	f.mu.Lock()
 	f.calls[operation]++
-	if !fakeKeepS3VerifySignature(r, body) {
+	region := f.region
+	if region == "" {
+		region = fakeKeepS3Region
+	}
+	if f.region != "" && r.Method == http.MethodHead && key == "" && strings.Contains(r.Header.Get("Authorization"), "/"+fakeKeepS3Region+"/s3/") {
+		f.mu.Unlock()
+		w.Header().Set("X-Amz-Bucket-Region", region)
+		w.WriteHeader(http.StatusMovedPermanently)
+		return
+	}
+	if !fakeKeepS3VerifySignature(r, body, region) {
 		f.authFailures++
 		f.mu.Unlock()
 		fakeKeepS3Error(w, http.StatusForbidden, "SignatureDoesNotMatch")
@@ -468,12 +486,17 @@ type fakeKeepS3Relay struct {
 	data         map[string][]byte
 	mtime        map[string]int64
 	changed      map[string]bool
+	executable   map[string]bool
 	scanCalls    int
 	uploadCalls  int
 	known        [][]core.KeepS3KnownFile
 	uploads      []core.RelayRequestKeepS3Upload
 	httpClient   *http.Client
+	failPath     string
 	requestError error
+	afterUpload  func()
+	scanLimit    int
+	frameLimit   int
 }
 
 func (r *fakeKeepS3Relay) ProtocolVersion() uint32 { return r.protocol }
@@ -488,7 +511,7 @@ func (r *fakeKeepS3Relay) scanned() []core.KeepS3ScannedFile {
 	for _, path := range paths {
 		body := r.data[path]
 		hash := sha256.Sum256(body)
-		files = append(files, core.KeepS3ScannedFile{Path: path, Size: uint64(len(body)), MtimeNs: r.mtime[path], Inode: 7, SHA256: hex.EncodeToString(hash[:])})
+		files = append(files, core.KeepS3ScannedFile{Path: path, Size: uint64(len(body)), MtimeNs: r.mtime[path], Executable: r.executable[path], Inode: 7, SHA256: hex.EncodeToString(hash[:])})
 	}
 	return files
 }
@@ -501,12 +524,49 @@ func (r *fakeKeepS3Relay) Call(_ context.Context, request core.RelayRequest) (co
 	case core.RelayRequestKeepS3Scan:
 		r.scanCalls++
 		r.known = append(r.known, request.Known)
-		return core.RelayResponsePayloadKeepS3Scanned{Files: r.scanned()}, nil
+		if r.frameLimit > 0 {
+			encoded, _ := json.Marshal(request)
+			if len(encoded) > r.frameLimit {
+				return nil, errors.New("scan frame too large")
+			}
+		}
+		var files []core.KeepS3ScannedFile
+		truncated := false
+		for _, file := range r.scanned() {
+			if file.Path <= request.After {
+				continue
+			}
+			if r.scanLimit > 0 && len(files) >= r.scanLimit {
+				truncated = true
+				break
+			}
+			files = append(files, file)
+		}
+		result := core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: truncated}
+		if r.frameLimit > 0 {
+			encoded, _ := json.Marshal(result)
+			if len(encoded) > r.frameLimit {
+				return nil, errors.New("scan response too large")
+			}
+		}
+		return result, nil
 	case core.RelayRequestKeepS3Upload:
 		r.uploadCalls++
+		if r.frameLimit > 0 {
+			encoded, _ := json.Marshal(request)
+			if len(encoded) > r.frameLimit {
+				return nil, errors.New("upload frame too large")
+			}
+		}
+		if r.afterUpload != nil {
+			defer r.afterUpload()
+		}
 		r.uploads = append(r.uploads, request)
 		response := core.RelayResponsePayloadKeepS3Uploaded{}
 		for _, item := range request.Uploads {
+			if item.Path == r.failPath {
+				return nil, errors.New("injected upload failure")
+			}
 			uploaded := core.KeepS3UploadedItem{Path: item.Path}
 			if len(item.Parts) == 0 {
 				if !r.changed[item.Path] {
@@ -525,11 +585,18 @@ func (r *fakeKeepS3Relay) Call(_ context.Context, request core.RelayRequest) (co
 					uploaded.ETag = resp.Header.Get("ETag")
 				}
 			} else {
+				h := sha256.New()
+				if len(item.HashState) > 0 {
+					if err := h.(encoding.BinaryUnmarshaler).UnmarshalBinary(item.HashState); err != nil {
+						return nil, err
+					}
+				}
 				for _, part := range item.Parts {
 					end := part.Offset + part.Size
 					if end > uint64(len(r.data[item.Path])) {
 						return nil, errors.New("invalid fake part range")
 					}
+					_, _ = h.Write(r.data[item.Path][part.Offset:end])
 					req, err := http.NewRequest(http.MethodPut, part.URL, bytes.NewReader(r.data[item.Path][part.Offset:end]))
 					if err != nil {
 						return nil, err
@@ -547,6 +614,13 @@ func (r *fakeKeepS3Relay) Call(_ context.Context, request core.RelayRequest) (co
 						break
 					}
 				}
+			}
+			if len(item.Parts) > 0 && !item.Final && !r.changed[item.Path] {
+				state, err := hStateForFake(item, r.data[item.Path])
+				if err != nil {
+					return nil, err
+				}
+				uploaded.HashState = state
 			}
 			uploaded.Changed = r.changed[item.Path]
 			response.Uploads = append(response.Uploads, uploaded)
@@ -577,6 +651,8 @@ func newEc2KeepS3TestFixture(t *testing.T) *ec2KeepS3TestFixture {
 	fake := newFakeKeepS3Server(t)
 	oldHooks := ec2KeepS3Hooks
 	oldVerified := ec2KeepS3DefaultBuckets.verified
+	oldRegions := ec2KeepS3BucketRegions.regions
+	ec2KeepS3BucketRegions.regions = map[struct{ endpoint, bucket string }]string{}
 	ec2KeepS3DefaultBuckets.verified = map[ec2KeepS3BucketKey]struct{}{}
 	fixture := &ec2KeepS3TestFixture{fake: fake, bucket: "mj-keep-" + fakeKeepS3Account + "-" + fakeKeepS3Region}
 	ec2KeepS3Hooks.endpoint = fake.server.URL
@@ -593,6 +669,7 @@ func newEc2KeepS3TestFixture(t *testing.T) *ec2KeepS3TestFixture {
 	t.Cleanup(func() {
 		ec2KeepS3Hooks = oldHooks
 		ec2KeepS3DefaultBuckets.verified = oldVerified
+		ec2KeepS3BucketRegions.regions = oldRegions
 	})
 
 	root := core.Ec2RecordsDir()
@@ -691,10 +768,10 @@ func TestEc2KeepS3SyncCreatesBucketUploadsDiffsAndDeletes(t *testing.T) {
 		t.Fatalf("bucket settings were not applied: %+v", bucket)
 	}
 	prefix := f.session.ID + "/"
-	if !bytes.Equal(bucket.objects[prefix+"small.txt"], small) || !bytes.Equal(bucket.objects[prefix+"nested/large.bin"], large) {
+	if !bytes.Equal(bucket.objects[testKeepS3Key(prefix, small)], small) || !bytes.Equal(bucket.objects[testKeepS3Key(prefix, large)], large) {
 		t.Fatal("uploaded object bytes differ")
 	}
-	if len(bucket.uploads) != 0 || f.relay.uploadCalls != 1 || f.fake.authFailures != 0 {
+	if len(bucket.uploads) != 0 || f.relay.uploadCalls != 2 || f.fake.authFailures != 0 {
 		t.Fatalf("uploads=%d calls=%d auth failures=%d", len(bucket.uploads), f.relay.uploadCalls, f.fake.authFailures)
 	}
 	saved, err := store.LoadSessionKeepS3(f.session.ID)
@@ -705,7 +782,7 @@ func TestEc2KeepS3SyncCreatesBucketUploadsDiffsAndDeletes(t *testing.T) {
 	if err := f.sync(t); err != nil {
 		t.Fatal(err)
 	}
-	if f.credentialExports != credentials || f.fake.callCount() != calls || f.relay.uploadCalls != 1 {
+	if f.credentialExports != credentials || f.fake.callCount() != calls || f.relay.uploadCalls != 2 {
 		t.Fatal("unchanged resync reached AWS")
 	}
 	f.relay.mtime["small.txt"] = 99
@@ -720,7 +797,7 @@ func TestEc2KeepS3SyncCreatesBucketUploadsDiffsAndDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	bucket = f.fake.snapshotBucket(f.bucket)
-	if _, found := bucket.objects[prefix+"small.txt"]; found {
+	if _, found := bucket.objects[testKeepS3Key(prefix, small)]; found {
 		t.Fatal("deleted local file remains in S3")
 	}
 	delete(f.relay.data, "nested/large.bin")
@@ -744,7 +821,7 @@ func TestEc2KeepS3BucketCreationIsIdempotentAndConflictIsActionable(t *testing.T
 		if err := f.sync(t); err != nil {
 			t.Fatal(err)
 		}
-		if f.fake.snapshotBucket(f.bucket).objects[f.session.ID+"/file"] == nil {
+		if f.fake.snapshotBucket(f.bucket).objects[testKeepS3Key(f.session.ID+"/", []byte("contents"))] == nil {
 			t.Fatal("idempotent create did not continue to upload")
 		}
 	})
@@ -806,7 +883,7 @@ func TestEc2KeepS3CustomBucketUploadDoesNotCreateDefaultBucket(t *testing.T) {
 	if _, found := f.fake.buckets[f.bucket]; found {
 		t.Fatal("default bucket was created for custom policy")
 	}
-	if !bytes.Equal(f.fake.snapshotBucket("custom").objects["prefix/"+f.session.ID+"/file"], []byte("contents")) {
+	if !bytes.Equal(f.fake.snapshotBucket("custom").objects["prefix/"+testKeepS3Key(f.session.ID+"/", []byte("contents"))], []byte("contents")) {
 		t.Fatal("custom bucket object is missing")
 	}
 }
@@ -825,13 +902,13 @@ func TestEc2KeepS3RestoreVerifiesEveryObjectAndRetainsManifestOnFailure(t *testi
 			for path, body := range objects {
 				hash := sha256.Sum256(body)
 				files = append(files, store.KeepS3ManifestFile{Path: path, Size: uint64(len(body)), SHA256: hex.EncodeToString(hash[:])})
-				f.fake.putObject(f.bucket, prefix+path, body)
+				f.fake.putObject(f.bucket, testKeepS3Key(prefix, body), body)
 			}
 			if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: prefix, Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: files}, UpdatedAtMs: 1}); err != nil {
 				t.Fatal(err)
 			}
-			f.fake.download500[prefix+"one"] = failure == "500"
-			f.fake.corruptDownload[prefix+"one"] = failure == "corrupt"
+			f.fake.download500[testKeepS3Key(prefix, objects["one"])] = failure == "500"
+			f.fake.corruptDownload[testKeepS3Key(prefix, objects["one"])] = failure == "corrupt"
 			destination := filepath.Join(t.TempDir(), "checkout", ".mj", "keep", f.session.ID)
 			workerStarted := false
 			ec2KeepS3Hooks.restoreViaWorker = func(_ *core.TargetsTargetLocator, _ string, specJSON []byte, _ core.CommandExecutor) error {
@@ -983,7 +1060,7 @@ func TestEc2KeepS3MoveToDifferentDestinationCleanup(t *testing.T) {
 				if err := f.sync(t); err != nil {
 					t.Fatal(err)
 				}
-				if len(f.fake.snapshotBucket(f.bucket).objects) != 0 || !bytes.Equal(f.fake.snapshotBucket("another").objects["prefix/"+f.session.ID+"/evidence"], []byte("new")) {
+				if len(f.fake.snapshotBucket(f.bucket).objects) != 0 || !bytes.Equal(f.fake.snapshotBucket("another").objects[testKeepS3Key("prefix/"+f.session.ID+"/", []byte("new"))], []byte("new")) {
 					t.Fatal("new sync did not replace old destination")
 				}
 			} else if saved != nil || len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
@@ -1130,5 +1207,236 @@ func TestEc2KeepS3DestroyFailureOrdering(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestEc2KeepS3ExecutableMetadataWithoutUpload(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["script"] = []byte("content")
+	f.relay.executable = map[string]bool{}
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	uploads, calls := f.relay.uploadCalls, f.fake.callCount()
+	f.relay.executable["script"] = true
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || !saved.Manifest.Files[0].Executable {
+		t.Fatalf("manifest: %+v, %v", saved, err)
+	}
+	if f.relay.uploadCalls != uploads || f.fake.callCount() != calls {
+		t.Fatal("metadata-only change reached S3")
+	}
+}
+
+func testKeepS3Key(prefix string, data []byte) string {
+	sum := sha256.Sum256(data)
+	return keepS3BlobKey(prefix, hex.EncodeToString(sum[:]))
+}
+
+func TestEc2KeepS3SharedBlobSurvivesRenameAndDeletion(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["a"] = []byte("shared")
+	f.relay.data["b"] = []byte("shared")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	key := testKeepS3Key(f.session.ID+"/", []byte("shared"))
+	if len(f.relay.uploads[0].Uploads) != 1 || len(f.fake.snapshotBucket(f.bucket).objects) != 1 {
+		t.Fatal("shared blob uploaded more than once")
+	}
+	calls := f.fake.callCount()
+	delete(f.relay.data, "a")
+	f.relay.data["c"] = []byte("shared")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.callCount() != calls {
+		t.Fatal("rename reached S3")
+	}
+	delete(f.relay.data, "b")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.fake.snapshotBucket(f.bucket).objects[key]; !ok {
+		t.Fatal("shared blob was deleted")
+	}
+	delete(f.relay.data, "c")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+		t.Fatal("unreferenced blob remains")
+	}
+}
+
+func hStateForFake(item core.KeepS3UploadItem, data []byte) ([]byte, error) {
+	h := sha256.New()
+	if len(item.HashState) > 0 {
+		if err := h.(encoding.BinaryUnmarshaler).UnmarshalBinary(item.HashState); err != nil {
+			return nil, err
+		}
+	}
+	for _, part := range item.Parts {
+		_, _ = h.Write(data[part.Offset : part.Offset+part.Size])
+	}
+	return h.(encoding.BinaryMarshaler).MarshalBinary()
+}
+
+func TestEc2KeepS3FailedUpdatePreservesPreviousSnapshot(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["a"] = []byte("old a")
+	f.relay.data["b"] = []byte("old b")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey := testKeepS3Key(f.session.ID+"/", []byte("old a"))
+	f.relay.data["a"] = []byte("new a")
+	f.relay.data["b"] = []byte("new b")
+	f.relay.failPath = "b"
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected upload failure")
+	}
+	after, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("manifest changed: %+v %v", after, err)
+	}
+	if !bytes.Equal(f.fake.snapshotBucket(f.bucket).objects[oldKey], []byte("old a")) {
+		t.Fatal("old blob changed")
+	}
+	dest := filepath.Join(t.TempDir(), "keep")
+	ec2KeepS3Hooks.restoreViaWorker = func(_ *core.TargetsTargetLocator, _ string, body []byte, _ core.CommandExecutor) error {
+		var spec checkpoint.KeepS3RestoreSpec
+		if err := json.Unmarshal(body, &spec); err != nil {
+			return err
+		}
+		return checkpoint.RestoreKeepS3(t.Context(), &spec, f.fake.server.Client())
+	}
+	if err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, dest, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"a": "old a", "b": "old b"} {
+		got, err := os.ReadFile(filepath.Join(dest, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s: %s %v", name, got, err)
+		}
+	}
+}
+
+func TestEc2KeepS3CustomBucketRegion(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.fake.region = "eu-central-1"
+	location := "s3://custom/prefix/"
+	f.template.ContainerTemplate.KeepBucket = &location
+	f.controller.Config.Targets["spot"] = f.template
+	f.fake.createBucket("custom")
+	f.relay.data["a"] = []byte("contents")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || saved.Region != "eu-central-1" {
+		t.Fatalf("region: %+v %v", saved, err)
+	}
+	lookup := ec2KeepS3Hooks.lookupEc2Host
+	ec2KeepS3Hooks.lookupEc2Host = func(locator *core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) {
+		ref, ok := lookup(locator)
+		ref.Region = "ap-southeast-2"
+		return ref, ok
+	}
+	f.relay.data["b"] = []byte("after move")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved.Region != "eu-central-1" {
+		t.Fatalf("region after move: %+v %v", saved, err)
+	}
+	dest := filepath.Join(t.TempDir(), "keep")
+	ec2KeepS3Hooks.restoreViaWorker = func(_ *core.TargetsTargetLocator, _ string, body []byte, _ core.CommandExecutor) error {
+		var spec checkpoint.KeepS3RestoreSpec
+		if err := json.Unmarshal(body, &spec); err != nil {
+			return err
+		}
+		return checkpoint.RestoreKeepS3(t.Context(), &spec, f.fake.server.Client())
+	}
+	if err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, dest, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "a")); err != nil || string(b) != "contents" {
+		t.Fatalf("restore %s %v", b, err)
+	}
+	if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.authFailures != 0 {
+		t.Fatalf("signature failures: %d", f.fake.authFailures)
+	}
+}
+
+func TestEc2KeepS3BatchesRenewCredentialsAndURLs(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	ec2KeepS3Hooks.now = func() time.Time { return now }
+	ec2KeepS3Hooks.batchBytes = 8
+	ec2KeepS3Hooks.multipartThreshold = 16
+	ec2KeepS3Hooks.partSize = 8
+	ec2KeepS3Hooks.maxFrameBytes = 1400
+	f.relay.scanLimit = 1
+	f.relay.frameLimit = ec2KeepS3Hooks.maxFrameBytes
+	f.relay.afterUpload = func() { now = now.Add(11 * time.Minute) }
+	f.relay.data["a"] = []byte("small a")
+	f.relay.data["b"] = []byte("small b")
+	f.relay.data["c"] = bytes.Repeat([]byte("x"), 30)
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if f.relay.scanCalls < 3 || f.relay.uploadCalls < 5 || f.credentialExports < 5 {
+		t.Fatalf("scans %d uploads %d exports %d", f.relay.scanCalls, f.relay.uploadCalls, f.credentialExports)
+	}
+	dest := filepath.Join(t.TempDir(), "keep")
+	restores := 0
+	ec2KeepS3Hooks.restoreViaWorker = func(_ *core.TargetsTargetLocator, _ string, body []byte, _ core.CommandExecutor) error {
+		restores++
+		var spec checkpoint.KeepS3RestoreSpec
+		if err := json.Unmarshal(body, &spec); err != nil {
+			return err
+		}
+		err := checkpoint.RestoreKeepS3(t.Context(), &spec, f.fake.server.Client())
+		now = now.Add(11 * time.Minute)
+		return err
+	}
+	if err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, dest, nil); err != nil {
+		t.Fatal(err)
+	}
+	if restores < 3 || f.fake.authFailures != 0 {
+		t.Fatalf("restore calls %d auth failures %d", restores, f.fake.authFailures)
+	}
+	for name, want := range f.relay.data {
+		data, err := os.ReadFile(filepath.Join(dest, name))
+		if err != nil || !bytes.Equal(data, want) {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 }

@@ -193,6 +193,10 @@ func (c *S3Client) PresignUploadPart(bucket, key, uploadID string, part int, dur
 }
 
 func (c *S3Client) request(ctx context.Context, method, bucket, key string, query url.Values, body []byte, md5Required bool) ([]byte, error) {
+	return c.requestWithResponse(ctx, method, bucket, key, query, body, md5Required, nil)
+}
+
+func (c *S3Client) requestWithResponse(ctx context.Context, method, bucket, key string, query url.Values, body []byte, md5Required bool, observe func(*http.Response)) ([]byte, error) {
 	u, err := c.objectURL(bucket, key)
 	if err != nil {
 		return nil, err
@@ -246,6 +250,9 @@ func (c *S3Client) request(ctx context.Context, method, bucket, key string, quer
 		return nil, errors.New("S3 request failed")
 	}
 	defer resp.Body.Close()
+	if observe != nil {
+		observe(resp)
+	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, errors.New("could not read S3 response")
@@ -260,6 +267,38 @@ func (c *S3Client) request(ctx context.Context, method, bucket, key string, quer
 	}
 	return data, nil
 }
+
+// ResolveBucketRegion probes a bucket without following redirects or trusting an invalid header.
+func (c *S3Client) ResolveBucketRegion(ctx context.Context, bucket string) (string, error) {
+	var region string
+	var status int
+	_, err := c.requestWithResponse(ctx, http.MethodHead, bucket, "", nil, nil, false, func(resp *http.Response) {
+		region = strings.TrimSpace(resp.Header.Get("X-Amz-Bucket-Region"))
+		status = resp.StatusCode
+	})
+	valid := len(region) > 0 && len(region) <= 64
+	for i := 0; i < len(region); i++ {
+		ch := region[i]
+		alnum := ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9'
+		if !alnum && (ch != '-' || i == 0 || i == len(region)-1) {
+			valid = false
+		}
+	}
+	if status == http.StatusNotFound {
+		return "", &S3Error{Status: status, Code: "NoSuchBucket", Message: "S3 request failed"}
+	}
+	if valid {
+		return region, nil
+	}
+	if status >= 200 && status < 300 && region == "" {
+		return c.Region, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "", &S3Error{Status: status, Code: "InvalidBucketRegion", Message: "S3 request failed"}
+}
+
 func (c *S3Client) HeadBucket(ctx context.Context, bucket string) error {
 	_, e := c.request(ctx, http.MethodHead, bucket, "", nil, nil, false)
 	return e

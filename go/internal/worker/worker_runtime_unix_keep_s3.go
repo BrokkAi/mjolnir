@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -87,14 +89,27 @@ func keepS3SameRoot(root *os.File, dir string) bool {
 	return err == nil && os.SameFile(original, info)
 }
 
+var keepS3MaxScanResponseBytes = core.KeepS3MaxFramePayloadBytes
+var errKeepS3ScanPageFull = errors.New("keep scan page full")
+
 func keepS3Scan(ctx context.Context, dir string, known []core.KeepS3KnownFile) ([]core.KeepS3ScannedFile, error) {
+	files, _, err := keepS3ScanPage(ctx, dir, known, "", core.MaxFrameBytes)
+	return files, err
+}
+
+func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFile, after string, limit int) ([]core.KeepS3ScannedFile, bool, error) {
 	files := []core.KeepS3ScannedFile{}
+	empty, err := json.Marshal(core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: true})
+	if err != nil {
+		return nil, false, err
+	}
+	frameBytes := len(empty)
 	root, err := keepS3OpenDirectory(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return files, nil
+		return files, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = root.Close() }()
 	cache := make(map[string]core.KeepS3KnownFile, len(known))
@@ -118,6 +133,16 @@ func keepS3Scan(ctx context.Context, dir string, known []core.KeepS3KnownFile) (
 		if err != nil {
 			return err
 		}
+		sort.Slice(entries, func(i, j int) bool {
+			a, b := entries[i].Name(), entries[j].Name()
+			if entries[i].IsDir() {
+				a += "/"
+			}
+			if entries[j].IsDir() {
+				b += "/"
+			}
+			return a < b
+		})
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -125,6 +150,13 @@ func keepS3Scan(ctx context.Context, dir string, known []core.KeepS3KnownFile) (
 			name := entry.Name()
 			if prefix != "" {
 				name = prefix + "/" + name
+			}
+			if entry.IsDir() {
+				if after != "" && !strings.HasPrefix(after, name+"/") && name+"/" <= after {
+					continue
+				}
+			} else if name <= after {
+				continue
 			}
 			if !keepS3ValidPath(name) {
 				return errors.New("invalid keep file path")
@@ -160,9 +192,10 @@ func keepS3Scan(ctx context.Context, dir string, known []core.KeepS3KnownFile) (
 				_ = f.Close()
 				return errors.New("missing keep file inode")
 			}
-			item := core.KeepS3ScannedFile{Path: name, Size: uint64(info.Size()), MtimeNs: info.ModTime().UnixNano(), Inode: stat.Ino}
+			ctime, ctimeOK := keepS3StatCtimeNs(stat)
+			item := core.KeepS3ScannedFile{Path: name, Size: uint64(info.Size()), MtimeNs: info.ModTime().UnixNano(), CtimeNs: ctime, Inode: stat.Ino, Executable: info.Mode().Perm()&0111 != 0}
 			cached := cache[name]
-			if cached.SHA256 != "" && cached.Size == item.Size && cached.MtimeNs == item.MtimeNs && cached.Inode == item.Inode {
+			if ctimeOK && cached.CtimeNs != 0 && cached.SHA256 != "" && cached.Size == item.Size && cached.MtimeNs == item.MtimeNs && cached.CtimeNs == item.CtimeNs && cached.Inode == item.Inode {
 				item.SHA256 = cached.SHA256
 			} else {
 				h := sha256.New()
@@ -194,18 +227,34 @@ func keepS3Scan(ctx context.Context, dir string, known []core.KeepS3KnownFile) (
 				item.SHA256 = hex.EncodeToString(h.Sum(nil))
 			}
 			_ = f.Close()
+			encoded, err := json.Marshal(item)
+			if err != nil {
+				return err
+			}
+			additional := len(encoded)
+			if len(files) > 0 {
+				additional++
+			}
+			if frameBytes+additional > limit && len(files) > 0 {
+				return errKeepS3ScanPageFull
+			}
+			if frameBytes+additional > core.MaxFrameBytes {
+				return errors.New("keep scan entry exceeds relay frame")
+			}
+			frameBytes += additional
 			files = append(files, item)
 		}
 		return nil
 	}
-	if err := walk(""); err != nil {
-		return nil, err
+	err = walk("")
+	truncated := errors.Is(err, errKeepS3ScanPageFull)
+	if err != nil && !truncated {
+		return nil, false, err
 	}
 	if !keepS3SameRoot(root, dir) {
-		return nil, errors.New("keep directory changed during scan")
+		return nil, false, errors.New("keep directory changed during scan")
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-	return files, nil
+	return files, truncated, nil
 }
 
 type keepS3ContextReader struct {
@@ -220,7 +269,17 @@ func (r *keepS3ContextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 func keepS3SameMetadata(a, b fs.FileInfo) bool {
-	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+	if !os.SameFile(a, b) || a.Size() != b.Size() || !a.ModTime().Equal(b.ModTime()) {
+		return false
+	}
+	as, aok := a.Sys().(*syscall.Stat_t)
+	bs, bok := b.Sys().(*syscall.Stat_t)
+	if !aok || !bok {
+		return false
+	}
+	ac, aok := keepS3StatCtimeNs(as)
+	bc, bok := keepS3StatCtimeNs(bs)
+	return !aok || !bok || ac == bc
 }
 
 func keepS3URL(raw string) bool {
@@ -235,21 +294,24 @@ func keepS3Validate(item core.KeepS3UploadItem) error {
 		return errors.New("invalid keep S3 upload URL")
 	}
 	if len(item.Parts) == 0 {
-		if !keepS3URL(item.URL) {
+		if !keepS3URL(item.URL) || len(item.HashState) != 0 {
 			return errors.New("invalid keep S3 upload URL")
 		}
 		return nil
 	}
-	var offset uint64
+	offset := item.Parts[0].Offset
+	if len(item.HashState) == 0 && offset != 0 {
+		return errors.New("invalid keep S3 upload parts")
+	}
 	numbers := map[int]bool{}
 	for _, part := range item.Parts {
-		if part.PartNumber < 1 || numbers[part.PartNumber] || part.Size == 0 || part.Offset != offset || part.Size > item.Size-offset || !keepS3URL(part.URL) {
+		if part.PartNumber < 1 || numbers[part.PartNumber] || part.Size == 0 || part.Offset != offset || offset > item.Size || part.Size > item.Size-offset || !keepS3URL(part.URL) {
 			return errors.New("invalid keep S3 upload parts")
 		}
 		numbers[part.PartNumber] = true
 		offset += part.Size
 	}
-	if offset != item.Size {
+	if item.Final && offset != item.Size {
 		return errors.New("invalid keep S3 upload parts")
 	}
 	return nil
@@ -402,8 +464,31 @@ func keepS3Upload(ctx context.Context, dir string, uploads []core.KeepS3UploadIt
 			results = append(results, core.KeepS3UploadedItem{Path: item.Path, ETag: etag})
 			continue
 		}
+		if item.Inode != 0 {
+			stat, ok := info.Sys().(*syscall.Stat_t)
+			if !ok {
+				_ = f.Close()
+				return nil, errors.New("missing keep file inode")
+			}
+			ctime, ctimeOK := keepS3StatCtimeNs(stat)
+			if stat.Ino != item.Inode || info.ModTime().UnixNano() != item.MtimeNs || (ctimeOK && ctime != item.CtimeNs) {
+				_ = f.Close()
+				results = append(results, core.KeepS3UploadedItem{Path: item.Path, Changed: true})
+				continue
+			}
+		}
 		h := sha256.New()
+		if len(item.HashState) > 0 {
+			if err := h.(encoding.BinaryUnmarshaler).UnmarshalBinary(item.HashState); err != nil {
+				_ = f.Close()
+				return nil, errors.New("invalid keep upload hash state")
+			}
+		}
 		var count uint64
+		var expected uint64
+		for _, part := range item.Parts {
+			expected += part.Size
+		}
 		var uploadErr error
 		for _, part := range item.Parts {
 			var etag string
@@ -431,7 +516,7 @@ func keepS3Upload(ctx context.Context, dir string, uploads []core.KeepS3UploadIt
 		if !changed && uploadErr != nil {
 			return nil, uploadErr
 		}
-		changed = changed || count != item.Size || hex.EncodeToString(h.Sum(nil)) != item.SHA256
+		changed = changed || count != expected || (item.Final && hex.EncodeToString(h.Sum(nil)) != item.SHA256)
 		if changed {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -439,6 +524,11 @@ func keepS3Upload(ctx context.Context, dir string, uploads []core.KeepS3UploadIt
 			result = core.KeepS3UploadedItem{Path: item.Path, Changed: true}
 		} else if uploadErr != nil {
 			return nil, uploadErr
+		} else if !item.Final {
+			result.HashState, err = h.(encoding.BinaryMarshaler).MarshalBinary()
+			if err != nil {
+				return nil, err
+			}
 		}
 		results = append(results, result)
 	}
@@ -477,8 +567,8 @@ func keepS3Response(ctx context.Context, relay *RelayCell, envelope core.RelayRe
 		}
 		switch request := envelope.Request.(type) {
 		case core.RelayRequestKeepS3Scan:
-			files, err := keepS3Scan(operation, dir, request.Known)
-			return result{payload: core.RelayResponsePayloadKeepS3Scanned{Files: files}, err: err}
+			files, truncated, err := keepS3ScanPage(operation, dir, request.Known, request.After, keepS3MaxScanResponseBytes)
+			return result{payload: core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: truncated}, err: err}
 		case core.RelayRequestKeepS3Upload:
 			uploads, err := keepS3Upload(operation, dir, request.Uploads)
 			return result{payload: core.RelayResponsePayloadKeepS3Uploaded{Uploads: uploads}, err: err}

@@ -83,6 +83,10 @@ To complete the user's request cleanly, this plan also tracks wiring `.mj/keep` 
   Rationale: Prevents Move rollback from losing source S3 backups, eliminates the zero-backup window when switching S3 buckets, prevents failed best-effort S3 deletes on Suspend or non-S3 Move from blocking offline Resume or resurrecting stale files, and honors `AGENTS.md`'s "Never leave the user stuck" rule for `mj destroy --force`.
   Date/Author: 2026-12-14, parent.
 
+- Decision: Store S3 keep objects under content-addressed keys (`<prefix>blobs/<sha256>`) with publish-before-GC, preserve `Executable` and `CtimeNs` in the manifest/scan, resolve custom bucket regions via `HEAD` `x-amz-bucket-region`, gate S3 restore explicitly via `restoreIntoTarget.RestoreKeepFromS3` (false for in-place swaps), and page scans / batch uploads and restores against `core.MaxFrameBytes / 4` and 64 MiB transfer windows with per-batch credential refresh and presigned URL renewal.
+  Rationale: Prevents in-flight syncs from overwriting or deleting blobs referenced by the last committed manifest, preserves runnable scripts and invalidates hash caches across mtime-preserving overwrites, handles cross-region custom buckets without following redirects, preserves live `.mj/keep` during in-place harness swaps, and prevents large keep directories or slow links from exceeding the 8 MiB relay frame cap or the 10-minute presigned URL TTL.
+  Date/Author: 2026-12-14, parent.
+
 ## Outcomes & Retrospective
 
 Pending implementation. Will be updated after Milestone 7 validation and review complete.

@@ -31,6 +31,24 @@ func TestRestoreKeepS3(t *testing.T) {
 	file := func(p, endpoint, content string) KeepS3RestoreFile {
 		return KeepS3RestoreFile{Path: p, Size: uint64(len(content)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(content))), URL: server.URL + endpoint + "?secret=presigned"}
 	}
+	t.Run("executable permissions", func(t *testing.T) {
+		dest := filepath.Join(t.TempDir(), "keep")
+		executable := file("executable", "/empty", "")
+		executable.Executable = true
+		spec := KeepS3RestoreSpec{DestinationKeepDir: dest, Files: []KeepS3RestoreFile{executable, file("plain", "/empty", "")}}
+		if err := RestoreKeepS3(context.Background(), &spec, nil); err != nil {
+			t.Fatal(err)
+		}
+		for name, mode := range map[string]os.FileMode{"executable": 0700, "plain": 0600} {
+			info, err := os.Stat(filepath.Join(dest, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != mode {
+				t.Fatalf("%s: got %o, want %o", name, info.Mode().Perm(), mode)
+			}
+		}
+	})
 	t.Run("success", func(t *testing.T) {
 		dest := filepath.Join(t.TempDir(), ".mj", "keep", "id")
 		spec := KeepS3RestoreSpec{DestinationKeepDir: dest, Files: []KeepS3RestoreFile{file("nested/big", "/big", data), file("empty", "/empty", "")}}
@@ -101,5 +119,64 @@ func TestRestoreKeepS3(t *testing.T) {
 				t.Fatal("accepted symlink")
 			}
 		})
+	}
+}
+
+func TestRestoreKeepS3Staging(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("data")) }))
+	defer srv.Close()
+	root := t.TempDir()
+	dest := filepath.Join(root, "keep")
+	stage := filepath.Join(root, ".mj-keep-s3-stage-1234")
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("data")))
+	entry := func(name string) KeepS3RestoreFile {
+		return KeepS3RestoreFile{Path: name, Size: 4, SHA256: sum, URL: srv.URL}
+	}
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "old"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	spec := KeepS3RestoreSpec{DestinationKeepDir: dest, StageDir: stage, StageMode: "stage", Files: []KeepS3RestoreFile{entry("a")}}
+	if err := RestoreKeepS3(t.Context(), &spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "old")); err != nil {
+		t.Fatal(err)
+	}
+	spec.StageMode = "commit"
+	spec.Files = []KeepS3RestoreFile{entry("b")}
+	if err := RestoreKeepS3(t.Context(), &spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b"} {
+		if data, err := os.ReadFile(filepath.Join(dest, name)); err != nil || string(data) != "data" {
+			t.Fatalf("%s: %s %v", name, data, err)
+		}
+	}
+	spec.StageMode = "stage"
+	spec.Files = []KeepS3RestoreFile{entry("c")}
+	if err := RestoreKeepS3(t.Context(), &spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	spec.StageMode = "abort"
+	spec.Files = nil
+	if err := RestoreKeepS3(t.Context(), &spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stage); !os.IsNotExist(err) {
+		t.Fatalf("stage remains: %v", err)
+	}
+	spec.StageDir = filepath.Join(root, "..", ".mj-keep-s3-stage-escape")
+	if err := RestoreKeepS3(t.Context(), &spec, nil); err == nil {
+		t.Fatal("accepted stage outside parent")
+	}
+	spec.StageDir = stage
+	if err := os.Symlink(dest, stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreKeepS3(t.Context(), &spec, nil); err == nil {
+		t.Fatal("accepted symlink stage")
 	}
 }

@@ -650,7 +650,7 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 	if err := c.runRestoreCommand(sessionID, backend, fresh, resumeNotices, executor); err != nil {
 		return nil, err
 	}
-	if moveTransfer == nil {
+	if restore.RestoreKeepFromS3 && moveTransfer == nil {
 		saved, err := store.LoadSessionKeepS3(sessionID)
 		if err != nil {
 			return nil, err

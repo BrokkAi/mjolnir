@@ -5622,12 +5622,17 @@ func (v SuspendBusyReasonActiveCheckpointBarrier) String() string { //l10n:ignor
 }
 
 // KeepS3KnownFile caches a file hash for a worker scan.
+// KeepS3MaxFramePayloadBytes leaves room for relay envelopes within MaxFrameBytes.
+const KeepS3MaxFramePayloadBytes = MaxFrameBytes / 4
+
 type KeepS3KnownFile struct {
-	Path    string `json:"path"`
-	Size    uint64 `json:"size"`
-	MtimeNs int64  `json:"mtime_ns"`
-	Inode   uint64 `json:"inode"`
-	SHA256  string `json:"sha256"`
+	Path       string `json:"path"`
+	Size       uint64 `json:"size"`
+	MtimeNs    int64  `json:"mtime_ns"`
+	CtimeNs    int64  `json:"ctime_ns,omitempty"`
+	Executable bool   `json:"executable,omitempty"`
+	Inode      uint64 `json:"inode"`
+	SHA256     string `json:"sha256"`
 }
 type KeepS3ScannedFile = KeepS3KnownFile
 type KeepS3UploadPart struct {
@@ -5641,11 +5646,16 @@ func (KeepS3UploadPart) String() string     { return "KeepS3UploadPart{redacted}
 func (v KeepS3UploadPart) GoString() string { return v.String() }
 
 type KeepS3UploadItem struct {
-	Path   string             `json:"path"`
-	Size   uint64             `json:"size"`
-	SHA256 string             `json:"sha256"`
-	URL    string             `json:"url"`
-	Parts  []KeepS3UploadPart `json:"parts"`
+	MtimeNs   int64              `json:"mtime_ns,omitempty"`
+	CtimeNs   int64              `json:"ctime_ns,omitempty"`
+	Inode     uint64             `json:"inode,omitempty"`
+	HashState []byte             `json:"hash_state,omitempty"`
+	Final     bool               `json:"final,omitempty"`
+	Path      string             `json:"path"`
+	Size      uint64             `json:"size"`
+	SHA256    string             `json:"sha256"`
+	URL       string             `json:"url"`
+	Parts     []KeepS3UploadPart `json:"parts"`
 }
 
 func (v KeepS3UploadItem) MarshalJSON() ([]byte, error) {
@@ -5661,10 +5671,11 @@ type KeepS3UploadedPart struct {
 	ETag       string `json:"etag"`
 }
 type KeepS3UploadedItem struct {
-	Path    string               `json:"path"`
-	ETag    string               `json:"etag"`
-	Parts   []KeepS3UploadedPart `json:"parts"`
-	Changed bool                 `json:"changed,omitempty"`
+	HashState []byte               `json:"hash_state,omitempty"`
+	Path      string               `json:"path"`
+	ETag      string               `json:"etag"`
+	Parts     []KeepS3UploadedPart `json:"parts"`
+	Changed   bool                 `json:"changed,omitempty"`
 }
 
 func (v KeepS3UploadedItem) MarshalJSON() ([]byte, error) {
@@ -5674,6 +5685,7 @@ func (v KeepS3UploadedItem) MarshalJSON() ([]byte, error) {
 }
 
 type RelayRequestKeepS3Scan struct {
+	After string            `json:"after,omitempty"`
 	Known []KeepS3KnownFile `json:"known"`
 }
 
@@ -5716,6 +5728,7 @@ func (v *RelayRequestKeepS3Upload) UnmarshalJSON(data []byte) error {
 }
 
 type RelayResponsePayloadKeepS3Scanned struct {
+	Truncated       bool                `json:"truncated,omitempty"`
 	Files           []KeepS3ScannedFile `json:"files"`
 	SkippedSymlinks uint64              `json:"skipped_symlinks"`
 }
