@@ -39,6 +39,8 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 
 - [x] The pending write chooses the latest valid presence request once. An intervening lock that ends while waiting leaves the queued manual choice intact. A lock that remains active can still take effect after a manual request fails.
 
+- [x] A bare terminal 503 can mean the worker never acknowledged input. The proxy and terminal must not replay bytes in this case. Only an explicit refusal, such as the marked upgrade response, permits retry.
+
 ## Surprises & Discoveries
 
 An input request can outlast the terminal stream that started it. The Electron test held a keystroke across wake and reattachment. Refusing the old request left the character queued until another key was pressed. Successful delivery must still consume that character exactly once.

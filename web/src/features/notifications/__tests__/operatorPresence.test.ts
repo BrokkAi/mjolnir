@@ -99,6 +99,38 @@ describe('operator presence', () => {
     publish({ operator_away: false, operator_away_revision: 302 });
   });
 
+  it.each(['network', 'proxy', 'server', 'timeout'])('sends an explicit return after an uncertain %s response', async failure => {
+    signIn({ operator_away: false, operator_away_revision: failure === 'network' ? 320 : failure === 'proxy' ? 330 : failure === 'server' ? 360 : 380 });
+    const answers: ((status: number) => void)[] = [];
+    let fail!: () => void;
+    const fetchMock = mockFetch({ '/api/v1/operator/away': () => new Promise<Response>((resolve, reject) => {
+      answers.push(status => resolve(new Response(null, { status })));
+      if (answers.length === 1) fail = () => failure === 'network' ? reject(new TypeError('lost response')) : answers[0](failure === 'proxy' ? 502 : failure === 'server' ? 500 : 408);
+    }) });
+    const going = setOperatorAway(true);
+    const back = setOperatorAway(false);
+    fail();
+    expect(await going).toBeTruthy();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    expect(fetchMock.calls.map(call => JSON.parse(String(call.init?.body)).away)).toEqual([true, false]);
+    answers[1](204);
+    expect(await back).toBeNull();
+  });
+
+  it.each(['network', 'proxy', 'server', 'timeout'])('does not replay the same manual request after an uncertain %s response', async failure => {
+    signIn({ operator_away: false, operator_away_revision: failure === 'network' ? 340 : failure === 'proxy' ? 350 : failure === 'server' ? 370 : 390 });
+    let fail!: () => void;
+    const fetchMock = mockFetch({ '/api/v1/operator/away': () => new Promise<Response>((resolve, reject) => {
+      fail = () => failure === 'network' ? reject(new TypeError('lost response')) : resolve(new Response(null, { status: failure === 'proxy' ? 502 : failure === 'server' ? 500 : 408 }));
+    }) });
+    const going = setOperatorAway(true);
+    const repeated = setOperatorAway(true);
+    fail();
+    expect(await going).toBeTruthy();
+    expect(await repeated).toBeNull();
+    expect(fetchMock.calls).toHaveLength(1);
+  });
+
   it('sends an active lock after an earlier manual Away fails', async () => {
     signIn({ operator_away: false, operator_away_revision: 310 });
     const answers: ((status: number) => void)[] = [];
@@ -109,7 +141,7 @@ describe('operator presence', () => {
     const lock = new AbortController();
     const automatic = setOperatorAway(true, { signal: lock.signal, optimistic: false });
     expect(answers).toHaveLength(1);
-    answers[0](500);
+    answers[0](409);
     expect(await manual).toBeTruthy();
     await vi.waitFor(() => expect(answers).toHaveLength(2));
     expect(fetchMock.calls.map(call => JSON.parse(String(call.init?.body)).away)).toEqual([true, true]);
@@ -208,7 +240,7 @@ describe('operator presence', () => {
     const manual = setOperatorAway(true);
     expect(fetchMock.calls).toHaveLength(1);
     if (outcome === 'abort') lock.abort();
-    answers[0](outcome === 'reject' ? 500 : 204);
+    answers[0](outcome === 'reject' ? 409 : 204);
     await automatic;
     if (outcome === 'reject') {
       await vi.waitFor(() => expect(answers).toHaveLength(2));

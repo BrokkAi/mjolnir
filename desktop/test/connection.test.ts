@@ -355,30 +355,34 @@ test('a scoped action is refused if the selected connection changes during admis
   assert.equal(sends, 0);
 });
 
-test('a lost AFK response cannot replay a manual change after the operator has returned', async () => {
-  const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
-    findLocal: async () => { throw new Error('discovery unavailable'); },
-    env: process.env,
-    load: async () => ({ activeId: 'local', remotes: [] }),
-    save: async () => undefined,
+for (const [method, path, payload] of [
+  ['PUT', '/api/v1/operator/away', { away: true }],
+  ['POST', '/api/v1/viewer/sessions/session-1/terminal/shell-1/input', { Bytes: [120, 13] }],
+] as const) {
+  test(`a lost response cannot replay ${method} ${path}`, async () => {
+    const connections = new Connections({
+      fetch: async () => new Response(null, { status: 204 }),
+      findLocal: async () => { throw new Error('discovery unavailable'); },
+      env: process.env,
+      load: async () => ({ activeId: 'local', remotes: [] }),
+      save: async () => undefined,
+    });
+    await connections.start();
+    const local = { origin: 'http://localhost', cookie: null };
+    connections.target = () => local;
+    let sends = 0;
+    const response = await forward(
+      new Request('mj://app' + path, { method, body: JSON.stringify(payload) }),
+      connections,
+      async () => {
+        sends++;
+        throw new Error('connection reset after delivery');
+      },
+    );
+    assert.equal(response.status, 502);
+    assert.equal(sends, 1);
   });
-  await connections.start();
-  const local = { origin: 'http://localhost', cookie: null };
-  connections.target = () => local;
-  let sends = 0;
-  const response = await forward(
-    new Request('mj://app/api/v1/operator/away', { method: 'PUT', body: JSON.stringify({ away: true }) }),
-    connections,
-    async () => {
-      sends++;
-      throw new Error('connection reset after delivery');
-    },
-  );
-  assert.equal(response.status, 502);
-  assert.equal(sends, 1);
-});
-
+}
 
 test('unlock expires a scoped renderer lock while daemon admission waits', async () => {
   const connections = new Connections({

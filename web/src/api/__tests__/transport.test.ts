@@ -145,6 +145,22 @@ describe('apiFetch', () => {
     expect(newUpgrade.mock.calls).toEqual([[true], [false]]);
   });
 
+  it('cancels a refused presence retry without waiting for its stalled body', async () => {
+    const lock = new AbortController();
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    const fetchMock = vi.fn(async () => new Response(body, { status: 503, headers: { 'x-mj-upgrade': 'pending' } }));
+    const upgrade = vi.fn();
+    configureApi({ onUpgrade: upgrade });
+    vi.stubGlobal('fetch', fetchMock);
+    const request = putOperatorAway(true, { signal: lock.signal }).catch(error => error);
+    await vi.waitFor(() => expect(upgrade).toHaveBeenCalledWith(true));
+    expect(cancel).toHaveBeenCalledOnce();
+    lock.abort();
+    expect(await request).toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('does not retry a presence PUT if its lock ends while an upgrade probe is in flight', async () => {
     const lock = new AbortController();
     let finishProbe!: () => void;

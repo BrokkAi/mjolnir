@@ -201,7 +201,12 @@ async function send<T>(path: string, request: ApiRequest, read: (response: Respo
     // and one whose sign-in has ended speaks for no one: neither raises the
     // upgrade banner or signs the viewer out.
     if (response.status === 503 && response.headers.get('x-mj-upgrade') === 'pending') {
-      await drain(response);
+      if (request.retrySignal) {
+        // This response explicitly refused admission; its body cannot block cancellation.
+        void response.body?.cancel().catch(() => {});
+      } else {
+        await drain(response);
+      }
       const retrySignal = request.retrySignal ?? request.signal;
       retrySignal?.throwIfAborted();
       await waitForUpgrade(retrySignal, signIn, current);

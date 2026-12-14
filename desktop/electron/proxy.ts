@@ -84,9 +84,12 @@ interface ForwardScope {
 
 export async function forward(request: Request, connections: Connections, fetchImpl: Fetch, scope?: ForwardScope): Promise<Response> {
   const url = new URL(request.url);
-  // A manual presence change has the same ordering requirement as a lock.
-  // A lost response must never replay it after a more recent toggle.
-  if (!scope && request.method === 'PUT' && url.pathname === '/api/v1/operator/away') {
+  // A disconnected daemon may already have applied a toggle or typed the
+  // bytes. Bind these writes to their original selection and never replay
+  // them on a lost response.
+  const presence = request.method === 'PUT' && url.pathname === '/api/v1/operator/away';
+  const input = request.method === 'POST' && /^\/api\/v1\/viewer\/sessions\/[^/]+\/terminal\/[^/]+\/input$/.test(url.pathname);
+  if (!scope && (presence || input)) {
     scope = { current: connections.selectionScope() };
   }
   const headers = new Headers(request.headers);

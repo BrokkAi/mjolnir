@@ -153,34 +153,39 @@ function pump(): void {
   });
 }
 
+function discardUncertainInput(ownerShell: Shell, queuedAfterAttempt: number[]): void {
+  if (shell !== ownerShell || typed !== queuedAfterAttempt) return;
+  typed = [];
+  terminal.write(`\r\n\x1b[1;33m${t('Terminal input may have reached the shell. Unsent input was discarded.')}${RESET}\r\n`);
+}
+
 async function pumpAttempt(owner: AbortController, ownerShell: Shell): Promise<void> {
-  try {
-    while (attempt === owner && phase === 'attached' && shell === ownerShell && (resized || typed.length > 0)) {
-      const sizing = resized;
-      const requestQueue = typed;
-      const requestResizeVersion = resizeVersion;
-      const chunk = sizing ? [] : requestQueue.slice(0, INPUT_CHUNK);
-      const input = sizing ? { Resize: { cols: terminal.cols, rows: terminal.rows } } : { Bytes: chunk };
-      const response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ownerShell.id)}/input`, { method: 'POST', json: input });
+  while (attempt === owner && phase === 'attached' && shell === ownerShell && (resized || typed.length > 0)) {
+    const sizing = resized;
+    const requestQueue = typed;
+    const requestResizeVersion = resizeVersion;
+    const chunk = sizing ? [] : requestQueue.slice(0, INPUT_CHUNK);
+    const input = sizing ? { Resize: { cols: terminal.cols, rows: terminal.rows } } : { Bytes: chunk };
+    // A byte write becomes non-replayable as soon as transport takes it.
+    // Keep only its tail queued while the result is unknown.
+    if (!sizing) typed = requestQueue.slice(chunk.length);
+    const queuedAfterAttempt = typed;
+    let response: Response;
+    try {
+      response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ownerShell.id)}/input`, { method: 'POST', json: input });
       await response.arrayBuffer().catch(() => undefined);
-      // 410: the shell ended while this was on its way; the stream says so.
-      // Anything else that is not success is the daemon or the worker being
-      // away: the input stays queued for the next attachment.
-      if (response.status === 410) {
-        if (shell === ownerShell && typed === requestQueue) typed = [];
-        break;
-      }
-      if (!response.ok) break;
-      if (sizing) {
-        if (shell === ownerShell && resizeVersion === requestResizeVersion) resized = false;
-      } else {
-        // An accepted write consumes only its original shell's original queue;
-        // a result arriving after shell replacement cannot remove new input.
-        if (shell === ownerShell && typed === requestQueue) typed = requestQueue.slice(chunk.length);
-      }
+    } catch {
+      if (!sizing) discardUncertainInput(ownerShell, queuedAfterAttempt);
+      break;
     }
-  } catch {
-    // The request was not sent; what was typed is still queued.
+    // A non-success response does not prove whether the worker accepted bytes.
+    if (!response.ok) {
+      if (!sizing) discardUncertainInput(ownerShell, queuedAfterAttempt);
+      break;
+    }
+    if (sizing && shell === ownerShell && resizeVersion === requestResizeVersion) {
+      resized = false;
+    }
   }
 }
 

@@ -6,7 +6,7 @@
 
 import { useEffect } from 'react';
 import { create } from 'zustand';
-import { currentApiSignIn, putOperatorAway, type ActionOptions } from '../../api/client';
+import { ApiError, currentApiSignIn, putOperatorAway, type ActionOptions } from '../../api/client';
 import type { SnapshotMetadata } from '../../api/types';
 import { t } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
@@ -62,7 +62,7 @@ interface QueuedIntent {
 }
 
 interface PresenceFlight {
-  settled: Promise<{ accepted: boolean; winner?: QueuedIntent }>;
+  settled: Promise<{ outcome: 'accepted' | 'refused' | 'unknown'; winner?: QueuedIntent }>;
   manual?: QueuedIntent;
   automatic?: QueuedIntent;
 }
@@ -87,9 +87,10 @@ export async function setOperatorAway(away: boolean, options?: ActionOptions & {
       flight.manual = queued;
       flight.automatic = undefined;
     }
-    const { accepted, winner } = await flight.settled;
+    const { outcome, winner } = await flight.settled;
     if (winner !== queued || options?.signal?.aborted || !queued.currentSignIn()) return null;
-    if (accepted) return request.away === away ? null : send(away, options);
+    if (request.away !== away) return send(away, options);
+    if (outcome !== 'refused') return null;
   }
   if (shownAway(useSessionStore.getState().meta, usePresenceRequest.getState().request) === away) return null;
   return send(away, options);
@@ -108,13 +109,19 @@ async function send(away: boolean, options?: ActionOptions & { optimistic?: bool
   };
   const dispatched = putOperatorAway(away, options);
   const flight = {} as PresenceFlight;
-  const finish = (accepted: boolean) => {
+  const finish = (outcome: 'accepted' | 'refused' | 'unknown') => {
     const valid = (intent: QueuedIntent | undefined) => intent && !intent.signal?.aborted && intent.currentSignIn();
     const winner = valid(flight.automatic) ? flight.automatic : valid(flight.manual) ? flight.manual : undefined;
     if (inFlight === flight) inFlight = null;
-    return { accepted, winner };
+    return { outcome, winner };
   };
-  flight.settled = dispatched.then(() => finish(true), () => finish(false));
+  flight.settled = dispatched.then(
+    () => finish('accepted'),
+    (error: unknown) => finish(
+      (options?.signal?.aborted && error === options.signal.reason) ||
+        (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) ? 'refused' : 'unknown',
+    ),
+  );
   inFlight = flight;
   try {
     await dispatched;
