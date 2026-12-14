@@ -379,3 +379,94 @@ test('a lost AFK response cannot replay the lock after the operator has returned
   assert.equal(response.status, 502);
   assert.equal(sends, 1);
 });
+
+test('lock AFK retries only a marked upgrade refusal while its connection remains selected', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [
+      { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null },
+      { id: 'remote-2', name: 'second', origin: 'http://second.invalid', cookie: null },
+    ] }),
+    save: async () => undefined,
+  });
+  await connections.start();
+  const { setOperatorAway } = await import('../electron/lockAfk.ts');
+  const requests: string[] = [];
+  const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+    requests.push(`${init?.method} ${new URL(String(url)).pathname}`);
+    if (requests.length === 1) return new Response(null, { status: 503, headers: { 'x-mj-upgrade': 'pending' } });
+    return new Response(null, { status: 204 });
+  };
+  const response = await setOperatorAway('mj://app', connections, fetchImpl, () => connections.selectedId === 'remote-1', async () => {});
+  assert.equal(response?.status, 204);
+  assert.deepEqual(requests, ['POST /api/v1/actions', 'GET /', 'POST /api/v1/actions']);
+
+  requests.length = 0;
+  const scope = connections.selectionScope();
+  const stopped = await setOperatorAway('mj://app', connections, fetchImpl, scope, async () => { await connections.select('remote-2'); await connections.select('remote-1'); });
+  assert.equal(stopped, null);
+  assert.deepEqual(requests, ['POST /api/v1/actions']);
+});
+
+test('lock AFK never retries an ordinary refusal or an ambiguous transport failure', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }), findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [{ id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null }] }),
+    save: async () => undefined,
+  });
+  await connections.start();
+  const { setOperatorAway } = await import('../electron/lockAfk.ts');
+  for (const lost of [false, true]) {
+    let sends = 0;
+    const response = await setOperatorAway('mj://app', connections, async () => {
+      sends++;
+      if (lost) throw new Error('response lost');
+      return new Response(null, { status: 503 });
+    }, () => true, async () => {});
+    assert.equal(response?.status, lost ? 502 : 503);
+    assert.equal(sends, 1);
+  }
+});
+
+test('lock AFK reports when local rediscovery cannot restore the target', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => { throw new Error('discovery unavailable'); }, env: process.env,
+    load: async () => ({ activeId: 'local', remotes: [] }), save: async () => undefined,
+  });
+  await connections.start();
+  let target: { origin: string; cookie: string | null } | null = { origin: 'http://localhost', cookie: null };
+  connections.target = () => target;
+  connections.refreshLocal = async () => { target = null; };
+  let sends = 0;
+  const { setOperatorAway } = await import('../electron/lockAfk.ts');
+  await assert.rejects(setOperatorAway('mj://app', connections, async (_url, init) => {
+    sends++;
+    if (init?.method === 'POST') return new Response(null, { status: 503, headers: { 'x-mj-upgrade': 'pending' } });
+    throw new Error('daemon stopped');
+  }, connections.selectionScope(), async () => {}), /discovery unavailable/);
+  assert.equal(sends, 2);
+});
+
+test('lock AFK safely rediscovers a local daemon while probing the upgrade', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => { throw new Error('discovery unavailable'); }, env: process.env,
+    load: async () => ({ activeId: 'local', remotes: [] }), save: async () => undefined,
+  });
+  await connections.start();
+  let target = { origin: 'http://old.invalid', cookie: null as string | null };
+  connections.target = () => target;
+  connections.refreshLocal = async () => { target = { origin: 'http://new.invalid', cookie: null }; };
+  const calls: string[] = [];
+  const { setOperatorAway } = await import('../electron/lockAfk.ts');
+  const response = await setOperatorAway('mj://app', connections, async (url, init) => {
+    calls.push(`${init?.method} ${url}`);
+    if (calls.length === 1) return new Response(null, { status: 503, headers: { 'x-mj-upgrade': 'pending' } });
+    if (calls.length === 2) throw new Error('old daemon stopped');
+    return new Response(null, { status: 204 });
+  }, connections.selectionScope(), async () => {});
+  assert.equal(response?.status, 204);
+  assert.deepEqual(calls, ['POST http://old.invalid/api/v1/actions', 'GET http://old.invalid/', 'GET http://new.invalid/', 'POST http://new.invalid/api/v1/actions']);
+});

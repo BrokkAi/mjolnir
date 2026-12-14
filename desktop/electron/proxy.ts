@@ -133,7 +133,7 @@ export async function forward(request: Request, connections: Connections, fetchI
     if (request.signal.aborted) throw error;
     // The daemon may already have applied a scoped mutation. Only an explicit
     // refusal (above) authorizes replay, even when setting a boolean.
-    if (scope || !connections.activeIsLocal) {
+    if ((scope && request.method !== 'GET' && request.method !== 'HEAD') || !connections.activeIsLocal) {
       return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
     }
     // Nothing answered at the local address: the daemon stopped, or restarted

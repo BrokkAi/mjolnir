@@ -72,7 +72,17 @@ export interface ConnectionsOptions {
 
 export class Connections {
   private readonly options: ConnectionsOptions;
-  private activeId: string | null = null;
+  private selection: { id: string | null } = { id: null };
+  private get activeId(): string | null { return this.selection.id; }
+  private set activeId(id: string | null) {
+    if (id !== this.selection.id) this.selection = { id };
+  }
+
+  /** The selection cannot become current again after switching away and back. */
+  selectionScope(): () => boolean {
+    const selected = this.selection;
+    return () => this.selection === selected;
+  }
   private remotes: StoredConnection[] = [];
   private local: Target | null = null;
   private localError: string | null = null;

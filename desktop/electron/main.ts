@@ -17,6 +17,7 @@ import { DesktopPrefsStore } from './prefs.ts';
 import { WindowStateStore, resolveInitialBounds, clampZoomLevel, windowAppearanceFor, ZOOM_STEP } from './windowState.ts';
 import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
 import { CrashRecoveryTracker } from './crashRecovery.ts';
+import { setOperatorAway } from './lockAfk.ts';
 
 const SCHEME = 'mj';
 const APP_ORIGIN = `${SCHEME}://app`;
@@ -527,7 +528,7 @@ function registerIpc(): void {
   });
   ipcMain.handle('mj:remove', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
-    const wasActive = connections.state().activeId === id;
+    const wasActive = connections.selectedId === id;
     await connections.remove(id);
     if (wasActive) window?.webContents.reload();
   });
@@ -662,15 +663,8 @@ async function setOperatorAwayFromMain(): Promise<void> {
   try {
     // A screen lock belongs to the daemon selected when it happened.
     if (connections.selectedId === null) await connections.start();
-    const id = connections.selectedId;
-    const request = new Request(`${APP_ORIGIN}/api/v1/actions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'set-operator-away', away: true }),
-    });
-    const response = await forward(request, connections, daemonFetch, {
-      current: () => id === connections.selectedId,
-    });
+    const response = await setOperatorAway(APP_ORIGIN, connections, daemonFetch, connections.selectionScope());
+    if (!response) return;
     if (response.ok) {
       await response.body?.cancel();
       return;

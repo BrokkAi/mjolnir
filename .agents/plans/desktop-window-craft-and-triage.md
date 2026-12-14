@@ -23,6 +23,7 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 - [x] Addressed window review findings. Native controls share the Window Controls Overlay insets across platforms. Restored windows fit the display with greatest overlap. Desktop streaming stays active in the background. Wake reconnects only known terminal IDs. Main sends lock AFK through the proxy, checking connection selection on each attempt and displaying failures.
 - [x] Added syntax highlighting to the desktop Changes panel. A worker tokenizes each visible hunk's old and new sides independently using lowlight. The renderer paints plain text immediately, then applies token colors with React spans. Unknown file types keep their plain text.
 - [x] At the third review check-in, the owner selected recovery fixes and syntax highlighting together. The stream now keeps a fresh snapshot requirement until a snapshot succeeds. Renderer recovery uses the active page. Scoped actions retry only on explicit refusal.
+- [x] Shared the viewer's upgrade wait with lock-to-AFK. A marked 503 allows another attempt after a read-only readiness probe. Switching connections invalidates the pending request even if the user switches back.
 
 ## Surprises & Discoveries
 
@@ -59,7 +60,7 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 
 ## Outcomes & Retrospective
 
-(To be completed at milestone completion.)
+In an isolated Linux Electron run, the Changes panel rendered a Go keyword in both light and dark theme colors. After a forced renderer crash the app reopened Settings at the same URL. A separate test against the real Go daemon exercised sign-in and reconnection after a daemon stop. Native Windows and macOS behavior still needs verification on those platforms.
 
 ## Context and Orientation
 

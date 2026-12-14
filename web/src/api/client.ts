@@ -1,3 +1,4 @@
+import { isUpgradeRefusal, waitForUpgrade } from './upgrade';
 import { resolveSessionInterned, type ViewerSessionsQuery, type ViewerSessionsResponse, type ViewerSessionsPage } from './types';
 // HTTP transport for the Mjolnir viewer API.
 //
@@ -109,8 +110,6 @@ export interface ApiRequest {
   signal?: AbortSignal;
 }
 
-const UPGRADE_POLL_MS = 250;
-
 function withQuery(path: string, query: ApiRequest['query']): string {
   if (!query) return path;
   const params = new URLSearchParams();
@@ -123,48 +122,9 @@ function withQuery(path: string, query: ApiRequest['query']): string {
   return text ? `${path}?${text}` : path;
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason);
-      return;
-    }
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer);
-        reject(signal.reason);
-      },
-      { once: true },
-    );
-  });
-}
-
 /** Read a body nobody needs to its end so Chromium does not report an aborted fetch. */
 async function drain(response: Response): Promise<void> {
   await response.arrayBuffer().catch(() => {});
-}
-
-/** Wait out an upgrade handoff; stops early once the request's sign-in ends. */
-async function waitForUpgrade(signal: AbortSignal | undefined, current: () => boolean): Promise<void> {
-  if (!current()) return;
-  hooks.onUpgrade(true);
-  try {
-    for (;;) {
-      await sleep(UPGRADE_POLL_MS, signal);
-      if (!current()) return;
-      try {
-        const probe = await fetch('/', { signal, cache: 'no-store' });
-        await drain(probe);
-        if (probe.ok && probe.headers.get('x-mj-upgrade') !== 'pending') return;
-      } catch (error) {
-        if (signal?.aborted) throw error;
-      }
-    }
-  } finally {
-    if (current()) hooks.onUpgrade(false);
-  }
 }
 
 /**
@@ -196,10 +156,17 @@ async function send<T>(path: string, request: ApiRequest, read: (response: Respo
     // A request its owner cancelled while the body drained decides nothing,
     // and one whose sign-in has ended speaks for no one: neither raises the
     // upgrade banner or signs the viewer out.
-    if (response.status === 503 && response.headers.get('x-mj-upgrade') === 'pending') {
+    if (isUpgradeRefusal(response)) {
       await drain(response);
       request.signal?.throwIfAborted();
-      await waitForUpgrade(request.signal, current);
+      if (current()) {
+        hooks.onUpgrade(true);
+        try {
+          await waitForUpgrade(() => fetch('/', { signal: request.signal, cache: 'no-store' }), current, request.signal);
+        } finally {
+          if (current()) hooks.onUpgrade(false);
+        }
+      }
       // Never resend under a later sign-in; fail as that sign-in's requests do.
       if (!current()) throw new ApiError(t('unauthorized'), 401);
       continue;
