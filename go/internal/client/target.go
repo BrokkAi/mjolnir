@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // DefaultImage is the session image used when nothing names another. Session
@@ -26,15 +27,11 @@ func ManagedWorktreeTarget(template core.TargetTemplate) (core.ManagedWorktreeTa
 		return core.ManagedWorktreeTargetLocal{}, nil
 	case core.TargetTemplateSshBare:
 		ssh := template.SSH
-		destination := ssh.Host
-		if ssh.User != nil {
-			destination = *ssh.User + "@" + ssh.Host
-		}
 		// The same arguments the controller's SSH backend uses. Only the
 		// location they name (see core.ManagedWorktreeTarget.SameLocation)
 		// decides whether a resume stays put.
-		sshArgs := core.SSHArgsWithIdentity(ssh.ExtraArgs, ssh.IdentityFile)
-		return core.ManagedWorktreeTargetSsh{Destination: destination, SSHArgs: sshArgs, Os: ssh.Os}, nil
+		target := core.SshTargetFromSshConnection(&ssh)
+		return core.ManagedWorktreeTargetSsh{Destination: target.Destination, SSHArgs: target.SSHArgs, Os: target.Os}, nil
 	default:
 		return nil, errors.New("managed raw worktrees require a bare target")
 	}
@@ -114,13 +111,13 @@ func ResumeCompatibilityWithCheckout(
 				(placement.kind == checkoutPlacementSSHBare && !targetLocal) {
 				return ResumePlanInPlace, nil
 			}
-			return 0, fmt.Errorf("this session opens %s directly on its host; resume it on the same kind of bare target", directory)
+			return 0, checkoutResumeRefusal(placement, directory)
 		}
 		if session.Project != nil && session.Project.PrimaryIsPlainDirectory() {
 			if placement.kind == checkoutPlacementSSHBare {
-				return 0, fmt.Errorf("this session opens %s on an SSH host; resume it on a bare target there", directory)
+				return 0, checkoutResumeRefusal(placement, directory)
 			}
-			return 0, fmt.Errorf("%s is a directory project without a committed Git checkout; resume it on a local bare target", directory)
+			return 0, core.RefusalUnusableMsg(l10n.Msg("%s is a directory project without a committed Git checkout; resume it on a local bare target", directory))
 		}
 		// A checkout on this machine can become an isolated workspace: the
 		// resume re-snapshots it against its own network remote. Whether the
@@ -129,25 +126,25 @@ func ResumeCompatibilityWithCheckout(
 		if placement.kind == checkoutPlacementLocalBare {
 			return ResumePlanRawToWorkspace, nil
 		}
-		return 0, fmt.Errorf("this session opens %s on an SSH host; resume it on a bare target there", directory)
+		return 0, checkoutResumeRefusal(placement, directory)
 	}
 	resumeTarget, err := ManagedWorktreeTarget(target)
 	if err == nil {
 		if resumeTarget.SameLocation(worktree.Target) {
 			return ResumePlanInPlace, nil
 		}
-		return 0, fmt.Errorf("this session's working tree lives on %s; resume it there", managedWorktreeLocation(worktree.Target))
+		return 0, core.RefusalUnusableMsg(l10n.Msg("this session's working tree lives on %s; resume it there", managedWorktreeLocation(worktree.Target)))
 	}
 	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); !local {
-		return 0, fmt.Errorf("this session works directly in %s on %s; resume it on a bare target there",
-			directory, managedWorktreeLocation(worktree.Target))
+		return 0, core.RefusalUnusableMsg(l10n.Msg("this session works directly in %s on %s; resume it on a bare target there",
+			directory, managedWorktreeLocation(worktree.Target)))
 	}
 	// A whole managed worktree on this machine converts: the resume
 	// re-snapshots it against the owning checkout's network remote.
 	if targetPathEqual(worktree.WorktreeRoot, projectDirectory) {
 		return ResumePlanRawToWorkspace, nil
 	}
-	return 0, fmt.Errorf("this session opens %s, a subdirectory of its checkout; resume it on a bare target", directory)
+	return 0, core.RefusalUnusableMsg(l10n.Msg("this session opens %s, a subdirectory of its checkout; resume it on a bare target", directory))
 }
 
 type checkoutPlacementKind int
@@ -169,6 +166,7 @@ type recordedCheckoutPlacement struct {
 	// locator or runtime settings rather than today's template.
 	recorded bool
 	kind     checkoutPlacementKind
+	host     string
 }
 
 // recordedCheckoutPlacementOf asks the recorded placement where the checkout
@@ -177,13 +175,15 @@ type recordedCheckoutPlacement struct {
 // back to the configured template, as backfillTargetRuntime does.
 func recordedCheckoutPlacementOf(session *core.SessionRecord, config *core.Config) recordedCheckoutPlacement {
 	if session.Target != nil {
-		switch session.Target.(type) {
+		switch target := session.Target.(type) {
 		case core.TargetLocatorLocalBare:
 			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementLocalBare}
 		case core.TargetLocatorSshBare:
-			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare}
+			host := core.SshTargetFromSshConnection(&core.SshConnection{Host: target.Host}).Destination
+			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare, host: host}
 		case core.TargetLocatorSshHostBare:
-			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare}
+			host := core.SshTargetFromSshConnection(&core.SshConnection{Host: target.Host}).Destination
+			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare, host: host}
 		default:
 			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementOther}
 		}
@@ -195,8 +195,9 @@ func recordedCheckoutPlacementOf(session *core.SessionRecord, config *core.Confi
 				return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementLocalBare}
 			}
 		case core.TargetTemplateSshBare{}.KindName():
-			if _, ok := runtime.Connection.(core.TargetConnectionSsh); ok {
-				return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare}
+			if connection, ok := runtime.Connection.(core.TargetConnectionSsh); ok {
+				host := core.SshTargetFromSshConnection(&connection.SSH).Destination
+				return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare, host: host}
 			}
 		default:
 		}
@@ -213,6 +214,16 @@ func recordedCheckoutPlacementOf(session *core.SessionRecord, config *core.Confi
 		}
 	}
 	return recordedCheckoutPlacement{}
+}
+
+func checkoutResumeRefusal(placement recordedCheckoutPlacement, directory string) core.Refusal {
+	if placement.recorded && placement.kind == checkoutPlacementLocalBare {
+		return core.RefusalUnusableMsg(l10n.Msg("this session opens %s on this machine; resume it on a local bare target", directory))
+	}
+	if placement.recorded && placement.kind == checkoutPlacementSSHBare && placement.host != "" {
+		return core.RefusalUnusableMsg(l10n.Msg("this session opens %s on %s; resume it on a bare target on that host", directory, placement.host))
+	}
+	return core.RefusalUnusableMsg(l10n.Msg("this session opens %s on the machine it last ran on; resume it on a bare target on that machine", directory))
 }
 
 // resumeNeedsDaemonDecision is whether a raw checkout attached on another
@@ -300,11 +311,12 @@ func workspaceToRawCompatibility(session *core.SessionRecord, config *core.Confi
 	return ResumePlanWorkspaceToRaw, nil
 }
 
-// managedWorktreeLocation is where a managed worktree's checkout physically
-// lives, in words a user reads.
-func managedWorktreeLocation(target core.ManagedWorktreeTarget) string {
+// managedWorktreeLocation is the location argument for a managed worktree
+// refusal. A local location is a message so the reader's language can word it;
+// an SSH destination is literal data.
+func managedWorktreeLocation(target core.ManagedWorktreeTarget) any {
 	if ssh, ok := target.(core.ManagedWorktreeTargetSsh); ok {
 		return ssh.Destination
 	}
-	return "this machine"
+	return l10n.Msg("this machine")
 }

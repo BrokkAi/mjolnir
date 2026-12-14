@@ -92,6 +92,9 @@ release_tag='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 version="$(sed -n 's/^const PackageVersion = "\(.*\)"$/\1/p' "$go_dir/internal/core/worker_build.go")"
 [[ "$version" == "${tag#v}" ]] ||
 	fail "the Go PackageVersion is $version, not ${tag#v}; the release commit must set it to the tag's version"
+release_image="$(sed -n 's/^const ContainerImageRepository = "\(.*\)"$/\1/p' "$go_dir/internal/core/config.go")"
+[[ -n "$release_image" ]] || fail "cannot read ContainerImageRepository from $go_dir/internal/core/config.go"
+release_image="$release_image:$version"
 [[ -s "$notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt" ]] ||
 	fail "$notices has no SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt"
 
@@ -146,14 +149,22 @@ check() {
 	grep -qx $'\tbuild\tvcs.revision='"$commit" <<<"$info" || fail "$1 is not built from $commit"
 }
 
-# check_release_identity <mj>: the linker was told this is a release and
-# which daemon image the release names. Both travel in one -ldflags argument
-# that holds quotes, `=` and `/`, which Git Bash must hand to Go untouched.
+# check_release_identity <mj>: ask the built mj which release channel and
+# daemon image the linker stamped. -trimpath leaves -ldflags out of the build
+# information, so go version -m cannot report them; asking the binary also
+# catches a shell that changed the quoted linker flags before Go received them.
 check_release_identity() {
-	local flags
-	flags="$(go version -m "$1" | grep $'^\tbuild\t-ldflags=')" || fail "$1 records no linker flags"
-	grep -q "buildChannel=release'" <<<"$flags" || fail "$1 is not a release build"
-	grep -q "ReleaseContainerImage=[^' ]*:$version'" <<<"$flags" ||
+	local info image expected_image
+	info="$("$1" build-info | tr -d '\r')" || fail "$1 could not report its build info"
+	grep -qx 'channel=release' <<<"$info" || fail "$1 is not a release build"
+	image="$(sed -n 's/^image=//p' <<<"$info")"
+	expected_image="$release_image"
+	if [[ -n "${MJ_DAEMON_IMAGE-}" ]]; then
+		expected_image="$MJ_DAEMON_IMAGE"
+	fi
+	[[ "$image" == "$expected_image" ]] ||
+		fail "$1 names daemon image '$image', not '$expected_image'"
+	[[ "$image" == *":$version" ]] ||
 		fail "$1 does not name the daemon image of $version"
 }
 
@@ -210,7 +221,6 @@ for target in $archives; do
 
 	build "$goos" "$goarch" mj "$bundle/mj$exe"
 	check "$bundle/mj$exe" "$goos" "$goarch"
-	check_release_identity "$bundle/mj$exe"
 
 	# The dictation helper records through miniaudio, which needs cgo; it
 	# loads the system's audio library at run time, so no audio headers are
@@ -237,7 +247,7 @@ for target in $archives; do
 	command -v "${cc%% *}" >/dev/null || fail "${cc%% *} is needed to build mj-voice-worker for $goos/$goarch"
 	say "building mj-voice-worker for $goos/$goarch"
 	CGO_ENABLED=1 GOOS="$goos" GOARCH="$goarch" CC="$cc" \
-		go -C "$go_dir/voice-worker" build -buildvcs=true -o "$bundle/mj-voice-worker$exe" .
+		go -C "$go_dir/voice-worker" build -buildvcs=true -trimpath -o "$bundle/mj-voice-worker$exe" .
 	check "$bundle/mj-voice-worker$exe" "$goos" "$goarch"
 
 	for worker in "$workers"/mj-worker-*; do
@@ -273,6 +283,10 @@ for target in $archives; do
 		reported="$("$bundle/mj$exe" --version)"
 		reported=${reported%$'\r'}
 		[[ "$reported" == "mj $version" ]] || fail "mj --version printed '$reported', not 'mj $version'"
+		# Check the release identity on the runnable archive. Cross-compiled
+		# archives cannot run on this host; build.sh stamps every archive with
+		# the same linker flags and environment.
+		check_release_identity "$bundle/mj$exe"
 		native=""
 		case "$goos" in
 		linux) native="$bundle/mj-worker-${triple%-gnu}-musl" ;;
