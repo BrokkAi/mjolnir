@@ -261,7 +261,7 @@ type runtimeStateOwner struct {
 	configSnapshot   core.SharedSnapshot[core.Config]
 	configKeys       map[string]string
 	lifecycle        map[string]*activeLifecycle
-	lifecycleIntents map[string][]*arcIdentity
+	lifecycleIntents map[string][]*lifecycleTicket
 	// Children with input being routed to them, by count: a park refuses
 	// while one is held (HoldChildInput).
 	inputRouting map[string]int
@@ -703,7 +703,7 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 		configKeys:          core.DaemonCapabilityKeys(&controllerArg.Config),
 		controllerField:     controllerArg,
 		lifecycle:           map[string]*activeLifecycle{},
-		lifecycleIntents:    map[string][]*arcIdentity{},
+		lifecycleIntents:    map[string][]*lifecycleTicket{},
 		sessionGate:         core.NewRecoveryGate(),
 		indexes:             indexes,
 		relaySessions:       map[string]struct{}{},

@@ -364,7 +364,7 @@ func (r *RuntimeState) admitLifecycleMode(ctx context.Context, sessionID string,
 func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, acceptance lifecycleAcceptance, mode admissionMode, permanentClose bool, work lifecycleWork) (startedLifecycle, error) {
 	revisions := r.revisions.subscribe()
 	defer revisions.Close()
-	ticket := new(arcIdentity)
+	ticket := &lifecycleTicket{origin: start.origin}
 	// Dropping a cancelled request removes its intent and wakes its successor.
 	queued := &lifecycleIntent{state: r, sessionID: sessionID, ticket: ticket}
 	defer queued.Drop()
@@ -381,7 +381,8 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 			}
 		}
 		if start.origin == core.LifecycleOriginAutomatic {
-			_, intended := owner.lifecycleIntents[sessionID]
+			queue := owner.lifecycleIntents[sessionID]
+			intended := len(queue) > 0
 			if mode == admissionModeHousekeepingPark {
 				active, running := owner.lifecycle[sessionID]
 				admission := core.ParkAdmissionOf(&core.ParkAdmissionInput{
@@ -394,14 +395,21 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 					return &parkDeferred{}
 				}
 			}
-			if intended && !start.queueAutomatic {
+			personWaiting := false
+			for _, pending := range queue {
+				if pending.origin == core.LifecycleOriginPerson {
+					personWaiting = true
+					break
+				}
+			}
+			if personWaiting && !start.queueAutomatic {
 				return fmt.Errorf("a person's lifecycle request is waiting for session %s", sessionID)
 			}
 		}
 		queue := owner.lifecycleIntents[sessionID]
 		if preempt {
 			// Destroy is the escape hatch, ahead of ordinary FIFO intents.
-			queue = append([]*arcIdentity{ticket}, queue...)
+			queue = append([]*lifecycleTicket{ticket}, queue...)
 		} else {
 			queue = append(queue, ticket)
 		}
@@ -1791,10 +1799,14 @@ func (l *lifecycleAdmission) Drop() {
 
 // Arrival order lives with the lifecycle registry. Dropping a cancelled
 // request removes its intent and wakes its successor.
+type lifecycleTicket struct {
+	origin core.LifecycleOrigin
+}
+
 type lifecycleIntent struct {
 	state     *RuntimeState
 	sessionID string
-	ticket    *arcIdentity
+	ticket    *lifecycleTicket
 }
 
 // Rust: `Drop::drop`.

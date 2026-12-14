@@ -189,18 +189,12 @@ func supervisedChildSpawnWithStdio(command *exec.Cmd, piped bool) (*SupervisedCh
 	}
 	command.Stderr = writer
 	prepareOwnedGroup(command)
-	err = SpawnChild(command)
+	job, err := spawnOwnedChild(command)
 	_ = writer.Close()
 	closeAll(childEnds...)
 	if err != nil {
 		closeAll(reader, stdin, stdout)
 		return nil, nil, nil, fmt.Errorf("start supervised subprocess: %w", err)
-	}
-	job, err := childJobAttach(command.Process)
-	if err != nil {
-		killAndReap(command)
-		closeAll(reader, stdin, stdout)
-		return nil, nil, nil, err
 	}
 	group := NewProcessGroupGuard(command.Process.Pid)
 	child := &SupervisedChild{stop: make(chan struct{}), done: make(chan struct{})}
@@ -563,13 +557,9 @@ func Capture(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
 	command.Stdin = nil
 	command.Stdout, command.Stderr = &stdout, &stderr
 	prepareOwnedGroup(command)
-	if err := SpawnChild(command); err != nil {
-		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
-	}
-	job, err := childJobAttach(command.Process)
+	job, err := spawnOwnedChild(command)
 	if err != nil {
-		killAndReap(command)
-		return ProcessOutput{}, err
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
 	}
 	defer job.close()
 	group := NewProcessGroupGuard(command.Process.Pid)
@@ -638,19 +628,13 @@ func captureWithInputStdio(ctx context.Context, command *exec.Cmd, input []byte,
 		command.Stdout = output
 	}
 	prepareOwnedGroup(command)
-	err = SpawnChild(command)
+	job, err := spawnOwnedChild(command)
 	_ = stdinRead.Close()
 	pipes.closeWriteEnds()
 	defer pipes.closeReadEnds()
 	if err != nil {
 		_ = stdinWrite.Close()
 		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
-	}
-	job, err := childJobAttach(command.Process)
-	if err != nil {
-		_ = stdinWrite.Close()
-		killAndReap(command)
-		return ProcessOutput{}, err
 	}
 	defer job.close()
 	group := NewProcessGroupGuard(command.Process.Pid)
@@ -733,13 +717,9 @@ func CaptureWithStdoutFile(ctx context.Context, command *exec.Cmd) (ProcessOutpu
 	command.Stdin = nil
 	command.Stdout, command.Stderr = stdoutFile, &stderr
 	prepareOwnedGroup(command)
-	if err := SpawnChild(command); err != nil {
-		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
-	}
-	job, err := childJobAttach(command.Process)
+	job, err := spawnOwnedChild(command)
 	if err != nil {
-		killAndReap(command)
-		return ProcessOutput{}, err
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
 	}
 	defer job.close()
 	group := NewProcessGroupGuard(command.Process.Pid)
@@ -806,13 +786,9 @@ func RunForwardedWithOptionalStdoutFile(ctx context.Context, command *exec.Cmd, 
 	}
 	command.Stdin = nil
 	prepareOwnedGroup(command)
-	if err := SpawnChild(command); err != nil {
-		return nil, fmt.Errorf("start forwarded subprocess: %w", err)
-	}
-	job, err := childJobAttach(command.Process)
+	job, err := spawnOwnedChild(command)
 	if err != nil {
-		killAndReap(command)
-		return nil, err
+		return nil, fmt.Errorf("start forwarded subprocess: %w", err)
 	}
 	defer job.close()
 	group := NewProcessGroupGuard(command.Process.Pid)
@@ -850,13 +826,9 @@ func RunToFileAsync(ctx context.Context, command *exec.Cmd, output *os.File) (*o
 	command.Stdin = nil
 	command.Stdout, command.Stderr = output, output
 	prepareOwnedGroup(command)
-	if err := SpawnChild(command); err != nil {
-		return nil, fmt.Errorf("start logged subprocess: %w", err)
-	}
-	job, err := childJobAttach(command.Process)
+	job, err := spawnOwnedChild(command)
 	if err != nil {
-		killAndReap(command)
-		return nil, err
+		return nil, fmt.Errorf("start logged subprocess: %w", err)
 	}
 	defer job.close()
 	group := NewProcessGroupGuard(command.Process.Pid)
@@ -902,18 +874,13 @@ func RunBoundedObserved(ctx context.Context, command *exec.Cmd, maxBytes int, ti
 		return ProcessOutput{}, fmt.Errorf("start bounded subprocess: %w", err)
 	}
 	prepareOwnedGroup(command)
-	err = SpawnChild(command)
+	job, err := spawnOwnedChild(command)
 	pipes.closeWriteEnds()
 	defer pipes.closeReadEnds()
 	if err != nil {
 		return ProcessOutput{}, fmt.Errorf("start bounded subprocess: %w", err)
 	}
 	spawned(command.Process.Pid)
-	job, err := childJobAttach(command.Process)
-	if err != nil {
-		killAndReap(command)
-		return ProcessOutput{}, err
-	}
 	group := NewProcessGroupGuard(command.Process.Pid)
 	var stdout, stderr boundedOutput
 	readers := pipes.readBoth(&stdout, &stderr, maxBytes)
@@ -1187,13 +1154,9 @@ func RunCapturingStdoutCancellable(ctx context.Context, command *exec.Cmd) (Proc
 	if foreground != nil {
 		defer foreground.Close()
 	}
-	if err := SpawnChild(command); err != nil {
-		return ProcessOutput{}, fmt.Errorf("spawn interactive command: %w", err)
-	}
-	job, err := childJobAttach(command.Process)
+	job, err := spawnOwnedChild(command)
 	if err != nil {
-		killAndReap(command)
-		return ProcessOutput{}, err
+		return ProcessOutput{}, fmt.Errorf("spawn interactive command: %w", err)
 	}
 	group := NewProcessGroupGuard(command.Process.Pid)
 	waited := make(chan waitResult, 1)

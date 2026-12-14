@@ -3,7 +3,7 @@
 // pending future) and the finish is unreachable; it refuses a checkpoint
 // capture's checkout quiescence.
 
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package worker
 
@@ -43,4 +43,9 @@ func (*FencedSuspendRequest) Error() string { return "suspend request may have b
 // managed checkout.
 func requestQuiescenceOnHost(string, string, string, []string, func(bool)) (*core.SuspendRequest, error) {
 	return nil, errors.New("managed checkout quiescence requires Linux or macOS")
+}
+
+// RequestSuspend retains the unsupported-platform refusal.
+func RequestSuspend(string, string, string, []string) error {
+	return errors.New("managed checkout quiescence requires Linux or macOS")
 }

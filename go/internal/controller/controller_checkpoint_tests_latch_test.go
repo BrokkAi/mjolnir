@@ -961,7 +961,14 @@ func TestEndingTheCheckpointLatchReturnsTheConnectionToItsActor(t *testing.T) {
 		}()
 
 		relayRoot := t.TempDir()
-		_, handle, relay, barrierCommandID, cursor := latchALiveCheckpoint(ctx, t, relayRoot, nil, ReleaseSupportSupported, false)
+		channels, handle, relay, barrierCommandID, cursor := latchALiveCheckpoint(ctx, t, relayRoot, nil, ReleaseSupportSupported, false)
+		t.Cleanup(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			controllerRelayLeaseRelease(relay)
+			shutdownLatchSessionManager(cleanupCtx, t, channels)
+			requireNoError(t, sessionruntime.RelayProxiesEndedForTest(cleanupCtx))
+		})
 
 		// Latch phase: the projection must be read at the exact ready cursor,
 		// so the actor cannot reach the relay at all.
@@ -1017,12 +1024,23 @@ func TestWorkspaceLeaseBlocksPromptsAndReleasesWithoutAdvancingRecovery(t *testi
 		ctx := context.Background()
 		installIsolatedWriter(t)
 		root := t.TempDir()
-		_, handle, relay, barrier, _ := latchALiveCheckpoint(ctx, t, root, nil, ReleaseSupportSupported, false)
+		channels, handle, relay, barrier, _ := latchALiveCheckpoint(ctx, t, root, nil, ReleaseSupportSupported, false)
+		relayReleased := false
+		t.Cleanup(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			if !relayReleased {
+				controllerRelayLeaseRelease(relay)
+			}
+			shutdownLatchSessionManager(cleanupCtx, t, channels)
+			requireNoError(t, sessionruntime.RelayProxiesEndedForTest(cleanupCtx))
+		})
 		releaseID, err := core.NewCommandID("release-initial")
 		requireNoError(t, err)
 		_, err = controllerRelayLeaseConnectionMut(&relay).Submit(ctx, releaseID, core.RelayCommandReleaseCheckpoint{BarrierCommandID: barrier})
 		requireNoError(t, err)
 		controllerRelayLeaseRelease(relay)
+		relayReleased = true
 		WaitUntilTheActorServesAgain(ctx, handle)
 		before := handle.CurrentView().Snapshot.Operational.Get().RecoveryFloorOrdinal
 		admission := store.SessionAdmission(handle.SessionID)

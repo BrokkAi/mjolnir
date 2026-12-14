@@ -188,10 +188,8 @@ func FenceDeadWorker(ctx context.Context, owner *store.WorkerPermit, executor co
 
 // FenceDeadWorkerUsingCandidate uses a staged worker when the installed one cannot read the fence.
 func FenceDeadWorkerUsingCandidate(ctx context.Context, owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string, candidate *PreparedWorkerBinary) error {
-	err := FenceDeadWorker(ctx, owner, executor, locator, root)
-	var required *launchfence.WorkerInstallRequired
-	if !errors.As(err, &required) || candidate == nil {
-		return err
+	if candidate == nil {
+		return FenceDeadWorker(ctx, owner, executor, locator, root)
 	}
 	executable, err := candidate.Executable()
 	if err != nil {
