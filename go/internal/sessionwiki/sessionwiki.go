@@ -2877,10 +2877,10 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 	return hits, nil
 }
 
-// textSearchMessageLimit is how many of the best-ranked message rows one text
-// search reads before it stops. A term common enough to pass this can miss
-// sessions whose only match ranks past it; the person narrows the query, as
-// with the resume dialog's own search.
+// textSearchMessageLimit is how many matching message rows from live sessions
+// one text search reads before it stops. The limit applies before Go chooses
+// each session's best score, so a common enough term can miss a live session
+// whose matches sit past it; the person narrows the query.
 const textSearchMessageLimit int64 = 20_000
 
 // SessionTextMatches is the live Mjolnir sessions whose user or agent
@@ -2891,7 +2891,7 @@ const textSearchMessageLimit int64 = 20_000
 // as blocking work.
 func SessionTextMatches(query string, live map[string]struct{}, userOnly bool) ([]client.SessionTextMatch, error) {
 	query = strings.TrimSpace(query)
-	if query == "" {
+	if query == "" || len(live) == 0 {
 		return []client.SessionTextMatch{}, nil
 	}
 	connection, err := readableIndex()
@@ -2910,6 +2910,9 @@ func SessionTextMatches(query string, live map[string]struct{}, userOnly bool) (
 }
 
 func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, userOnly bool, ownership *topLevelSnapshot) ([]client.SessionTextMatch, error) {
+	if len(live) == 0 {
+		return []client.SessionTextMatch{}, nil
+	}
 	if err := ensureSearchTokenizer(conn); err != nil {
 		return nil, err
 	}
@@ -2917,24 +2920,32 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 	if !ok {
 		return []client.SessionTextMatch{}, nil
 	}
-	type textMatchRow struct{ sessionID, path, role, kind string }
+	liveIDs, err := core.SerdeJSON(slices.Sorted(maps.Keys(live)))
+	if err != nil {
+		return nil, fmt.Errorf("encode live session IDs: %w", err)
+	}
+	type textMatchRow struct {
+		sessionID, path, role, kind string
+		score                       float64
+	}
 	var rows []textMatchRow
-	statement, err := conn.Prepare(`SELECT f.session_id, f.path, m.role, f.kind
+	statement, err := conn.Prepare(`SELECT f.session_id, f.path, m.role, f.kind, bm25(msgs)
          FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
          JOIN files f ON f.session_id = m.session_id
-         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') AND (?4 = 0 OR m.role = 'user') ORDER BY rank LIMIT ?3`)
+         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') AND (?4 = 0 OR m.role = 'user')
+           AND m.session_id IN (SELECT value FROM json_each(?5)) LIMIT ?3`)
 	if err != nil {
 		return nil, err
 	}
 	defer statement.Close()
-	result, err := statement.Query(fulltext, mjolnirTool, textSearchMessageLimit, sqlFlag(userOnly))
+	result, err := statement.Query(fulltext, mjolnirTool, textSearchMessageLimit, sqlFlag(userOnly), string(liveIDs))
 	if err != nil {
 		return nil, err
 	}
 	defer result.Close()
 	for result.Next() {
 		var row textMatchRow
-		if err := result.Scan(&row.sessionID, &row.path, &row.role, &row.kind); err != nil {
+		if err := result.Scan(&row.sessionID, &row.path, &row.role, &row.kind, &row.score); err != nil {
 			return nil, fmt.Errorf("search the indexed messages: %w", err)
 		}
 		rows = append(rows, row)
@@ -2942,28 +2953,38 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 	if err := result.Err(); err != nil {
 		return nil, fmt.Errorf("search the indexed messages: %w", err)
 	}
-	found := map[string]client.SessionTextMatchKind{}
-	order := []string{}
+	type bestMatch struct {
+		score float64
+		kind  client.SessionTextMatchKind
+	}
+	best := map[string]bestMatch{}
 	for _, row := range rows {
-		if _, isLive := live[row.sessionID]; !isLive || ownership.ownsIndexedChild(row.sessionID, row.path, mjolnirTool, row.kind) {
+		if ownership.ownsIndexedChild(row.sessionID, row.path, mjolnirTool, row.kind) {
 			continue
 		}
 		kind := client.SessionTextMatchKindAgent
 		if row.role == "user" {
 			kind = client.SessionTextMatchKindUser
 		}
-		existing, seen := found[row.sessionID]
-		if !seen {
-			order = append(order, row.sessionID)
+		existing, seen := best[row.sessionID]
+		if !seen || row.score < existing.score {
+			existing.score = row.score
 		}
-		if !seen || kind < existing {
-			found[row.sessionID] = kind
+		if !seen || kind < existing.kind {
+			existing.kind = kind
 		}
+		best[row.sessionID] = existing
 	}
-	matches := make([]client.SessionTextMatch, 0, len(found))
-	for _, sessionID := range order {
-		matches = append(matches, client.SessionTextMatch{SessionID: sessionID, Kind: found[sessionID]})
+	matches := make([]client.SessionTextMatch, 0, len(best))
+	for sessionID, match := range best {
+		matches = append(matches, client.SessionTextMatch{SessionID: sessionID, Kind: match.kind})
 	}
+	slices.SortFunc(matches, func(left, right client.SessionTextMatch) int {
+		if order := cmp.Compare(best[left.SessionID].score, best[right.SessionID].score); order != 0 {
+			return order
+		}
+		return cmp.Compare(left.SessionID, right.SessionID)
+	})
 	return matches, nil
 }
 

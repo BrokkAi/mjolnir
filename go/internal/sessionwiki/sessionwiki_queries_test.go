@@ -1250,6 +1250,25 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 	if !hasHit(preview) {
 		t.Fatalf("user-said preview must still hit with the filter: %+v", preview)
 	}
+
+	// A better-scoring non-live session must not enter the ranking or change
+	// the live sessions' order.
+	TagsTestingIndexRow(t, connection, "non-live", "mjolnir")
+	queryTestInsertMessage(t, connection, "non-live", "user", "quokka")
+	all, err = textMatchesIn(connection, "quokka", live, false, &topLevelSnapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTextMatches(t, all, textSearchMatches(
+		"user-said", client.SessionTextMatchKindUser,
+		"assistant-only", client.SessionTextMatchKindAgent,
+	))
+	// A nil connection proves that no live IDs returns before querying.
+	none, err := textMatchesIn(nil, "quokka", nil, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTextMatches(t, none, textSearchMatches())
 }
 
 func mapsEqualKeys(left, right map[string]struct{}) bool {
