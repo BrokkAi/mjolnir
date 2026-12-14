@@ -24,6 +24,7 @@ When moving a session, choose an account the same way as in Create. Pick a provi
 - [x] (2026-12-14) Kept the resolved browser account during a provider refresh and validated the exact terminal account before submission. Browser and focused Go tests passed, including cancellation and changes during the terminal handoff.
 - [x] (2026-12-14) Received approval to check automatic provider selection in the daemon when it accepts the Move.
 - [x] (2026-12-14) Submitted the prepared account, provider, queue choice, and interruption consent together. Focused checks verified that the daemon rejects a changed provider before acceptance and that the browser and desktop lock the submitted controls.
+- [x] (2026-12-14) Checked the current profile under the Settings configuration lock through acceptance. Focused tests passed for a mid-preflight account disable and a same-provider home change. Prepare refusals now refresh the browser and desktop picker, with regression coverage for provider changes that leave the catalog key unchanged.
 - [ ] Complete integrated validation and review, then push the current branch to `origin/master`.
 
 ## Surprises & Discoveries
@@ -51,6 +52,8 @@ Review after the Settings fix found that a provider can remain offered even afte
 The next review found that an unrelated browser catalog update could still draw again, and that terminal confirmation could see a cached provider after preparation. Catalog refresh now validates the selected account by ID. Terminal confirmation performs a cancellable read-only check while the wizard owns the preparation, then submits the checked preparation through the existing lifecycle path.
 
 The next review found two gaps in separate confirmation validation. Browser queue and interruption controls could change during the lookup, and membership could change between the lookup and admission in any interface. One Move request now carries the reviewed choices and expected provider to the daemon's existing acceptance checks.
+
+Review of daemon admission found that a Settings change during preflight could invalidate the controller's loaded profile configuration. The acceptance check must read current configuration under the lock that Settings uses and hold it through durable acceptance. A browser Prepare refusal also needs to refresh provider discovery so the new group becomes available in the same Move wizard.
 
 ## Decision Log
 
@@ -85,7 +88,7 @@ Share the reviewer and workspace-root restriction through `go/internal/core/move
 
 Use the existing Add machine return record in `go/internal/tui/wizards_dashboard_targets.go` to carry the profile choice while Settings is open. Observe config, availability, and provider discovery for that choice without advancing the wizard. Seed the rebuilt Move from the retained choice before deciding whether the profile step can be skipped. Cover both unchanged and removed choices, including removal and reappearance under the same ID. Preserve the browser's missing-choice state until explicit reselection as well.
 
-Send an optional expected provider in `core.MoveSessionRequest` for an automatic choice. Check the exact prepared account against the live provider in the admitted controller before accepting the Move. The existing read-only preparation check remains in place. Remove the separate confirmation lookup from all interfaces, lock the browser controls during submission, and use the typed provider refusal to require a fresh choice. Keep the prepared selection and stored recovery records in their existing format.
+Send an optional expected provider in `core.MoveSessionRequest` for an automatic choice. Check the exact prepared account against the live provider in the admitted controller before accepting the Move. Reuse the Settings configuration lock for that check and the durable acceptance write after preflight. The existing read-only preparation check remains in place. Remove the separate confirmation lookup from all interfaces, lock the browser controls during submission, and use the typed provider refusal to require a fresh choice. Refresh the browser provider list after either check rejects the account. Keep the prepared selection and stored recovery records in their existing format.
 
 ## Milestones
 
@@ -109,7 +112,7 @@ Canceling or retrying a provider lookup leaves the session intact. The lookup on
 
 Focused terminal tests passed with `go/scripts/go-dev test ./internal/tui -run 'Test.*(Move|Wizard|ProfilePicker)' -count=1`. The focused browser and Create/Move React suites passed with two and twenty tests respectively. The browser test uses Chromium against the fixture server and checks the concrete destination through the preparation handed to confirmation.
 
-The final web suite passed 492 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, eligibility propagation into viewer session detail, and preserving the destination through Add machine. A controller test changes a file-backed provider after confirmation preflight begins and verifies that the Move refuses admission without a durable operation, a changed session, or a source stop. Transport tests verify that both clients receive the refusal code. The full relevant Go suites, Go translation check, and `mj` compile passed on the prior integrated tree. Final terminal, CLI and server validation is in progress.
+The final web suite passed 493 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, eligibility propagation into viewer session detail, and preserving the destination through Add machine. Controller tests change a file-backed provider, disable the prepared account, or replace its home after confirmation preflight begins and verify that the Move refuses admission without a durable operation, a changed session, or a source stop. Transport tests verify that both clients receive the provider refusal code. The focused Go suites and `mj` compile passed on the final tree. Broader Go validation is in progress.
 
 ## Interfaces and Dependencies
 

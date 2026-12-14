@@ -258,6 +258,41 @@ describe('move session', () => {
     expect(selections).toBe(2);
   });
 
+  it('refreshes provider groups after a pinned Prepare rejects a file-backed provider change', async () => {
+    let lookups = 0;
+    const selectionRequests: Array<Record<string, unknown>> = [];
+    const prepared: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: ++lookups === 1 ? 'Anthropic' : 'OpenAI' } }),
+      '/api/v1/profiles/select': (_url, init) => {
+        const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        selectionRequests.push(request);
+        if (request.profile_id && request.provider === 'Anthropic') {
+          return new Response(JSON.stringify({ error: 'provider changed' }), { status: 409 });
+        }
+        return jsonResponse('p1');
+      },
+      '/api/v1/moves/prepare': (_url, init) => {
+        prepared.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
+    await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await screen.findByRole('button', { name: 'Auto (OpenAI)' });
+    expect(lookups).toBe(2);
+    expect(prepared).toHaveLength(0);
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    expect(selectionRequests[1]).toMatchObject({ provider: 'Anthropic', profile_id: 'p1', move_session_id: 's1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Auto (OpenAI)' }));
+    await screen.findByRole('button', { name: 'Auto (OpenAI) → p1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(prepared).toHaveLength(1));
+    expect(prepared[0].profile_id).toBe('p1');
+  });
+
   it('checks the pinned Auto account before preparing, then submits once with the expected provider', async () => {
     const pinned: Array<Record<string, unknown>> = [];
     const prepared: MoveSelection[] = [];
@@ -368,7 +403,9 @@ describe('move session', () => {
     let finish: (response: Response) => void = () => {};
     const prepared: MoveSelection[] = [];
     let started = false;
+    let lookups = 0;
     mockFetch({
+      '/api/v1/profiles/providers': () => { lookups++; return jsonResponse({ providers: { p1: 'Anthropic' } }); },
       '/api/v1/profiles/select': (_url, init) => {
         const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
         return request.profile_id ? new Promise<Response>(resolve => { started = true; finish = resolve; }) : jsonResponse('p1');
@@ -384,9 +421,11 @@ describe('move session', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(started).toBe(true));
     fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
-    await act(async () => finish(jsonResponse('p1')));
+    await act(async () => finish(new Response(JSON.stringify({ error: 'old failure' }), { status: 409 })));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     expect(prepared).toHaveLength(0);
+    expect(lookups).toBe(1);
+    expect(screen.queryByText(/old failure/)).not.toBeInTheDocument();
   });
 
   it('requires a fresh provider choice after disappearance during an Auto request', async () => {

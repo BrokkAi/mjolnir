@@ -396,7 +396,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         setReviewStale(false);
         setAcknowledge(false);
         picker.rejectSelection(describe(error));
-        picker.reload();
       }
       setMoveError(describe(error));
     } finally {
@@ -405,7 +404,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     }
   }, [
     preparation, preparing, profileValid, reviewStale, acknowledge, queueChoice, picker.autoProvider,
-    picker.rejectSelection, picker.reload, dispatchAction, pushToast, detail, sessionId, navigate,
+    picker.rejectSelection, dispatchAction, pushToast, detail, sessionId, navigate,
   ]);
 
   const canPrepare =

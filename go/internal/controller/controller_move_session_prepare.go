@@ -498,7 +498,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		none := core.MoveOutcome{}
 		prepared := &request.Preparation
 		id := prepared.Selection.SessionID
-		if err := c.validateMoveExpectedProvider(&prepared.Selection, request.ExpectedProvider); err != nil {
+		if _, err := validateMoveExpectedProvider(&c.Config, &prepared.Selection, request.ExpectedProvider); err != nil {
 			return none, err
 		}
 		started := time.Now()
@@ -639,13 +639,10 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		queue, lockedQueue := core.RetryQueue(request.Queue, retry)
 		updatesRetryPolicy := retry != nil &&
 			!prepareOptionalPolicyEqual(retry.Selection.Subagents, checked.Selection.Subagents)
-		// The source lease and queue checks can also wait. Check the live
-		// provider again immediately before accepting any Move intent.
-		if err := c.validateMoveExpectedProvider(&prepared.Selection, request.ExpectedProvider); err != nil {
-			return none, err
-		}
 		if retry == nil && moveChangesNothing(&source, &checked.Selection) {
-			if err := store.AcceptUnchangedMove(&checked.Selection); err != nil {
+			if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
+				return store.AcceptUnchangedMove(&checked.Selection)
+			}); err != nil {
 				return none, err
 			}
 			latest, err := store.LoadSessionRecord(id)
@@ -683,9 +680,6 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				case core.RetryRefusalQueueChanged:
 					return none, errors.New("queued work may already have run; retry with the original queue choice on the same destination")
 				}
-			}
-			if err := store.ClearMoveCancellationForRetry(id); err != nil {
-				return none, err
 			}
 			fingerprint, err := c.moveConfigurationFingerprint(&checked.Selection)
 			if err != nil {
@@ -732,7 +726,14 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		operation.CaptureContainerSettings(&source)
 		core.MoveMachineStep(&operation, core.MoveMachineEventAccepted(&checked, request.AcknowledgeInterruption))
-		if err := store.AcceptMoveOperation(&operation, retry == nil); err != nil {
+		if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
+			if retry != nil {
+				if err := store.ClearMoveCancellationForRetry(id); err != nil {
+					return err
+				}
+			}
+			return store.AcceptMoveOperation(&operation, retry == nil)
+		}); err != nil {
 			return none, err
 		}
 		onAccepted()
@@ -764,19 +765,42 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 	})
 }
 
-func (c *Controller) validateMoveExpectedProvider(selection *core.MoveSelection, expected core.QuotaProvider) error {
+func validateMoveExpectedProvider(config *core.Config, selection *core.MoveSelection, expected core.QuotaProvider) (core.HarnessProfile, error) {
 	if expected == nil {
-		return nil
+		return core.HarnessProfile{}, nil
 	}
 	id := ""
 	if selection.ProfileID != nil {
 		id = *selection.ProfileID
 	}
-	profile, enabled := c.Config.EnabledProfile(id)
-	if !enabled || profile.QuotaProvider() != expected {
-		return core.RefusalPreconditionf("Selected profile %s is no longer available. Choose a profile again.", id).WithCode(core.MoveProviderChangedCode)
+	profile, enabled := config.EnabledProfile(id)
+	if selection.ProfileID == nil || !enabled || profile.QuotaProvider() != expected {
+		return core.HarnessProfile{}, core.RefusalPreconditionf("Selected profile %s is no longer available. Choose a profile again.", id).WithCode(core.MoveProviderChangedCode)
 	}
-	return nil
+	return profile, nil
+}
+
+func (c *Controller) acceptMoveWithExpectedProvider(selection *core.MoveSelection, expected core.QuotaProvider, accept func() error) error {
+	if expected == nil {
+		return accept()
+	}
+	// Settings writes use this lock too. Keep it through acceptance so the
+	// selected profile cannot change after validation.
+	config, owner, err := core.ConfigLoadLocked()
+	if err != nil {
+		return err
+	}
+	defer owner.Close() //nolint:errcheck // config lock: closing releases the lock; nothing is written
+	profile, err := validateMoveExpectedProvider(&config, selection, expected)
+	if err != nil {
+		return err
+	}
+	id := *selection.ProfileID
+	prepared, ok := c.Config.EnabledProfile(id)
+	if !ok || !profile.Equal(prepared) {
+		return errors.New("session, pending work, or destination configuration changed; prepare and confirm Move again")
+	}
+	return accept()
 }
 
 // Rust: `Option<String>::clone`.

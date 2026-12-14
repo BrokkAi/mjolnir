@@ -29,20 +29,30 @@ import (
 
 type moveProviderChangeExecutor struct {
 	*RecordingProcessExecutor
-	t    *testing.T
-	path string
+	change func()
 }
 
 func (e *moveProviderChangeExecutor) StageStarted(stage core.ProvisionStage) {
 	if stage.Kind == core.ProvisionStageVerifying {
-		if err := os.WriteFile(e.path, []byte("model_provider = \"ollama\"\n"), 0o600); err != nil {
-			e.t.Fatal(err)
-		}
+		e.change()
 	}
 	e.RecordingProcessExecutor.StageStarted(stage)
 }
 
 func TestMoveRejectsChangedProviderAfterPreflightBeforeAcceptance(t *testing.T) {
+	testMoveRejectsChangedProviderAfterPreflight(t, "provider")
+}
+
+func TestMoveRejectsDisabledProfileAfterPreflightBeforeAcceptance(t *testing.T) {
+	testMoveRejectsChangedProviderAfterPreflight(t, "disabled")
+}
+
+func TestMoveRejectsChangedProfileHomeAfterPreflightBeforeAcceptance(t *testing.T) {
+	testMoveRejectsChangedProviderAfterPreflight(t, "home")
+}
+
+func testMoveRejectsChangedProviderAfterPreflight(t *testing.T, changeKind string) {
+	t.Helper()
 	skipLocalBareOnWindows(t)
 	if !taInChild(t, "MJ_MOVE_PROVIDER_CONFIRMATION_CHILD", core.TestWorkerExecutable()) {
 		return
@@ -52,13 +62,15 @@ func TestMoveRejectsChangedProviderAfterPreflightBeforeAcceptance(t *testing.T) 
 	fixture := TestFixturesInPlaceFixture(core.HarnessKindCodex, core.HarnessKindCodex)
 	defer fixture.Drop()
 	controller := &fixture.Controller
+	requireNoError(t, controller.Config.Save())
 	profile := controller.Config.Profiles[InPlaceDestinationProfile]
 	configPath := filepath.Join(profile.Home, "config.toml")
 	requireNoError(t, os.WriteFile(configPath, []byte(""), 0o600))
 	selection := InPlaceOperation(controller, InPlaceDestinationProfile).Selection
 	requireProviderRefusal := func(selection *core.MoveSelection) {
 		t.Helper()
-		refusal, ok := core.RefusalOf(controller.validateMoveExpectedProvider(selection, core.QuotaProviderOpenAI{}))
+		_, err := validateMoveExpectedProvider(&controller.Config, selection, core.QuotaProviderOpenAI{})
+		refusal, ok := core.RefusalOf(err)
 		if !ok {
 			t.Fatal("expected provider refusal")
 		}
@@ -79,7 +91,24 @@ func TestMoveRejectsChangedProviderAfterPreflightBeforeAcceptance(t *testing.T) 
 	requireNoError(t, err)
 	before, err := store.ReadDurableSessionRecord(selection.SessionID)
 	requireNoError(t, err)
-	executor := &moveProviderChangeExecutor{RecordingProcessExecutor: NewRecordingProcessExecutor(WorkerCheckpoint{}), t: t, path: configPath}
+	change := func() {
+		if changeKind == "provider" {
+			requireNoError(t, os.WriteFile(configPath, []byte("model_provider = \"ollama\"\n"), 0o600))
+			return
+		}
+		_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+			profile := config.Profiles[InPlaceDestinationProfile]
+			if changeKind == "disabled" {
+				profile.Enabled = false
+			} else {
+				profile.Home = t.TempDir()
+			}
+			config.Profiles[InPlaceDestinationProfile] = profile
+			return struct{}{}, nil
+		})
+		requireNoError(t, err)
+	}
+	executor := &moveProviderChangeExecutor{RecordingProcessExecutor: NewRecordingProcessExecutor(WorkerCheckpoint{}), change: change}
 	admission := store.SessionAdmission(selection.SessionID)
 	defer admission.Release()
 	channels := StartSourceRelayManager(ctx, worker.SeedSourceRelay(fixture.WorkerRoot))
@@ -88,12 +117,18 @@ func TestMoveRejectsChangedProviderAfterPreflightBeforeAcceptance(t *testing.T) 
 	_, err = controller.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, core.MoveSessionRequest{
 		Preparation: preparation, ExpectedProvider: core.QuotaProviderOpenAI{}, AcknowledgeInterruption: true,
 	}, nil, executor, &channels.Control, func() { accepted = true })
-	refusal, ok := core.RefusalOf(err)
-	if !ok {
-		t.Fatalf("expected coded refusal, got %v", err)
-	}
-	if code, ok := refusal.Code(); !ok || code != core.MoveProviderChangedCode {
-		t.Fatalf("refusal code %q, present %t", code, ok)
+	if changeKind == "home" {
+		if err == nil || !strings.Contains(err.Error(), "prepare and confirm Move again") {
+			t.Fatalf("expected reprepare refusal, got %v", err)
+		}
+	} else {
+		refusal, ok := core.RefusalOf(err)
+		if !ok {
+			t.Fatalf("expected coded refusal, got %v", err)
+		}
+		if code, ok := refusal.Code(); !ok || code != core.MoveProviderChangedCode {
+			t.Fatalf("refusal code %q, present %t", code, ok)
+		}
 	}
 	if accepted {
 		t.Fatal("changed provider was accepted")

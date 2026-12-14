@@ -177,6 +177,7 @@ export function useProfilePicker(
     generation.current += 1;
     setInvalidated({ sessionId: moveSessionId, choice });
     setError(reason);
+    setReload(value => value + 1);
   };
 
   return {
