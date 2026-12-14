@@ -23,6 +23,23 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
+func TestResolveSelectorValuePrefersValueOverDisplayName(t *testing.T) {
+	deepseek := schema.SessionConfigSelectOption{Value: "deepseek-flash", Name: "deepseek-flash"}
+	minimax := schema.SessionConfigSelectOption{Value: "m:minimax:deepseek-flash:v:thinking", Name: "DeepSeek-Flash"}
+	for _, values := range [][]schema.SessionConfigSelectOption{{deepseek, minimax}, {minimax, deepseek}} {
+		options := []schema.SessionConfigOption{{
+			ID: "model", Name: "Model",
+			Select: &schema.SessionConfigSelect{Options: values},
+		}}
+		for _, wanted := range []string{"deepseek-flash", "DEEPSEEK-FLASH"} {
+			got, ok, err := resolveSelectorValue(options, core.HarnessKindDsh, "model", wanted)
+			if err != nil || !ok || got != "deepseek-flash" {
+				t.Fatalf("order=%v wanted=%q: got %q, ok=%v, err=%v", values, wanted, got, ok, err)
+			}
+		}
+	}
+}
+
 // acpFeaturesSpec is a launch of command with the defaults these tests'
 // LaunchSpec literals share.
 func acpFeaturesSpec(command string, args []string, environment map[string]string, cwd string) LaunchSpec {

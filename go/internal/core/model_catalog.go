@@ -96,20 +96,29 @@ func ChoiceModelID(choice *SessionConfigChoice) string {
 // version.
 func ModelID(choices []SessionConfigChoice, wanted string) string {
 	wanted = strings.TrimSpace(wanted)
-	best, found := "", false
-	for i := range choices {
-		choice := &choices[i]
-		if !modelCatalogEqualFold(choice.Value, wanted) && !modelCatalogEqualFold(choice.Name, wanted) {
-			continue
+	resolveTier := func(matches func(*SessionConfigChoice) bool) (string, bool) {
+		best, found := "", false
+		for i := range choices {
+			choice := &choices[i]
+			if !matches(choice) {
+				continue
+			}
+			id := ChoiceModelID(choice)
+			// Rust's max_by keeps the last of equal maxima.
+			if !found || ModelVersionCmp(id, best) >= 0 {
+				best, found = id, true
+			}
 		}
-		id := ChoiceModelID(choice)
-		// Rust's max_by keeps the last of equal maxima.
-		if !found || ModelVersionCmp(id, best) >= 0 {
-			best, found = id, true
-		}
+		return best, found
 	}
-	if found {
-		return best
+	for _, matches := range []func(*SessionConfigChoice) bool{
+		func(choice *SessionConfigChoice) bool { return modelCatalogEqualFold(choice.Value, wanted) },
+		func(choice *SessionConfigChoice) bool { return ChoiceModelID(choice) == NormalizeModel(wanted) },
+		func(choice *SessionConfigChoice) bool { return modelCatalogEqualFold(choice.Name, wanted) },
+	} {
+		if best, found := resolveTier(matches); found {
+			return best
+		}
 	}
 	if isClaudeFamily(ASCIILowercase(wanted)) {
 		var bestChoice *SessionConfigChoice
