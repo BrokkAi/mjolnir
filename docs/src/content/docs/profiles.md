@@ -854,9 +854,12 @@ DEEPSEEK_API_KEY = { from_secret = "DEEPSEEK_API_KEY" }
 ```
 
 When detection adds a DSH profile and `secrets.toml` beside `config.toml`
-defines `DEEPSEEK_API_KEY`, it writes that `environment` entry for you. Managed
-setup does the same when the key is not already exported: it asks for the key,
-saves it to `secrets.toml`, and writes this entry.
+defines `DEEPSEEK_API_KEY`, it writes that `environment` entry for you. When no
+key is exported, managed setup for DSH or MiniMax Code asks for the key, saves it
+to `secrets.toml`, and writes this entry. Exporting the key is the other option
+and needs no profile entry. The daemon reads it from the environment it was
+started in, so export it before `mj`, or run `mj daemon restart` after exporting
+it in a new shell.
 
 The first three are the places DSH reads, so a session uses the key `dsh`
 itself uses. A DeepSeek account sign-in is not an API key: dsh-acp cannot send
