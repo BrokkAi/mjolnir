@@ -572,74 +572,19 @@ func spawnWorkspaceRename(
 }
 
 func spawnWorkspaceClose(generation uint64, workspaceID string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) *dashboardTask {
-	return spawnWorkspaceDelete(generation, workspaceID, updates, tracker, saveAckTimeout, func(ctx context.Context) error {
-		_, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (struct{}, error) {
-			return unit(api.CloseWorkspace(ctx, workspaceID))
-		})
-		return err
-	})
-}
-
-// The late listener keeps the response reachable after the bounded wait; loss
-// across dashboard exit or connection loss is tracked by #2135.
-func spawnWorkspaceDelete(generation uint64, workspaceID string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker, timeout time.Duration, work func(context.Context) error) *dashboardTask {
-	label := l10n.T("Deleting workspace…")
-	guard := tracker.Begin(label)
-	return spawnDashboardTask(func(ctx context.Context) {
-		defer guard.Release()
-		handle := core.Spawn(func() error { return work(ctx) })
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		late := false
-		select {
-		case <-handle.Done():
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			late = true
-			err := l10n.Errorf("%s: the daemon did not acknowledge the save within %d seconds; it may still complete. Reconnect to verify the saved state", label, int64(timeout/time.Second))
-			slog.Error("dashboard save was not confirmed", "operation", label, "error", err.Error())
-			report[dashboardIoUpdate](label, updates, dashboardIoUpdateWorkspaceManagement{generation: generation, err: err})
-			guard.Release()
-			select {
-			case <-handle.Done():
-			case <-ctx.Done():
-				return
-			}
-		}
-		err, joinErr := handle.Join(context.Background())
-		if joinErr != nil {
-			err = l10n.Errorf("%s task failed: %w", label, joinErr)
-		}
-		if err != nil && !dashboardExpectedRefusal(err) {
-			slog.Error("dashboard save was not confirmed", "operation", label, "error", err.Error())
-		}
-		result := workspaceManagementResult{}
-		if err == nil {
-			result.deletedWorkspaceID = &workspaceID
-		}
-		report[dashboardIoUpdate](label, updates, dashboardIoUpdateWorkspaceManagement{generation: generation, result: result, err: err, late: late})
-	})
-}
-
-// Refresh is read-only and begins after the delete acknowledgement was applied.
-func spawnWorkspaceRefreshAfterDelete(generation, revision uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnDashboardTask(func(ctx context.Context) {
-		timeout := saveAckTimeout
-		outcome := awaitTask(ctx, &timeout, func(ctx context.Context) ([]tui.WorkspaceManagementEntry, error) {
-			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) ([]tui.WorkspaceManagementEntry, error) {
-				return loadWorkspaceManagementEntries(ctx, api)
+	return spawnWorkspaceManagementOperation(generation, l10n.T("Deleting workspace…"), updates, &tracker,
+		func(ctx context.Context) (workspaceManagementResult, error) {
+			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (workspaceManagementResult, error) {
+				if err := api.CloseWorkspace(ctx, workspaceID); err != nil {
+					return workspaceManagementResult{}, err
+				}
+				entries, err := loadWorkspaceManagementEntries(ctx, api)
+				if err != nil {
+					return workspaceManagementResult{}, err
+				}
+				return workspaceManagementResult{entries: &entries, deletedWorkspaceID: &workspaceID}, nil
 			})
 		})
-		if outcome.status == taskAborted {
-			return
-		}
-		entries, err := blockingResult("refreshing workspaces after deletion", outcome.value, outcome.err, outcome.joinErr)
-		if outcome.status == taskTimedOut {
-			err = context.DeadlineExceeded
-		}
-		report[dashboardIoUpdate]("refreshing workspaces after deletion", updates, dashboardIoUpdateWorkspaceRefreshAfterDelete{generation: generation, revision: revision, entries: entries, err: err})
-	})
 }
 
 func spawnWorkspaceDraftRecovery(

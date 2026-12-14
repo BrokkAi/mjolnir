@@ -105,16 +105,9 @@ type dashboardIoUpdateRepositoryRemotesRepaired struct {
 // successful create; the dashboard must still verify the modal generation
 // before applying it. (Rust attaches this comment to WorkspaceClosed.)
 type dashboardIoUpdateWorkspaceManagement struct {
-	late       bool
 	generation uint64
 	result     workspaceManagementResult
 	err        error
-}
-
-type dashboardIoUpdateWorkspaceRefreshAfterDelete struct {
-	generation, revision uint64
-	entries              []tui.WorkspaceManagementEntry
-	err                  error
 }
 
 type dashboardIoUpdateWorkspacePaneSizes struct {
@@ -723,7 +716,6 @@ func (dashboardIoUpdateOperatorAway) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateProfileHydration) isDashboardIoUpdate()              {}
 func (dashboardIoUpdateSessionUsageFinished) isDashboardIoUpdate()          {}
 func (dashboardIoUpdateRepositoryRemotesRepaired) isDashboardIoUpdate()     {}
-func (dashboardIoUpdateWorkspaceRefreshAfterDelete) isDashboardIoUpdate()   {}
 func (dashboardIoUpdateWorkspaceManagement) isDashboardIoUpdate()           {}
 func (dashboardIoUpdateWorkspacePaneSizes) isDashboardIoUpdate()            {}
 func (dashboardIoUpdateWorkspaceLayouts) isDashboardIoUpdate()              {}
@@ -1155,10 +1147,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateWorkspaceManagement:
 		if update.err != nil {
-			if update.late {
-				c.dashboard.SetNotice(l10n.F("Workspace operation failed: %s", update.err.Error()))
-				return
-			}
 			if !c.dashboard.FinishWorkspaceManagement(update.generation, nil, update.err, false).Foreground {
 				c.dashboard.SetNotice(l10n.F("Workspace operation failed: %s", update.err.Error()))
 			}
@@ -1171,13 +1159,18 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if result.draftNotice != nil {
 			c.dashboard.WorkspaceDraftNotice(update.generation, *result.draftNotice)
 		}
-		if deleted := result.deletedWorkspaceID; deleted != nil {
-			c.workspaceDeleteConfirmed(update.generation, *deleted, update.late)
-			spawnWorkspaceRefreshAfterDelete(update.generation, c.dashboard.WorkspaceManagementRevision(), c.dashboardIoTx)
-			return
-		}
 		if result.entries == nil {
 			return
+		}
+		// The runtime feed alone owns tab names, layouts and the active tab.
+		// A deletion owns only the composers, because the feed also hides an
+		// empty default it cannot tell apart from a deleted one.
+		if deleted := result.deletedWorkspaceID; deleted != nil {
+			c.dashboard.SetNotice(l10n.T("Workspace deleted."))
+			c.discardWorkspaceComposers(*deleted)
+			if pending := c.pendingWorkspaceSelection; pending != nil && *pending == *deleted {
+				c.pendingWorkspaceSelection = nil
+			}
 		}
 		// The TUI owns the modal generation guard. It returns whether this
 		// result still belongs to the visible manager, so a late create
@@ -1195,12 +1188,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				// The tab opens with the feed frame that adds it.
 				c.pendingWorkspaceSelection = &workspaceID
 			}
-		}
-	case dashboardIoUpdateWorkspaceRefreshAfterDelete:
-		if update.err != nil {
-			c.dashboard.SetNotice(l10n.T("The workspace was deleted, but the list could not be refreshed."))
-		} else if c.dashboard.WorkspaceManagementAcceptsRefresh(update.generation, update.revision) {
-			c.dashboard.FinishWorkspaceManagement(update.generation, update.entries, nil, false)
 		}
 	case dashboardIoUpdateNativeAgentHistory:
 		c.dashboard.NativeAgentHistoryLoaded(update.owner, update.child, update.page, update.err)
@@ -2360,14 +2347,4 @@ func lifecycleNoticeName(state *core.StateState, sessionID string, takenAtStart 
 		return tui.FitSessionName(*takenAtStart, tui.NoticeNameCells)
 	}
 	return sessionNoticeName(state, sessionID)
-}
-
-// workspaceDeleteConfirmed applies the durable result before any refresh.
-func (c *dashboardContext) workspaceDeleteConfirmed(generation uint64, workspaceID string, late bool) {
-	c.dashboard.FinishWorkspaceDeletion(generation, workspaceID, late)
-	c.discardWorkspaceComposers(workspaceID)
-	if pending := c.pendingWorkspaceSelection; pending != nil && *pending == workspaceID {
-		c.pendingWorkspaceSelection = nil
-	}
-	c.dashboard.SetNotice(l10n.T("Workspace deleted."))
 }
