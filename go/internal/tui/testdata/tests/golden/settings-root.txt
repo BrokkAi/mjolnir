@@ -895,8 +895,8 @@ Terminal Light after save acknowledgement: rendered colors: text fg=Reset bg=Res
   │ OpenCode provider login or an API key                                                        │
   │   Antigravity                                                                                │
   │ Google OAuth login                                                                           │
-  │                                                                                              │
-  │                                                                                              │
+  │   DSH                                                                                        │
+  │ DeepSeek API key                                                                             │
   │ Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple      │
   │ container when you want the agent isolated from your normal host account.                    │
   │                                                                                              │

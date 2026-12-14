@@ -341,7 +341,7 @@ type SetupSize struct {
 	height int
 }
 
-var managedSetupHarnesses = [8]core.HarnessKind{
+var managedSetupHarnesses = [9]core.HarnessKind{
 	core.HarnessKindCodex,
 	core.HarnessKindClaude,
 	core.HarnessKindKimi,
@@ -350,6 +350,7 @@ var managedSetupHarnesses = [8]core.HarnessKind{
 	core.HarnessKindMuseNative,
 	core.HarnessKindOpenCode,
 	core.HarnessKindAntigravity,
+	core.HarnessKindDsh,
 }
 
 // obviouslyNoInteractiveLogin: a profile whose authentication obviously needs
