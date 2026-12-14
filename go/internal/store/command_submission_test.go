@@ -35,6 +35,8 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','historical',30,'{"accepted_ordinal":17}')`)
 	mailboxTestExec(t, db, `INSERT INTO materialized_queued_prompts(session_id,ordinal,command_id,content_json,queued_at_ms) VALUES ('session',0,'mixed','[]',1), ('session',1,'queued-legacy','[]',1)`)
 	mailboxTestExec(t, db, `INSERT INTO materialized_queued_prompts(session_id,ordinal,command_id,content_json,queued_at_ms,kind_json) VALUES ('session',2,'config','[]',1,'{"set_config":{"key":"model","value":"x"}}')`)
+	mailboxTestExec(t, db, `INSERT INTO materialized_queued_prompts(session_id,ordinal,command_id,content_json,queued_at_ms,kind_json) VALUES ('session',3,'config-history','[]',1,'{"set_config":{"key":"model","value":"x"}}')`)
+	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','config-history',30,'{}')`)
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','mixed',31,'{"accepted_ordinal":19}'), ('session','usage-legacy',32,'{}')`)
 	for i, id := range []string{"user:legacy", core.HarnessTurnItemPrefix + "steered", core.ClearContextQueuedItemPrefix + "clear", core.ContextBoundaryPrefix + "oldclear", core.UserShellItemPrefix + "shell"} {
 		mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session',?1,?2,1,1,'{}')`, id, i+40)
@@ -93,6 +95,7 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		{"usage-legacy", prompt, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"config", prompt, CommandSubmissionStateConflict{}},
 		{"config", core.RelayCommandSetConfig{Key: "model", Value: "x"}, CommandSubmissionStatePending{}},
+		{"config-history", core.RelayCommandSetConfig{Key: "model", Value: "x"}, CommandSubmissionStateConflict{}},
 		{"legacy", prompt, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"steered", prompt, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"clear", clearPrompt, CommandSubmissionStateAccepted{Value: 42}},
@@ -116,6 +119,14 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		{"new-clear", clearPrompt, CommandSubmissionStateAccepted{Value: 52}},
 		{"new-clear", textPrompt("hello"), CommandSubmissionStateConflict{}},
 		{"old-prompt", textPrompt("different"), CommandSubmissionStateConflict{}},
+	}
+	for _, id := range []string{"steered", "historical"} {
+		for _, command := range []core.RelayCommand{core.RelayCommandClearQueuedPrompts{}, core.RelayCommandSetConfig{}, core.RelayCommandRunUserShell{}} {
+			snapshot, err := ActorSubmissionCheckForCommand("session", nil, id, command)
+			if err != nil || snapshot.Command != (CommandSubmissionStateConflict{}) {
+				t.Errorf("%s %T: %#v %v", id, command, snapshot.Command, err)
+			}
+		}
 	}
 	for _, tc := range cases {
 		snapshot, err := ActorSubmissionCheckForCommand("session", nil, tc.id, tc.command)
@@ -318,12 +329,15 @@ func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 	if err := checkDB.QueryRow(`SELECT count(*) FROM session_turn_usage WHERE session_id='rollback' AND command_id='prompt-late'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("usage retained: %d %v", count, err)
 	}
+	if _, done, err := LoadConfigResult("rollback", "config-legacy"); err != nil || !done {
+		t.Fatalf("legacy config result: done %v, %v", done, err)
+	}
 	for _, tc := range []struct {
 		id       string
 		want     CommandSubmissionState
 		retained int
 	}{
-		{"config-kept", CommandSubmissionStateAccepted{Value: 1}, 1}, {"config-late", CommandSubmissionStatePending{}, 0}, {"config-completed-late", CommandSubmissionStateAccepted{Value: 1}, 0}, {"config-legacy", CommandSubmissionStatePending{}, 0},
+		{"config-kept", CommandSubmissionStateAccepted{Value: 1}, 1}, {"config-late", CommandSubmissionStatePending{}, 0}, {"config-completed-late", CommandSubmissionStateAccepted{Value: 1}, 0}, {"config-legacy", CommandSubmissionStateDeliveredWithoutOrdinal{}, 1},
 	} {
 		snapshot, err := ActorSubmissionCheckForCommand("rollback", nil, tc.id, config)
 		if err != nil || snapshot.Command != tc.want {
@@ -338,5 +352,101 @@ func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 		if err != nil || snapshot.Command != (CommandSubmissionStatePending{}) {
 			t.Errorf("%s after rewind = %#v, %v", id, snapshot.Command, err)
 		}
+	}
+}
+
+func TestRolledBackTurnStaysDiscardedUntilReplayed(t *testing.T) {
+	const child = "MJ_TEST_ROLLED_BACK_TURN_TOMBSTONE"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestRolledBackTurnStaysDiscardedUntilReplayed")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("tombstone", "project")
+	if err := SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	prompt := core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "repeat"}}}}
+	digest, err := core.RelayCommandIdentityDigest(prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	advance := func(ordinal uint64, mutation core.MaterializedSessionMutation) {
+		t.Helper()
+		previous := core.RelayEventGenesisDigest
+		if ordinal > 1 {
+			previous = EventDigest(ordinal - 1)
+		}
+		if _, err := applyProjectionEventTest(DatabasePath(), "tombstone", ordinal, previous, EventDigest(ordinal), &mutation); err != nil {
+			t.Fatalf("event %d: %v", ordinal, err)
+		}
+	}
+	for i := uint64(1); i <= 20; i++ {
+		mutation := core.MaterializedSessionMutation{}
+		if i == 19 {
+			mutation.AcceptedCommands = []core.MaterializedAcceptedCommand{{CommandID: "retained", AcceptedOrdinal: 19, CommandDigest: digest}}
+		}
+		advance(i, mutation)
+	}
+	cut, err := LoadMaterializedSession("tombstone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := uint64(21); i <= 30; i++ {
+		mutation := core.MaterializedSessionMutation{}
+		if i == 25 {
+			mutation.AcceptedCommands = []core.MaterializedAcceptedCommand{{CommandID: "turn", AcceptedOrdinal: 25, CommandDigest: digest}}
+		}
+		if i == 30 {
+			mutation.CompletedCommands = []core.MaterializedCompletedCommand{{CommandID: "turn", TerminalOrdinal: 30}}
+		}
+		advance(i, mutation)
+	}
+	db, err := open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('tombstone','turn',30,'{"accepted_ordinal":25}'), ('tombstone','retained',30,'{"accepted_ordinal":19}')`)
+	db.Close()
+	if err := SaveRestoredMaterializedSession(cut, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A second restore at the same cut must retain discarded-command markers.
+	if err := SaveRestoredMaterializedSession(cut, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := uint64(21); i <= 40; i++ {
+		advance(i, core.MaterializedSessionMutation{})
+	}
+	retained, err := ActorSubmissionCheckForCommand("tombstone", nil, "retained", prompt)
+	if err != nil || retained.Command != (CommandSubmissionStateAccepted{Value: 19}) {
+		t.Fatalf("retained = %#v, %v", retained.Command, err)
+	}
+	snapshot, err := ActorSubmissionCheckForCommand("tombstone", nil, "turn", prompt)
+	if err != nil || snapshot.Command != (CommandSubmissionStatePending{}) {
+		t.Fatalf("discarded = %#v, %v", snapshot.Command, err)
+	}
+	ordinal, found, err := LoadPromptAcceptance("tombstone", "turn")
+	if err != nil || found {
+		t.Fatalf("discarded prompt: %d %v %v", ordinal, found, err)
+	}
+	db, err = open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM session_turn_usage WHERE session_id='tombstone' AND command_id='turn'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("usage retained: %d %v", count, err)
+	}
+	db.Close()
+	advance(41, core.MaterializedSessionMutation{AcceptedCommands: []core.MaterializedAcceptedCommand{{CommandID: "turn", AcceptedOrdinal: 41, CommandDigest: digest}}})
+	snapshot, err = ActorSubmissionCheckForCommand("tombstone", nil, "turn", prompt)
+	if err != nil || snapshot.Command != (CommandSubmissionStateAccepted{Value: 41}) {
+		t.Fatalf("replayed = %#v, %v", snapshot.Command, err)
+	}
+	ordinal, found, err = LoadPromptAcceptance("tombstone", "turn")
+	if err != nil || !found || ordinal != 41 {
+		t.Fatalf("replayed prompt: %d %v %v", ordinal, found, err)
 	}
 }

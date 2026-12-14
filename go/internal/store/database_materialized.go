@@ -745,8 +745,12 @@ func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, err
 
 func loadPromptAcceptanceStateWith(connection Queryer, sessionID, commandID string) (CommandSubmissionState, error) {
 	var acceptedOrdinal uint64
-	err := connection.QueryRow("SELECT accepted_ordinal FROM materialized_accepted_commands WHERE session_id=?1 AND command_id=?2", sessionID, commandID).Scan(&acceptedOrdinal)
+	var discarded bool
+	err := connection.QueryRow("SELECT accepted_ordinal, discarded FROM materialized_accepted_commands WHERE session_id=?1 AND command_id=?2", sessionID, commandID).Scan(&acceptedOrdinal, &discarded)
 	if err == nil {
+		if discarded {
+			return CommandSubmissionStatePending{}, nil
+		}
 		return CommandSubmissionStateAccepted{Value: acceptedOrdinal}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -806,14 +810,16 @@ func loadLegacyPromptAcceptanceStateWith(connection Queryer, sessionID, commandI
 // content is still available in pre-ledger projections.
 func legacyCommandEvidence(connection Queryer, sessionID, commandID string, command core.RelayCommand) (CommandSubmissionState, error) {
 	var queued, queuedKind, userBody, shellBody *string
-	var clear, hasConfigResult bool
+	var clear, hasConfigResult, hasLegacyTurn bool
 	err := connection.QueryRow(`SELECT
   (SELECT content_json FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2),
   (SELECT kind_json FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2),
   (SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?3),
   EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id IN (?4,?5)),
   (SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?6),
-  EXISTS(SELECT 1 FROM api_config_results WHERE session_id=?1 AND command_id=?2)`, sessionID, commandID, "user:"+commandID, core.ClearContextQueuedItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, core.UserShellItemPrefix+commandID).Scan(&queued, &queuedKind, &userBody, &clear, &shellBody, &hasConfigResult)
+  EXISTS(SELECT 1 FROM api_config_results WHERE session_id=?1 AND command_id=?2),
+  EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?7)
+   OR EXISTS(SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND completed_ordinal <= COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1), 9223372036854775807))`, sessionID, commandID, "user:"+commandID, core.ClearContextQueuedItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, core.UserShellItemPrefix+commandID, core.HarnessTurnItemPrefix+commandID).Scan(&queued, &queuedKind, &userBody, &clear, &shellBody, &hasConfigResult, &hasLegacyTurn)
 	if err != nil {
 		return nil, err
 	}
@@ -825,6 +831,10 @@ func legacyCommandEvidence(connection Queryer, sessionID, commandID string, comm
 		default:
 			return CommandSubmissionStateConflict{}, nil
 		}
+	}
+	_, isPrompt := core.RelayCommandPromptBlocks(normalized)
+	if hasLegacyTurn && !isPrompt {
+		return CommandSubmissionStateConflict{}, nil
 	}
 	if queuedKind != nil {
 		kind, err := core.UnmarshalQueuedCommandKindJSON([]byte(*queuedKind))
@@ -840,7 +850,7 @@ func legacyCommandEvidence(connection Queryer, sessionID, commandID string, comm
 		}
 	}
 	_, isClear := normalized.(core.RelayCommandClearContext)
-	blocks, isPrompt := core.RelayCommandPromptBlocks(normalized)
+	blocks, _ := core.RelayCommandPromptBlocks(normalized)
 	shellCommand, isShell := normalized.(core.RelayCommandRunUserShell)
 	shell := shellBody != nil
 	if clear && !isClear || shell && !isShell || (queued != nil || userBody != nil) && !isPrompt {
@@ -934,8 +944,12 @@ func loadCommandAcceptanceStateWith(connection Queryer, sessionID, commandID str
 	var acceptedOrdinal uint64
 	var storedDigest string
 	var terminalOrdinal *uint64
-	err := connection.QueryRow("SELECT accepted_ordinal, command_digest, terminal_ordinal FROM materialized_accepted_commands WHERE session_id=?1 AND command_id=?2", sessionID, commandID).Scan(&acceptedOrdinal, &storedDigest, &terminalOrdinal)
+	var discarded bool
+	err := connection.QueryRow("SELECT accepted_ordinal, command_digest, terminal_ordinal, discarded FROM materialized_accepted_commands WHERE session_id=?1 AND command_id=?2", sessionID, commandID).Scan(&acceptedOrdinal, &storedDigest, &terminalOrdinal, &discarded)
 	if err == nil {
+		if discarded {
+			return CommandSubmissionStatePending{}, nil
+		}
 		digest, err := core.RelayCommandIdentityDigest(command)
 		if err != nil {
 			return nil, err
@@ -3515,13 +3529,13 @@ func (p *ProjectionPage) Flush() error {
 		}
 	}
 	for _, accepted := range p.pending.AcceptedCommands {
-		if _, err := tx.Exec("INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal) VALUES (?1, ?2, ?3, ?4, NULL) ON CONFLICT(session_id, command_id) DO UPDATE SET accepted_ordinal=excluded.accepted_ordinal, command_digest=excluded.command_digest, terminal_ordinal=NULL", sessionID, accepted.CommandID, accepted.AcceptedOrdinal, accepted.CommandDigest); err != nil {
+		if _, err := tx.Exec("INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded) VALUES (?1, ?2, ?3, ?4, NULL, 0) ON CONFLICT(session_id, command_id) DO UPDATE SET accepted_ordinal=excluded.accepted_ordinal, command_digest=excluded.command_digest, terminal_ordinal=NULL, discarded=0", sessionID, accepted.CommandID, accepted.AcceptedOrdinal, accepted.CommandDigest); err != nil {
 			return err
 		}
 	}
 	// A replay can queue the same ID after its earlier completion in this page.
 	for _, completed := range p.pending.CompletedCommands {
-		if _, err := tx.Exec("UPDATE materialized_accepted_commands SET terminal_ordinal = ?3 WHERE session_id = ?1 AND command_id = ?2 AND accepted_ordinal <= ?3", sessionID, completed.CommandID, completed.TerminalOrdinal); err != nil {
+		if _, err := tx.Exec("UPDATE materialized_accepted_commands SET terminal_ordinal = ?3 WHERE session_id = ?1 AND command_id = ?2 AND discarded = 0 AND accepted_ordinal <= ?3", sessionID, completed.CommandID, completed.TerminalOrdinal); err != nil {
 			return err
 		}
 	}
