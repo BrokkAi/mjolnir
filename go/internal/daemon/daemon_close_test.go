@@ -213,9 +213,18 @@ func TestCloseWaitsForCancelledOrCommittedProvisioningToReleaseOwnership(t *test
 		control := NewLifecycleControl()
 		release := make(chan struct{})
 		ctx, cancel := context.WithTimeout(t.Context(), closeTestTimeout)
-		if _, err := state.startOrJoinLifecycleControlled(ctx, "close-race", lifecycleKindCreate, nil, nil, &control, closeTestWaiter(release)); err != nil {
+		begun := make(chan struct{})
+		work := closeTestWaiter(release)
+		if _, err := state.startOrJoinLifecycleControlled(ctx, "close-race", lifecycleKindCreate, nil, nil, &control,
+			func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+				close(begun)
+				return work(ctx, state, id, control, admission)
+			}); err != nil {
 			t.Fatal(err)
 		}
+		// Cancelled before it enters the session gate, the create owns
+		// nothing and ends at once, and the close rightly does not wait.
+		closeTestReceive(t, begun, "the create to own the session")
 		withOwner(state, func(owner *runtimeStateOwner) struct{} {
 			owner.lifecycle["close-race"].origin = core.LifecycleOriginAutomatic
 			return struct{}{}
