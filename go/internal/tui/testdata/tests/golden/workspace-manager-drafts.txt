@@ -245,6 +245,40 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
+=== delete workspace pending (110x32) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────╮
+│ Default  Echo  Foxtrot             ≡ ││                                                                    │
+╰────────────                                                                                                │
+╭ Sessions ──                                                                                                │
+│ Create   Op  ╭ × Workspaces · Delete ──────────────────────────────────────────────────────╮               │
+│              │Deleting workspace… Esc closes this dialog; deletion continues.              │               │
+│  Priority —  │Delete "Beta"?                                             Cancel            │               │
+│              │                                                           Delete workspace  │               │
+│No sessions   │Suspend or close open sessions first.                                        │               │
+│Create new w  │Resumable histories are preserved.                                           │               │
+│              │Discard 0 saved drafts and any unsent composer text.                         │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │               │
+│              │                                                                             │  ─────────────╯
+│              │                                                                             │  ─────────────╮
+│              │                                                                             │               │
+│              │                                                                             │  one.         │
+╰────────────  │                                                                             │  ─────────────╯
+╭ Targets ▾ ─  │                                                                             │  ────── ▁   ▄ ╮
+│  Host / fle  │                                                                             │   Add machine │
+╰────────────  │                                                                             │  ─────────────╯
+╭ Profiles ▾   │                                                                             │  ────── ▁   ▄ ╮
+│ANTHROPIC     │                                                                             │               │
+│ + refreshin  ╰─────────────────────────────────────────────────────────────────────────────╯               │
+│OPENAI                                                                                                      │
+│ + 2 refresh                                                                                                │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
+
 === delete workspace refusal (110x32) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────╮
 │ Default  Echo  Foxtrot             ≡ ││                                                                    │

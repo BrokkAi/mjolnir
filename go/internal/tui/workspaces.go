@@ -1617,7 +1617,11 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 				message = l10n.T("Enter saves the new name · Esc returns to the list")
 			}
 		case WorkspaceManagerViewClose:
-			message = l10n.T("Confirm deleting the workspace · Esc cancels")
+			if busyIs(WorkspaceMutationClose) {
+				message = l10n.T("Deleting workspace… Esc closes this dialog; deletion continues.")
+			} else {
+				message = l10n.T("Confirm deleting the workspace · Esc cancels")
+			}
 		default:
 			if busyIs(WorkspaceMutationRecover) {
 				message = l10n.T("Recovering draft · Esc closes this dialog")

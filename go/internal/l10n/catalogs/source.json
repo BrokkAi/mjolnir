@@ -7146,6 +7146,11 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Deleting workspace… Esc closes this dialog; deletion continues.": {
+      "in": [
+        "internal/tui/workspaces.go"
+      ]
+    },
     "Delivery may already have occurred. Retrying can deliver the prompt twice.": {
       "in": [
         "internal/chat/chat_turn_control.go"

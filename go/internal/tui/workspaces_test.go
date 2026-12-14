@@ -192,6 +192,7 @@ func TestGoldenWorkspaceManagerDrafts(t *testing.T) {
 	dashboard.FinishWorkspaceManagement(deleteGeneration, []WorkspaceManagementEntry{beta}, nil, false)
 	workspacesAppendState(&output, "delete workspace confirmation", drawn(dashboard, 110, 32))
 	dashboard.workspaceManagerMutation(WorkspaceMutationClose)
+	workspacesAppendState(&output, "delete workspace pending", drawn(dashboard, 110, 32))
 	dashboard.FinishWorkspaceManagement(deleteGeneration, nil, fmt.Errorf("This workspace still has open sessions:\nExample session\nSuspend or close them first, then delete the workspace."), false)
 	workspacesAppendState(&output, "delete workspace refusal", drawn(dashboard, 110, 32))
 	var namesList []string
