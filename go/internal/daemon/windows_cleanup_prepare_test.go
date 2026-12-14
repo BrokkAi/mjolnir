@@ -256,6 +256,23 @@ func TestWindowsSuspendPreparesBeforeAdmission(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	state := testRuntimeStateLoadingTheStore(t)
+	// Parent and workspace invocations carry preparation in context. Exercise
+	// the admitted path with none to ensure it cannot commit a Windows close.
+	started, err := state.startSuspendSessionOrigin(t.Context(), session.ID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationParent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = waitStartedLifecycle(t.Context(), started)
+	if err == nil || !strings.Contains(err.Error(), "placement changed during suspension preparation") {
+		t.Fatalf("unprepared Windows suspend = %v", err)
+	}
+	snapshot, err := store.ActorSubmissionCheck(session.ID, nil)
+	if err != nil || snapshot.State == nil || *snapshot.State != core.SessionStateRunning || snapshot.CloseKind != nil {
+		t.Fatalf("unprepared suspend wrote an intent: %+v, %v", snapshot, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("unprepared suspend contacted the target: %v", err)
+	}
 	err = state.SuspendSession(t.Context(), session.ID)
 	if err == nil {
 		t.Fatal("unreachable helper host succeeded")

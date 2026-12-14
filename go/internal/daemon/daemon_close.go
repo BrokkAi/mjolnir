@@ -694,16 +694,19 @@ func (r *RuntimeState) suspendRefusedByQueuedWork(ctx context.Context, sessionID
 // checkSuspendPreparation compares the prepared host with the admitted placement.
 func checkSuspendPreparation(ctx context.Context, sessionID string) error {
 	prepared, ok := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
+	current, err := windowsCleanupHostsFor(ctx, sessionID, false, true)
+	if err != nil {
+		return err
+	}
 	if !ok || prepared == nil {
+		if len(current) != 0 {
+			return errWindowsCreateDestinationChanged
+		}
 		return nil
 	}
 	entry, found := prepared[sessionID]
 	if !found {
 		return errWindowsCreateDestinationChanged
-	}
-	current, err := windowsCleanupHostsFor(ctx, sessionID, false, true)
-	if err != nil {
-		return err
 	}
 	if !reflect.DeepEqual(entry.hosts, current) {
 		return errWindowsCreateDestinationChanged
