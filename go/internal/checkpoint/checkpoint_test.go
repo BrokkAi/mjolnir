@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -700,10 +701,13 @@ func TestAnAntigravityCheckpointKeepsTheLiveConversationAndFollowsTheWorkspace(t
 	}
 	var record []byte
 	checkpointNoError(t, restored.QueryRow("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").Scan(&record))
-	newURI := fmt.Sprintf("file://%s/new%%20w%%C3%%B6rk%%20space%%20%%28copy%%29/app", temp)
-	// How agy spells a Windows directory as a URI has not been observed, so
-	// what a restore records there is not pinned (#1795).
-	if runtime.GOOS != "windows" && !bytes.Equal(record, antigravityWorkspaceRecord(checkpointTestNative, []string{newURI})) {
+	root := "file://" + temp
+	if runtime.GOOS == "windows" {
+		// As agy 1.5.30 spells a drive path: `file:///C:/…`.
+		root = "file://" + (&url.URL{Path: "/" + filepath.ToSlash(temp)}).EscapedPath()
+	}
+	newURI := root + "/new%20w%C3%B6rk%20space%20%28copy%29/app"
+	if !bytes.Equal(record, antigravityWorkspaceRecord(checkpointTestNative, []string{newURI})) {
 		t.Fatalf("record = %q", record)
 	}
 	if output := checkpointReadFile(t, filepath.Join(retained, "antigravity-cli/brain/"+checkpointTestNative+"/.system_generated/logs/transcript_full.jsonl")); string(output) != "full transcript" {
