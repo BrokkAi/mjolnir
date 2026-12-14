@@ -753,6 +753,34 @@ func (d *DashboardState) BeginWorkspaceManager() DashboardAction {
 	return DashboardActionLoadWorkspaceManagement{Generation: generation}
 }
 
+// FinishWorkspaceDeletion removes the confirmed deletion from the current snapshot.
+func (d *DashboardState) FinishWorkspaceDeletion(generation uint64, workspaceID string) WorkspaceManagementOutcome {
+	if !d.WorkspaceManagementIsCurrent(generation) {
+		return workspaceManagementOutcomeIgnored()
+	}
+	manager := workspaceManagerRef(d.mode)
+	entries := make([]WorkspaceManagementEntry, 0, len(manager.entries))
+	for _, entry := range manager.entries {
+		if entry.Workspace.ID != workspaceID {
+			entries = append(entries, entry.Clone())
+		}
+	}
+	return d.FinishWorkspaceManagement(generation, entries, nil, false)
+}
+
+// WorkspaceManagementRevision identifies the snapshot a background refresh follows.
+func (d *DashboardState) WorkspaceManagementRevision() uint64 { return d.workspaceManagementRevision }
+
+// WorkspaceManagementAcceptsRefresh refuses a refresh superseded by later work.
+func (d *DashboardState) WorkspaceManagementAcceptsRefresh(generation, revision uint64) bool {
+	manager := workspaceManagerRef(d.mode)
+	if manager == nil {
+		return false
+	}
+	_, list := manager.view.(WorkspaceManagerViewList)
+	return list && d.WorkspaceManagementIsCurrent(generation) && d.workspaceManagementRevision == revision && manager.busy == nil
+}
+
 // WorkspaceManagementIsCurrent reports whether a background workspace query
 // or mutation may still update the visible manager. This has the same mode
 // and generation guard as [DashboardState.FinishWorkspaceManagement].
@@ -773,6 +801,7 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 	if !d.WorkspaceManagementIsCurrent(generation) {
 		return workspaceManagementOutcomeIgnored()
 	}
+	d.workspaceManagementRevision++
 	activeWorkspaceID := workspacesCloneString(*d.activeWorkspaceID.Get())
 	_, foreground := d.mode.(ModeWorkspaceManager)
 	manager := workspaceManagerInMode(&d.mode)
@@ -1134,6 +1163,7 @@ func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) Da
 	default:
 		return DashboardActionNone{}
 	}
+	d.workspaceManagementRevision++
 	busy := mutation
 	manager.busy = &busy
 	manager.error = nil

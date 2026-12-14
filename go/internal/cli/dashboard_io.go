@@ -110,6 +110,12 @@ type dashboardIoUpdateWorkspaceManagement struct {
 	err        error
 }
 
+type dashboardIoUpdateWorkspaceRefreshAfterDelete struct {
+	generation, revision uint64
+	entries              []tui.WorkspaceManagementEntry
+	err                  error
+}
+
 type dashboardIoUpdateWorkspacePaneSizes struct {
 	sizes map[string]core.PaneSizes
 	err   error
@@ -716,6 +722,7 @@ func (dashboardIoUpdateOperatorAway) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateProfileHydration) isDashboardIoUpdate()              {}
 func (dashboardIoUpdateSessionUsageFinished) isDashboardIoUpdate()          {}
 func (dashboardIoUpdateRepositoryRemotesRepaired) isDashboardIoUpdate()     {}
+func (dashboardIoUpdateWorkspaceRefreshAfterDelete) isDashboardIoUpdate()   {}
 func (dashboardIoUpdateWorkspaceManagement) isDashboardIoUpdate()           {}
 func (dashboardIoUpdateWorkspacePaneSizes) isDashboardIoUpdate()            {}
 func (dashboardIoUpdateWorkspaceLayouts) isDashboardIoUpdate()              {}
@@ -1159,18 +1166,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if result.draftNotice != nil {
 			c.dashboard.WorkspaceDraftNotice(update.generation, *result.draftNotice)
 		}
-		if result.entries == nil {
+		if deleted := result.deletedWorkspaceID; deleted != nil {
+			c.workspaceDeleteConfirmed(update.generation, *deleted)
+			spawnWorkspaceRefreshAfterDelete(update.generation, c.dashboard.WorkspaceManagementRevision(), c.dashboardIoTx)
 			return
 		}
-		// The runtime feed alone owns tab names, layouts and the active tab.
-		// A deletion owns only the composers, because the feed also hides an
-		// empty default it cannot tell apart from a deleted one.
-		if deleted := result.deletedWorkspaceID; deleted != nil {
-			c.dashboard.SetNotice(l10n.T("Workspace deleted."))
-			c.discardWorkspaceComposers(*deleted)
-			if pending := c.pendingWorkspaceSelection; pending != nil && *pending == *deleted {
-				c.pendingWorkspaceSelection = nil
-			}
+		if result.entries == nil {
+			return
 		}
 		// The TUI owns the modal generation guard. It returns whether this
 		// result still belongs to the visible manager, so a late create
@@ -1188,6 +1190,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				// The tab opens with the feed frame that adds it.
 				c.pendingWorkspaceSelection = &workspaceID
 			}
+		}
+	case dashboardIoUpdateWorkspaceRefreshAfterDelete:
+		if update.err != nil {
+			c.dashboard.SetNotice(l10n.T("The workspace was deleted, but the list could not be refreshed."))
+		} else if c.dashboard.WorkspaceManagementAcceptsRefresh(update.generation, update.revision) {
+			c.dashboard.FinishWorkspaceManagement(update.generation, update.entries, nil, false)
 		}
 	case dashboardIoUpdateNativeAgentHistory:
 		c.dashboard.NativeAgentHistoryLoaded(update.owner, update.child, update.page, update.err)
@@ -2347,4 +2355,14 @@ func lifecycleNoticeName(state *core.StateState, sessionID string, takenAtStart 
 		return tui.FitSessionName(*takenAtStart, tui.NoticeNameCells)
 	}
 	return sessionNoticeName(state, sessionID)
+}
+
+// workspaceDeleteConfirmed applies the durable result before any refresh.
+func (c *dashboardContext) workspaceDeleteConfirmed(generation uint64, workspaceID string) {
+	c.dashboard.FinishWorkspaceDeletion(generation, workspaceID)
+	c.discardWorkspaceComposers(workspaceID)
+	if pending := c.pendingWorkspaceSelection; pending != nil && *pending == workspaceID {
+		c.pendingWorkspaceSelection = nil
+	}
+	c.dashboard.SetNotice(l10n.T("Workspace deleted."))
 }

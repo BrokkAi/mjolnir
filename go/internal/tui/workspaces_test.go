@@ -785,3 +785,38 @@ func TestWorkspaceDeleteLocksUntilResult(t *testing.T) {
 		t.Fatalf("active workspace = %q, %v; want a", active, ok)
 	}
 }
+
+func TestWorkspaceDeleteRefreshKeepsSelectionAndRejectsStaleSnapshots(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	gen := workspacesLoadGeneration(t, d.BeginWorkspaceManager())
+	a, b, c := workspacesEntry("a", "A"), workspacesEntry("b", "B"), workspacesEntry("c", "C")
+	b.Workspace.SessionCount = 1
+	d.FinishWorkspaceManagement(gen, []WorkspaceManagementEntry{a, b, c}, nil, false)
+	manager := workspacesManagerOf(t, d)
+	manager.selectIndex(1)
+	manager.openSelectedCommand(true)
+	d.workspaceManagerMutation(WorkspaceMutationClose)
+	d.FinishWorkspaceDeletion(gen, "b")
+	if manager.busy != nil || manager.error != nil || len(manager.entries) != 2 || manager.selectedEntry().Workspace.ID != "c" || slices.ContainsFunc(manager.entries, func(entry WorkspaceManagementEntry) bool { return entry.Workspace.ID == "b" }) {
+		t.Fatalf("deletion: %+v, error: %v", manager.entries, manager.error)
+	}
+	revision := d.WorkspaceManagementRevision()
+	if !d.WorkspaceManagementAcceptsRefresh(gen, revision) {
+		t.Fatal("fresh refresh rejected")
+	}
+	d.FinishWorkspaceManagement(gen, []WorkspaceManagementEntry{c, a}, nil, false)
+	if manager.selectedEntry().Workspace.ID != "c" {
+		t.Fatal("selection did not follow workspace ID")
+	}
+	if d.WorkspaceManagementAcceptsRefresh(gen, revision) {
+		t.Fatal("old refresh remained valid")
+	}
+	revision = d.WorkspaceManagementRevision()
+	manager.openSelectedCommand(false)
+	if _, ok := d.workspaceManagerMutation(WorkspaceMutationRename).(DashboardActionRenameWorkspace); !ok {
+		t.Fatal("rename did not start")
+	}
+	if d.WorkspaceManagementAcceptsRefresh(gen, revision) {
+		t.Fatal("refresh can overwrite a newer mutation")
+	}
+}

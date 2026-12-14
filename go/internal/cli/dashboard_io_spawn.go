@@ -567,13 +567,29 @@ func spawnWorkspaceClose(generation uint64, workspaceID string, updates *async.U
 				if err := api.CloseWorkspace(ctx, workspaceID); err != nil {
 					return workspaceManagementResult{}, err
 				}
-				entries, err := loadWorkspaceManagementEntries(ctx, api)
-				if err != nil {
-					return workspaceManagementResult{}, err
-				}
-				return workspaceManagementResult{entries: &entries, deletedWorkspaceID: &workspaceID}, nil
+				return workspaceManagementResult{deletedWorkspaceID: &workspaceID}, nil
 			})
 		})
+}
+
+// Refresh is read-only and begins after the delete acknowledgement was applied.
+func spawnWorkspaceRefreshAfterDelete(generation, revision uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+	return spawnDashboardTask(func(ctx context.Context) {
+		timeout := saveAckTimeout
+		outcome := awaitTask(ctx, &timeout, func(ctx context.Context) ([]tui.WorkspaceManagementEntry, error) {
+			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) ([]tui.WorkspaceManagementEntry, error) {
+				return loadWorkspaceManagementEntries(ctx, api)
+			})
+		})
+		if outcome.status == taskAborted {
+			return
+		}
+		entries, err := blockingResult("refreshing workspaces after deletion", outcome.value, outcome.err, outcome.joinErr)
+		if outcome.status == taskTimedOut {
+			err = context.DeadlineExceeded
+		}
+		report[dashboardIoUpdate]("refreshing workspaces after deletion", updates, dashboardIoUpdateWorkspaceRefreshAfterDelete{generation: generation, revision: revision, entries: entries, err: err})
+	})
 }
 
 func spawnWorkspaceDraftRecovery(

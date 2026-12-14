@@ -1774,6 +1774,7 @@ type DashboardState struct {
 	// distinguishes its tabs from the pinned manager button.
 	workspaceControlFocus         WorkspaceControlFocus
 	workspaceManagementGeneration uint64
+	workspaceManagementRevision   uint64
 	renderChangeSnapshot          RenderChangeSnapshot
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.

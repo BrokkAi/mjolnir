@@ -3819,6 +3819,7 @@
     "The working tree at %s moved from %s (detached) to %s (%s) while this session was stopped.": "L'arbre de travail dans %s est passé de %s (HEAD détachée) à %s (%s) pendant que cette session était arrêtée.",
     "The working tree at %s moved from %s (detached) to %s (detached) while this session was stopped.": "L'arbre de travail dans %s est passé de %s (HEAD détachée) à %s (HEAD détachée) pendant que cette session était arrêtée.",
     "The workspace no longer exists.": "L'espace de travail n'existe plus.",
+    "The workspace was deleted, but the list could not be refreshed.": "L’espace de travail a été supprimé, mais la liste n’a pas pu être actualisée.",
     "Theme": "Thème",
     "There is no other workspace to move this session to.": "Il n'y a aucun autre espace de travail vers lequel déplacer cette session.",
     "There is no retained environment or verified recovery copy to resume.": "Il n'y a ni environnement conservé ni copie de récupération vérifiée à reprendre.",

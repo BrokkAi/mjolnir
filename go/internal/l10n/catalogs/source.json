@@ -17280,6 +17280,11 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "The workspace was deleted, but the list could not be refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Theme": {
       "in": [
         "internal/client/settings_schema.go"
