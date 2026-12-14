@@ -636,6 +636,11 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			}
 		}
 		session.PromptImagesSupported = live != nil && live.AcceptsPromptImages()
+		if live == nil && session.State == string(core.SessionStateParked) && !controllerArg.State.Subagents.ContainsKey(session.ID) {
+			if tail := capture.Transcripts.GetShared(session.ID); tail != nil && tail.Header.Configuration.PromptImagesSupported != nil {
+				session.PromptImagesSupported = *tail.Header.Configuration.PromptImagesSupported
+			}
+		}
 		session.Operation = nil
 		if operation, found := views.operations[session.ID]; found {
 			session.Operation = &operation

@@ -65,10 +65,12 @@ func readTable(_ string) (ProcessTable, error) {
 		}
 		createdMs := created.Nanoseconds() / 1_000_000
 		rows = append(rows, ProcRow{
-			Pid:    member.Pid,
-			Ppid:   parents[member.Pid],
-			AgeMs:  max(core.SaturatingSubInt64(sampledMs, createdMs), 0),
-			Marker: WorkFactsMarkerAbsent,
+			Pid:   member.Pid,
+			Ppid:  parents[member.Pid],
+			AgeMs: max(core.SaturatingSubInt64(sampledMs, createdMs), 0),
+			// Job membership is kernel-enforced attribution, including orphans.
+			// selectProcesses still excludes the worker, observers, and harness.
+			Marker: WorkFactsMarkerPresent,
 		})
 		described[member.Pid] = Described{
 			Command:          exe,

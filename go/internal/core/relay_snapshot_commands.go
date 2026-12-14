@@ -515,8 +515,8 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64)
 	return nil
 }
 
-// promptText joins a prompt's text blocks with newlines.
-func promptText(prompt []acpschema.ContentBlock) string {
+// RelayPromptText joins a prompt's text blocks with newlines.
+func RelayPromptText(prompt []acpschema.ContentBlock) string {
 	var texts []string
 	for _, block := range prompt {
 		if block.Kind == acpschema.ContentBlockKindText && block.Text != nil {
@@ -657,7 +657,7 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 	case RelayCommandSetSubagentWait:
 	case RelayCommandPrompt:
 		id := commandID
-		if IsUserAuthoredMessage(&id, promptText(command.Prompt)) {
+		if IsUserAuthoredMessage(&id, RelayPromptText(command.Prompt)) {
 			clearNotifications(snapshot, ordinal)
 			_, _, context := ContextCommandOf(command.Prompt)
 			withdrawn := snapshot.Continuation.WithdrawnOrdinal

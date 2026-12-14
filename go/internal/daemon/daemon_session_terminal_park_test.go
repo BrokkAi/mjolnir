@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,16 @@ import (
 func TestNewTerminalJoinsWakeButStaleTerminalDoesNot(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
+	}
+	repo := t.TempDir()
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+		config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Local: &repo, Destination: "app"}}}
+		config.Targets["local"] = core.TargetTemplateLocalBare{}
+		return struct{}{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	record := runtimeTestSession("terminal-parked", "default", core.SessionStateParked)
 	record.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(record.ID)}
@@ -68,8 +79,10 @@ func TestNewTerminalJoinsWakeButStaleTerminalDoesNot(t *testing.T) {
 	once.Do(func() { close(release) })
 	select {
 	case err := <-fresh:
-		if err != nil {
-			t.Fatalf("new terminal attach failed after wake: %v", err)
+		// The fake wake has no worker; reaching the relay is the expected
+		// failure after the attach has joined and waited for that wake.
+		if err == nil || !strings.Contains(err.Error(), "could not reach the session's worker") {
+			t.Fatalf("new terminal did not reach worker after wake: %v", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("new terminal did not finish")

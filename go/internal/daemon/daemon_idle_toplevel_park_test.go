@@ -81,11 +81,11 @@ func TestIdleParkedOrchestratorSweeperIgnoresTopLevel(t *testing.T) {
 	}
 }
 
-func TestIdleTopLevelSweepHonorsRetryAfterAndFourConcurrentParks(t *testing.T) {
+func TestIdleTopLevelSweepDrainsQueueAndHonorsRetryAfter(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
-	for i := 0; i < 6; i++ {
+	for i := 0; i < 25; i++ {
 		id := fmt.Sprintf("idle-%d", i)
 		record := runtimeTestSession(id, "default", core.SessionStateRunning)
 		record.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(id)}
@@ -100,12 +100,12 @@ func TestIdleTopLevelSweepHonorsRetryAfterAndFourConcurrentParks(t *testing.T) {
 		owner.controller().Config.Advanced.IdleParkAfterMinutes = 5
 		return struct{}{}
 	})
-	started := make(chan string, 6)
+	started := make(chan string, 25)
 	finish := make(chan struct{})
 	var once sync.Once
 	t.Cleanup(func() { once.Do(func() { close(finish) }) })
 	waitMs := int64(125_000)
-	parker := &idleTopLevelParker{state: state, inFlight: map[string]bool{}, retries: map[string]idleTopLevelRetry{}, park: func(ctx context.Context, id string, _ int64) (controller.TopLevelParkOutcome, error) {
+	parker := &idleTopLevelParker{state: state, maxConcurrency: 4, inFlight: map[string]bool{}, retries: map[string]idleTopLevelRetry{}, park: func(ctx context.Context, id string, _ int64) (controller.TopLevelParkOutcome, error) {
 		started <- id
 		select {
 		case <-finish:
@@ -114,6 +114,9 @@ func TestIdleTopLevelSweepHonorsRetryAfterAndFourConcurrentParks(t *testing.T) {
 		}
 		return controller.TopLevelParkOutcome{Busy: &controller.TopLevelParkBusy{Reason: "worker grace", RetryAfterMs: &waitMs}}, nil
 	}}
+	for i := 0; i < 25; i++ {
+		parker.retries[fmt.Sprintf("idle-%d", i)] = idleTopLevelRetry{failures: 10}
+	}
 	if err := parker.sweep(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -137,11 +140,11 @@ func TestIdleTopLevelSweepHonorsRetryAfterAndFourConcurrentParks(t *testing.T) {
 	parker.wg.Wait()
 	parker.mu.Lock()
 	defer parker.mu.Unlock()
-	if len(parker.retries) != 4 {
+	if len(parker.retries) != 25 {
 		t.Fatalf("retries = %v", parker.retries)
 	}
 	for id, retry := range parker.retries {
-		if retry.next.Before(startedAt.Add(time.Duration(waitMs) * time.Millisecond)) {
+		if retry.failures != 0 || retry.next.Before(startedAt.Add(time.Duration(waitMs)*time.Millisecond)) || retry.next.After(time.Now().Add(time.Duration(waitMs)*time.Millisecond)) {
 			t.Fatalf("%s retried too soon: %v", id, retry.next)
 		}
 	}

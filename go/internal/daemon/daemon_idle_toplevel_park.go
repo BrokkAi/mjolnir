@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"runtime"
 	"sync"
 	"time"
 
@@ -17,12 +18,16 @@ type idleTopLevelRetry struct {
 	lastError string
 }
 type idleTopLevelParker struct {
-	state    *RuntimeState
-	park     func(context.Context, string, int64) (controller.TopLevelParkOutcome, error)
-	mu       sync.Mutex
-	inFlight map[string]bool
-	retries  map[string]idleTopLevelRetry
-	wg       sync.WaitGroup
+	state          *RuntimeState
+	park           func(context.Context, string, int64) (controller.TopLevelParkOutcome, error)
+	mu             sync.Mutex
+	inFlight       map[string]bool
+	retries        map[string]idleTopLevelRetry
+	queue          []string
+	queued         map[string]bool
+	activeWorkers  int
+	maxConcurrency int
+	wg             sync.WaitGroup
 }
 
 func spawnIdleTopLevelParker(state *RuntimeState, ctx context.Context) *core.JoinHandle[struct{}] {
@@ -143,57 +148,79 @@ func (p *idleTopLevelParker) sweep(ctx context.Context) error {
 			delete(p.retries, id)
 		}
 	}
+	if p.queued == nil {
+		p.queued = make(map[string]bool)
+	}
 	for _, id := range found.candidates {
-		// Four concurrent parks prevent simultaneous host-wide /proc/*/environ scans on oversubscribed hosts.
-		if len(p.inFlight) >= 4 {
-			break
+		if !p.inFlight[id] && !p.queued[id] && !now.Before(p.retries[id].next) {
+			p.queue = append(p.queue, id)
+			p.queued[id] = true
 		}
-		if p.inFlight[id] || now.Before(p.retries[id].next) || core.UpgradeIsDraining() {
-			continue
-		}
-		if withOwner(p.state, func(owner *runtimeStateOwner) bool {
-			return owner.controller().Config.Advanced.IdleParkAfterMinutes == 0
-		}) {
-			break
-		}
-		p.inFlight[id] = true
+	}
+	limit := p.maxConcurrency
+	if limit <= 0 {
+		limit = max(runtime.NumCPU(), 1)
+	}
+	workers := min(len(p.queue), limit-p.activeWorkers)
+	for range workers {
+		p.activeWorkers++
 		p.wg.Add(1)
-		go func() {
-			defer p.wg.Done()
-			park := p.park
-			if park == nil {
-				park = p.state.ParkIdleTopLevelSession
-			}
-			outcome, err := park(ctx, id, minIdleMs)
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			delete(p.inFlight, id)
-			if ctx.Err() != nil {
-				return
-			}
-			if err == nil && outcome.Busy == nil {
-				delete(p.retries, id)
-				return
-			}
-			retry := p.retries[id]
-			retry.failures++
-			delay := core.BackoffDelay(time.Minute, time.Hour, retry.failures)
-			if outcome.Busy != nil && outcome.Busy.RetryAfterMs != nil {
-				delay = max(delay, time.Duration(*outcome.Busy.RetryAfterMs)*time.Millisecond)
-			}
-			retry.next = time.Now().Add(delay)
-			if err != nil {
-				if retry.lastError != err.Error() {
-					slog.Warn("idle session park failed; will retry", "session_id", id, "error", err)
-					retry.lastError = err.Error()
-				}
-			} else {
-				slog.Debug("idle session park deferred", "session_id", id, "reason", outcome.Busy.Reason)
-				retry.lastError = ""
-			}
-			p.retries[id] = retry
-		}()
+		go p.drain(ctx)
 	}
 	p.mu.Unlock()
 	return nil
+}
+
+func (p *idleTopLevelParker) drain(ctx context.Context) {
+	defer p.wg.Done()
+	for {
+		minutes := withOwner(p.state, func(owner *runtimeStateOwner) uint32 { return owner.controller().Config.Advanced.IdleParkAfterMinutes })
+		p.mu.Lock()
+		if ctx.Err() != nil || core.UpgradeIsDraining() || minutes == 0 {
+			clear(p.queued)
+			p.queue = nil
+		}
+		if len(p.queue) == 0 {
+			p.activeWorkers--
+			p.mu.Unlock()
+			return
+		}
+		id := p.queue[0]
+		p.queue = p.queue[1:]
+		delete(p.queued, id)
+		p.inFlight[id] = true
+		p.mu.Unlock()
+		park := p.park
+		if park == nil {
+			park = p.state.ParkIdleTopLevelSession
+		}
+		outcome, err := park(ctx, id, int64(minutes)*60_000)
+		p.mu.Lock()
+		delete(p.inFlight, id)
+		if ctx.Err() == nil {
+			if err == nil && outcome.Busy == nil {
+				delete(p.retries, id)
+			} else {
+				retry := p.retries[id]
+				if err == nil && outcome.Busy.RetryAfterMs != nil {
+					retry.failures = 0
+					retry.next = time.Now().Add(time.Duration(*outcome.Busy.RetryAfterMs) * time.Millisecond)
+				} else {
+					retry.failures++
+					retry.next = time.Now().Add(core.BackoffDelay(time.Minute, time.Hour, retry.failures))
+				}
+				if err != nil {
+					if retry.lastError != err.Error() {
+						slog.Warn("idle session park failed; will retry", "session_id", id, "error", err)
+						retry.lastError = err.Error()
+					}
+				} else {
+					slog.Debug("idle session park deferred", "session_id", id, "reason", outcome.Busy.Reason)
+					retry.lastError = ""
+				}
+				p.retries[id] = retry
+			}
+		}
+		p.mu.Unlock()
+	}
 }

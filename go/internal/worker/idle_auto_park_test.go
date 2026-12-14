@@ -470,3 +470,19 @@ func TestTimersBlockIdleAndSuspendReservations(t *testing.T) {
 		t.Fatalf("%#v", busy)
 	}
 }
+
+func TestSelectProcessesCountsOrphanedJobMember(t *testing.T) {
+	scan := workFactsContext("/bin/hel")
+	scan.ObserverChildren[110] = struct{}{}
+	rows := []ProcRow{
+		workFactsRow(workFactsWorker, 1, 900000, true),
+		workFactsRow(101, workFactsWorker, 800000, true),
+		workFactsRow(105, 101, 800000, true),
+		workFactsRow(110, workFactsWorker, 1000, true),
+		workFactsRow(300, 999, 20000, true),
+	}
+	facts := selectProcesses(rows, &scan, workFactsDescribe)
+	if facts.Running != 1 || len(facts.Shown) != 1 || facts.Shown[0].Pid != 300 || !facts.Shown[0].Detached {
+		t.Fatalf("orphaned job member: %+v", facts)
+	}
+}

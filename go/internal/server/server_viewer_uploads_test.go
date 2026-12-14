@@ -403,3 +403,61 @@ func TestMalformedImagePayloadsNeverReachTheController(t *testing.T) {
 		}
 	}
 }
+
+func TestParkedTopLevelImageUploadHonorsCapability(t *testing.T) {
+	if !inIsolatedStore(t, "TestParkedTopLevelImageUploadHonorsCapability") {
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(validImageBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, supported := range []bool{true, false} {
+		app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+			session := snapshot.Sessions.Rows.GetMut("session-1")
+			session.State = "parked"
+			session.PromptImagesSupported = supported
+		}, nil)
+		headers := cookieHeader(loginCookie(t, app.handler))
+		headers["Content-Type"] = "image/png"
+		response := request(app.handler, http.MethodPost, "/api/v1/sessions/session-1/attachments?mode=image", headers, string(data))
+		want := http.StatusBadRequest
+		if supported {
+			want = http.StatusOK
+		}
+		if response.Code != want {
+			t.Fatalf("supported=%v: status %d: %s", supported, response.Code, response.Body)
+		}
+	}
+}
+
+func TestParkedTopLevelImagePromptHonorsCapability(t *testing.T) {
+	if !inIsolatedStore(t, "TestParkedTopLevelImagePromptHonorsCapability") {
+		return
+	}
+	for _, supported := range []bool{true, false} {
+		app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+			session := snapshot.Sessions.Rows.GetMut("session-1")
+			session.State = "parked"
+			session.PromptImagesSupported = supported
+		}, nil)
+		cookie := loginCookie(t, app.handler)
+		body := serdeString(t, ControllerActionPrompt{SessionID: "session-1", Text: "look", Images: []ViewerPromptImage{sampleValidImage()}})
+		if !supported {
+			response := postAction(app.handler, cookie, body)
+			if response.Code != http.StatusBadRequest || !noAction(app.actions) {
+				t.Fatalf("unsupported: %d %s", response.Code, response.Body)
+			}
+			continue
+		}
+		done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/actions", map[string]string{"Cookie": cookie, "Content-Type": "application/json"}, body)
+		action := receiveAction(t, app.actions)
+		if prompt, ok := action.Action.(ControllerActionPrompt); !ok || len(prompt.Images) != 1 {
+			t.Fatalf("action: %#v", action.Action)
+		}
+		action.Reply.Send(AcceptedOutcome())
+		if response := awaitResponse(t, done); response.Code != http.StatusAccepted {
+			t.Fatalf("status %d: %s", response.Code, response.Body)
+		}
+	}
+}

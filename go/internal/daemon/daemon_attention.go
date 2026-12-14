@@ -738,7 +738,24 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 					state = core.SessionAttentionNeedsInput
 				} else if live == nil {
 					if tail := runtimeArg.Transcripts.GetShared(id); tail != nil {
-						if outcome := tail.Header.UnansweredInputOutcome(nil, tail.LatestUserPosition); outcome != nil {
+						stack := tail.Header.Configuration.NotificationStack
+						if stack != nil && len(stack.Entries) > 0 {
+							for _, entry := range stack.Entries {
+								if !entry.IsUnread(record.ViewedThroughEventOrdinal) {
+									continue
+								}
+								if entry.Kind == core.NotificationKindNeedsInput {
+									state = core.SessionAttentionNeedsInput
+									if outcome := tail.Header.LastTurnOutcome; outcome != nil && outcome.CompletedOrdinal == entry.CompletedOrdinal {
+										raisedQuestion = &core.InferredQuestion{TurnID: outcome.CommandID, CompletedOrdinal: entry.CompletedOrdinal}
+									}
+									break
+								}
+								if entry.Kind == core.NotificationKindImportant {
+									state = core.SessionAttentionImportant
+								}
+							}
+						} else if outcome := tail.Header.UnansweredInputOutcome(nil, tail.LatestUserPosition); outcome != nil {
 							raisedQuestion = &core.InferredQuestion{TurnID: outcome.CommandID, CompletedOrdinal: outcome.CompletedOrdinal}
 							state = core.SessionAttentionNeedsInput
 						} else if outcome := tail.Header.LastTurnOutcome; outcome != nil && outcome.AssessmentAttention != nil && *outcome.AssessmentAttention == core.AssessmentAttentionImportant && !outcome.QuestionDismissed && record.ViewedThroughEventOrdinal < outcome.CompletedOrdinal {
@@ -1031,8 +1048,15 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 	}
 	var entries []core.NotificationStackEntry
 	var cardDismissal core.NotificationDismissal
+	var stack *core.NotificationStack
 	if live != nil && live.SupportsNotificationStack() {
-		stack := &live.NotificationStack
+		stack = &live.NotificationStack
+	} else if live == nil && record.State == core.SessionStateParked && !runtimeArg.Subagents.ContainsKey(id) {
+		if tail := runtimeArg.Transcripts.GetShared(id); tail != nil && tail.Header.Configuration.NotificationStack != nil && len(tail.Header.Configuration.NotificationStack.Entries) > 0 {
+			stack = tail.Header.Configuration.NotificationStack
+		}
+	}
+	if stack != nil {
 		entries = []core.NotificationStackEntry{}
 		for i := range stack.Entries {
 			if stack.Entries[i].IsUnread(record.ViewedThroughEventOrdinal) {

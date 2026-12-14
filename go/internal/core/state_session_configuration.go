@@ -12,13 +12,19 @@ import (
 // independent owners. Keep the existing flat JSON shape for stores, clients
 // and checkpoints: the goal under "mj_goal_state" beside the flattened
 // values (serde flatten).
+const NotificationStackProjectionKey = "mj_notification_stack"
+
+const PromptImagesProjectionKey = "mj_prompt_images_supported"
+
 type SessionConfiguration struct {
-	Goal   *GoalState
-	Values map[string]any
+	NotificationStack     *NotificationStack
+	PromptImagesSupported *bool
+	Goal                  *GoalState
+	Values                map[string]any
 }
 
 func (c *SessionConfiguration) IsEmpty() bool {
-	return len(c.Values) == 0 && c.Goal == nil
+	return len(c.Values) == 0 && c.Goal == nil && c.PromptImagesSupported == nil && (c.NotificationStack == nil || len(c.NotificationStack.Entries) == 0)
 }
 
 // MarshalJSON writes the goal first, then the flattened values in key order.
@@ -49,6 +55,16 @@ func (c SessionConfiguration) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
+	if c.PromptImagesSupported != nil {
+		if err := write(PromptImagesProjectionKey, c.PromptImagesSupported); err != nil {
+			return nil, err
+		}
+	}
+	if c.NotificationStack != nil && len(c.NotificationStack.Entries) > 0 {
+		if err := write(NotificationStackProjectionKey, c.NotificationStack); err != nil {
+			return nil, err
+		}
+	}
 	keys := make([]string, 0, len(c.Values))
 	for key := range c.Values {
 		keys = append(keys, key)
@@ -69,8 +85,22 @@ func (c *SessionConfiguration) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	c.Goal = nil
+	c.PromptImagesSupported = nil
+	c.NotificationStack = nil
 	c.Values = map[string]any{}
 	for key, raw := range fields {
+		if key == NotificationStackProjectionKey {
+			if err := json.Unmarshal(raw, &c.NotificationStack); err != nil {
+				return err
+			}
+			continue
+		}
+		if key == PromptImagesProjectionKey {
+			if err := json.Unmarshal(raw, &c.PromptImagesSupported); err != nil {
+				return err
+			}
+			continue
+		}
 		if key == ProjectionKey {
 			if string(bytes.TrimSpace(raw)) == "null" {
 				continue

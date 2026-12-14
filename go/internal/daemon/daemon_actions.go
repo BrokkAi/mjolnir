@@ -131,16 +131,28 @@ func (r *RuntimeState) dismissNotification(ctx context.Context, sessionID string
 		value := target.Value
 		through = &value
 	case core.NotificationDismissalStack:
+		var stack *core.NotificationStack
 		view, found := runtimeArg.Sessions.Get(sessionID)
-		if !found || view.Operational == nil {
+		if found && view.Operational != nil {
+			stack = &view.Operational.Get().NotificationStack
+		} else if tail := runtimeArg.Transcripts.GetShared(sessionID); tail != nil {
+			stack = tail.Header.Configuration.NotificationStack
+		}
+		if stack == nil {
 			return 0, errors.New("notification stack session missing")
 		}
-		stack := view.Operational.Get().NotificationStack
 		for _, entry := range stack.Entries {
 			if entry.Kind == core.NotificationKindImportant && (through == nil || entry.CompletedOrdinal > *through) {
 				value := entry.CompletedOrdinal
 				through = &value
 			}
+		}
+		if !found || view.Operational == nil {
+			release, err := r.EnsureSessionAwakeForInput(ctx, sessionID)
+			if err != nil {
+				return 0, err
+			}
+			defer release()
 		}
 		handle, err := r.sessionManager.Session(ctx, sessionID)
 		if err != nil {

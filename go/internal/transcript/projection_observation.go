@@ -3,6 +3,7 @@
 package transcript
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,12 +136,13 @@ func queuedPromptsEqual(left, right []core.MaterializedQueuedPrompt) bool {
 }
 
 // cloneSessionConfiguration is SessionConfiguration::clone: the values map
-// is copied (and always present, so it can be written), the goal is shared
-// because the projection replaces it rather than changing it in place.
+// is copied (and always present, so it can be written). Projected state is
+// shared until it is replaced with an edited copy.
 func cloneSessionConfiguration(configuration core.SessionConfiguration) core.SessionConfiguration {
 	values := make(map[string]any, len(configuration.Values))
 	maps.Copy(values, configuration.Values)
-	return core.SessionConfiguration{Goal: configuration.Goal, Values: values}
+	configuration.Values = values
+	return configuration
 }
 
 // keepHandoffState keeps the hidden handoff state the harness cannot see
@@ -227,6 +229,23 @@ func goalRunning(configuration *core.SessionConfiguration) bool {
 	return configuration.Goal != nil && configuration.Goal.Running()
 }
 
+func editProjectedNotifications(current *core.MaterializedSession, mutation *core.MaterializedSessionMutation, ordinal uint64, edit func(*core.NotificationStack)) {
+	configuration := cloneSessionConfiguration(current.Configuration)
+	stack := core.NotificationStack{}
+	if configuration.NotificationStack != nil {
+		stack = *configuration.NotificationStack
+		stack.Entries = slices.Clone(stack.Entries)
+	}
+	previous := slices.Clone(stack.Entries)
+	edit(&stack)
+	if slices.Equal(previous, stack.Entries) {
+		return
+	}
+	stack.Revision = ordinal
+	configuration.NotificationStack = &stack
+	mutation.Configuration = &configuration
+}
+
 func projectObservation(current *core.MaterializedSession, index *ProjectionIndex, event *core.RelayEvent, mutation *core.MaterializedSessionMutation) error {
 	switch observation := event.Observation.(type) {
 	case core.RelayObservationSteeringUnconfirmed:
@@ -234,6 +253,10 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		native := *event
 		mutation.NativeAgent = &native
 	case core.RelayObservationAgentInitialized:
+		supported := observation.Capabilities.PromptCapabilities != nil && observation.Capabilities.PromptCapabilities.Image != nil && *observation.Capabilities.PromptCapabilities.Image
+		configuration := cloneSessionConfiguration(current.Configuration)
+		configuration.PromptImagesSupported = &supported
+		mutation.Configuration = &configuration
 	case core.RelayObservationSessionOpened:
 		if !observation.Resumed {
 			pushSystemMessage(mutation, event, l10n.Msg("harness session started"))
@@ -556,6 +579,52 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 	case core.RelayObservationTurnAssessmentUpdated:
 		mutation.LastActivityAtMs = nil
 		assessment := &observation.Assessment
+		editProjectedNotifications(current, mutation, event.Ordinal, func(stack *core.NotificationStack) {
+			completed := assessment.CompletedOrdinal
+			i, found := slices.BinarySearchFunc(stack.Entries, completed, func(entry core.NotificationStackEntry, ordinal uint64) int {
+				return cmp.Compare(entry.CompletedOrdinal, ordinal)
+			})
+			var entry *core.NotificationStackEntry
+			if !assessment.QuestionDismissed() && assessment.Current() {
+				var kind core.NotificationKind
+				var message core.EntryMessage = core.EntryMessageNone{}
+				if assessment.Action != nil && *assessment.Action == core.AssessmentActionAwaitInput {
+					kind = core.NotificationKindNeedsInput
+					message = core.EntryMessageLocating{}
+					if assessment.QuestionMessage != nil {
+						message = core.EntryMessageFound{Value: *assessment.QuestionMessage}
+					}
+				} else if assessment.Attention != nil && *assessment.Attention == core.AssessmentAttentionImportant {
+					kind = core.NotificationKindImportant
+					var latest *core.TranscriptItem
+					if outcome := current.LastTurnOutcome; outcome != nil && outcome.CompletedOrdinal == completed && outcome.TurnStartPosition != nil {
+						for _, item := range index.transcript {
+							if item.LatestContentEventOrdinal == nil || *item.LatestContentEventOrdinal <= *outcome.TurnStartPosition || *item.LatestContentEventOrdinal > completed {
+								continue
+							}
+							if _, ok := item.Body.(core.TranscriptBodyAgent); ok && (latest == nil || *item.LatestContentEventOrdinal > *latest.LatestContentEventOrdinal) {
+								latest = item
+							}
+						}
+					}
+					if latest != nil {
+						message = core.EntryMessageFound{Value: latest.StableID}
+					}
+				}
+				if kind != "" {
+					entry = &core.NotificationStackEntry{CompletedOrdinal: completed, CompletedAtMs: assessment.CompletedAtMs, Kind: kind, Message: message}
+				}
+			}
+			if found && entry != nil && stack.Entries[i].Kind == entry.Kind && entry.Message == (core.EntryMessageLocating{}) {
+				return
+			}
+			if found {
+				stack.Entries = slices.Delete(stack.Entries, i, i+1)
+			}
+			if entry != nil {
+				stack.Entries = slices.Insert(stack.Entries, i, *entry)
+			}
+		})
 		if current.LastTurnOutcome != nil && assessment.MatchesCompletion(current.LastTurnOutcome) {
 			outcome := *current.LastTurnOutcome
 			outcome.QuestionDismissed = assessment.QuestionDismissed()
@@ -576,6 +645,14 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 	case core.RelayObservationQuestionTargetUpdated:
 		mutation.LastActivityAtMs = nil
+		editProjectedNotifications(current, mutation, event.Ordinal, func(stack *core.NotificationStack) {
+			for i := range stack.Entries {
+				entry := &stack.Entries[i]
+				if entry.CompletedOrdinal == observation.Question.CompletedOrdinal && entry.Kind == core.NotificationKindNeedsInput && entry.Message == (core.EntryMessageLocating{}) {
+					entry.Message = core.EntryMessageFound{Value: observation.QuestionMessage}
+				}
+			}
+		})
 		if current.LastTurnOutcome != nil && observation.Question.CompletedOrdinal == current.LastTurnOutcome.CompletedOrdinal {
 			outcome := *current.LastTurnOutcome
 			message := observation.QuestionMessage
@@ -584,6 +661,17 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 	case core.RelayObservationQuestionLocatorFinished:
 		mutation.LastActivityAtMs = nil
+		editProjectedNotifications(current, mutation, event.Ordinal, func(stack *core.NotificationStack) {
+			for i := range stack.Entries {
+				entry := &stack.Entries[i]
+				if entry.CompletedOrdinal == observation.CompletedOrdinal && entry.Kind == core.NotificationKindNeedsInput && entry.Message == (core.EntryMessageLocating{}) {
+					entry.Message = core.EntryMessageNone{}
+					if message := observation.QuestionMessage; message != nil {
+						entry.Message = core.EntryMessageFound{Value: *message}
+					}
+				}
+			}
+		})
 		if current.LastTurnOutcome != nil && observation.CompletedOrdinal == current.LastTurnOutcome.CompletedOrdinal {
 			outcome := *current.LastTurnOutcome
 			outcome.QuestionMessage = observation.QuestionMessage
@@ -622,6 +710,21 @@ func projectCommandQueued(
 	}
 	mutation.AcceptedCommands = append(mutation.AcceptedCommands, core.MaterializedAcceptedCommand{CommandID: commandID, AcceptedOrdinal: event.Ordinal, CommandDigest: digest})
 	mutation.FinishedKeyPins = append(mutation.FinishedKeyPins, observation.FinishedKeyPins...)
+	switch command := observation.Command.(type) {
+	case core.RelayCommandPrompt:
+		if core.IsUserAuthoredMessage(&commandID, core.RelayPromptText(command.Prompt)) {
+			editProjectedNotifications(current, mutation, event.Ordinal, func(stack *core.NotificationStack) { stack.Entries = nil })
+		}
+	case core.RelayCommandClearNotifications, core.RelayCommandDismissQuestion:
+		editProjectedNotifications(current, mutation, event.Ordinal, func(stack *core.NotificationStack) { stack.Entries = nil })
+	case core.RelayCommandNotificationsRead:
+		editProjectedNotifications(current, mutation, event.Ordinal, func(stack *core.NotificationStack) {
+			stack.Entries = slices.DeleteFunc(stack.Entries, func(entry core.NotificationStackEntry) bool {
+				return entry.Kind == core.NotificationKindImportant && entry.CompletedOrdinal <= command.Through
+			})
+		})
+	default:
+	}
 	if current.LastTurnOutcome != nil {
 		outcome := *current.LastTurnOutcome
 		clear := false

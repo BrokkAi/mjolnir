@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -463,6 +464,25 @@ func TestPhoneSnapshotParkedTopLevelCapabilities(t *testing.T) {
 			if session.Capabilities.Prompt || session.Capabilities.RunShell {
 				t.Fatalf("child capabilities = %+v", session.Capabilities)
 			}
+		}
+	}
+}
+
+func TestParkedTopLevelViewerRetainsImageCapability(t *testing.T) {
+	controllerArg := controllerWithProfiles("codex")
+	record := phoneSessionS1("session-1", 0)
+	record.State = core.SessionStateParked
+	insertSessionFixtureS1(&controllerArg, record, nil)
+	for _, supported := range []bool{true, false} {
+		runtime := attnRuntime()
+		runtime.Metadata.Config = core.NewSharedSnapshot(controllerArg.Config)
+		runtime.Records = controllerArg.State.Sessions
+		session := core.MaterializedSessionEmpty(record.ID)
+		session.Configuration.PromptImagesSupported = &supported
+		runtime.Transcripts.Insert(record.ID, attnTail(&session, 0))
+		snapshot := turnStatusCorpusViewer(&runtime, &store.CommittedState{State: controllerArg.State})
+		if got := firstViewerRow(t, snapshot).PromptImagesSupported; got != supported {
+			t.Fatalf("supported=%v, got %v", supported, got)
 		}
 	}
 }

@@ -65,3 +65,47 @@ func TestLegacyConfigurationJSONKeepsItsShapeAndSeparatesOwners(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptImagesConfigurationRoundTrip(t *testing.T) {
+	for _, value := range []bool{true, false} {
+		original := SessionConfiguration{PromptImagesSupported: &value, Values: map[string]any{"model": "test"}}
+		if original.IsEmpty() {
+			t.Fatal("capability is not empty")
+		}
+		data, err := json.Marshal(original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got SessionConfiguration
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.PromptImagesSupported == nil || *got.PromptImagesSupported != value {
+			t.Fatalf("round trip: %s", data)
+		}
+		if _, ok := got.Values[PromptImagesProjectionKey]; ok {
+			t.Fatal("capability leaked into values")
+		}
+	}
+}
+
+func TestNotificationStackConfigurationRoundTrip(t *testing.T) {
+	original := SessionConfiguration{NotificationStack: &NotificationStack{Revision: 3, Entries: []NotificationStackEntry{{CompletedOrdinal: 1, Kind: NotificationKindImportant, Message: EntryMessageNone{}}}}}
+	if original.IsEmpty() {
+		t.Fatal("stack is not empty")
+	}
+	data, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got SessionConfiguration
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.NotificationStack == nil || len(got.NotificationStack.Entries) != 1 {
+		t.Fatalf("stack: %s", data)
+	}
+	if _, ok := got.Values[NotificationStackProjectionKey]; ok {
+		t.Fatal("stack leaked into values")
+	}
+}
