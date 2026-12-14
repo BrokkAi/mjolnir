@@ -765,9 +765,9 @@ func TestFinishedKeyRetirementSingleFlightDoesNotBlockOtherParents(t *testing.T)
 		tasks := &finishedKeyRetirements{inFlight: map[string]struct{}{}}
 		release := make(chan struct{})
 		started := make(chan string, 3)
-		tasks.start(context.Background(), "slow", func(context.Context) error { started <- "slow"; <-release; return nil })
-		tasks.start(context.Background(), "slow", func(context.Context) error { started <- "duplicate"; return nil })
-		tasks.start(context.Background(), "other", func(context.Context) error { started <- "other"; return nil })
+		tasks.start(context.Background(), "slow", &core.RelayOperationalState{}, func(context.Context) error { started <- "slow"; <-release; return nil })
+		tasks.start(context.Background(), "slow", &core.RelayOperationalState{}, func(context.Context) error { started <- "duplicate"; return nil })
+		tasks.start(context.Background(), "other", &core.RelayOperationalState{}, func(context.Context) error { started <- "other"; return nil })
 		synctest.Wait()
 		close(started)
 		got := map[string]bool{}
@@ -784,6 +784,62 @@ func TestFinishedKeyRetirementSingleFlightDoesNotBlockOtherParents(t *testing.T)
 		tasks.mu.Unlock()
 		if remaining != 0 {
 			t.Fatalf("%d slots remain", remaining)
+		}
+	})
+}
+
+// Hard-won: #2081: a panicking retirement repeated its panic and ERROR on
+// every sweep while the worker state stayed the same.
+func TestFinishedKeyRetirementPanicIsNotRepeatedForTheSameState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tasks := &finishedKeyRetirements{inFlight: map[string]struct{}{}}
+		stateA := &core.RelayOperationalState{}
+		stateB := &core.RelayOperationalState{}
+		stateC := &core.RelayOperationalState{}
+		attempts := make(chan string, 8)
+		panicking := func(context.Context) error {
+			attempts <- "panic"
+			panic("retirement boom")
+		}
+		succeeding := func(context.Context) error {
+			attempts <- "ok"
+			return nil
+		}
+		run := func(id string, state *core.RelayOperationalState, work func(context.Context) error) {
+			tasks.start(context.Background(), id, state, work)
+			synctest.Wait()
+		}
+
+		run("parent", stateA, panicking)
+		run("parent", stateA, panicking)
+		if got := len(attempts); got != 1 {
+			t.Fatalf("same state restarted a panicked retirement: %d attempts", got)
+		}
+		// Another parent is not blocked by this parent's panic.
+		run("other", stateA, succeeding)
+		if got := len(attempts); got != 2 {
+			t.Fatalf("other parent did not run: %d attempts", got)
+		}
+		// A new operational snapshot admits the parent again, and its
+		// panic blocks that snapshot in turn.
+		run("parent", stateB, panicking)
+		run("parent", stateB, panicking)
+		if got := len(attempts); got != 3 {
+			t.Fatalf("new state did not retry exactly once: %d attempts", got)
+		}
+		// A retirement that completes clears the block, so the same state
+		// runs again on the next sweep.
+		run("parent", stateC, succeeding)
+		run("parent", stateC, succeeding)
+		if got := len(attempts); got != 5 {
+			t.Fatalf("completed retirement did not preserve later sweeps: %d attempts", got)
+		}
+
+		tasks.mu.Lock()
+		inFlight, panicked := len(tasks.inFlight), len(tasks.panicked)
+		tasks.mu.Unlock()
+		if inFlight != 0 || panicked != 0 {
+			t.Fatalf("%d in flight and %d panicked remain", inFlight, panicked)
 		}
 	})
 }
