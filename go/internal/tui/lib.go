@@ -799,6 +799,8 @@ type DashboardActionSaveSetup struct {
 	Generation uint64
 	Original   string
 	Updated    string
+	// Secrets are written to the secrets file before the configuration.
+	Secrets map[string]string
 }
 
 // DashboardActionSaveSetupAndLogin saves a managed profile and then opens
@@ -808,6 +810,7 @@ type DashboardActionSaveSetupAndLogin struct {
 	Original   string
 	Updated    string
 	ProfileID  string
+	Secrets    map[string]string
 }
 
 // DashboardActionOpenManagedSetup opens the guided chooser for a harness

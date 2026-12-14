@@ -936,4 +936,36 @@ Terminal Light after save acknowledgement: rendered colors: text fg=Reset bg=Res
   ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
+
+=== managed key page (100x30) ===
+
+
+  ╭ ×  Set up a managed agent  ──────────────────────────────────────────────────────────────────╮
+  │ Enter DEEPSEEK_API_KEY. Mjolnir saves it in secrets.toml beside your configuration, so it    │
+  │ does not need to be exported.                                                                │
+  │                                                                                              │
+  │ ▏                                                                                            │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │   Back     Save key                                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
 managed chooser Back returns to Agent Profiles

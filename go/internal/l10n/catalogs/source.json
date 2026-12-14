@@ -7737,6 +7737,16 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "Enter %s to save it.": {
+      "in": [
+        "internal/tui/setup_draft.go"
+      ]
+    },
+    "Enter %s. Mjolnir saves it in secrets.toml beside your configuration, so it does not need to be exported.": {
+      "in": [
+        "internal/tui/setup_render.go"
+      ]
+    },
     "Enter 1 or 2.": {
       "in": [
         "internal/cli/daemon_choice.go"
@@ -14166,6 +14176,11 @@
     "Save it to find what it can run, or open it and choose Test.": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Save key": {
+      "in": [
+        "internal/tui/setup_form.go"
       ]
     },
     "Saved account %s is unavailable. Use Change setup to choose an account, or %s to restore it.": {

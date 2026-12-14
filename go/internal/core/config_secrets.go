@@ -249,6 +249,13 @@ func (e *Environment) inherit(key string) {
 	}
 }
 
+// ProcessEnvironmentSets reports whether Mjolnir's environment gives name a
+// non-blank value. A profile whose key is already there needs no key page.
+func ProcessEnvironmentSets(name string) bool {
+	value, ok := environmentFromProcess(name)
+	return ok && strings.TrimSpace(value) != ""
+}
+
 // environmentFromProcess is the value of key in the loading process's
 // environment, as `{ from_env = "key" }` would read it, whether or not the
 // table names it.
@@ -637,6 +644,25 @@ func LoadSecrets(path string) (map[string]string, error) {
 		secrets[name] = value
 	}
 	return secrets, nil
+}
+
+// SaveSecrets sets values in the secrets file, keeping its other entries. The
+// file is replaced atomically with owner-only permissions, so a value never
+// reaches disk readable by other users.
+func SaveSecrets(path string, values map[string]string) error {
+	existing, err := LoadSecrets(path)
+	if errors.Is(err, os.ErrNotExist) {
+		existing, err = map[string]string{}, nil
+	}
+	if err != nil {
+		return err
+	}
+	maps.Copy(existing, values)
+	var body bytes.Buffer
+	if err := toml.NewEncoder(&body).Encode(existing); err != nil {
+		return fmt.Errorf("encode secrets file %s: %w", path, err)
+	}
+	return atomicWriteWithParent(path, body.Bytes(), true)
 }
 
 // SecretsPermissionProblem says why a secrets file is not private to its

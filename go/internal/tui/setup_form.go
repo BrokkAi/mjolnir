@@ -28,6 +28,12 @@ func setupButton(id SetupControl, label string, enabled bool) chat.ButtonSpec[Se
 // on the pages where they apply; the renderer, the inert mirror behind a
 // choice popup, and prepare all read this list so they cannot drift apart.
 func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
+	if d.managedKey != nil {
+		return []chat.ButtonSpec[SetupControl]{
+			setupButton(SetupControlBack, l10n.T("Back"), true),
+			setupButton(SetupControlManagedContinue, l10n.T("Save key"), !d.saving),
+		}
+	}
 	// The search covers the page, so the page's own actions go with it and
 	// Back means "leave the search" rather than "leave this page".
 	if d.search != nil {
@@ -320,6 +326,9 @@ func (d *SetupDialog) prepare() {
 			}
 		}
 	}
+	if d.managedKey != nil {
+		initial = SetupControlManagedContinue
+	}
 	for _, action := range actions {
 		form.DeclareWithEnabled(action.ID, chat.ControlKindButton{}, action.Enabled && !comboOpen)
 	}
@@ -428,6 +437,9 @@ type setupOpenChoice struct {
 func (d *SetupDialog) reconcileControls() {
 	previous := d.descriptors
 	d.descriptors = nil
+	if d.managedKey != nil {
+		return
+	}
 	previousID := func(matches func(control *SettingControl) bool) SetupControl {
 		for i := range previous {
 			if matches(&previous[i]) {

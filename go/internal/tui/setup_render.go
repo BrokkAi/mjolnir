@@ -8,6 +8,7 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
@@ -612,6 +613,29 @@ func renderSubagentValue(frame *chat.Frame, bounds uv.Rectangle, fieldArea uv.Re
 	}
 }
 
+// renderManagedKey draws the key page: what the key is for, the typed key
+// masked, a refusal if the last save had one, and the page's buttons.
+func renderManagedKey(frame *chat.Frame, inner uv.Rectangle, dialog *SetupDialog) {
+	entry := dialog.managedKey
+	envKey, _ := entry.kind.APIKeyVariable()
+	intro := chat.NewParagraph(chat.RawText(l10n.F("Enter %s. Mjolnir saves it in secrets.toml beside your configuration, so it does not need to be exported.", envKey))).
+		WithWrap(chat.Wrap{Trim: false}).
+		WithStyle(chat.Muted())
+	introHeight := intro.LineCount(inner.Dx())
+	frame.RenderWidget(intro, uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), introHeight))
+	fieldY := inner.Min.Y + introHeight + 1
+	// The caret marks where the next character goes, and only dots show the key.
+	masked := strings.Repeat("•", utf8.RuneCountInString(entry.input.Value())) + "▏"
+	frame.RenderWidget(chat.RawLine(masked), uv.Rect(inner.Min.X, fieldY, inner.Dx(), 1))
+	if entry.err != nil {
+		frame.RenderWidget(chat.StyledLine(*entry.err, setupWarning()), uv.Rect(inner.Min.X, fieldY+2, inner.Dx(), 1))
+	}
+	footer := chat.DialogShellLayout(inner, 0).Actions
+	form := &dialog.form
+	form.RenderActions(frame, footer, dialog.actions())
+	form.EndFrame(SetupControlManagedContinue)
+}
+
 // setupSubagentBlock is one inline subagent row and the notes under it.
 type setupSubagentBlock struct {
 	start  int
@@ -905,6 +929,10 @@ func renderManagedSetup(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangl
 	form.BeginFrame()
 	title := dismissibleModalTitle(&form.Form, popup, " "+l10n.T("Set up a managed agent")+" ", chat.Title(true), !dialog.saving)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
+	if dialog.managedKey != nil {
+		renderManagedKey(frame, inner, dialog)
+		return
+	}
 	intro := chat.NewParagraph(chat.RawText(l10n.T("Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow."))).
 		WithWrap(chat.Wrap{Trim: false}).
 		WithStyle(chat.Muted())

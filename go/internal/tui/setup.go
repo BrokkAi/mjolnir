@@ -341,6 +341,16 @@ type SetupSize struct {
 	height int
 }
 
+// managedKeyEntry is the key page of the managed chooser. An agent that
+// authenticates with an API key asks for it when Mjolnir's environment has
+// none, and saves it to the secrets file rather than the configuration.
+type managedKeyEntry struct {
+	kind  core.HarnessKind
+	input chat.TextInput
+	// err says why the last save was refused, if it was.
+	err *string
+}
+
 var managedSetupHarnesses = [10]core.HarnessKind{
 	core.HarnessKindCodex,
 	core.HarnessKindClaude,
@@ -389,8 +399,12 @@ type SetupDialog struct {
 	search          *SearchState
 	// managedSetup is the highlighted harness of the managed chooser, when
 	// it is open.
-	managedSetup     *int
-	pendingLogin     *string
+	managedSetup *int
+	pendingLogin *string
+	// pendingSecrets are the values the next save writes to the secrets file.
+	pendingSecrets map[string]string
+	// managedKey is the key page of the managed chooser, when it is open.
+	managedKey       *managedKeyEntry
 	reviewEditor     *ReviewSettingsDialog
 	reviewValidation *ReviewSettingsValidation
 	// form is Rust's RefCell<Dialog<SetupControl>>.
