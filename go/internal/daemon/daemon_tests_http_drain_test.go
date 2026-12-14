@@ -25,6 +25,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -436,6 +437,25 @@ func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testin
 	if credential, err := terminal.APICredential(ctx); err != nil || credential != "external-api-test-credential" {
 		t.Fatalf("API credential = %q, error %v", credential, err)
 	}
+
+	// Hard-won: #2095: a French terminal's refused save was answered in English.
+	t.Cleanup(func() { l10n.Configure("") })
+	l10n.Configure("fr")
+	invalid := updated
+	invalid.Subagents.MaxConcurrent = 99
+	invalidJSON, err := core.SerdeJSON(invalid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, refusedErr := terminal.SaveSetup(ctx, string(updatedJSON), string(invalidJSON), nil)
+	if refusedErr == nil {
+		t.Fatal("a save the configuration refuses was accepted")
+	}
+	refused := httpDrainAsAPIError(t, refusedErr)
+	if want := "[subagents] `max_concurrent` doit être compris entre 1 et 64"; refused.Status != http.StatusBadRequest || refused.Message != want {
+		t.Fatalf("refusal = %d %q, want 400 %q", refused.Status, refused.Message, want)
+	}
+	l10n.Configure("")
 
 	gate := core.UpgradeGate()
 	gate.BeginDraining()

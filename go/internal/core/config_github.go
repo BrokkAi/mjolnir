@@ -6,9 +6,9 @@ package core
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // GithubConfig is the optional GitHub integration settings.
@@ -59,7 +59,7 @@ func (g GithubConfig) IsDefault() bool {
 func (g GithubConfig) Validate() error {
 	if g.SessionTokenPath != nil {
 		if err := ValidateAbsoluteInput(*g.SessionTokenPath); err != nil {
-			return fmt.Errorf("[github] session_token_path: %w", err)
+			return l10n.NewError("[github] session_token_path: %s", err)
 		}
 	}
 	if g.App != nil {
@@ -188,10 +188,10 @@ func (l *GithubPermissionLevel) UnmarshalText(text []byte) error {
 
 func (g GithubAppConfig) Validate() error {
 	if g.AppID == 0 {
-		return errors.New("[github.app] app_id must be a positive integer")
+		return l10n.NewError("[github.app] app_id must be a positive integer")
 	}
 	if g.PrivateKeyPath == "" {
-		return errors.New("[github.app] private_key_path must not be empty")
+		return l10n.NewError("[github.app] private_key_path must not be empty")
 	}
 	return g.validatePermissionsAndInstallations()
 }
@@ -211,7 +211,7 @@ func (g GithubAppConfig) validatePermissionsAndInstallations() error {
 		}
 		for _, permission := range sortedKeys(*section.permissions) {
 			if !validGithubPermissionName(permission) {
-				return fmt.Errorf("[github.app.%s] key %s is not a valid GitHub permission name",
+				return l10n.NewError("[github.app.%s] key %s is not a valid GitHub permission name",
 					section.name, debugString(permission))
 			}
 		}
@@ -219,16 +219,16 @@ func (g GithubAppConfig) validatePermissionsAndInstallations() error {
 	owners := map[string]bool{}
 	for _, owner := range sortedKeys(g.Installations) {
 		if !ValidGithubOwnerLogin(owner) {
-			return fmt.Errorf("[github.app.installations] key %s is not a valid GitHub owner login", debugString(owner))
+			return l10n.NewError("[github.app.installations] key %s is not a valid GitHub owner login", debugString(owner))
 		}
 		folded := ASCIILowercase(owner)
 		if owners[folded] {
-			return fmt.Errorf("[github.app.installations] owner %s is configured more than once with different letter casing",
+			return l10n.NewError("[github.app.installations] owner %s is configured more than once with different letter casing",
 				debugString(owner))
 		}
 		owners[folded] = true
 		if g.Installations[owner] == 0 {
-			return fmt.Errorf("[github.app.installations.%s] installation ID must be a positive integer", owner)
+			return l10n.NewError("[github.app.installations.%s] installation ID must be a positive integer", owner)
 		}
 	}
 	return nil

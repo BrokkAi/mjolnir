@@ -24,6 +24,8 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // LocalMachineID is the id of the machine Mjolnir itself runs on. It always
@@ -166,7 +168,7 @@ func machineValidate(m Machine, id MachineID) error {
 	switch m := m.(type) {
 	case MachineLocal:
 		if !isLocalMachineID(id) {
-			return fmt.Errorf("machine %s is this machine, which is always called %s",
+			return l10n.NewError("machine %s is this machine, which is always called %s",
 				debugString(string(id)), debugString(LocalMachineID))
 		}
 		if m.TargetBuildCache != nil {
@@ -175,12 +177,12 @@ func machineValidate(m Machine, id MachineID) error {
 		return nil
 	case MachineSsh:
 		if isLocalMachineID(id) {
-			return fmt.Errorf("machine %s is reserved for this machine", debugString(LocalMachineID))
+			return l10n.NewError("machine %s is reserved for this machine", debugString(LocalMachineID))
 		}
 		if err := m.SSH.validate(string(id)); err != nil {
 			return err
 		}
-		if err := validateWorkspacePrefix("machine "+string(id), m.WorkspacePrefix); err != nil {
+		if err := validateWorkspacePrefix(m.WorkspacePrefix, "machine %s has an unsafe workspace prefix", debugString(string(id))); err != nil {
 			return err
 		}
 		if m.TargetBuildCache != nil {
@@ -189,14 +191,14 @@ func machineValidate(m Machine, id MachineID) error {
 		return nil
 	case MachineAwsEc2:
 		if isLocalMachineID(id) {
-			return fmt.Errorf("machine %s is reserved for this machine", debugString(LocalMachineID))
+			return l10n.NewError("machine %s is reserved for this machine", debugString(LocalMachineID))
 		}
 		if configBlank(m.Region) || configBlank(m.LaunchTemplate) || configBlank(m.SSHUser) {
-			return fmt.Errorf("AWS machine %s requires region, launch_template, and ssh_user", debugString(string(id)))
+			return l10n.NewError("AWS machine %s requires region, launch_template, and ssh_user", debugString(string(id)))
 		}
 		if m.AWSProfile != nil && *m.AWSProfile == "" ||
 			m.LaunchTemplateVersion != nil && *m.LaunchTemplateVersion == "" {
-			return fmt.Errorf("AWS machine %s contains an empty optional value", debugString(string(id)))
+			return l10n.NewError("AWS machine %s contains an empty optional value", debugString(string(id)))
 		}
 		return nil
 	}
@@ -293,7 +295,7 @@ func validateMachines(machines map[MachineID]Machine) error {
 	for index, current := range ssh {
 		for _, other := range ssh[:index] {
 			if SSHConnectionEqual(other.connection, current.connection) {
-				return fmt.Errorf("machines %s and %s describe the same host",
+				return l10n.NewError("machines %s and %s describe the same host",
 					debugString(string(other.id)), debugString(string(current.id)))
 			}
 		}
@@ -471,7 +473,7 @@ func machineFor(id string, machineID MachineID, machines map[MachineID]Machine) 
 	if isLocalMachineID(machineID) {
 		return MachineLocal{}, nil
 	}
-	return nil, fmt.Errorf("target %s names machine %s, which is not defined", debugString(id), debugString(string(machineID)))
+	return nil, l10n.NewError("target %s names machine %s, which is not defined", debugString(id), debugString(string(machineID)))
 }
 
 // ResolveTarget joins a stored runtime to its machine, producing the fused
@@ -483,24 +485,24 @@ func ResolveTarget(id string, target StoredTarget, machines map[MachineID]Machin
 		return nil, err
 	}
 	if container := target.container(); container != nil && !isDefaultTargetBuildCache(container.BuildCache) {
-		return nil, fmt.Errorf("target %s sets build_cache, which now belongs to [machines.%s]", debugString(id), machineID)
+		return nil, l10n.NewError("target %s sets build_cache, which now belongs to [machines.%s]", debugString(id), machineID)
 	}
 	withCache := func(container ContainerTemplate) ContainerTemplate {
 		container.BuildCache = cloneTargetBuildCache(machine.BuildCache())
 		return container
 	}
 	ec2Only := func() error {
-		return fmt.Errorf("target %s: an EC2 machine runs a bare harness only", debugString(id))
+		return l10n.NewError("target %s: an EC2 machine runs a bare harness only", debugString(id))
 	}
 	windowsBareOnly := func() error {
-		return fmt.Errorf("target %s: a Windows SSH machine runs a bare harness only", debugString(id))
+		return l10n.NewError("target %s: a Windows SSH machine runs a bare harness only", debugString(id))
 	}
 	switch target := target.(type) {
 	case StoredTargetBare:
 		switch machine := machine.(type) {
 		case MachineLocal:
 			if target.Permissions != nil {
-				return nil, fmt.Errorf("target %s sets permissions, which only applies to a bare runtime on an SSH machine", debugString(id))
+				return nil, l10n.NewError("target %s sets permissions, which only applies to a bare runtime on an SSH machine", debugString(id))
 			}
 			return TargetTemplateLocalBare{}, nil
 		case MachineSsh:
@@ -511,7 +513,7 @@ func ResolveTarget(id string, target StoredTarget, machines map[MachineID]Machin
 			return TargetTemplateSshBare{SSH: machine.SSH, Permissions: permissions, WorkspacePrefix: machine.WorkspacePrefix}, nil
 		case MachineAwsEc2:
 			if target.Permissions != nil {
-				return nil, fmt.Errorf("target %s sets permissions, which only applies to a bare runtime on an SSH machine", debugString(id))
+				return nil, l10n.NewError("target %s sets permissions, which only applies to a bare runtime on an SSH machine", debugString(id))
 			}
 			return TargetTemplateAwsEc2{
 				AWSProfile:            cloneStringPointer(machine.AWSProfile),
@@ -563,7 +565,7 @@ func ResolveTarget(id string, target StoredTarget, machines map[MachineID]Machin
 	case StoredTargetNitro:
 		switch machine := machine.(type) {
 		case MachineLocal:
-			return nil, fmt.Errorf("target %s: a Nitro sandbox runs on an SSH machine, not on this machine", debugString(id))
+			return nil, l10n.NewError("target %s: a Nitro sandbox runs on an SSH machine, not on this machine", debugString(id))
 		case MachineSsh:
 			if machine.SSH.Os.IsWindows() {
 				return nil, windowsBareOnly()

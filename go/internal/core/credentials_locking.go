@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -144,21 +145,143 @@ func installCredentials(ctx context.Context, kind HarnessKind, path string, byte
 	}
 	// Blocking writes cannot be cancelled: ownership follows the write.
 	defer guard.Release()
+	incoming := CredentialSnapshotOf(kind, bytes)
+	return ReplaceCredentialFile(ctx, kind, path, bytes, func(current CredentialSnapshot, currentBytes []byte) bool {
+		return InstallOutcomeOf(policy, kind, &current, currentBytes, &incoming, bytes) == InstallOutcomeReplace
+	})
+}
+
+// ReplaceCredentialFile writes bytes over the credential file at path when
+// wanted, given the file as it holds when the write is decided, says so. It
+// returns the snapshot the file holds afterwards and whether bytes replaced it.
+// It is how Mjolnir writes a login into a home a harness may be committing to:
+// sync adoption, the worker's install of a pushed login, and the reload
+// commit's restore of a retired login. Staging a new home and the database-held
+// OpenCode login write with WriteCredentialFile directly.
+//
+// A harness whose own commits take a lock on the file (Codex's auth.json.lock,
+// NativeLockingCommitOnly) has the lock held across the read, the decision and
+// the rename, and no longer than that: the replacement is staged and flushed
+// before the lock is taken, and the directory is synced and an unused staged
+// file removed after it is released. Codex gives up on its commit after 5 s and
+// drops a grant it already spent, so a hold that runs long costs far more than
+// the window it closes (#1839).
+func ReplaceCredentialFile(ctx context.Context, kind HarnessKind, path string, bytes []byte, wanted func(current CredentialSnapshot, currentBytes []byte) bool) (CredentialInstall, error) {
+	if err := ValidateCredentialPayload(kind, bytes); err != nil {
+		return CredentialInstall{}, err
+	}
 	if err := refuseSymlinkedToken("credential", path); err != nil {
 		return CredentialInstall{}, err
+	}
+	if err := prepareCredentialParent(path); err != nil {
+		return CredentialInstall{}, err
+	}
+	canonical, err := Canonicalize(filepath.Dir(path))
+	if err != nil {
+		return CredentialInstall{}, fmt.Errorf("resolve credential home: %w", err)
+	}
+	spec, err := LockSlot(kind, canonical)
+	if err != nil {
+		return CredentialInstall{}, err
+	}
+	if commit, ok := spec.Native.(NativeLockingCommitOnly); ok {
+		return commitCredentialFile(ctx, kind, path, bytes, commit, wanted)
 	}
 	current, currentBytes, err := ReadCredentialFile(kind, path)
 	if err != nil {
 		return CredentialInstall{}, err
 	}
-	incoming := CredentialSnapshotOf(kind, bytes)
-	if InstallOutcomeOf(policy, kind, &current, currentBytes, &incoming, bytes) == InstallOutcomeReplace {
-		if err := WriteCredentialFile(kind, path, bytes); err != nil {
-			return CredentialInstall{}, err
-		}
-		return CredentialInstall{Snapshot: incoming, Installed: true}, nil
+	if !wanted(current, currentBytes) {
+		return CredentialInstall{Snapshot: current, Installed: false}, nil
 	}
-	return CredentialInstall{Snapshot: current, Installed: false}, nil
+	if err := WriteCredentialFile(kind, path, bytes); err != nil {
+		return CredentialInstall{}, err
+	}
+	return CredentialInstall{Snapshot: CredentialSnapshotOf(kind, bytes), Installed: true}, nil
+}
+
+// commitCredentialFile is ReplaceCredentialFile for a harness whose native
+// commit takes commit.Lock. Staging comes before the lock; the lock covers only
+// renameStagedUnderCommitLock; the directory sync and the cleanup of an unused
+// staged file come after it.
+func commitCredentialFile(ctx context.Context, kind HarnessKind, path string, bytes []byte, commit NativeLockingCommitOnly, wanted func(CredentialSnapshot, []byte) bool) (CredentialInstall, error) {
+	staged, err := stageReplacement(path, bytes, LeftoverSecret)
+	if err != nil {
+		return CredentialInstall{}, err
+	}
+	install, renamed, err := renameStagedUnderCommitLock(ctx, kind, path, staged, bytes, commit, wanted)
+	if !renamed {
+		RemoveLeftover(staged, LeftoverSecret)
+	}
+	if err != nil {
+		return CredentialInstall{}, err
+	}
+	if renamed {
+		if err := SyncDirectory(filepath.Dir(path)); err != nil {
+			return install, err
+		}
+	}
+	return install, nil
+}
+
+// renameStagedUnderCommitLock is the hold. It takes the commit lock, reads the
+// file and decides, and when the decision is to replace it renames the staged
+// bytes over it, all before the lock is released. renamed reports whether the
+// rename happened.
+func renameStagedUnderCommitLock(ctx context.Context, kind HarnessKind, path, staged string, bytes []byte, commit NativeLockingCommitOnly, wanted func(CredentialSnapshot, []byte) bool) (install CredentialInstall, renamed bool, err error) {
+	lock, err := acquireCommitLock(ctx, commit.Lock, commit.Wait)
+	if err != nil {
+		return CredentialInstall{}, false, err
+	}
+	defer lock.Drop()
+	current, currentBytes, err := ReadCredentialFile(kind, path)
+	if err != nil {
+		return CredentialInstall{}, false, err
+	}
+	if !wanted(current, currentBytes) {
+		return CredentialInstall{Snapshot: current, Installed: false}, false, nil
+	}
+	if err := replaceFile(staged, path); err != nil {
+		return CredentialInstall{}, false, fmt.Errorf("replace %s: %w", path, err)
+	}
+	return CredentialInstall{Snapshot: CredentialSnapshotOf(kind, bytes), Installed: true}, true, nil
+}
+
+// commitLockPoll is how often a waiting write retries Codex's commit lock.
+// Codex polls its own lock at the same interval (storage_commit.rs).
+const commitLockPoll = 10 * time.Millisecond
+
+// acquireCommitLock takes the exclusive commit lock at path the way Codex takes
+// its own: a try-lock retried every commitLockPoll until wait has passed. A lock
+// that stays held fails the write with an error instead of hanging the sync.
+// The lock file is created private to its owner, as Codex creates it, and is
+// never removed, because Codex's commit lock is a stable sidecar.
+func acquireCommitLock(ctx context.Context, path string, wait time.Duration) (*FileLock, error) {
+	file, err := openLockFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("open credential commit lock %s: %w", path, err)
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		locked, err := tryLockFile(file)
+		if err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("lock credential commit %s: %w", path, err)
+		}
+		if locked {
+			return NewFileLock(file), nil
+		}
+		if !time.Now().Before(deadline) {
+			_ = file.Close()
+			return nil, fmt.Errorf("timed out waiting for credential commit lock %s", path)
+		}
+		select {
+		case <-ctx.Done():
+			_ = file.Close()
+			return nil, ctx.Err()
+		case <-time.After(commitLockPoll):
+		}
+	}
 }
 
 // acquireFileLock takes an exclusive OS lock on path, polling every 100 ms;

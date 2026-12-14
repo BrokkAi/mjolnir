@@ -243,7 +243,17 @@ func (c *ActiveChat) ElicitationMessageText() (string, bool) {
 	if c.elicitation == nil {
 		return "", false
 	}
-	return c.elicitation.promptText(), true
+	return c.elicitation.displayedMessageText(), true
+}
+
+// ElicitationPinnedHeading is the current question heading pinned above the
+// scrollable message, when there is one.
+func (c *ActiveChat) ElicitationPinnedHeading() string {
+	if c.elicitation == nil {
+		return ""
+	}
+	heading, _ := c.elicitation.promptHeadingAndBody()
+	return heading
 }
 
 func (c *ActiveChat) ElicitationSelectionTextIn(surface ElicitationSurface, selection *SelectionRange) (string, bool) {

@@ -139,8 +139,9 @@ type notificationPresentation struct {
 // notificationFormText is NotificationsPane.formText's `(text, width)`
 // pair: the inline form's message and the width it was laid out at.
 type notificationFormText struct {
-	text  string
-	width int
+	text    string
+	width   int
+	heading string
 }
 
 // newNotificationsPane is NotificationsPane::default.

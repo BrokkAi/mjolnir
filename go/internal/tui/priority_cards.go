@@ -749,7 +749,7 @@ func (c *streamContext) addCardFormBlock(stream *priorityStream, index int, entr
 			if surface := surfaces.Surface(chat.SurfaceIdElicitationMessage{}); surface != nil {
 				width = surface.Rect.Dx()
 			}
-			formText = &notificationFormText{text: message, width: width}
+			formText = &notificationFormText{text: message, width: width, heading: activeChat.ElicitationPinnedHeading()}
 		}
 		sameText := (pane.formText == nil) == (formText == nil) && (formText == nil || *pane.formText == *formText)
 		if !sameText {
@@ -766,6 +766,7 @@ func (c *streamContext) addCardFormBlock(stream *priorityStream, index int, entr
 			pane.formArea = nil
 		}
 		for _, mapping := range [...]struct{ source, target chat.SurfaceId }{
+			{chat.SurfaceIdElicitationHeading{}, chat.SurfaceIdNotificationFormHeading(pane.formTextGeneration)},
 			{chat.SurfaceIdElicitationMessage{}, chat.SurfaceIdNotificationFormText(pane.formTextGeneration)},
 			{chat.SurfaceIdModalBody{}, chat.SurfaceIdNotificationFormBody(pane.formTextGeneration)},
 		} {

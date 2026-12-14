@@ -23,6 +23,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // DefaultPrefix is the default prefix key, spelled as it is written in
@@ -1101,8 +1103,8 @@ func SimpleKeybinds() Keybinds {
 	return keybinds
 }
 
-func keyError(field, raw string, reason any) error {
-	return fmt.Errorf("keys.%s = \"%s\": %v", field, raw, reason)
+func keyError(field, raw string, reason l10n.Message) error {
+	return l10n.NewError("keys.%s = \"%s\": %s", field, raw, reason)
 }
 
 // parseRangeModifiers is the modifiers of a `1..9` range form, such as `1..9`
@@ -1135,12 +1137,12 @@ func parseRangeModifiers(text string) (Modifiers, bool) {
 func (k KeysConfig) Resolve() (Keybinds, error) {
 	prefix, ok := ParseKeyCombo(k.Prefix)
 	if !ok {
-		return Keybinds{}, keyError("prefix", k.Prefix, "not a valid key combination")
+		return Keybinds{}, keyError("prefix", k.Prefix, l10n.Msg("not a valid key combination"))
 	}
 	modified := prefix.Modifiers.Ctrl || prefix.Modifiers.Alt || prefix.Modifiers.Super
 	if _, function := prefix.Name.(KeyNameF); !modified && !function {
 		return Keybinds{}, keyError("prefix", k.Prefix,
-			"the prefix must use ctrl, alt or super, or be a function key")
+			l10n.Msg("the prefix must use ctrl, alt or super, or be a function key"))
 	}
 
 	defaults := DefaultKeysConfig()
@@ -1192,7 +1194,7 @@ func (k KeysConfig) Resolve() (Keybinds, error) {
 							continue
 						}
 						return Keybinds{}, keyError(field, raw,
-							"already bound by keys."+existing.action.FieldName())
+							l10n.Msg("already bound by keys.%s", existing.action.FieldName()))
 					}
 					claimed[key] = claim{action, isUser}
 					actions[action] = append(actions[action], Binding{
@@ -1219,7 +1221,7 @@ type expandedCombo struct {
 func expandEntry(action KeyAction, field, raw, body string) ([]expandedCombo, error) {
 	if modifiers, ok := parseRangeModifiers(body); ok {
 		if action != KeyActionSwitchWorkspace {
-			return nil, keyError(field, raw, "the 1..9 range form is only valid for keys.switch_workspace")
+			return nil, keyError(field, raw, l10n.Msg("the 1..9 range form is only valid for keys.switch_workspace"))
 		}
 		combos := make([]expandedCombo, 0, 9)
 		for number := 1; number <= 9; number++ {
@@ -1231,7 +1233,7 @@ func expandEntry(action KeyAction, field, raw, body string) ([]expandedCombo, er
 	}
 	combo, ok := ParseKeyCombo(body)
 	if !ok {
-		return nil, keyError(field, raw, "not a valid key combination")
+		return nil, keyError(field, raw, l10n.Msg("not a valid key combination"))
 	}
 	return []expandedCombo{{Combo: combo}}, nil
 }
@@ -1240,22 +1242,22 @@ func checkCombo(field, raw string, trigger Trigger, combo, prefix KeyCombo) erro
 	label := FormatKeyCombo(combo)
 	if trigger == TriggerDirect {
 		if combo == prefix {
-			return keyError(field, raw, "the prefix key cannot also be a direct binding")
+			return keyError(field, raw, l10n.Msg("the prefix key cannot also be a direct binding"))
 		}
 		if isUnmodifiedPrintable(combo) {
-			return keyError(field, raw, fmt.Sprintf(
+			return keyError(field, raw, l10n.Msg(
 				"a direct binding needs a modifier, because the composer reads %s as text; "+
 					"write \"prefix+%s\" to bind it after the prefix", label, label))
 		}
 		if character, ok := combo.Name.(KeyNameChar); ok && combo.Modifiers == ModifiersCtrl &&
 			(character.Value == 'c' || character.Value == 'v') {
-			return keyError(field, raw, fmt.Sprintf(
+			return keyError(field, raw, l10n.Msg(
 				"%s is reserved for cancel and paste; "+
 					"write \"prefix+%s\" to bind it after the prefix", label, label))
 		}
 	}
 	if trigger == TriggerPrefix && combo == prefix {
-		return keyError(field, raw, fmt.Sprintf(
+		return keyError(field, raw, l10n.Msg(
 			"%s after the prefix sends the literal prefix key and cannot be bound", label))
 	}
 	return nil

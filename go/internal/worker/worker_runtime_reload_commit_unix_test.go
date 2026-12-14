@@ -1720,6 +1720,105 @@ func TestReloadCommitOrphanSweepRefusesALinkedCandidatesRoot(t *testing.T) {
 // destination holds: the identity settles it before anything at the
 // destination is read, so a destination that cannot be read (a regular file
 // where the login's directory should be) does not fail the reload.
+// A restore decided on a Codex login that a native commit replaces while the
+// restore waits for the commit lock keeps the commit. The restore decides again
+// under the lock, so the grant the native commit spent is not overwritten with
+// the receipt (#1839).
+func TestReloadCommitRestoreKeepsANativeCodexCommitThatLandsWhileItWaits(t *testing.T) {
+	root := t.TempDir()
+	candidate := filepath.Join(root, "candidate")
+	home := filepath.Join(root, "home")
+	for _, directory := range []string{candidate, home} {
+		if err := os.MkdirAll(directory, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownership := []byte(`{"version":3,"session_id":"session","profile_id":"profile","bundle_id":"bundle","target_template_id":"target"}`)
+	if err := os.WriteFile(filepath.Join(candidate, "ownership.json"), ownership, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	launch := launchConfig(home)
+	if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	// The Codex login sits at the home's root: CODEX_HOME is the home.
+	auth := filepath.Join(home, "auth.json")
+	older := reconcileCodexLogin("a", "2026-01-01T00:00:00Z")
+	if err := os.WriteFile(auth, older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	receipt := reconcileCodexLogin("b", "2026-01-02T00:00:00Z")
+	committed := reconcileCodexLogin("c", "2026-01-03T00:00:00Z")
+	record := retiredLoginRecord{
+		OperationID: "move",
+		StoreID:     "store",
+		Login: &core.RetiredLoginSnapshot{
+			ID:                "move",
+			ProfileID:         "profile",
+			Harness:           core.HarnessKindCodex,
+			StoreID:           "store",
+			LoginRelativePath: "auth.json",
+			Bytes:             receipt,
+		},
+	}
+	manifest := core.ReloadCandidateManifest{
+		OperationID:       "move",
+		ExpectedStoreID:   "store",
+		CandidateID:       "candidate",
+		Harness:           core.HarnessKindCodex,
+		TargetProfileHome: home,
+		ClearPaths:        []string{},
+		ProtectedPaths:    []string{},
+	}
+
+	// A native Codex commit holds its lock. The restore reads the older login,
+	// decides to write the receipt, and waits for the lock.
+	commitLock, locked, err := core.TryAcquireFileLock(filepath.Join(home, "auth.json.lock"))
+	if err != nil || !locked {
+		t.Fatalf("take the commit lock: locked=%v err=%v", locked, err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- reconcileRetiredLogin(candidate, home, &record, &manifest)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if got := reloadCommitRead(t, auth); got != string(older) {
+		t.Fatalf("the login changed while the native commit held its lock: %s", got)
+	}
+	// The native commit writes the login it refreshed while it holds the lock.
+	if err := core.AtomicWrite(auth, committed); err != nil {
+		t.Fatal(err)
+	}
+	commitLock.Drop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the restore did not finish after the commit lock was released")
+	}
+	if got := reloadCommitRead(t, auth); got != string(committed) {
+		t.Fatalf("the login is %s, want the native commit", got)
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".auth.json.") {
+			t.Fatalf("a staged login was left behind: %s", entry.Name())
+		}
+	}
+}
+
+// reconcileCodexLogin is a Codex login whose refresh token is refresh, last
+// refreshed at lastRefresh.
+func reconcileCodexLogin(refresh, lastRefresh string) []byte {
+	return []byte(fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":"access-%s","refresh_token":%q},"last_refresh":%q}`,
+		refresh, refresh, lastRefresh))
+}
+
 func TestReloadCommitARetiredLoginOfAnotherIdentityNeverReadsTheDestination(t *testing.T) {
 	root := t.TempDir()
 	candidate := filepath.Join(root, "candidate")

@@ -1123,6 +1123,45 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 	noAnswer(t, answers)
 }
 
+func TestShortDecisionsQuestionKeepsItsTitleWhilePaging(t *testing.T) {
+	dashboard := priorityDashboard()
+	request := question("q1")
+	request.Message = "Choose an architecture"
+	request.Fields[0].Title = "Architecture"
+	request.Fields[0].Required = true
+	mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "q1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("q1", request)
+	chats := map[string]*chat.ActiveChat{"q1": active}
+	var lines []string
+	for height := 4; height <= 30; height++ {
+		lines = newRatatuiTestTerminal(120, height).drawPriority(dashboard, chats)
+		if dashboard.notifications.formArea != nil {
+			break
+		}
+	}
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("no height drew the inline form")
+	}
+	if !anyLineContains(lines, "Architecture") {
+		t.Fatalf("field title missing at the smallest inline height:\n%s", strings.Join(lines, "\n"))
+	}
+	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyPgDown)))
+	lines = newRatatuiTestTerminal(120, len(lines)).drawPriority(dashboard, chats)
+	if !anyLineContains(lines, "Architecture") {
+		t.Fatalf("field title scrolled away in a short inline form:\n%s", strings.Join(lines, "\n"))
+	}
+	if !anyLineContains(lines, ">") {
+		t.Fatalf("field input missing after paging:\n%s", strings.Join(lines, "\n"))
+	}
+	if _, ok, _ := answers.TryRecv(); ok {
+		t.Fatal("paging submitted the form")
+	}
+}
+
 func TestDecisionsFormFallsBackBelowItsMinimumAndKeepsDraft(t *testing.T) {
 	dashboard := priorityDashboard()
 	request := question("q1")
@@ -2046,6 +2085,31 @@ func TestTheWheelPassesAFormThatCannotScrollAndStopsAtTheEndOfOneThatCan(t *test
 	if _, routed := dashboard.HandleNotificationFormEvent(chats, up); !routed {
 		t.Fatal("a form scrolled down does not take a wheel up")
 	}
+}
+
+func TestPinnedInlineQuestionHeadingIsItsOwnSurface(t *testing.T) {
+	dashboard, chats, terminal := inlineFormStream(t, "Choose a path")
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	lines := terminal.drawCombined(dashboard, chats)
+	form := *dashboard.notifications.formArea
+	at := point(lines[form.Min.Y:form.Max.Y], "path")
+	column, row := form.Min.X+at.X, form.Min.Y+at.Y
+	surfaces := dashboard.FrameSurfaces()
+	hit := surfaces.SurfaceAt(column, row)
+	if hit == nil {
+		t.Fatalf("no surface on the pinned heading row:\n%s", strings.Join(lines, "\n"))
+	}
+	if _, ok := hit.ID.(chat.SurfaceIdNotificationFormHeading); !ok {
+		t.Fatalf("pinned heading surface = %#v, want NotificationFormHeading", hit.ID)
+	}
+	selection := chat.NewSelectionState()
+	if dashboard.RouteQuestionPress(&selection, true, mouseAtCell(leftButtonDown, column, row)) == nil {
+		t.Fatal("a press on the pinned heading did not route to the question")
+	}
+	if _, ok := selection.ActiveSurface().(chat.SurfaceIdNotificationFormHeading); !ok {
+		t.Fatalf("heading press selected %#v", selection.ActiveSurface())
+	}
+	dashboard.SettleQuestionPress(&selection, chats)
 }
 
 // The stream's text and a live inline form's message are separate selection

@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ConfigVersion is the config.toml schema version this build reads and writes.
@@ -765,7 +767,7 @@ func ValidateID(kind, id string) error {
 			b == '-' || b == '_' || b == '.'
 	}
 	if !valid {
-		return fmt.Errorf("invalid %s id %s; use 1-64 ASCII letters, digits, '.', '-' or '_'", kind, debugString(id))
+		return l10n.NewError("invalid %s id %s; use 1-64 ASCII letters, digits, '.', '-' or '_'", kind, debugString(id))
 	}
 	return nil
 }
@@ -773,10 +775,10 @@ func ValidateID(kind, id string) error {
 // ValidateRelativeDestination checks a destination inside a session workspace.
 func ValidateRelativeDestination(path string) error {
 	if path == "" || filepath.IsAbs(path) {
-		return errors.New("destination must be a non-empty relative path")
+		return l10n.NewError("destination must be a non-empty relative path")
 	}
 	if filepath.VolumeName(path) != "" || isSeparator(rune(path[0])) {
-		return errors.New("destination must not be absolute")
+		return l10n.NewError("destination must not be absolute")
 	}
 	for i, component := range strings.FieldsFunc(path, isSeparator) {
 		switch component {
@@ -784,10 +786,10 @@ func ValidateRelativeDestination(path string) error {
 			// Like Rust's Path::components, only a leading "." is a component;
 			// interior ones are dropped.
 			if i == 0 {
-				return errors.New("destination must not contain '.'")
+				return l10n.NewError("destination must not contain '.'")
 			}
 		case "..":
-			return errors.New("destination must not contain '..'")
+			return l10n.NewError("destination must not contain '..'")
 		}
 	}
 	return nil
@@ -846,10 +848,26 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 	} else if info, err := os.Stat(parent); err != nil || !info.IsDir() {
 		return fmt.Errorf("directory %s is missing", parent)
 	}
+	temporary, err := stageReplacement(path, body, LeftoverScratch)
+	if err != nil {
+		return err
+	}
+	if err := replaceFile(temporary, path); err != nil {
+		RemoveLeftover(temporary, LeftoverScratch)
+		return fmt.Errorf("replace %s with %s: %w", path, temporary, err)
+	}
+	return SyncDirectory(parent)
+}
 
+// stageReplacement writes body to a new private temporary file beside path and
+// flushes it to disk, and returns the temporary's name for the caller to rename
+// over path or to remove. A failed stage removes its own temporary file; leftover
+// says how loudly a failed removal is reported.
+func stageReplacement(path string, body []byte, leftover Leftover) (string, error) {
+	parent := filepath.Dir(path)
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return fmt.Errorf("generate temporary filename: %w", err)
+		return "", fmt.Errorf("generate temporary filename: %w", err)
 	}
 	name := filepath.Base(path)
 	if name == "." || name == string(filepath.Separator) {
@@ -879,15 +897,13 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 		if err := file.Close(); err != nil {
 			return fmt.Errorf("write %s: %w", temporary, err)
 		}
-		if err := replaceFile(temporary, path); err != nil {
-			return fmt.Errorf("replace %s with %s: %w", path, temporary, err)
-		}
-		return SyncDirectory(parent)
+		return nil
 	}()
 	if err != nil {
-		RemoveLeftover(temporary, LeftoverScratch)
+		RemoveLeftover(temporary, leftover)
+		return "", err
 	}
-	return err
+	return temporary, nil
 }
 
 // decodeTOMLDocument parses a TOML document into generic values (Rust's
