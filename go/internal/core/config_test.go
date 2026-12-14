@@ -748,6 +748,65 @@ func TestACodexProfileMayNameItsOwnModelCatalog(t *testing.T) {
 
 // Saving edits the user's file in place: comments, blank lines, and the
 // order of sections and keys survive a save that changes one value. Launch
+func TestIdleParkAfterMinutesDefaultsAndRoundTrips(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		advanced   string
+		want       uint32
+		serialized bool
+	}{
+		{name: "absent table", want: DefaultIdleParkAfterMinutes},
+		{name: "empty table", advanced: "[advanced]\n", want: DefaultIdleParkAfterMinutes},
+		{name: "explicit zero", advanced: "[advanced]\nidle_park_after_minutes = 0\n", want: 0, serialized: true},
+		{name: "explicit five", advanced: "[advanced]\nidle_park_after_minutes = 5\n", want: 5, serialized: true},
+		{name: "explicit default", advanced: "[advanced]\nidle_park_after_minutes = 60\n", want: DefaultIdleParkAfterMinutes},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := fmt.Sprintf("version = %d\n%s", ConfigVersion, test.advanced)
+			config := configTestFromTOML(t, input)
+			if got := config.Advanced.IdleParkAfterMinutes; got != test.want {
+				t.Fatalf("idle park minutes = %d, want %d", got, test.want)
+			}
+
+			encoded, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(encoded), `"idle_park_after_minutes"`); got != test.serialized {
+				t.Fatalf("JSON %s: idle park field present = %t, want %t", encoded, got, test.serialized)
+			}
+			var fromJSON Config
+			if err := json.Unmarshal(encoded, &fromJSON); err != nil {
+				t.Fatal(err)
+			}
+			if got := fromJSON.Advanced.IdleParkAfterMinutes; got != test.want {
+				t.Fatalf("JSON round-trip minutes = %d, want %d", got, test.want)
+			}
+
+			tomlText := configTestTOML(t, config)
+			if got := strings.Contains(tomlText, "idle_park_after_minutes"); got != test.serialized {
+				t.Fatalf("TOML %q: idle park field present = %t, want %t", tomlText, got, test.serialized)
+			}
+			fromTOML := configTestFromTOML(t, tomlText)
+			if got := fromTOML.Advanced.IdleParkAfterMinutes; got != test.want {
+				t.Fatalf("TOML round-trip minutes = %d, want %d", got, test.want)
+			}
+
+			path := filepath.Join(t.TempDir(), "config.toml")
+			configTestWrite(t, path, input)
+			loaded := configTestLoad(t, path)
+			configTestSave(t, loaded, path)
+			saved := configTestReadFile(t, path)
+			if got := strings.Contains(saved, "idle_park_after_minutes"); got != test.serialized {
+				t.Fatalf("saved %q: idle park field present = %t, want %t", saved, got, test.serialized)
+			}
+			if got := configTestLoad(t, path).Advanced.IdleParkAfterMinutes; got != test.want {
+				t.Fatalf("save/reload minutes = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
 // campaign finding C-21.
 // Hard-won: 25a04304: saving config deleted comments and rewrote user layout
 func TestSavingKeepsTheFilesCommentsAndOrder(t *testing.T) {

@@ -4428,6 +4428,7 @@
     },
     "Parked": {
       "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
@@ -5459,6 +5460,11 @@
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Session is parked — send a message to wake it.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Session launch requested.": {

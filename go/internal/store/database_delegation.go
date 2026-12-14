@@ -669,7 +669,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			if err != nil {
 				return false, err
 			}
-			enqueued, err := EnqueueMailboxEventWith(transaction, key, parent, event, true, false)
+			enqueued, err := EnqueueMailboxEventWith(transaction, key, parent, event, true, true)
 			if err != nil {
 				return false, err
 			}
@@ -874,7 +874,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			if err != nil {
 				return false, err
 			}
-			if _, err := EnqueueMailboxEventWith(transaction, key, parent, event, true, false); err != nil {
+			if _, err := EnqueueMailboxEventWith(transaction, key, parent, event, true, true); err != nil {
 				return false, err
 			}
 			inserted = true
@@ -1081,7 +1081,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 				if err != nil {
 					return nil, err
 				}
-				if _, err := EnqueueMailboxEventWith(transaction, key, parent, event, true, false); err != nil {
+				if _, err := EnqueueMailboxEventWith(transaction, key, parent, event, true, true); err != nil {
 					return nil, err
 				}
 			}

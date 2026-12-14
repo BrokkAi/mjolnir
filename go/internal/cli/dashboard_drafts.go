@@ -397,8 +397,14 @@ func (c *dashboardContext) openChatSessionInto(pane tui.PaneId, sessionID string
 	// A stopped sub-agent has no worker to attach to, and an attach would
 	// wait out its timeout and leave the pane empty. Its conversation is
 	// stored, so read that instead.
-	if c.dashboard.IsStoppedSubagent(sessionID) {
-		c.cancelChatOpenIn(pane)
+	if c.dashboard.IsStoppedSubagent(sessionID) || c.dashboard.IsParkedTopLevel(sessionID) {
+		if c.dashboard.IsParkedTopLevel(sessionID) {
+			c.parkChatComposer(sessionID)
+			if record := c.dashboard.SessionRecord(sessionID); record != nil {
+				prepareAttachDraft(&c.composerDrafts, c.dashboard, record)
+			}
+		}
+		c.deferChatOpenIn(pane)
 		if c.dashboard.BeginStoppedSubagent(sessionID) {
 			spawnStoppedSubagentTranscript(sessionID, c.dashboardIoTx)
 		}

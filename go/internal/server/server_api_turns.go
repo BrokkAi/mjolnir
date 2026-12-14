@@ -339,6 +339,45 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 			hold.Close()
 		}
 	}()
+	// Validate before starting a wake. The API hold also makes a wake that is
+	// waiting for readiness withdrawable by an interrupt.
+	{
+		snapshot := snapshotRx.Borrow()
+		if err := validateAction(action, &snapshot); err != nil {
+			return 0, err
+		}
+	}
+	hold = state.heldPrompts.hold(sessionID)
+	wakeCtx, cancelWake := context.WithCancel(ctx)
+	defer cancelWake()
+	type wakeResult struct {
+		release func()
+		err     error
+	}
+	woken := make(chan wakeResult)
+	go func() {
+		release, err := backend.EnsureSessionAwakeForInput(wakeCtx, sessionID)
+		select {
+		case woken <- wakeResult{release: release, err: err}:
+		case <-wakeCtx.Done():
+			if release != nil {
+				release()
+			}
+		}
+	}()
+	select {
+	case result := <-woken:
+		if result.err != nil {
+			return 0, ApiFailureFromError(ctx, result.err)
+		}
+		defer result.release()
+	case <-hold.withdrawnReady():
+		return 0, withdrawnPrompt()
+	case <-deadline.C:
+		return 0, ApiFailureConflictf("this session is not ready to take a prompt after %d seconds; check `mj sessions` for its startup or lifecycle operation before trying again", int(promptReadinessWait/time.Second))
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
 	for {
 		ready := false
 		{
@@ -350,7 +389,7 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 			if err != nil {
 				return 0, err
 			}
-			if session.Capabilities.Prompt {
+			if session.Capabilities.Prompt && session.State != core.SessionStateParked.AsStr() {
 				ready = true
 			} else {
 				// The lifecycle owner decides the result: Move and Restart can
@@ -358,7 +397,7 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 				// A transition can also precede the operation's publication.
 				// After it finishes, keep waiting for the worker's first report
 				// unless the session stopped or failed.
-				waiting = session.Operation != nil ||
+				waiting = session.State == core.SessionStateParked.AsStr() || session.Operation != nil ||
 					(session.Transitioning && !session.HasError) ||
 					(waiting && stillLive(session)) ||
 					(!waiting && isComingUp(session))

@@ -110,7 +110,7 @@ func (r *RuntimeState) waitSessionLifecycle(ctx context.Context, receipt client.
 		return client.LifecycleCompletionDone{}, nil
 	case daemonLifecycleResultMove:
 		return client.LifecycleCompletionMoveOutcome{Outcome: result.value}, nil
-	case daemonLifecycleResultPark:
+	case daemonLifecycleResultPark, daemonLifecycleResultTopLevelPark:
 		return nil, errors.New("this operation is not a session lifecycle request")
 	default:
 		panic(fmt.Sprintf("unclassified lifecycle result %T", result))
@@ -137,7 +137,7 @@ func (s *startedLifecycle) wait(ctx context.Context) (client.LifecycleCompletion
 		return client.LifecycleCompletionDone{}, nil
 	case daemonLifecycleResultMove:
 		return client.LifecycleCompletionMoveOutcome{Outcome: result.value}, nil
-	case daemonLifecycleResultPark:
+	case daemonLifecycleResultPark, daemonLifecycleResultTopLevelPark:
 		return nil, errors.New("not a session lifecycle operation")
 	default:
 		panic(fmt.Sprintf("unclassified lifecycle result %T", result))

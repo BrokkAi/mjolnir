@@ -299,11 +299,10 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 		return a.deliverToOwnChild(ctx, targetSessionID, text, requestID, createdAtMs, peerAccepted)
 	}
 
+	// Hold all recipients until the message reaches durable storage or a worker.
+	release := a.exports.HoldChildInput(targetSessionID)
+	defer release()
 	if auth.managedChild && !peerBypass {
-		// The wake below must not be undone by a park before the message
-		// reaches the child's outbox or worker.
-		release := a.exports.HoldChildInput(targetSessionID)
-		defer release()
 		closeBlocksPeer := false
 		if closeKind, closing := a.exports.InProgressCloseKind(targetSessionID); closing {
 			switch closeKind {
@@ -346,7 +345,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 		if peerBypass {
 			peerRequestID = &requestID
 		}
-		targetGone, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild, peerRequestID)
+		targetGone, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, true, peerRequestID)
 		if err != nil {
 			return server.SessionMessageResponse{}, err
 		}
@@ -403,7 +402,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 	// disconnected while transitioning to its destination worker. Queue the
 	// message durably in its mailbox instead of reporting Closing (#1341).
 	if core.MessageRouteFor(false, auth.moving, false, nil) == core.MessageRouteMailbox {
-		if _, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild, nil); err != nil {
+		if _, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, true, nil); err != nil {
 			return server.SessionMessageResponse{}, err
 		}
 		mailboxDelivery := mailboxDeliveryModePtr(a.publishedMailboxDelivery(ctx, targetSessionID))
@@ -414,6 +413,17 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 			Note:            &note,
 			MailboxDelivery: mailboxDelivery,
 		}, nil
+	}
+
+	// With no published protocol a parked recipient has no direct-turn
+	// route. Its durable mailbox wakes it after the record is accepted.
+	_, life, _, known := a.exports.ChildParkSnapshot(targetSessionID)
+	if known && life.WantsWake() {
+		if _, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, true, nil); err != nil {
+			return server.SessionMessageResponse{}, err
+		}
+		delivery := mailboxDeliveryModePtr(a.publishedMailboxDelivery(ctx, targetSessionID))
+		return server.SessionMessageResponse{SessionID: targetSessionID, Via: "mailbox", MailboxDelivery: delivery, Note: mailboxDeliveryNotePtr(delivery)}, nil
 	}
 
 	// A peer message sent while startup is still running joins that queue.
@@ -445,7 +455,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 	// dedup; a turn here would deliver the same text a second time.
 	mailboxSupported := protocol != nil && *protocol >= core.RelaySessionMessageProtocol
 	if core.MessageRouteFor(false, peerAccepted.Mailbox, false, &mailboxSupported) == core.MessageRouteMailbox {
-		if _, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild, nil); err != nil {
+		if _, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, true, nil); err != nil {
 			return server.SessionMessageResponse{}, err
 		}
 		mailboxDelivery := mailboxDeliveryModePtr(a.publishedMailboxDelivery(ctx, targetSessionID))

@@ -100,6 +100,19 @@ func editInPlace(existing, loaded, updated string) (string, bool) {
 			}
 		}
 	}
+	// An explicit idle-park default is normalized away on save. Comparing this
+	// field against the raw file lets documentApply remove it even though its
+	// canonical loaded and updated forms both omit it.
+	if advanced, ok := raw["advanced"].(map[string]any); ok {
+		if minutes, ok := advanced["idle_park_after_minutes"]; ok && minutes == int64(DefaultIdleParkAfterMinutes) {
+			loadedAdvanced, _ := before["advanced"].(map[string]any)
+			if loadedAdvanced == nil {
+				loadedAdvanced = map[string]any{}
+				before["advanced"] = loadedAdvanced
+			}
+			loadedAdvanced["idle_park_after_minutes"] = minutes
+		}
+	}
 	// Compare review against the file so saving replaces the legacy boolean
 	// and writes the trigger even when its effective value has not changed.
 	if review, ok := raw["review"]; ok {
@@ -216,9 +229,10 @@ type documentTables struct {
 // value did not change exactly as the file wrote it.
 //
 // A key the save drops is removed when this build read it (the user cleared
-// it). A default the user wrote out stays, at every level: it is absent from
-// both serializations, as a retired key is too, so retired keys are removed
-// by name instead (retiredKeys).
+// it). A default the user wrote out generally stays: it is absent from both
+// serializations, as a retired key is too. Fields normalized above compare
+// against the raw file instead, and retired keys are removed by name
+// (retiredKeys).
 func documentApply(target tomlEditTableLike, tables documentTables, source tomlEditTableLike, nextPosition *int) {
 	raw, before, after := tables.raw, tables.before, tables.after
 	var stale []string

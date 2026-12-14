@@ -720,7 +720,7 @@ func (p *idleMailboxProbe) ChildParkSnapshot(id string) (core.SessionRecord, cor
 	life := core.ChildLifeOfWithAutoSuspend(r.State, false, false, snapshot.AutoSuspended, snapshot.CloseKind)
 	return r, life, life == core.ChildLifeClosing, true
 }
-func (p *idleMailboxProbe) UnparkSubagent(context.Context, string) error {
+func (p *idleMailboxProbe) UnparkSession(context.Context, string) error {
 	p.wakes++
 	return errors.New("wake observed")
 }
@@ -1528,5 +1528,21 @@ func TestIdleParkedBackoffReportsChangedFailure(t *testing.T) {
 	s.backoff(key, now, errors.New("second"))
 	if got := strings.Count(logs.String(), "could not auto-suspend"); got != 3 {
 		t.Fatalf("warnings = %d, want 3: %s", got, logs.String())
+	}
+}
+
+func TestSessionInputHoldsShareChildRouting(t *testing.T) {
+	isolateTestStore(t)
+	state := testRuntimeState(t)
+	first := state.HoldSessionInput("session")
+	second := state.HoldChildInput("session")
+	first()
+	first()
+	if !state.childInputRouting("session") {
+		t.Fatal("child hold must remain after session hold is released")
+	}
+	second()
+	if state.childInputRouting("session") {
+		t.Fatal("input hold remained after both releases")
 	}
 }

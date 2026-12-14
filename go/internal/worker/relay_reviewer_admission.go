@@ -28,6 +28,9 @@ func reviewerAdmissionAcquire(relay *RelayCell, label string) (*ReviewerAdmissio
 	// stands for, so one that was inserted is always held by a lease that
 	// releases it.
 	return RelayWriteResult(relay, func(owner *DurableRelay) (*ReviewerAdmission, error) {
+		if owner.autoParkSealedFor != nil {
+			return nil, errors.New("worker is sealed for idle parking; reviewer work was not admitted")
+		}
 		if owner.isQuiesced() ||
 			owner.checkpointOnly ||
 			owner.snapshot.Execution == core.RelayExecutionStateClosed ||

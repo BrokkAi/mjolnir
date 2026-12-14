@@ -250,39 +250,8 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 			return outcome, nil
 		}
 		operational := snapshot.Operational.Get()
-		if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, workerRoot); err != nil {
-			return ParkOutcomeNotRunning, fmt.Errorf("stop the sub-agent's worker: %w", err)
-		}
-		c.harvestParkedLogin(ctx, sessionID, session, &backend, executor)
-		record := *session
-		record.State = core.SessionStateParked
-		record.LastError = nil
-		if failure != nil {
-			record.State = core.SessionStateError
-			cause := *failure
-			record.LastError = &cause
-		}
-		record.UpdatedAt = now()
-		// Park is a lifecycle handoff, so the row takes the identity the
-		// worker's journal owned at it. A `/clear` starts a conversation
-		// the row does not carry, and the parked Move sites read the row.
-		// The lifecycle save deliberately does not own this column, so it
-		// is adopted through the store's own narrow writer.
-		if operational.NativeSessionID != nil {
-			nativeSessionID := *operational.NativeSessionID
-			if err := store.AdoptNativeSessionID(sessionID, nativeSessionID); err != nil {
-				return ParkOutcomeNotRunning, fmt.Errorf("record the stopped sub-agent's native session: %w", err)
-			}
-			record.NativeSessionID = &nativeSessionID
-		}
-		var saveErr error
-		if failure == nil {
-			saveErr = store.SaveParkedSubagentSession(&record, record.UpdatedAt)
-		} else {
-			saveErr = store.SaveLifecycleSession(&record)
-		}
-		if err := saveErr; err != nil {
-			return ParkOutcomeNotRunning, fmt.Errorf("record the stopped sub-agent: %w", err)
+		if err := c.stopIdleSessionWorker(ctx, sessionID, session, &backend, workerRoot, executor, operational, failure, true); err != nil {
+			return ParkOutcomeNotRunning, err
 		}
 		if !waitForManagerToDrop(ctx, manager, sessionID) {
 			slog.Warn("the session manager still held the stopped sub-agent; releasing it anyway", "session_id", sessionID)
@@ -664,6 +633,20 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 	V0 *core.SessionRecord
 	V1 core.ParkedMoveLaunch
 }, executor core.CommandExecutor, preparedWake *PreparedWindowsWake) error {
+	child := true
+	return c.unparkSessionWorker(ctx, admission, sessionID, moveDestination, executor, preparedWake, &child)
+}
+
+// UnparkTopLevelWorker restarts a parked session that owns its environment.
+func (c *Controller) UnparkTopLevelWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, preparedWake *PreparedWindowsWake) error {
+	child := false
+	return c.unparkSessionWorker(ctx, admission, sessionID, nil, executor, preparedWake, &child)
+}
+
+func (c *Controller) unparkSessionWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, moveDestination *struct {
+	V0 *core.SessionRecord
+	V1 core.ParkedMoveLaunch
+}, executor core.CommandExecutor, preparedWake *PreparedWindowsWake, expectedSubagent *bool) error {
 	var seedRunner *workerstaging.WindowsStoreRunner
 	var preparedTarget core.TargetLocator
 	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.Target != nil &&
@@ -698,8 +681,20 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 				return struct{}{}, err
 			}
 		}
-		if !c.State.Subagents.ContainsKey(sessionID) {
-			return struct{}{}, fmt.Errorf("session %s is not a sub-agent", sessionID)
+		if expectedSubagent != nil {
+			child := c.State.Subagents.ContainsKey(sessionID)
+			if child != *expectedSubagent {
+				if *expectedSubagent {
+					return struct{}{}, fmt.Errorf("session %s is not a sub-agent", sessionID)
+				}
+				return struct{}{}, fmt.Errorf("session %s is a sub-agent", sessionID)
+			}
+			if !child {
+				owns, known := c.State.OwnsEnvironment(sessionID)
+				if !known || !owns {
+					return struct{}{}, fmt.Errorf("session %s does not own its environment", sessionID)
+				}
+			}
 		}
 		session := c.State.Sessions.GetShared(sessionID)
 		if session == nil {
@@ -711,6 +706,18 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		case core.UnparkDecisionRefuse:
 			return struct{}{}, fmt.Errorf("sub-agent %s is %s and cannot be started again", sessionID, decision.State.AsStr())
 		case core.UnparkDecisionProbeLiveness, core.UnparkDecisionRetireDeadIntent, core.UnparkDecisionRefuseLiveBoot, core.UnparkDecisionBegin:
+		}
+		// Independently owned orchestrators also need their retained target
+		// started after host reboot. Borrowers rely on their environment owner.
+		ownsEnvironment, ownerKnown := c.State.OwnsEnvironment(sessionID)
+		if ownerKnown && ownsEnvironment {
+			availability, err := TargetAvailability(c, sessionID, executor)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if availability != targets.TargetAvailabilityReachable {
+				return struct{}{}, errors.New("parked session target is unavailable")
+			}
 		}
 		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
 		if err != nil {
@@ -769,8 +776,12 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 			return struct{}{}, errors.New("parked sub-agent still has a live worker boot")
 		default:
 		}
-		if err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).RemoveWorkerRootFile(executor, workerRoot, core.DaemonReturnNoticeFile); err != nil {
-			return struct{}{}, fmt.Errorf("remove stale daemon-return notice: %w", err)
+		// A top-level session may owe this notice to its next worker: it
+		// records refused or uncertain daemon requests, not just a child wake.
+		if c.State.Subagents.ContainsKey(sessionID) {
+			if err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).RemoveWorkerRootFile(executor, workerRoot, core.DaemonReturnNoticeFile); err != nil {
+				return struct{}{}, fmt.Errorf("remove stale daemon-return notice: %w", err)
+			}
 		}
 		// Prepare using a local view of the chosen profile. The record
 		// still names the source if staging fails or is interrupted.
@@ -830,11 +841,16 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		if moveDestination != nil {
 			destination = moveDestination.V0
 		}
-		stagedAws := staged.AwsProfile
-		if err := owner.BeginUnpark(ctx, target, destination, &stagedAws); err != nil {
+		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+		if err != nil {
 			return struct{}{}, err
 		}
-		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+		stagedAws := staged.AwsProfile
+		if c.State.Subagents.ContainsKey(sessionID) {
+			err = owner.BeginUnpark(ctx, target, destination, &stagedAws)
+		} else {
+			err = owner.BeginSessionUnpark(ctx, target, destination, &stagedAws)
+		}
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -997,7 +1013,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			missingDirectory = failure
 		}
 	}
-	switch core.ChildParkWakeFailureOf(liveness, missingDirectory != nil) {
+	switch core.ChildParkWakeFailureOf(liveness, missingDirectory != nil && c.State.Subagents.ContainsKey(sessionID)) {
 	case core.ChildParkWakeFailureMarkError:
 		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
 			return err
@@ -1024,8 +1040,14 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		if moveDestination != nil {
 			rollback = previousSession
 		}
-		if err := store.FailSubagentUnparkWithRollback(ctx, sessionID, owner.BootID(),
-			store.SubagentUnparkFailureRetryable{Detail: detail, Evidence: evidence}, rollback); err != nil {
+		failure := store.SubagentUnparkFailureRetryable{Detail: detail, Evidence: evidence}
+		var err error
+		if c.State.Subagents.ContainsKey(sessionID) {
+			err = store.FailSubagentUnparkWithRollback(ctx, sessionID, owner.BootID(), failure, rollback)
+		} else {
+			err = store.FailSessionUnparkWithRollback(ctx, sessionID, owner.BootID(), failure, rollback)
+		}
+		if err != nil {
 			return err
 		}
 		return errors.New(detail)
@@ -1037,4 +1059,114 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 // wakeExitMatchesLaunch excludes evidence from earlier wake attempts.
 func wakeExitMatchesLaunch(exit *workerstaging.WorkerExitRecord, launchID string) bool {
 	return launchID != "" && exit.LaunchID == launchID
+}
+
+// TopLevelParkBusy describes why a top-level worker was left running.
+type TopLevelParkBusy struct {
+	Reason              string
+	RetryAfterMs        *int64
+	UnsupportedProtocol bool
+}
+
+// TopLevelParkOutcome describes the result of an idle top-level park attempt.
+type TopLevelParkOutcome struct {
+	Parked        bool
+	AlreadyParked bool
+	Skipped       bool
+	Busy          *TopLevelParkBusy
+}
+
+// ParkIdleTopLevelWorker stops an idle environment owner behind a sealed cut.
+func (c *Controller) ParkIdleTopLevelWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, minIdleMs int64, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (TopLevelParkOutcome, error) {
+	return store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (TopLevelParkOutcome, error) {
+		owner, err := store.Require(ctx, sessionID)
+		if err != nil {
+			return TopLevelParkOutcome{}, err
+		}
+		if err := owner.VerifyCachedTarget(&c.State); err != nil {
+			return TopLevelParkOutcome{}, err
+		}
+		session := c.State.Sessions.GetShared(sessionID)
+		owns, known := c.State.OwnsEnvironment(sessionID)
+		if session == nil || c.State.Subagents.ContainsKey(sessionID) || !known || !owns {
+			return TopLevelParkOutcome{Skipped: true}, nil
+		}
+		if session.State == core.SessionStateParked {
+			return TopLevelParkOutcome{AlreadyParked: true}, nil
+		}
+		if session.State != core.SessionStateRunning || session.Target == nil {
+			return TopLevelParkOutcome{Skipped: true}, nil
+		}
+		backend, root, err := c.workerPlacement(ctx, sessionID)
+		if err != nil {
+			return TopLevelParkOutcome{}, err
+		}
+		handle, err := manager.WaitForSession(ctx, sessionID, parkActorTimeout)
+		if err != nil {
+			return TopLevelParkOutcome{}, err
+		}
+		result, err := AcquireForIdleAutoPark(ctx, admission, handle, session.HarnessKind, minIdleMs)
+		if err != nil {
+			return TopLevelParkOutcome{}, err
+		}
+		if result.Lease == nil {
+			return TopLevelParkOutcome{Busy: &TopLevelParkBusy{Reason: result.Reason, RetryAfterMs: result.RetryAfterMs, UnsupportedProtocol: result.UnsupportedProtocol}}, nil
+		}
+		lease := result.Lease
+		defer dropIdleWorkspaceLease(lease)
+		snapshot, err := lease.lease.ConnectionMut().Sync(ctx)
+		if err != nil {
+			return TopLevelParkOutcome{}, err
+		}
+		if err := validateCheckpointBarrierSnapshot(&snapshot, lease.commandID, &lease.readyCursor); err != nil {
+			if CheckpointWasDeferred(err) {
+				return TopLevelParkOutcome{Busy: &TopLevelParkBusy{Reason: err.Error()}}, nil
+			}
+			return TopLevelParkOutcome{}, err
+		}
+		if err := c.stopIdleSessionWorker(ctx, sessionID, session, &backend, root, executor, snapshot.Operational.Get(), nil, false); err != nil {
+			return TopLevelParkOutcome{}, err
+		}
+		if !waitForManagerToDrop(ctx, manager, sessionID) {
+			slog.Warn("the session manager still held the stopped session; releasing it anyway", "session_id", sessionID)
+		}
+		return TopLevelParkOutcome{Parked: true}, nil
+	})
+}
+
+// stopIdleSessionWorker persists the identity owned by the stopped worker.
+// The caller keeps the actor lease until the manager drops the stopped actor.
+func (c *Controller) stopIdleSessionWorker(ctx context.Context, sessionID string, session *core.SessionRecord, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, operational *core.RelayOperationalState, failure *string, child bool) error {
+	if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, backend, sessionID, root); err != nil {
+		return fmt.Errorf("stop the session worker: %w", err)
+	}
+	c.harvestParkedLogin(ctx, sessionID, session, backend, executor)
+	record := *session
+	record.State = core.SessionStateParked
+	record.LastError = nil
+	if failure != nil {
+		record.State = core.SessionStateError
+		cause := *failure
+		record.LastError = &cause
+	}
+	record.UpdatedAt = now()
+	// The journal owns the current native ID, including a conversation
+	// started by /clear. Lifecycle saves intentionally do not own it.
+	if operational.NativeSessionID != nil {
+		id := *operational.NativeSessionID
+		if err := store.AdoptNativeSessionID(sessionID, id); err != nil {
+			return fmt.Errorf("record the stopped session's native session: %w", err)
+		}
+		record.NativeSessionID = &id
+	}
+	var err error
+	if child && failure == nil {
+		err = store.SaveParkedSubagentSession(&record, record.UpdatedAt)
+	} else {
+		err = store.SaveLifecycleSession(&record)
+	}
+	if err != nil {
+		return fmt.Errorf("record the stopped session: %w", err)
+	}
+	return nil
 }

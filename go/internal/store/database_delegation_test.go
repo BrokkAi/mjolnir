@@ -194,8 +194,8 @@ func TestFinishedReportOutboxAndMarkerCommitOrRollBackTogether(t *testing.T) {
 	execute("clear report marker failure", "DROP TRIGGER fail_report_marker;")
 	delegationMust(t, EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: identity, Report: report}}, nil))
 	delegationMust(t, EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: identity, Report: report}}, nil))
-	if len(pending()) != 1 {
-		t.Fatalf("reports = %d", len(pending()))
+	if rows := pending(); len(rows) != 1 || !rows[0].Unpark {
+		t.Fatalf("reports = %+v", rows)
 	}
 	if marker := reportedFinish(); marker == nil || !reflect.DeepEqual(*marker, identity) {
 		t.Fatalf("marker = %+v", marker)

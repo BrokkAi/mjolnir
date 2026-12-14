@@ -368,7 +368,7 @@ func Admit(state SessionState, ownChild, managedChild, moving bool) Admission {
 	case state == SessionStateDestroying || state == SessionStateStartupCleanup ||
 		state == SessionStateLost || state == SessionStateError ||
 		(state == SessionStateClosing && !moving) ||
-		(state == SessionStateParked && !managedChild):
+		(state == SessionStateParked && !managedChild && moving):
 		return AdmissionUnavailable
 	}
 	return AdmissionAllowed

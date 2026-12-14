@@ -223,7 +223,12 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 			return nil
 		}
 	case server.ControllerActionPrompt:
-		session, err := services.sessions.WaitForSession(ctx, action.SessionID, 5*time.Second)
+		release, err := services.daemonRuntime.EnsureSessionAwakeForInput(ctx, action.SessionID)
+		if err != nil {
+			return err
+		}
+		defer release()
+		session, err := services.sessions.WaitForSession(ctx, action.SessionID, 60*time.Second)
 		if err != nil {
 			return err
 		}
@@ -241,7 +246,12 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		}
 		return nil
 	case server.ControllerActionRunShell:
-		session, err := services.sessions.WaitForSession(ctx, action.SessionID, 5*time.Second)
+		release, err := services.daemonRuntime.EnsureSessionAwakeForInput(ctx, action.SessionID)
+		if err != nil {
+			return err
+		}
+		defer release()
+		session, err := services.sessions.WaitForSession(ctx, action.SessionID, 60*time.Second)
 		if err != nil {
 			return err
 		}

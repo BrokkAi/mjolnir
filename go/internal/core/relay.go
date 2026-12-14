@@ -359,7 +359,8 @@ const (
 	// alone.
 	RelayNoticeWordsProtocol  uint32 = 118
 	RelayCrashReportsProtocol uint32 = 119
-	RelayProtocolVersion      uint32 = RelayCrashReportsProtocol
+	RelayProtocolIdleAutoPark uint32 = 120
+	RelayProtocolVersion      uint32 = RelayProtocolIdleAutoPark
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

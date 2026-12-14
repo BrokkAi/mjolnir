@@ -89,8 +89,10 @@ func utilMCPSortedJobs(jobs map[string]*utilMCPJob) []*utilMCPJob {
 // utilMCPCronArm starts the timer of job id and returns what stops it.
 func utilMCPCronArm(s *utilMCPService, id string) context.CancelFunc {
 	ctx, cancel := context.WithCancel(s.ctx)
+	timerID := "cron:" + id
 	go func() {
 		defer cancel()
+		defer s.unregisterTimer(timerID)
 		for {
 			s.jobsMu.Lock()
 			job, ok := s.jobs[id]
@@ -178,6 +180,9 @@ func utilMCPCronCreate(s *utilMCPService, arguments any) (any, error) {
 		return nil, err
 	}
 	id := utilMCPID()
+	if err := s.registerTimer("cron:"+id, cron); err != nil {
+		return nil, err
+	}
 	// The map lock publishes the job and its task together before the task
 	// can read it.
 	s.jobsMu.Lock()

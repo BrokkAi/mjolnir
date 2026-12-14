@@ -73,8 +73,9 @@ func TestDecisionReplayAndAdmission(t *testing.T) {
 		t.Fatal("conflicting reply accepted")
 	}
 	var count int
-	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox").Scan(&count); err != nil || count != 1 {
-		t.Fatalf("outbox %d %v", count, err)
+	var unpark bool
+	if err = conn.QueryRow("SELECT count(*), unpark FROM mailbox_outbox").Scan(&count, &unpark); err != nil || count != 1 || !unpark {
+		t.Fatalf("outbox count %d, unpark %v, %v", count, unpark, err)
 	}
 }
 

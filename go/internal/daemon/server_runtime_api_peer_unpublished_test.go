@@ -101,7 +101,7 @@ func TestSendMessageToPeerQueuesTypedEventWithTheCallingSessionAsSender(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) != 1 || pending[0].TargetSessionID != "peer-1" || pending[0].Unpark {
+	if len(pending) != 1 || pending[0].TargetSessionID != "peer-1" || !pending[0].Unpark {
 		t.Fatalf("pending = %#v", pending)
 	}
 	var event core.MailboxEvent
@@ -189,5 +189,31 @@ func TestPeerAcceptedSessionMessageBypassesTheStartupQueue(t *testing.T) {
 	}
 	if n := startupMessages(); n != 1 {
 		t.Fatalf("startup messages = %d", n)
+	}
+}
+
+func TestSendMessageToParkedTopLevelWithoutProtocolUsesDurableMailbox(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	peer := apiParentRecord("peer-1", "peer")
+	peer.State = core.SessionStateParked
+	if err := store.SaveSession(&peer); err != nil {
+		t.Fatal(err)
+	}
+	exports := newParkingTestExports(core.SessionStateRunning, nil, true)
+	exports.records[peer.ID] = peer
+	backend := parkingTestBackend(exports)
+	result, err := backend.deliverSessionMessage(t.Context(), "parent-1", peer.ID, "wake up", "parked-peer", 7, core.PeerEvidenceFromMailbox(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Via != "mailbox" || result.TurnID != nil {
+		t.Fatalf("delivery = %#v", result)
+	}
+	pending, err := store.PendingMailboxEvents(10)
+	if err != nil || len(pending) != 1 || pending[0].TargetSessionID != peer.ID || !pending[0].Unpark {
+		t.Fatalf("pending = %#v, %v", pending, err)
 	}
 }

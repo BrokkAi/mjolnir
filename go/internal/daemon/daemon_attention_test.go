@@ -1375,3 +1375,80 @@ func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *tes
 	runtime.Transcripts.Insert("child", wiretypes.SessionTailOf(&materialized, &window, 10))
 	requireProjected(core.SessionAttentionUnknown, "without any input")
 }
+
+func TestParkedTopLevelPreservesUnreadAndDurableQuestion(t *testing.T) {
+	runtime := attnRuntime()
+	runtime.Records.GetMut("parent").State = core.SessionStateParked
+	attnSetOperational(&runtime, "parent", nil)
+	materialized := core.MaterializedSessionEmpty("parent")
+	ordinal := uint64(10)
+	materialized.Transcript = []*core.TranscriptItem{{StableID: "agent", Position: 1, LatestContentEventOrdinal: &ordinal, Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"ready"}}`)}}}}
+	runtime.Transcripts.Insert("parent", attnTail(&materialized, 0))
+	if got := attnProject(&runtime)["parent"]; got != core.SessionAttentionUnread {
+		t.Fatalf("unread attention = %v", got)
+	}
+	materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{CommandID: "turn", CompletedOrdinal: 10, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindCompleted{StopReason: "AwaitingInput"}}
+	runtime.Transcripts.Insert("parent", attnTail(&materialized, 0))
+	if got := attnProject(&runtime)["parent"]; got != core.SessionAttentionNeedsInput {
+		t.Fatalf("question attention = %v", got)
+	}
+}
+
+func TestParkedTopLevelPreservesImportantAssessmentAndChildBehavior(t *testing.T) {
+	runtime := attnRuntime()
+	runtime.Records.GetMut("parent").State = core.SessionStateParked
+	runtime.Records.GetMut("child").State = core.SessionStateParked
+	runtime.Subagents.Insert("child", attnSubagent("child", "parent"))
+	for _, id := range []string{"parent", "child"} {
+		materialized := core.MaterializedSessionEmpty(id)
+		important := core.AssessmentAttentionImportant
+		materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{CommandID: "turn", CompletedOrdinal: 10, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}, AssessmentAttention: &important}
+		runtime.Transcripts.Insert(id, attnTail(&materialized, 0))
+		relay := core.NewRelaySnapshot(id)
+		relay.Execution = core.RelayExecutionStateIdle
+		assessment := core.TurnAssessmentPending("turn", 10, 10, core.CompletionEvidence{StopReason: "EndTurn"})
+		assessment.Status = core.StatusAssessed
+		assessment.Attention = &important
+		relay.Assessment = &assessment
+		live := relay.OperationalState()
+		protocol := core.RelayDismissQuestionProtocol
+		live.RelayProtocolVersion = &protocol
+		attnSetOperational(&runtime, id, &live)
+	}
+	got := attnProject(&runtime)
+	if got["parent"] != core.SessionAttentionImportant {
+		t.Fatalf("parent attention = %v", got["parent"])
+	}
+	if got["child"] != core.SessionAttentionIdle {
+		t.Fatalf("child attention = %v", got["child"])
+	}
+	attnSetOperational(&runtime, "parent", nil)
+	if got := attnProject(&runtime)["parent"]; got != core.SessionAttentionImportant {
+		t.Fatalf("after daemon restart: attention = %v, want important", got)
+	}
+
+}
+
+func TestParkedTopLevelRestoresInferredQuestionAndMessageWithoutWorker(t *testing.T) {
+	runtime := attnRuntime()
+	runtime.Records.GetMut("parent").State = core.SessionStateParked
+	attnSetOperational(&runtime, "parent", nil)
+	materialized := core.MaterializedSessionEmpty("parent")
+	action := core.AssessmentActionAwaitInput
+	message := "agent-message-1"
+	materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{CommandID: "turn", CompletedOrdinal: 10, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}, AssessmentAction: &action, QuestionMessage: &message}
+	runtime.Transcripts.Insert("parent", attnTail(&materialized, 0))
+	result := attnProjectStates(&runtime, attnIDs("parent"))
+	if result.states["parent"] != core.SessionAttentionNeedsInput {
+		t.Fatalf("attention = %v", result.states["parent"])
+	}
+	card := result.cards["parent"]
+	if len(card.Entries) != 1 || !reflect.DeepEqual(card.Entries[0].Message, core.EntryMessageFound{Value: message}) {
+		t.Fatalf("card = %#v", card)
+	}
+	materialized.LastTurnOutcome.QuestionDismissed = true
+	runtime.Transcripts.Insert("parent", attnTail(&materialized, 0))
+	if got := attnProject(&runtime)["parent"]; got == core.SessionAttentionNeedsInput {
+		t.Fatalf("dismissed question = %v", got)
+	}
+}

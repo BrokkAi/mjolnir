@@ -2271,7 +2271,7 @@ func mailboxTestColumn(t *testing.T, conn Queryer, query string, args ...any) []
 
 func TestDeliverableMailboxEventsSkipsHeldRecipients(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
-	for _, id := range []string{"live", "suspended", "closed", "parked"} {
+	for _, id := range []string{"live", "suspended", "closed", "parked", "parked-wake"} {
 		record := session(id, "project")
 		if err := SaveSessionTo(path, &record); err != nil {
 			t.Fatal(err)
@@ -2285,13 +2285,14 @@ func TestDeliverableMailboxEventsSkipsHeldRecipients(t *testing.T) {
 	mailboxTestExec(t, conn, "UPDATE sessions SET state='running' WHERE session_id='live'")
 	mailboxTestExec(t, conn, "UPDATE sessions SET state='stopped', close_kind='suspend' WHERE session_id='suspended'")
 	mailboxTestExec(t, conn, "UPDATE sessions SET state='stopped', close_kind='close' WHERE session_id='closed'")
-	mailboxTestExec(t, conn, "UPDATE sessions SET state='parked' WHERE session_id='parked'")
+	mailboxTestExec(t, conn, "UPDATE sessions SET state='parked' WHERE session_id IN ('parked', 'parked-wake')")
 	for _, row := range []struct {
 		id, kind string
 		unpark   int
 	}{
 		{"live", "github_comment", 0}, {"suspended", "parent_message", 1},
 		{"closed", "parent_message", 0}, {"parked", "github_comment", 0},
+		{"parked-wake", "github_comment", 1},
 	} {
 		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,?1,?2,0,?3,'now')`, row.id, `{"body":{"type":"`+row.kind+`"}}`, row.unpark)
 	}
@@ -2303,8 +2304,13 @@ func TestDeliverableMailboxEventsSkipsHeldRecipients(t *testing.T) {
 	for _, entry := range entries {
 		ids = append(ids, entry.TargetSessionID)
 	}
-	if !reflect.DeepEqual(ids, []string{"closed", "live"}) {
+	if !reflect.DeepEqual(ids, []string{"closed", "live", "parked-wake"}) {
 		t.Fatalf("deliverable = %v", ids)
+	}
+	for _, entry := range entries {
+		if entry.TargetSessionID == "parked-wake" && !entry.Unpark {
+			t.Fatal("parked top-level wake lost its unpark flag")
+		}
 	}
 }
 

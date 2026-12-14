@@ -630,7 +630,7 @@ func (a ec2FenceActor) Moves(s ec2FenceModel) iter.Seq2[string, ec2FenceModel] {
 				yield("resume candidate", s)
 			case 4:
 				if s.Parked && !s.ParkedLost {
-					d := Ec2FenceMemberDecision(Ec2FenceMemberInput{HasTarget: true, Parked: true})
+					d := Ec2FenceMemberDecision(Ec2FenceMemberInput{HasTarget: true, ParkedSubagent: true})
 					if d == Ec2FenceRetireToLostParkedSuppressed {
 						n := s
 						n.ParkedLost = true
@@ -1018,8 +1018,48 @@ func TestEc2ReplaceMachineSwapDestroyedRecords(t *testing.T) {
 			}
 		})
 	}
-	if got := Ec2FenceMemberDecision(Ec2FenceMemberInput{HasTarget: true, Reviewer: true, Parked: true}); got != Ec2FenceRetireToLostReviewer {
+	if got := Ec2FenceMemberDecision(Ec2FenceMemberInput{HasTarget: true, Reviewer: true, ParkedSubagent: true}); got != Ec2FenceRetireToLostReviewer {
 		t.Fatalf("reviewer classified as %v", got)
+	}
+}
+
+func TestEc2FenceDistinguishesParkedTopLevelFromParkedSubagent(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		input Ec2FenceMemberInput
+		want  Ec2FenceDecision
+	}{
+		{
+			name:  "parked subagent remains suppressed",
+			input: Ec2FenceMemberInput{HasTarget: true, ParkedSubagent: true, HasRecoveryCopy: true, AutoResumeEligible: true},
+			want:  Ec2FenceRetireToLostParkedSuppressed,
+		},
+		{
+			name:  "borrowed top-level notifies its parent",
+			input: Ec2FenceMemberInput{HasTarget: true, Borrowed: true, HasRecoveryCopy: true, AutoResumeEligible: true},
+			want:  Ec2FenceRetireToLostNotifyParent,
+		},
+		{
+			name:  "top-level without a recovery copy is lost",
+			input: Ec2FenceMemberInput{HasTarget: true, AutoResumeEligible: true},
+			want:  Ec2FenceRetireToLostNotifyParent,
+		},
+		{
+			name:  "recoverable top-level resumes automatically",
+			input: Ec2FenceMemberInput{HasTarget: true, HasRecoveryCopy: true, AutoResumeEligible: true},
+			want:  Ec2FenceRetireToErrorAutoResume,
+		},
+		{
+			name:  "recoverable top-level can require manual resume",
+			input: Ec2FenceMemberInput{HasTarget: true, HasRecoveryCopy: true},
+			want:  Ec2FenceRetireToErrorManualOnly,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := Ec2FenceMemberDecision(test.input); got != test.want {
+				t.Fatalf("decision = %v, want %v", got, test.want)
+			}
+		})
 	}
 }
 
@@ -1149,7 +1189,7 @@ func ec2FenceWithoutNilGuard(i Ec2FenceMemberInput) Ec2FenceDecision {
 	if i.Reviewer {
 		return Ec2FenceRetireToLostReviewer
 	}
-	if i.Parked {
+	if i.ParkedSubagent {
 		return Ec2FenceRetireToLostParkedSuppressed
 	}
 	if i.Borrowed || !i.HasRecoveryCopy {

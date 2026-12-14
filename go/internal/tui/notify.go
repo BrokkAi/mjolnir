@@ -385,7 +385,7 @@ func (d *DashboardState) sessionHasNoWorker(sessionID string) bool {
 // finished native child's row is Stopped, and Browse let it go as soon as
 // the selection put it there).
 func (d *DashboardState) PaneSessionIsSuspended(sessionID string) bool {
-	return d.sessionHasNoWorker(sessionID) &&
+	return d.sessionHasNoWorker(sessionID) && !d.IsParkedTopLevel(sessionID) &&
 		!d.IsNativeAgent(sessionID) &&
 		!d.state.Get().Subagents.ContainsKey(sessionID)
 }
@@ -395,10 +395,12 @@ func (d *DashboardState) PaneSessionIsSuspended(sessionID string) bool {
 // has a worker. A suspended session has none, so an attach would only wait
 // out its timeout and report "Session opening did not respond" (R4-11).
 func (d *DashboardState) PaneSessionCanAttach(sessionID string) bool {
-	return d.TransitionKind(sessionID) == nil &&
+	session := d.state.Get().Sessions.GetShared(sessionID)
+	return (session == nil || session.State != core.SessionStateParked) &&
+		d.TransitionKind(sessionID) == nil &&
 		d.TransitionFailureKind(sessionID) == nil &&
 		!d.SessionFailed(sessionID) &&
-		!d.PaneSessionIsSuspended(sessionID)
+		!d.PaneSessionIsSuspended(sessionID) && !d.IsParkedTopLevel(sessionID)
 }
 
 // ReleaseSuspendedPane lets the conversation go of a suspended session

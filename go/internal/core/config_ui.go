@@ -362,14 +362,20 @@ type AdvancedConfig struct {
 	// AutoAfkMinutes enters AFK after this many minutes without operator
 	// input. Zero disables automatic AFK.
 	AutoAfkMinutes uint32 `json:"auto_afk_minutes" toml:"auto_afk_minutes"`
+	// IdleParkAfterMinutes parks an idle top-level session after this many
+	// minutes. Zero disables automatic parking.
+	IdleParkAfterMinutes uint32 `json:"idle_park_after_minutes" toml:"idle_park_after_minutes"`
 }
+
+const DefaultIdleParkAfterMinutes uint32 = 60
 
 // DefaultAdvancedConfig is AdvancedConfig's Default.
 func DefaultAdvancedConfig() AdvancedConfig {
 	return AdvancedConfig{
-		SessionOrder:    DefaultSessionOrder(),
-		ToolOutput:      DefaultToolOutput(),
-		ToolOutputLines: DefaultToolOutputLines,
+		SessionOrder:         DefaultSessionOrder(),
+		ToolOutput:           DefaultToolOutput(),
+		ToolOutputLines:      DefaultToolOutputLines,
+		IdleParkAfterMinutes: DefaultIdleParkAfterMinutes,
 	}
 }
 
@@ -381,6 +387,7 @@ func (a AdvancedConfig) MarshalJSON() ([]byte, error) {
 	object.fieldUnless(a.ToolOutput.isDefault(), "tool_output", a.ToolOutput)
 	object.fieldUnless(isDefaultToolOutputLines(a.ToolOutputLines), "tool_output_lines", a.ToolOutputLines)
 	object.fieldUnless(isZero(a.AutoAfkMinutes), "auto_afk_minutes", a.AutoAfkMinutes)
+	object.fieldUnless(a.IdleParkAfterMinutes == DefaultIdleParkAfterMinutes, "idle_park_after_minutes", a.IdleParkAfterMinutes)
 	return object.finish()
 }
 
@@ -533,5 +540,6 @@ func (s *SessionOrder) UnmarshalText(text []byte) error {
 
 func (a AdvancedConfig) isDefault() bool {
 	return !a.DetailedActivityClocks && a.SessionOrder == DefaultSessionOrder() && a.Symbols == nil &&
-		a.ToolOutput == DefaultToolOutput() && a.ToolOutputLines == DefaultToolOutputLines && a.AutoAfkMinutes == 0
+		a.ToolOutput == DefaultToolOutput() && a.ToolOutputLines == DefaultToolOutputLines && a.AutoAfkMinutes == 0 &&
+		a.IdleParkAfterMinutes == DefaultIdleParkAfterMinutes
 }

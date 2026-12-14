@@ -36,6 +36,11 @@ import (
 // Consecutive failed delivery rounds before a startup step is given up.
 const startupStepAttempts uint32 = 5
 
+type startupWakeFailure struct{ cause error }
+
+func (e *startupWakeFailure) Error() string { return e.cause.Error() }
+func (e *startupWakeFailure) Unwrap() error { return e.cause }
+
 type startupQueueChanged struct{}
 
 // Rust: `Display::fmt`.
@@ -741,6 +746,31 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 		checkDeadline bool
 	}
 	for {
+		// A queued top-level prompt owns its durable receipt across a wake.
+		// Wake outside the delivery gate, which unpark itself may need.
+		parkedTopLevel := withOwner(r, func(owner *runtimeStateOwner) bool {
+			record := owner.controller().State.Sessions.GetShared(sessionID)
+			return record != nil && record.State == core.SessionStateParked && !owner.controller().State.Subagents.ContainsKey(sessionID)
+		})
+		if parkedTopLevel {
+			step, err := blocking(ctx, func() (*store.StartupDelivery, error) { return store.NextStartupDelivery(sessionID) })
+			if err != nil {
+				return sessionruntime.ManagedSessionHandle{}, nil, err
+			}
+			if step != nil && step.CommandID == commandID {
+				decoded, err := store.UnmarshalStartupStep([]byte(step.StepJSON))
+				if err != nil {
+					return sessionruntime.ManagedSessionHandle{}, nil, err
+				}
+				if _, ok := decoded.(store.StartupStepPrompt); ok {
+					release, err := r.EnsureSessionAwakeForInput(ctx, sessionID)
+					if err != nil {
+						return sessionruntime.ManagedSessionHandle{}, nil, &startupWakeFailure{cause: err}
+					}
+					defer release()
+				}
+			}
+		}
 		tried, err := func() (attempt, error) {
 			gate := r.startupDeliveryGate(sessionID)
 			gate.Lock()
@@ -1093,12 +1123,19 @@ func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID 
 	// never become ready, so queueing would only lose the text later.
 	state, known := r.SessionState(sessionID)
 	movePrompt := false
+	topLevelParkedPrompt := false
+	if known && state == core.SessionStateParked {
+		topLevelParkedPrompt = withOwner(r, func(owner *runtimeStateOwner) bool { return !owner.controller().State.Subagents.ContainsKey(sessionID) })
+	}
 	for _, step := range steps {
+		if _, ok := step.V1.(store.StartupStepPrompt); !ok {
+			topLevelParkedPrompt = false
+		}
 		if prompt, ok := step.V1.(store.StartupStepPrompt); ok && prompt.MoveOperationID != nil {
 			movePrompt = true
 		}
 	}
-	if !(known && movePrompt) {
+	if !(known && movePrompt) && !topLevelParkedPrompt {
 		submit, err := r.startupCanSubmit(sessionID, nil, nil)
 		if err != nil {
 			return err
@@ -1541,7 +1578,7 @@ func (r *RuntimeState) reportUndeliveredSessionMessage(ctx context.Context, targ
 		return err
 	}
 	enqueued, err := blocking(ctx, func() (store.Enqueued, error) {
-		return store.EnqueueMailboxEvent(eventKey, message.SenderID, string(eventJSON), true, false)
+		return store.EnqueueMailboxEvent(eventKey, message.SenderID, string(eventJSON), true, true)
 	})
 	if err != nil {
 		return err
@@ -1586,7 +1623,7 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 			return 0, false, err
 		}
 		enqueued, err := blocking(ctx, func() (store.Enqueued, error) {
-			return store.EnqueueMailboxEvent(eventKey, sessionID, string(eventJSON), true, false)
+			return store.EnqueueMailboxEvent(eventKey, sessionID, string(eventJSON), true, true)
 		})
 		if err != nil {
 			return 0, false, err
@@ -1970,6 +2007,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		ready, gate, err := r.waitForReadySession(cancel, sessionID, step.CommandID, moveOrigin)
 		if err != nil {
 			var changed *startupQueueChanged
+			var wakeFailure *startupWakeFailure
 			var refused client.Refused
 			switch {
 			case cancel.Err() != nil:
@@ -1977,6 +2015,16 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 				return false
 			case errors.As(err, &changed):
 				return true
+			case errors.As(err, &wakeFailure) && !isUpgradeHandoffRefusal(err) && !errors.Is(err, core.ErrOperationCancelled) && step.Phase == "pending" && step.GroupID == nil:
+				if prompt, ok := decoded.(store.StartupStepPrompt); ok {
+					if recovery := r.returnStartupPromptToDraft(ctx, sessionID, step.CommandID, promptDraftText(prompt), errorChainText(err)); recovery != nil {
+						r.failStartupQueue(ctx, sessionID, fmt.Sprintf("draft recovery remains saved: %s", errorChainText(recovery)))
+						return false
+					}
+					return true
+				}
+				r.failStartupQueue(ctx, sessionID, errorChainText(err))
+				return false
 			case errors.As(err, &refused) && step.Phase == "pending" && step.GroupID == nil:
 				if prompt, ok := decoded.(store.StartupStepPrompt); ok {
 					if recovery := r.returnStartupPromptToDraft(ctx, sessionID, step.CommandID, promptDraftText(prompt), errorChainText(err)); recovery != nil {

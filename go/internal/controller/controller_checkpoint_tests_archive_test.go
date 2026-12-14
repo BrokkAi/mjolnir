@@ -281,9 +281,23 @@ func newRecordingExecutor() *recordingExecutor {
 // source environment before `DestinationOwns` commits.
 // Hard-won: live Move overflowed the default worker stack during relay sync.
 func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoint(t *testing.T) {
+	testCrossTargetMoveCapture(t, false, false)
+}
+
+func TestParkedTopLevelCrossTargetMoveCapturesSource(t *testing.T) {
+	testCrossTargetMoveCapture(t, true, false)
+}
+
+func TestParkedTopLevelManualSuspendCapturesHistory(t *testing.T) {
+	testCrossTargetMoveCapture(t, true, true)
+}
+
+func testCrossTargetMoveCapture(t *testing.T, parked, manual bool) {
+	t.Helper()
 	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_IN_PLACE_CLOSE_CHILD", func(test *targets.IsolatedTest, root string) {
 		test.Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion)).
+			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).
 			// Checkpoint-only mode advances lifecycle commands without an ACP harness.
 			Env(core.LatchCheckpointOnly, "1").
 			Env("MJ_DATA_DIR", filepath.Join(root, "data")).
@@ -308,7 +322,7 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 		executable, err := os.Executable()
 		requireNoError(t, err)
 		proxy := fmt.Sprintf("%s -u '%s' '%s' '%s'", core.PosixQuote(core.TestPython()), peer, executable, relayRoot)
-		core.InstallFakeCommand(relayRoot, "hel", fmt.Sprintf("case \"${2:-}\" in proxy) %s ;; esac\nexit 0\n", proxy))
+		core.InstallFakeWorker(relayRoot, "hel", fmt.Sprintf("case \"${2:-}\" in proxy) %s ;; esac\nexit 0\n", proxy))
 		// The existing checkpoint represents the seeded observations; Move must
 		// retain it while publishing its new mirror generation.
 		seed, err := worker.DurableRelayOpen(relayRoot, core.LatchRelaySession, "1.0.0")
@@ -336,6 +350,9 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 
 		repository := CommittedRepository(t)
 		session := store.CheckpointTestSession(core.LatchRelaySession)
+		if parked {
+			session.State = core.SessionStateParked
+		}
 		session.TargetTemplateID = "local"
 		// This stand-in has no connection-owned project-memory transfer endpoint.
 		session.NoProjectMemory = true
@@ -370,6 +387,13 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 		state.EnvironmentOwners.Insert(core.LatchRelaySession, core.LatchRelaySession)
 		state.Sessions.Insert(core.LatchRelaySession, session)
 		controller := Controller{Config: config, State: state}
+		if parked {
+			backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+			requireNoError(t, err)
+			launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
+			requireNoError(t, err)
+			requireNoError(t, launch.Write(filepath.Join(relayRoot, "launch.json")))
+		}
 
 		profileID := "codex"
 		targetTemplateID := "local"
@@ -444,6 +468,17 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 		sendLatchTargets(t, channels, target)
 		executor := newRecordingExecutor()
 		admission := store.SessionAdmission(core.LatchRelaySession)
+		if manual {
+			_, err := controller.SuspendSessionManagedControlled(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, &core.SuspendConsent{}, nil, SuspendSettlementSuspend)
+			requireNoError(t, err)
+			shutdownLatchSessionManager(ctx, t, channels)
+			record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+			requireNoError(t, err)
+			if record.State != core.SessionStateStopped {
+				t.Fatalf("state = %v", record.State)
+			}
+			return
+		}
 		deferred, err := controller.suspendSessionForMove(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, &operation, nil,
 			SourceTargetDispositionRetainForInPlaceSwap, MoveSourceRelay{})
 		requireNoError(t, err)
@@ -467,6 +502,9 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 		}
 		if operation.SourceSnapshot != nil {
 			t.Fatal("the Move holds a source snapshot")
+		}
+		if parked && (operation.RecoverySession == nil || operation.RecoverySession.State != core.SessionStateParked) {
+			t.Fatalf("parked recovery source = %+v", operation.RecoverySession)
 		}
 		published, err := store.LoadPublishedGeneration(core.LatchRelaySession)
 		requireNoError(t, err)

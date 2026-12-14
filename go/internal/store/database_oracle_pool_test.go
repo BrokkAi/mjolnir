@@ -99,8 +99,8 @@ func TestOraclePoolFinishBeforeBindingAndDeletion(t *testing.T) {
 	delegationMust(t, DeleteSession("pool-two"))
 	entries, err = PendingMailboxEvents(10)
 	delegationMust(t, err)
-	if len(entries) != 1 {
-		t.Fatalf("expected one combined event, got %+v", entries)
+	if len(entries) != 1 || !entries[0].Unpark {
+		t.Fatalf("expected one wake-enabled combined event, got %+v", entries)
 	}
 	var combined core.MailboxEvent
 	if err := json.Unmarshal([]byte(entries[0].EventJSON), &combined); err != nil {

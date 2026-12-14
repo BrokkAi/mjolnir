@@ -358,16 +358,12 @@ func saveTurnReviewStateTransaction(conn *Transaction, sessionID string, state *
 	}
 	queued := false
 	if len(events) > 0 {
-		var unpark bool
-		if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)", sessionID).Scan(&unpark); err != nil {
-			return false, err
-		}
 		for _, event := range events {
 			encoded, err := databaseMarshalJSON(event)
 			if err != nil {
 				return false, err
 			}
-			enqueued, err := EnqueueMailboxEventWith(conn, event.Key, sessionID, string(encoded), event.Wake, unpark)
+			enqueued, err := EnqueueMailboxEventWith(conn, event.Key, sessionID, string(encoded), event.Wake, true)
 			if err != nil {
 				return false, err
 			}

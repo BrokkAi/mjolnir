@@ -42,11 +42,22 @@ func (r *RuntimeState) TerminalSubmitSessionCommand(ctx context.Context, session
 		text := core.MaterializedContentText(values)
 		history = &text
 	}
+	readinessWait := 5 * time.Second
+	switch command.(type) {
+	case core.RelayCommandPrompt, core.RelayCommandRunUserShell:
+		readinessWait = 60 * time.Second
+		release, err := r.EnsureSessionAwakeForInput(ctx, sessionID)
+		if err != nil {
+			return 0, err
+		}
+		defer release()
+	default:
+	}
 	// A completed restore is ready before the background target feed
 	// has necessarily installed its new actor. Match local control
 	// surfaces by awaiting that bounded handoff, not losing the first
 	// command immediately after Move/Resume.
-	session, err := r.sessionManager.WaitForSession(ctx, sessionID, 5*time.Second)
+	session, err := r.sessionManager.WaitForSession(ctx, sessionID, readinessWait)
 	if err != nil {
 		return 0, err
 	}
@@ -137,6 +148,8 @@ func (r *RuntimeState) TerminalQueueStartupPrompt(ctx context.Context, sessionID
 	if err := core.EnsureSerializedBudget(core.RelayCommandPrompt{Prompt: request.Prompt}, core.RelayCommandByteBudget, "startup prompt"); err != nil {
 		return err
 	}
+	release := r.HoldSessionInput(sessionID)
+	defer release()
 	encodedDraft := request.EncodedDraft
 	return r.queueStartupStepsWithIDs(ctx, sessionID, []struct {
 		V0 string

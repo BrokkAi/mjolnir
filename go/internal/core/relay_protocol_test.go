@@ -1264,6 +1264,92 @@ func TestDesynchronizedDetailUnreadableHistoryFlag(t *testing.T) {
 	}
 }
 
+func TestIdleAutoParkWireAndProtocol120Boundary(t *testing.T) {
+	if RelayProtocolIdleAutoPark != 120 || RelayProtocolVersion != 120 {
+		t.Fatalf("idle auto-park protocol = %d, current = %d; want 120 for both", RelayProtocolIdleAutoPark, RelayProtocolVersion)
+	}
+	ordinal := uint64(7)
+	busyReason := "turn active"
+	retryAfter := int64(250)
+	processReason := "two processes are running"
+	launchReady := int64(1234)
+	confirmReason := "checkpoint cut changed"
+	for _, test := range []struct {
+		name     string
+		request  RelayRequest
+		method   string
+		wire     string
+		response RelayResponsePayload
+	}{
+		{
+			name:     "reserve",
+			request:  RelayRequestReserveAutoParkIdle{CommandID: "reserve", MinIdleMs: 60_000},
+			method:   "reserve_auto_park_idle",
+			wire:     `{"method":"reserve_auto_park_idle","params":{"command_id":"reserve","min_idle_ms":60000}}`,
+			response: RelayResponsePayloadAutoParkReservation{Ordinal: &ordinal, BusyReason: &busyReason, RetryAfterMs: &retryAfter},
+		},
+		{
+			name:     "check processes",
+			request:  RelayRequestCheckAutoParkProcesses{CommandID: "reserve"},
+			method:   "check_auto_park_processes",
+			wire:     `{"method":"check_auto_park_processes","params":{"command_id":"reserve"}}`,
+			response: RelayResponsePayloadAutoParkProcesses{Clean: false, Reason: &processReason, RunningCount: 2, LaunchReadyMs: &launchReady},
+		},
+		{
+			name:     "confirm",
+			request:  RelayRequestConfirmAutoParkIdle{CommandID: "reserve", ReadyCursor: 7, LaunchReadyMs: 1234},
+			method:   "confirm_auto_park_idle",
+			wire:     `{"method":"confirm_auto_park_idle","params":{"command_id":"reserve","ready_cursor":7,"launch_ready_ms":1234}}`,
+			response: RelayResponsePayloadAutoParkConfirmed{Confirmed: false, Reason: &confirmReason},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := RelayRequestMethodName(test.request); got != test.method {
+				t.Fatalf("method = %q, want %q", got, test.method)
+			}
+			if got := RelayRequestMinimumProtocol(test.request); got != RelayProtocolIdleAutoPark {
+				t.Fatalf("minimum protocol = %d, want %d", got, RelayProtocolIdleAutoPark)
+			}
+			if RelayRequestSupportedAt(test.request, RelayProtocolIdleAutoPark-1) || !RelayRequestSupportedAt(test.request, RelayProtocolIdleAutoPark) {
+				t.Fatal("idle auto-park request has the wrong protocol boundary")
+			}
+			encoded, err := json.Marshal(test.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(encoded) != test.wire {
+				t.Fatalf("wire = %s, want %s", encoded, test.wire)
+			}
+			decoded, err := UnmarshalRelayRequestJSON(encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(decoded, test.request) {
+				t.Fatalf("decoded request = %#v, want %#v", decoded, test.request)
+			}
+
+			encoded, err = json.Marshal(test.response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decodedResponse, err := UnmarshalRelayResponsePayloadJSON(encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(decodedResponse, test.response) {
+				t.Fatalf("decoded response = %#v, want %#v", decodedResponse, test.response)
+			}
+		})
+	}
+
+	if _, err := UnmarshalRelayRequestJSON([]byte(`{"method":"reserve_auto_park_idle","params":{"command_id":"reserve","min_idle_ms":1,"unknown":true}}`)); err == nil {
+		t.Fatal("an unknown idle auto-park request field decoded")
+	}
+	if _, err := UnmarshalRelayRequestJSON([]byte(`{"method":"confirm_auto_park_idle","params":{"command_id":"reserve","launch_ready_ms":1}}`)); err == nil {
+		t.Fatal("a confirmation without ready_cursor decoded")
+	}
+}
+
 func TestCrashReportsProtocolBoundary(t *testing.T) {
 	request := RelayRequestCrashReports{Acknowledge: []string{"0123456789abcdef0123456789abcdef"}}
 	if RelayCrashReportsProtocol != 119 || RelayRequestSupportedAt(request, 118) || !RelayRequestSupportedAt(request, 119) {
@@ -1272,8 +1358,8 @@ func TestCrashReportsProtocolBoundary(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != 119 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
-		t.Fatalf("protocol version = %d, retirement gate = %d, notice words = %d; want 119, 117, 118", RelayProtocolVersion, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
+	if RelayProtocolVersion != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+		t.Fatalf("protocol version = %d, retirement gate = %d, notice words = %d; want 120, 117, 118", RelayProtocolVersion, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
 		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {

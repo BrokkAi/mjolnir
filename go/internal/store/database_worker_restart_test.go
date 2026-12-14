@@ -328,3 +328,121 @@ func TestWorkerRestartUnavailableDirectorySettlesOnlyUnrecoverableMail(t *testin
 		attempt.Release()
 	}
 }
+
+func TestSessionUnparkSupportsTopLevelAndRetryableRollback(t *testing.T) {
+	const childEnv = "MJ_TEST_SESSION_UNPARK"
+	if _, ok := os.LookupEnv(childEnv); !ok {
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::worker_restart::tests",
+			"TestSessionUnparkSupportsTopLevelAndRetryableRollback",
+		)).
+			Env(childEnv, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	gate := core.NewRecoveryGate()
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	if err := SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	for _, subagent := range []bool{false, true} {
+		name := "top-level"
+		if subagent {
+			name = "subagent"
+		}
+		t.Run(name, func(t *testing.T) {
+			record := session(name, "project")
+			record.State = core.SessionStateParked
+			if subagent {
+				relation := testSubagent(parent.ID, record.ID)
+				relation.AutoSuspended = true
+				parkedAt := record.UpdatedAt
+				relation.ParkedAt = &parkedAt
+				if err := SaveSubagentSession(&record, &relation); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := SaveSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			attempt, refusal := gate.TryStart(record.ID, core.BackgroundWorkWorkerReplacement)
+			if refusal != nil {
+				t.Fatal(refusal)
+			}
+			permit, err := WorkerPermitAcquire(context.Background(), record.ID, attempt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			intent := WorkerRestartIntent{OperationID: permit.OperationID(), Target: record.Target, DesiredBuild: "fixture"}
+			ctx := permit.ScopeBlocking(context.Background())
+			if err := BeginSessionUnpark(ctx, record.ID, &intent, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			stored, err := LoadSessionRecord(record.ID)
+			if err != nil || stored == nil || stored.State != core.SessionStateRunning || stored.UpdatedAt == record.UpdatedAt {
+				t.Fatalf("woken session: %#v, %v", stored, err)
+			}
+			relation, err := LoadSubagent(record.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if subagent {
+				if relation == nil || relation.AutoSuspended || relation.ParkedAt != nil {
+					t.Fatalf("child park metadata was not cleared: %#v", relation)
+				}
+			} else if relation != nil {
+				t.Fatalf("top-level session gained child metadata: %#v", relation)
+			}
+			event := mailboxTestParentEvent("subagent-message-" + record.ID)
+			if _, err := EnqueueMailboxEvent(event.Key, record.ID, mailboxTestEventJSON(t, event), true, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := FailSessionUnpark(ctx, record.ID, intent.OperationID, SubagentUnparkFailureRetryable{Detail: "worker did not start"}); err != nil {
+				t.Fatal(err)
+			}
+			stored, err = LoadSessionRecord(record.ID)
+			if err != nil || stored == nil || stored.State != core.SessionStateParked || stored.Archived || stored.LastError == nil || !strings.Contains(*stored.LastError, "worker did not start") {
+				t.Fatalf("rolled back session: %#v, %v", stored, err)
+			}
+			restart, err := LoadWorkerRestart(record.ID)
+			if err != nil || restart != nil {
+				t.Fatalf("restart intent survived rollback: %#v, %v", restart, err)
+			}
+			delivery, _, err := MailboxDeliveryStateAndUncertainty(record.ID, event.Key)
+			if err != nil || delivery != (MailboxDeliveryStatePending{}) {
+				t.Fatalf("wake mail was settled: %#v, %v", delivery, err)
+			}
+			entries, err := DeliverableMailboxEventsForTargets([]string{record.ID}, 10)
+			if err != nil || len(entries) != 1 || entries[0].EventKey != event.Key || !entries[0].Unpark {
+				t.Fatalf("wake mail is not deliverable: %#v, %v", entries, err)
+			}
+			permit.Release()
+			attempt.Release()
+
+			if !subagent {
+				attempt, refusal := gate.TryStart(record.ID, core.BackgroundWorkWorkerReplacement)
+				if refusal != nil {
+					t.Fatal(refusal)
+				}
+				defer attempt.Release()
+				permit, err := WorkerPermitAcquire(context.Background(), record.ID, attempt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer permit.Release()
+				intent.OperationID = permit.OperationID()
+				ctx := permit.ScopeBlocking(context.Background())
+				if err := BeginSubagentUnpark(ctx, record.ID, &intent, nil, nil); err == nil {
+					t.Fatal("child-only wake accepted a top-level session")
+				}
+				restart, err := LoadWorkerRestart(record.ID)
+				if err != nil || restart != nil {
+					t.Fatalf("refused child-only wake left an intent: %#v, %v", restart, err)
+				}
+			}
+		})
+	}
+}

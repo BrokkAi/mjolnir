@@ -450,3 +450,7 @@ func TestMailboxWaitingNoticesSurviveSweepsWithAnotherWaitingEvent(t *testing.T)
 		}
 	}
 }
+
+func (e *unparkingStoreExports) UnparkSession(ctx context.Context, id string) error {
+	return e.UnparkSubagent(ctx, id)
+}

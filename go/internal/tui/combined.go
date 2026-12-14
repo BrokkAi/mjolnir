@@ -556,7 +556,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		standbyDrawn = !selectedTransition.failed && DashboardStateTransitionAcceptsPrompts(selectedTransition.transition)
 	} else {
 		opening, isOpening := dashboard.OpeningSession()
-		standbyDrawn = !hasFocusedChat && hasSelectedSession && isOpening && opening == selectedSessionID
+		standbyDrawn = hasSelectedSession && (dashboard.IsParkedTopLevel(selectedSessionID) || (!hasFocusedChat && isOpening && opening == selectedSessionID))
 	}
 	var desiredPrompt int
 	switch {
@@ -811,7 +811,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		switch {
 		case dashboard.IsNativeAgent(selectedSessionID) && hasSelectedSession:
 			dashboard.renderNativeAgent(frame, paneID, selectedSessionID, transcriptArea, promptArea)
-		case hasSelectedSession && dashboard.IsStoppedSubagent(selectedSessionID):
+		case hasSelectedSession && (dashboard.IsStoppedSubagent(selectedSessionID) || dashboard.IsParkedTopLevel(selectedSessionID)):
 			dashboard.renderStoppedSubagent(frame, paneID, selectedSessionID, transcriptArea, promptArea)
 		case selectedTransition != nil:
 			renderTransitionSurface(frame, transcriptArea, promptArea, dashboard, selectedTransition.sessionID, TransitionSurface{

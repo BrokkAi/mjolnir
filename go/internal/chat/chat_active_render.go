@@ -341,6 +341,8 @@ func renderComposerBand(frame *Frame, promptArea uv.Rectangle, chat *ChatState, 
 	case chat.input == "":
 		placeholder := l10n.T("Message the agent, or / for commands")
 		switch {
+		case chat.standby && chat.parkedWakePrompt:
+			placeholder = l10n.T("Session is parked — send a message to wake it.")
 		case chat.standby:
 			placeholder = l10n.T("Type a draft · sending opens when the session is live")
 		case chat.phase == core.WorkerPhaseRunning:
@@ -740,10 +742,9 @@ func promptBottomTitles(chat *ChatState, promptArea uv.Rectangle, promptFocused 
 	reviewerWidth := labelWidth(reviewerLabel)
 	var commandHints *Line
 	if promptFocused && promptArea.Dx() >= 56 {
-		// A standby composer cannot send, so the hint says what Enter does
-		// there instead of advertising a send that would be refused.
+		// A parked session wakes on submission; other standby sessions queue input.
 		var hints Line
-		if chat.standby {
+		if chat.standby && !chat.parkedWakePrompt {
 			hints = LineFrom(
 				StyledSpan(" Enter ", KeyHint()),
 				StyledSpan(" "+l10n.T("keeps the draft")+" ", HintDescription()),

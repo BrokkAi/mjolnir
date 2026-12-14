@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -333,8 +334,8 @@ func TestSessionMessagesWhileStartingFollowTheFirstPrompt(t *testing.T) {
 		if row.TargetSessionID != "session-1" {
 			t.Fatalf("mailbox row target = %q, want session-1", row.TargetSessionID)
 		}
-		if row.Unpark {
-			t.Fatal("a session message unparks its target")
+		if !row.Unpark {
+			t.Fatal("a session message must unpark its target")
 		}
 		var event core.MailboxEvent
 		if err := json.Unmarshal([]byte(row.EventJSON), &event); err != nil {
@@ -897,4 +898,54 @@ func TestWithdrawingAStartupPromptAfterDeliveryStartedIsRefused(t *testing.T) {
 		t.Fatal("a prompt being delivered was withdrawn")
 	}
 	answerStartupSubmit(t, reply, replyAccepted(1))
+}
+
+func TestParkedStartupPromptWakesAndDeliversOnce(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	manager := newTestRemoteManager(t, "session-1")
+	state := durableRuntimeStateWithManager(t, manager)
+	record := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateParked)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(record.ID)}
+	if err := store.SaveNewSession(&record, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	watch, err := state.startOrJoinLifecycle(t.Context(), record.ID, lifecycleKindUnpark, func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		record.State = core.SessionStateRunning
+		if err := store.SaveLifecycleSession(&record); err != nil {
+			return nil, err
+		}
+		return daemonLifecycleResultDone{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	parkTestWait(t, started, "parked wake")
+	request := queuedPromptAction("parked-once")
+	if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, daemonTestWait, "queued prompt joined wake", func() bool { return state.childInputRouting(record.ID) })
+	publishStartupView(t, manager, readyStartupView())
+	once.Do(func() { close(release) })
+	submit := nextRawSubmit(t, manager)
+	if submit.CommandID != request.CommandID {
+		t.Fatalf("command ID = %s", submit.CommandID)
+	}
+	answerStartupSubmit(t, submit.Reply, replyAccepted(7))
+	startupPollUntil(t, 10*time.Second, 10*time.Millisecond, "prompt not settled", func() bool { return len(loadedStartupDeliveries(t)) == 0 })
+	if !manager.noRequestWithin(300 * time.Millisecond) {
+		t.Fatal("prompt delivered twice")
+	}
 }

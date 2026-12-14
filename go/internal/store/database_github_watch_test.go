@@ -86,7 +86,7 @@ func TestSelfActionExactIDIsScopedToEventKind(t *testing.T) {
 	if err != nil || outcome != (githubTimelineOutcome{committed: true, enqueued: true}) {
 		t.Fatalf("timeline outcome %+v, %v", outcome, err)
 	}
-	rows, err := connection.Query("SELECT event_key FROM mailbox_outbox ORDER BY event_key")
+	rows, err := connection.Query("SELECT event_key, unpark FROM mailbox_outbox ORDER BY event_key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +94,12 @@ func TestSelfActionExactIDIsScopedToEventKind(t *testing.T) {
 	var keys []string
 	for rows.Next() {
 		var key string
-		if err := rows.Scan(&key); err != nil {
+		var unpark bool
+		if err := rows.Scan(&key, &unpark); err != nil {
 			t.Fatal(err)
+		}
+		if !unpark {
+			t.Fatalf("GitHub event %s cannot wake a parked session", key)
 		}
 		keys = append(keys, key)
 	}

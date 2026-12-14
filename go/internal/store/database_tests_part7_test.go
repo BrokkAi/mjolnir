@@ -114,6 +114,9 @@ func TestReviewPartialsCommitWithOutcomesAndAreNotRepeatedAfterReload(t *testing
 	dtOK(t, saveTurnReviewStateIn(database, owner, &state))
 	messages := outbox()
 	dtEqual(t, len(messages), 2, "one partial per reviewed repository")
+	for _, unpark := range dtQueryColumn[bool](t, connection, "SELECT unpark FROM mailbox_outbox ORDER BY event_key") {
+		dtTrue(t, unpark, "partial review verdict cannot wake a parked session")
+	}
 	for index := range messages {
 		text := core.RenderMailboxEvent(&messages[index])
 		dtTrue(t, strings.HasPrefix(text, "Review 2/3 — partial result"), text)

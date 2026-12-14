@@ -335,7 +335,7 @@ const (
 )
 
 // Ec2FenceMemberInput contains the admitted group and member facts.
-type Ec2FenceMemberInput struct{ Contested, BusyLease, Reclaimed, HasTarget, Reviewer, Parked, Borrowed, HasRecoveryCopy, AutoResumeEligible bool }
+type Ec2FenceMemberInput struct{ Contested, BusyLease, Reclaimed, HasTarget, Reviewer, ParkedSubagent, Borrowed, HasRecoveryCopy, AutoResumeEligible bool }
 
 // Ec2FenceMemberDecision classifies a member without mutating it.
 func Ec2FenceMemberDecision(i Ec2FenceMemberInput) Ec2FenceDecision {
@@ -351,7 +351,7 @@ func Ec2FenceMemberDecision(i Ec2FenceMemberInput) Ec2FenceDecision {
 	if i.Reviewer {
 		return Ec2FenceRetireToLostReviewer
 	}
-	if i.Parked {
+	if i.ParkedSubagent {
 		return Ec2FenceRetireToLostParkedSuppressed
 	}
 	if i.Borrowed || !i.HasRecoveryCopy {

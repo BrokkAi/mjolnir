@@ -156,3 +156,47 @@ func TestSaveBundleDefaultSizeWritesBothFieldsOrNeither(t *testing.T) {
 		t.Fatalf("saved bundle size %v/%v, want 8/16g", bundle.CPUs, bundle.Memory)
 	}
 }
+
+func TestSaveIdleParkAfterMinutesPreservesZeroAndCustomValues(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		minutes    uint32
+		serialized bool
+	}{
+		{name: "disabled", minutes: 0, serialized: true},
+		{name: "five minutes", minutes: 5, serialized: true},
+		{name: "default", minutes: core.DefaultIdleParkAfterMinutes},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			before := core.DefaultConfig()
+			original, err := json.Marshal(before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := core.DeepClone(before)
+			after.Advanced.IdleParkAfterMinutes = test.minutes
+			updated, err := json.Marshal(after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SaveAt(path, string(original), string(updated), &core.StateState{}); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := core.ConfigLoadFrom(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := loaded.Advanced.IdleParkAfterMinutes; got != test.minutes {
+				t.Fatalf("idle park minutes = %d, want %d", got, test.minutes)
+			}
+			saved, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(saved), "idle_park_after_minutes"); got != test.serialized {
+				t.Fatalf("saved %s: idle park field present = %t, want %t", saved, got, test.serialized)
+			}
+		})
+	}
+}

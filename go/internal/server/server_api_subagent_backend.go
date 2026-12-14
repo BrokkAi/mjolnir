@@ -59,6 +59,8 @@ func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 // The daemon's implementation lives in `server_runtime::api`; route tests
 // supply a fake.
 type SubagentBackend interface {
+	HoldSessionInput(string) func()
+	EnsureSessionAwakeForInput(context.Context, string) (func(), error)
 	LiveCheckpointPublishedAt(ctx context.Context, sessionID string) (*string, error)
 	// DashboardBackend is nil when the backend has none.
 	DashboardBackend() DashboardBackend
@@ -526,6 +528,12 @@ func (SubagentBackendDefaults) RemoveProject(ctx context.Context, id string) err
 }
 
 func (SubagentBackendDefaults) CancelStart(ctx context.Context, sessionID string) error { return nil }
+
+func (SubagentBackendDefaults) HoldSessionInput(string) func() { return func() {} }
+
+func (SubagentBackendDefaults) EnsureSessionAwakeForInput(context.Context, string) (func(), error) {
+	return func() {}, nil
+}
 
 func (SubagentBackendDefaults) ResolveMessageTarget(ctx context.Context, requestedID string) (string, error) {
 	return "", errors.New("session messaging is unavailable")

@@ -689,15 +689,20 @@ func resume(ctx context.Context, state *serverState, r *http.Request) (*Response
 	}
 	var action ControllerAction
 	var response ResumeSessionResponse
+	var unpark bool
 	{
 		snapshot := state.snapshotRx.Borrow()
 		session, err := requireSessionRecord(&snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
+		unpark = session.State == core.SessionStateParked.AsStr() && session.RetainedTarget && !session.isSubagentSession
+		if unpark && ((request.WorkspaceID != nil && *request.WorkspaceID != session.WorkspaceID) || (request.ProfileID != nil && *request.ProfileID != session.ProfileID) || (request.TargetID != nil && *request.TargetID != session.TargetID) || (request.Queue != nil && *request.Queue == core.ResumeQueueDispositionDiscard)) {
+			return nil, ApiFailureConflictf("Use mj move to change the placement of a parked session.")
+		}
 		// A live session or retained Move needs daemon-side loss classification.
 		// Other sessions with no recovery source can still be refused immediately.
-		if !session.Lifecycle.IsDashboardVisible() &&
+		if !unpark && !session.Lifecycle.IsDashboardVisible() &&
 			!(session.MoveRecovery != nil && session.MoveRecovery.EnvironmentRetained) &&
 			!session.HasResumeSource() {
 			return nil, ApiFailureConflict(noCheckpointRefusal(session))
@@ -746,6 +751,18 @@ func resume(ctx context.Context, state *serverState, r *http.Request) (*Response
 			ProfileID:   profileID,
 			TargetID:    targetID,
 		}
+	}
+	if unpark {
+		backend, err := backend(state)
+		if err != nil {
+			return nil, err
+		}
+		release, err := backend.EnsureSessionAwakeForInput(ctx, sessionID)
+		if err != nil {
+			return nil, ApiFailureFromError(ctx, err)
+		}
+		release()
+		return JSONResponse(http.StatusAccepted, response), nil
 	}
 	if _, err := sendAction(ctx, state, action); err != nil {
 		return nil, err

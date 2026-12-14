@@ -678,6 +678,18 @@ func (s *StandaloneSession) ReserveIdle(ctx context.Context, commandID string, u
 	return s.Client.ReserveIdle(ctx, commandID, unrequested)
 }
 
+func (s *StandaloneSession) ReserveAutoParkIdle(ctx context.Context, commandID string, minIdleMs int64) (*core.RelayResponsePayloadAutoParkReservation, error) {
+	return s.Client.ReserveAutoParkIdle(ctx, commandID, minIdleMs)
+}
+
+func (s *StandaloneSession) CheckAutoParkProcesses(ctx context.Context, commandID string) (*core.RelayResponsePayloadAutoParkProcesses, error) {
+	return s.Client.CheckAutoParkProcesses(ctx, commandID)
+}
+
+func (s *StandaloneSession) ConfirmAutoParkIdle(ctx context.Context, commandID string, readyCursor uint64, launchReadyMs int64) (*core.RelayResponsePayloadAutoParkConfirmed, error) {
+	return s.Client.ConfirmAutoParkIdle(ctx, commandID, readyCursor, launchReadyMs)
+}
+
 // Detach consumes the connection: it detaches the client and retires the
 // session.
 func (s *StandaloneSession) Detach(ctx context.Context) error {

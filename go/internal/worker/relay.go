@@ -455,7 +455,14 @@ type DurableRelay struct {
 	// while it answers.
 	sessionTerminalJobs func() int
 	// activeMonitors are the utility monitors that are running, by task id.
-	activeMonitors        map[string]ActiveMonitor
+	activeMonitors map[string]ActiveMonitor
+	// activeTimers are utility cron jobs and scheduled wakeups, by timer id.
+	activeTimers          map[string]string
+	workerStartMs         int64
+	lastBlockerEndedMs    int64
+	autoParkSealedFor     *string
+	autoParkSealedConnID  uint64
+	autoParkLocalBusy     func() *string
 	nextReviewerAdmission uint64
 	// steeringSupported is the optional extension advertised by the current
 	// ACP process.
@@ -1358,6 +1365,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		}
 	}
 	workerBuild := core.WorkerBuildID()
+	workerStartMs := core.EpochMillis()
 	relay = &DurableRelay{
 		operatorAway:                  &OperatorAway{},
 		root:                          root,
@@ -1368,6 +1376,9 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		pendingParkedMove:             pendingParkedMove,
 		reviewerAdmissions:            map[uint64]string{},
 		activeMonitors:                map[string]ActiveMonitor{},
+		activeTimers:                  map[string]string{},
+		workerStartMs:                 workerStartMs,
+		lastBlockerEndedMs:            workerStartMs,
 		initialCommands:               startupCommands,
 		steeringDeliveryMode:          steeringDeliveryMode,
 		durableAcknowledgedThrough:    snapshot.AcknowledgedThrough,
@@ -2010,6 +2021,7 @@ func (r *DurableRelay) refreshIdleClock(nowMs int64) bool {
 	r.snapshot.IdleSinceMs = nil
 	if idle && previous != nil && !*previous {
 		r.snapshot.IdleSinceMs = &nowMs
+		r.advanceBlockerEnded(nowMs)
 	}
 	if idle {
 		r.snapshot.ActivityTurnStartedAtMs = nil
@@ -3477,6 +3489,9 @@ func (r *DurableRelay) registerMonitor(taskID, description string) (bool, error)
 	if r.isQuiesced() {
 		return false, errors.New("relay session is quiescing")
 	}
+	if r.autoParkSealedFor != nil {
+		return false, errors.New("relay session is sealed for idle parking")
+	}
 	if r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() {
 		return false, nil
 	}
@@ -3507,7 +3522,50 @@ func (r *DurableRelay) cancelMonitor(taskID string) bool {
 }
 
 func (r *DurableRelay) unregisterMonitor(taskID string) {
-	delete(r.activeMonitors, taskID)
+	if _, found := r.activeMonitors[taskID]; found {
+		delete(r.activeMonitors, taskID)
+		r.advanceBlockerEnded(core.EpochMillis())
+	}
+}
+
+func (r *DurableRelay) registerTimer(id, description string) (bool, error) {
+	if r.isQuiesced() {
+		return false, errors.New("relay session is quiescing")
+	}
+	if r.autoParkSealedFor != nil {
+		return false, errors.New("relay session is sealed for idle parking")
+	}
+	if r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() {
+		return false, nil
+	}
+	r.activeTimers[id] = description
+	return true, nil
+}
+
+func (r *DurableRelay) unregisterTimer(id string) {
+	if _, found := r.activeTimers[id]; found {
+		delete(r.activeTimers, id)
+		r.advanceBlockerEnded(core.EpochMillis())
+	}
+}
+
+func (r *DurableRelay) advanceBlockerEnded(nowMs int64) {
+	r.lastBlockerEndedMs = max(r.lastBlockerEndedMs, nowMs)
+}
+
+func (r *DurableRelay) releaseAutoParkSealIfBarrierEnded() {
+	if r.autoParkSealedFor != nil &&
+		(r.snapshot.CheckpointBarrier == nil || *r.snapshot.CheckpointBarrier != *r.autoParkSealedFor) {
+		r.autoParkSealedFor = nil
+		r.autoParkSealedConnID = 0
+	}
+}
+
+func (r *DurableRelay) releaseAutoParkSealForConnection(connectionID uint64) {
+	if r.autoParkSealedFor != nil && r.autoParkSealedConnID == connectionID {
+		r.autoParkSealedFor = nil
+		r.autoParkSealedConnID = 0
+	}
 }
 
 // deliverMonitorOutputWake wakes the agent with a monitor's output.
@@ -3530,7 +3588,7 @@ func (r *DurableRelay) finishMonitorWithWake(taskID, text string) (MonitorFinish
 		return MonitorFinishOutcomeCancelled, nil
 	}
 	if monitor.cancelled {
-		delete(r.activeMonitors, taskID)
+		r.unregisterMonitor(taskID)
 		return MonitorFinishOutcomeCancelled, nil
 	}
 	if r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() {
@@ -3540,6 +3598,6 @@ func (r *DurableRelay) finishMonitorWithWake(taskID, text string) (MonitorFinish
 		slog.Warn("monitor completion wake not accepted", "error", err)
 		return MonitorFinishOutcomeRetry, nil
 	}
-	delete(r.activeMonitors, taskID)
+	r.unregisterMonitor(taskID)
 	return MonitorFinishOutcomeDelivered, nil
 }

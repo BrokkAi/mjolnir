@@ -253,7 +253,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │ Tool calls                        Grouped ▾                                                  │
   │ Tool output lines                 5                                                          │
   │ Auto-AFK after (minutes)          0                                                          │
-  │                                                                                              │
+  │ Idle auto-park after (minutes)    60                                                         │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │

@@ -123,6 +123,47 @@ describe('Composer', () => {
     expect(pending[0].text).toBe('Fix the failing test');
   });
 
+  it('wakes a parked top-level session through a normal prompt', async () => {
+    const fetchMock = installRoutes();
+    render(<Composer session={session({ state: 'parked' })} />);
+    const textarea = screen.getByLabelText('Message');
+    const send = screen.getByRole('button', { name: 'Send' });
+
+    expect(textarea).toBeEnabled();
+    expect(textarea).toHaveAttribute('placeholder', 'Session is parked — send a message to wake it.');
+    expect(send).toBeDisabled();
+    fireEvent.change(textarea, { target: { value: 'Continue the work' } });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+
+    await waitFor(() => expect(actionBodies(fetchMock.calls)).toHaveLength(1));
+    expect(actionBodies(fetchMock.calls)[0]).toMatchObject({
+      action: 'prompt',
+      session_id: 's1',
+      text: 'Continue the work',
+    });
+  });
+
+  it('keeps a parked sub-agent read-only when prompting is unavailable', () => {
+    const fetchMock = installRoutes();
+    const base = session();
+    render(
+      <Composer
+        session={session({
+          state: 'parked',
+          capabilities: { ...base.capabilities, prompt: false, run_shell: false },
+        })}
+      />,
+    );
+
+    const textarea = screen.getByLabelText('Message');
+    expect(textarea).toBeDisabled();
+    expect(textarea).toHaveAttribute('placeholder', 'This session cannot take messages.');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    expect(screen.queryByText('Session is parked — send a message to wake it.')).not.toBeInTheDocument();
+    expect(actionBodies(fetchMock.calls)).toHaveLength(0);
+  });
+
   it('keeps words typed while a send is in flight', async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>(resolve => {

@@ -401,3 +401,42 @@ func TestLegacyEventJSONRemainsReadableInOutboxRows(t *testing.T) {
 		t.Fatal("the re-encoded event was inserted a second time")
 	}
 }
+
+func TestExternalEventWakeControlsUnpark(t *testing.T) {
+	if !inIsolatedStore(t, "TestExternalEventWakeControlsUnpark") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	target := store.TestSession("session-1", "project")
+	if err := store.SaveSession(&target); err != nil {
+		t.Fatal(err)
+	}
+	holds, releases := 0, 0
+	backend := &FakeBackend{holdInput: func(string) func() { holds++; return func() { releases++ } }}
+	app, _ := apiApp(t, backend, nil)
+	for _, body := range []string{`{"key":"wake","text":"wake","wake":true}`, `{"key":"passive","text":"passive","wake":false}`} {
+		response := postJSON(app, "/api/v1/sessions/session-1/events", apiBearer, body)
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+		}
+	}
+	rows, err := store.PendingMailboxEvents(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holds != 1 || releases != 1 {
+		t.Fatalf("wake hold/release = %d/%d", holds, releases)
+	}
+	got := make(map[string]bool)
+	for _, row := range rows {
+		got[row.EventKey] = row.Unpark
+	}
+	if len(got) != 2 || !got["api:session-1:wake"] || got["api:session-1:passive"] {
+		t.Fatalf("unpark flags = %v", got)
+	}
+}

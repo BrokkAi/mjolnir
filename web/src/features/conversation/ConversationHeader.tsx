@@ -60,6 +60,7 @@ function statusOf(session: SessionRow): { label: string; dot: string } {
   if (session.attention === 'failed' || session.attention === 'unreachable') {
     return { label: tc('session state', 'Failed'), dot: 'bg-danger' };
   }
+  if (session.state === 'parked') return { label: t('Parked'), dot: 'bg-muted' };
   if (session.lifecycle === 'suspended') return { label: t('Suspended'), dot: 'bg-muted' };
   if (session.lifecycle === 'live') return { label: tc('session state', 'Live'), dot: 'bg-ok' };
   return { label: session.lifecycle, dot: 'bg-muted' };

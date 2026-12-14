@@ -894,7 +894,7 @@ func (r *mailboxWakeTestRecipient) ChildParkSnapshot(string) (core.SessionRecord
 	defer r.mu.Unlock()
 	return core.SessionRecord{}, r.life, false, true
 }
-func (r *mailboxWakeTestRecipient) UnparkSubagent(ctx context.Context, _ string) error {
+func (r *mailboxWakeTestRecipient) UnparkSession(ctx context.Context, _ string) error {
 	r.mu.Lock()
 	r.calls++
 	gate, started, err := r.gate, r.started, r.err
@@ -994,7 +994,7 @@ func (r *batchWakeRecipients) ChildParkSnapshot(id string) (core.SessionRecord, 
 	}
 	return rec, core.ChildLifeOther, false, true
 }
-func (r *batchWakeRecipients) UnparkSubagent(ctx context.Context, id string) error {
+func (r *batchWakeRecipients) UnparkSession(ctx context.Context, id string) error {
 	r.mu.Lock()
 	r.calls++
 	r.mu.Unlock()
@@ -1148,5 +1148,42 @@ func TestMailboxWakeCancellationRetiresInFlightWithoutBackoff(t *testing.T) {
 	runner.wait()
 	if len(runner.inFlight) != 0 || len(runner.backoff) != 0 {
 		t.Fatalf("inFlight=%v backoff=%v", runner.inFlight, runner.backoff)
+	}
+}
+
+func TestParkedParentMailboxWakesForReportsQuestionsAndVerdicts(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	cases := []struct {
+		name   string
+		body   core.MailboxEventBody
+		unpark bool
+	}{
+		{"child-report", core.MailboxEventBodySubagentFinished{}, true},
+		{"child-question", core.MailboxEventBodyPlainText{Text: "question"}, true},
+		{"partial-verdict", core.MailboxEventBodyReviewVerdict{}, true},
+		{"final-verdict", core.MailboxEventBodyReviewVerdict{}, true},
+		{"away-summary", core.NewOperatorAwayOpenCards([]string{"question"}), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recipient := &mailboxWakeTestRecipient{life: core.ChildLifeParked}
+			runner := newMailboxWakeRunner(t.Context(), time.Now)
+			event := core.MailboxEvent{Key: tc.name, Wake: true, Body: tc.body}
+			machine := core.DeliveryRecover("parent", []core.DeliveryRow{{Key: event.Key}})
+			core.DeliveryStep(&machine, core.DeliveryEventSweep{AttemptID: "attempt"})
+			_, err := deliverMailboxEventWithWakeRunner(t.Context(), recipient, nil, "parent", event, tc.unpark, &machine, struct{ V0, V1 string }{"command", "attempt"}, runner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner.wait()
+			recipient.mu.Lock()
+			calls := recipient.calls
+			recipient.mu.Unlock()
+			if (calls != 0) != tc.unpark {
+				t.Fatalf("wake calls = %d, want wake=%v", calls, tc.unpark)
+			}
+		})
 	}
 }

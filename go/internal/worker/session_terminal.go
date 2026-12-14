@@ -89,6 +89,9 @@ func sessionTerminalAdmission(relay *RelayCell) sessionTerminalAdmit {
 		// reservation, so a shell never starts under a barrier that was
 		// granted because there was none.
 		_, err := RelayWriteResult(relay, func(owner *DurableRelay) (struct{}, error) {
+			if owner.autoParkSealedFor != nil {
+				return struct{}{}, errors.New("the session is being parked; open the terminal again after it wakes")
+			}
 			if owner.isQuiesced() ||
 				owner.checkpointOnly ||
 				owner.snapshot.Execution == core.RelayExecutionStateClosed ||
@@ -103,7 +106,10 @@ func sessionTerminalAdmission(relay *RelayCell) sessionTerminalAdmit {
 			return nil, err
 		}
 		return func() {
-			relay.WriteDetached(func(owner *DurableRelay) { owner.sessionTerminals-- })
+			relay.WriteDetached(func(owner *DurableRelay) {
+				owner.sessionTerminals--
+				owner.advanceBlockerEnded(core.EpochMillis())
+			})
 		}, nil
 	}
 }

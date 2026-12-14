@@ -342,7 +342,7 @@ func (r *DurableRelay) reserveIdleAntigravityCheck(commandID string, suspend boo
 	// Monitors refuse here unconditionally, not via the SafeToReplace
 	// facts below: a background judgment of "unneeded" must not let a
 	// reservation proceed over a monitor that will wake the session.
-	if len(r.activeMonitors) != 0 || len(r.reviewerAdmissions) != 0 || r.verdictHarness == nil {
+	if len(r.activeMonitors) != 0 || len(r.activeTimers) != 0 || len(r.reviewerAdmissions) != 0 || r.verdictHarness == nil {
 		return reserveIdleRejectNow, nil
 	}
 	if state := r.OperationalState(); !state.SafeToReplace(*r.verdictHarness) {

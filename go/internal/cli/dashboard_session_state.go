@@ -150,6 +150,24 @@ func (c *dashboardContext) reconcileConversationAttachments() {
 		if c.dashboard.SessionRecord(session) == nil && !c.dashboard.IsNativeAgent(session) {
 			continue
 		}
+		if c.dashboard.IsParkedTopLevel(session) {
+			c.parkChatComposer(session)
+			if record := c.dashboard.SessionRecord(session); record != nil {
+				prepareAttachDraft(&c.composerDrafts, c.dashboard, record)
+			}
+			c.deferChatOpenIn(pane)
+			if active := c.chats[session]; active != nil {
+				c.recordChatDetach(session)
+				delete(c.chats, session)
+			}
+			if c.dashboard.EnsureStoredConversation(session) {
+				spawnStoppedSubagentTranscript(session, c.dashboardIoTx)
+			}
+			continue
+		}
+		if record := c.dashboard.SessionRecord(session); record != nil && record.State.HasLiveWorker() {
+			c.dashboard.ForgetStoredConversation(session)
+		}
 		c.sessionAttachmentFor(session).observePane(c.dashboard, pane, session)
 		if c.dashboard.PaneSessionIsSuspended(session) {
 			c.cancelChatOpenIn(pane)

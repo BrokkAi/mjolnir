@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -2696,4 +2697,74 @@ func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 		t.Fatalf("session state = %v (present %v), want Running", got, present)
 	}
 	resumeMust(t, channels.Shutdown.Shutdown(t.Context()))
+}
+
+func TestParkedTopLevelResumeRefusesChangedPlacementBeforeWindowsPreparation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	record := runtimeTestSession("parked-resume", "default", core.SessionStateParked)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(record.ID)}
+	if err := store.SaveNewSession(&record, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	base := client.ResumeSessionRequest{SessionID: record.ID, WorkspaceID: record.WorkspaceID, ProfileID: record.LastProfile, TargetTemplateID: record.TargetTemplateID}
+	for _, mutate := range []func(*client.ResumeSessionRequest){
+		func(r *client.ResumeSessionRequest) { r.WorkspaceID = "other" },
+		func(r *client.ResumeSessionRequest) { r.ProfileID = "other" },
+		func(r *client.ResumeSessionRequest) { r.TargetTemplateID = "other" },
+		func(r *client.ResumeSessionRequest) { r.DiscardQueue = true },
+	} {
+		request := base
+		mutate(&request)
+		_, err := state.startResumeSession(t.Context(), request, NewLifecycleControl())
+		if err == nil || !strings.Contains(err.Error(), "mj move") {
+			t.Fatalf("request %+v: %v", request, err)
+		}
+	}
+}
+
+func TestParkedTopLevelResumeJoinsUnparkLifecycle(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	record := runtimeTestSession("resume-join", "default", core.SessionStateParked)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(record.ID)}
+	if err := store.SaveNewSession(&record, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	watch, err := state.startOrJoinLifecycle(t.Context(), record.ID, lifecycleKindUnpark, func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		close(started)
+		select {
+		case <-release:
+			return daemonLifecycleResultDone{}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	parkTestWait(t, started, "unpark")
+	request := client.ResumeSessionRequest{SessionID: record.ID, WorkspaceID: record.WorkspaceID, ProfileID: record.LastProfile, TargetTemplateID: record.TargetTemplateID}
+	joined, err := state.startResumeSession(t.Context(), request, NewLifecycleControl())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer joined.result.Close()
+	defer joined.acceptance.Close()
+	if !joined.result.SameChannel(watch) {
+		t.Fatal("resume started a separate lifecycle")
+	}
+	once.Do(func() { close(release) })
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), joined.result); err != nil {
+		t.Fatal(err)
+	}
 }

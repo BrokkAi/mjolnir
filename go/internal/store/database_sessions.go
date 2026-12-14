@@ -2360,26 +2360,29 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 }
 
 // transitionParkedForCloseWith moves a parked session to the state a close
-// of it starts from. A parked session without its own environment is
+// of it starts from. A parked sub-agent without its own environment is
 // destroyed, and commit runs first; one that owns its environment is
 // closed when allowOwnerClosing and it has a target.
 func transitionParkedForCloseWith(tx *Transaction, record *core.SessionRecord, allowOwnerClosing bool, commit func() error) error {
 	if record.State != core.SessionStateParked {
 		return nil
 	}
-	var owns bool
+	var owns, isSubagent bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM environment_bindings b JOIN environments e USING (environment_id) WHERE b.session_id=?1 AND e.owner_session_id=?1)", record.ID).Scan(&owns); err != nil {
+		return err
+	}
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)", record.ID).Scan(&isSubagent); err != nil {
 		return err
 	}
 	var next *core.SessionState
 	switch {
-	case !owns:
+	case !owns && isSubagent:
 		if err := commit(); err != nil {
 			return err
 		}
 		destroying := core.SessionStateDestroying
 		next = &destroying
-	case allowOwnerClosing && record.Target != nil:
+	case owns && allowOwnerClosing && record.Target != nil:
 		closing := core.SessionStateClosing
 		next = &closing
 	}

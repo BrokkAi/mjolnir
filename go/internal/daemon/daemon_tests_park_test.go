@@ -778,3 +778,61 @@ func TestUnparkHandoffWithOpenGateHasNoNoticeButFailureDoes(t *testing.T) {
 		})
 	}
 }
+
+func TestUnparkJoinsWakeAfterRecordAlreadyRunning(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("running wake joins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := runtimeTestSession("top-running-wake", workspace.ID, core.SessionStateParked)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(record.ID)}
+	if err := store.SaveNewSession(&record, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	watch, err := state.startOrJoinLifecycle(t.Context(), record.ID, lifecycleKindUnpark, func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		close(started)
+		select {
+		case <-release:
+			return daemonLifecycleResultDone{}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	parkTestWait(t, started, "wake lifecycle")
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+			sessions.GetMut(record.ID).State = core.SessionStateRunning
+			return nil
+		})
+		return struct{}{}
+	})
+	result := make(chan error, 1)
+	go func() { result <- state.UnparkSession(t.Context(), record.ID) }()
+	select {
+	case err := <-result:
+		t.Fatalf("wake returned before existing lifecycle finished: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	once.Do(func() { close(release) })
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("joined wake did not finish")
+	}
+}

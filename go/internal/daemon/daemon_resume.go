@@ -359,6 +359,27 @@ func (r *RuntimeState) borrowerResumeGuard(sessionID string) (*restartWorkspaceH
 }
 
 func (r *RuntimeState) startResumeSession(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl) (startedLifecycle, error) {
+	r.waitForSubagentPark(ctx, request.SessionID)
+	if err := ctx.Err(); err != nil {
+		return startedLifecycle{}, err
+	}
+	parked := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
+		record := owner.controller().State.Sessions.GetShared(request.SessionID)
+		if record == nil || record.State != core.SessionStateParked || record.Target == nil || owner.controller().State.Subagents.ContainsKey(request.SessionID) {
+			return nil
+		}
+		copy := *record
+		return &copy
+	})
+	if parked != nil {
+		if request.WorkspaceID != parked.WorkspaceID || request.ProfileID != parked.LastProfile || request.TargetTemplateID != parked.TargetTemplateID || (request.AdditionalMounts != nil && !slices.Equal(*request.AdditionalMounts, parked.AdditionalMounts)) || (request.ResourceAllocation != nil && !reflect.DeepEqual(request.ResourceAllocation, parked.ResourceAllocation)) || request.DiscardQueue || request.RepositoryPreflight != nil {
+			return startedLifecycle{}, core.RefusalPreconditionf("Use mj move to change the placement of a parked session.")
+		}
+		start := lifecycleStartRequest("", nil, &control)
+		start.requestKey = nil
+		start.origin = core.LifecycleOriginAutomatic
+		return r.admitLifecycleMode(ctx, request.SessionID, lifecycleKindUnpark, start, nil, admissionModeReplay, false, unparkWorkerWork(false))
+	}
 	return r.startResumeSessionWithParent(ctx, request, control, false)
 }
 

@@ -1173,10 +1173,10 @@ func compareOwnerRepo(a, b ownerRepo) int {
 }
 
 // isLiveGithubSession is whether session can be a GitHub delivery target: it
-// has a live worker, is a primary or orchestrator session, and was not
-// started with `--no-github-events`.
+// has a live worker or is a parked top-level session, is a primary or
+// orchestrator session, and was not started with `--no-github-events`.
 func isLiveGithubSession(state *core.StateState, session *core.SessionRecord) bool {
-	return session.State.HasLiveWorker() && isSubscriptionOwner(state, session)
+	return (session.State.HasLiveWorker() || (session.State == core.SessionStateParked && !state.Subagents.ContainsKey(session.ID))) && isSubscriptionOwner(state, session)
 }
 
 // sessionsByGithubRepo is the live primary and orchestrator sessions of each

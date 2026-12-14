@@ -110,6 +110,7 @@ func Defaults(path []string, value any) any {
 			{Key: "tool_output", Value: "grouped"},
 			{Key: "tool_output_lines", Value: uint64(core.DefaultToolOutputLines)},
 			{Key: "auto_afk_minutes", Value: uint64(0)},
+			{Key: "idle_park_after_minutes", Value: uint64(core.DefaultIdleParkAfterMinutes)},
 		}
 	case first == "notify":
 		return jsonvalue.Object{
@@ -367,7 +368,7 @@ func WholeNumberOf(path []string) (WholeNumber, bool) {
 		return WholeNumber{1, 64, "Enter a whole number from 1 to 64.", true}, true
 	case settingsPathIs(path, "advanced", "tool_output_lines"):
 		return WholeNumber{0, 50, "Enter a whole number from 0 to 50.", true}, true
-	case settingsPathIs(path, "advanced", "auto_afk_minutes"):
+	case settingsPathIs(path, "advanced", "auto_afk_minutes"), settingsPathIs(path, "advanced", "idle_park_after_minutes"):
 		return WholeNumber{0, math.MaxUint32, "Enter a whole number of minutes from 0 to 4294967295.", true}, true
 	case settingsPathIs(path, "sessionwiki", "archive_after_days"):
 		return WholeNumber{1, math.MaxUint32, "Enter a whole number of days, at least 1. Clear the field to keep every session.", false}, true
@@ -433,6 +434,7 @@ var settingsLabels = map[string]l10n.Text{
 	"tool_output":                        "Tool calls",
 	"tool_output_lines":                  "Tool output lines",
 	"auto_afk_minutes":                   "Auto-AFK after (minutes)",
+	"idle_park_after_minutes":            "Idle auto-park after (minutes)",
 	"notify":                             "Notifications",
 	"mode":                               "Notify through",
 	"bell":                               "Ring the terminal bell",
@@ -618,6 +620,8 @@ func (s SettingsText) NullLabel(path []string, draft any) string {
 		return s.loc.F("%d (default)", core.DefaultToolOutputLines)
 	case settingsPathIs(path, "advanced", "auto_afk_minutes"):
 		return s.loc.F("%d (disabled)", 0)
+	case settingsPathIs(path, "advanced", "idle_park_after_minutes"):
+		return s.loc.F("%d (default)", core.DefaultIdleParkAfterMinutes)
 	// Unset symbols follow the terminal: ASCII on the Linux console or
 	// without a UTF-8 locale, Unicode otherwise.
 	case settingsPathIs(path, "advanced", "symbols"):
@@ -737,6 +741,13 @@ func (s SettingsText) SectionSummary(key string, draft any, theme func(value, dr
 		}
 		if minutes, ok := settingsU64(settingsGet(section, "auto_afk_minutes")); ok && minutes > 0 {
 			parts = append(parts, s.loc.F("auto-AFK after %d min", minutes))
+		}
+		if minutes, ok := settingsU64(settingsGet(section, "idle_park_after_minutes")); ok && minutes != uint64(core.DefaultIdleParkAfterMinutes) {
+			if minutes == 0 {
+				parts = append(parts, s.loc.T("Off"))
+			} else {
+				parts = append(parts, s.loc.F("idle auto-park after %d min", minutes))
+			}
 		}
 		return strings.Join(parts, " · "), true
 	case "notify":
@@ -1304,6 +1315,8 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 		return s.loc.T("Output rows under each inline tool call: the first and last lines, with a count of the rest. 0 hides output."), true
 	case last == "auto_afk_minutes":
 		return s.loc.T("Enter AFK after this many minutes without input in the terminal or web UI. Input resets the timer. 0 disables automatic AFK. Use the AFK return action to come back."), true
+	case last == "idle_park_after_minutes":
+		return s.loc.T("Park a top-level session's worker and harness after this many minutes genuinely idle. Its workspace and history stay intact, and new input or wake-worthy mail resumes it. 0 disables automatic parking."), true
 	case last == "bundles":
 		return s.loc.T("Projects can contain one or more repositories. Choose the main repository where the agent starts."), true
 	case last == "repositories":

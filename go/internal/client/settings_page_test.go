@@ -318,3 +318,10 @@ func TestGuardianGpuClearSurvivesWireAndSave(t *testing.T) {
 		t.Fatalf("gpu_device = %d", *saved.Guardian.GpuDevice)
 	}
 }
+
+func TestAdvancedDefaultsIncludeIdleParkAfterMinutes(t *testing.T) {
+	defaults := Defaults([]string{"advanced"}, jsonvalue.Object{})
+	if got := settingsGet(defaults, "idle_park_after_minutes"); !wiretypes.SettingsEqual(got, uint64(core.DefaultIdleParkAfterMinutes)) {
+		t.Fatalf("idle park default = %#v, want %d", got, core.DefaultIdleParkAfterMinutes)
+	}
+}

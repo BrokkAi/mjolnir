@@ -418,7 +418,7 @@ func respondDecisionInTx(tx *Transaction, in RespondDecisionInput) (RespondDecis
 	if err != nil {
 		return out, err
 	}
-	_, err = EnqueueMailboxEventWith(tx, event.Key, in.SessionID, string(encoded), true, false)
+	_, err = EnqueueMailboxEventWith(tx, event.Key, in.SessionID, string(encoded), true, true)
 	if err != nil {
 		return out, err
 	}

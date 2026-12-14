@@ -232,6 +232,16 @@ func (p *WorkerPermit) BeginUnpark(ctx context.Context, target core.TargetLocato
 	})
 }
 
+// BeginSessionUnpark allocates the boot owner and wakes a parked session.
+func (p *WorkerPermit) BeginSessionUnpark(ctx context.Context, target core.TargetLocator, destination *core.SessionRecord, stagedAwsProfile **string) error {
+	if err := p.VerifyTarget(target); err != nil {
+		return err
+	}
+	return p.beginBoot(func(id string) error {
+		return BeginSessionUnpark(ctx, p.SessionID(), &WorkerRestartIntent{OperationID: id, Target: target}, destination, stagedAwsProfile)
+	})
+}
+
 func (p *WorkerPermit) beginBoot(begin func(string) error) error {
 	a := p.admission
 	a.bootMu.Lock()

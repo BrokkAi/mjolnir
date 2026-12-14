@@ -2921,6 +2921,8 @@ func checkpointChange(request core.RelayRequest) CheckpointChange {
 		return CheckpointChangeBegin{Value: request.CommandID}
 	case core.RelayRequestReserveSuspendIdle:
 		return CheckpointChangeBegin{Value: request.CommandID}
+	case core.RelayRequestReserveAutoParkIdle:
+		return CheckpointChangeBegin{Value: request.CommandID}
 	case core.RelayRequestSubmit:
 		switch command := request.Command.(type) {
 		case core.RelayCommandBeginCheckpoint:

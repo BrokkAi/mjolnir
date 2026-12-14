@@ -95,6 +95,7 @@ func (GithubSubscriptionQuery) isGithubSubscription() {}
 // built in a test without one. Startup admission and status also go through
 // this runtime, keeping their durable owner shared by every control surface.
 type ExportRuntime interface {
+	EnsureSessionAwakeForInput(context.Context, string) (func(), error)
 	ProposeDecision(context.Context, store.ProposeDecisionInput) (store.ProposeDecisionOutcome, error)
 	AppendDecisionContext(context.Context, store.AppendDecisionContextInput) (core.DecisionCard, error)
 	WithdrawDecision(context.Context, string, string) (store.WithdrawDecisionOutcome, error)
@@ -6096,6 +6097,16 @@ func (a *ApiBackend) PromptWithID(ctx context.Context, sessionID string, text st
 		return 0, err
 	}
 	return turn, nil
+}
+
+// HoldSessionInput protects a durable enqueue from a concurrent park.
+func (a *ApiBackend) HoldSessionInput(sessionID string) func() {
+	return a.exports.HoldChildInput(sessionID)
+}
+
+// EnsureSessionAwakeForInput holds the session until the API completes submission.
+func (a *ApiBackend) EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (func(), error) {
+	return a.exports.EnsureSessionAwakeForInput(ctx, sessionID)
 }
 
 // Rust: `SubagentBackend::submit_human_prompt_with_id`.

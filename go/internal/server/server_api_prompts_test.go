@@ -625,3 +625,53 @@ func TestPublishedApplyQueuedCrossesTheApiWithoutRetargetingOrChildActions(t *te
 		t.Fatal("a second action reached the controller")
 	}
 }
+
+func TestParkedInputWakesBeforePromptAndReleasesAfterSubmission(t *testing.T) {
+	for _, endpoint := range []string{"prompt", "message"} {
+		t.Run(endpoint, func(t *testing.T) {
+			woke := make(chan struct{})
+			released := make(chan struct{})
+			view := liveView(t, "flash", []string{"high"})
+			backend := &FakeBackend{liveView: &view, wakeInput: func(ctx context.Context, id string) (func(), error) {
+				if id != "session-1" {
+					t.Errorf("wake = %s", id)
+				}
+				close(woke)
+				return func() { close(released) }, nil
+			}}
+			app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+				session := firstSession(snapshot)
+				session.State = core.SessionStateParked.AsStr()
+				session.Capabilities.Prompt = true
+			})
+			identity := "command_id"
+			if endpoint == "message" {
+				identity = "request_id"
+			}
+			response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/"+endpoint, promptHeaders(), `{"text":"wake me","`+identity+`":"wake-id"}`)
+			select {
+			case <-woke:
+			case <-time.After(5 * time.Second):
+				t.Fatal("wake not requested")
+			}
+			select {
+			case <-released:
+				t.Fatal("input hold released before submission")
+			default:
+			}
+			server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) { firstSession(snapshot).State = core.SessionStateRunning.AsStr() })
+			result := promptResponseWithin(t, response, 5*time.Second, "prompt did not submit")
+			if result.Code != http.StatusAccepted {
+				t.Fatalf("status %d: %s", result.Code, result.Body.String())
+			}
+			select {
+			case <-released:
+			case <-time.After(5 * time.Second):
+				t.Fatal("input hold not released")
+			}
+			if got := backend.submissions.All(); len(got) != 1 || got[0].CommandID != "wake-id" {
+				t.Fatalf("submissions = %#v", got)
+			}
+		})
+	}
+}

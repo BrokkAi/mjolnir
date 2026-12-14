@@ -186,7 +186,7 @@ func (c *dashboardContext) reconcileComposerOwnership() {
 	for _, sessionID := range slices.Sorted(maps.Keys(c.chats)) {
 		conversation := c.chats[sessionID]
 		kind := c.dashboard.TransitionKind(sessionID)
-		parked := kind != nil && tui.DashboardStateTransitionAcceptsPrompts(*kind)
+		parked := c.dashboard.IsParkedTopLevel(sessionID) || (kind != nil && tui.DashboardStateTransitionAcceptsPrompts(*kind))
 		hasStandby := c.dashboard.HasStandbyComposer(sessionID)
 		if parked && !hasStandby {
 			if composer := conversation.TakeLiveComposer(); composer != nil {

@@ -946,6 +946,10 @@ type daemonLifecycleResultMove struct {
 	value core.MoveOutcome
 }
 
+type daemonLifecycleResultTopLevelPark struct {
+	value controller.TopLevelParkOutcome
+}
+
 type daemonLifecycleResultPark struct {
 	value core.ParkOutcome
 }
@@ -953,6 +957,7 @@ type daemonLifecycleResultPark struct {
 func (daemonLifecycleResultDone) isDaemonLifecycleResult()            {}
 func (daemonLifecycleResultDeferredCleanup) isDaemonLifecycleResult() {}
 func (daemonLifecycleResultMove) isDaemonLifecycleResult()            {}
+func (daemonLifecycleResultTopLevelPark) isDaemonLifecycleResult()    {}
 func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 
 // How one lifecycle operation ended when it failed.

@@ -68,6 +68,7 @@ func quiescedRequestClass(request core.RelayRequest) quiescedRequest {
 		core.RelayRequestSubmitPeerMailbox:
 		return quiescedRequestRetry
 	case core.RelayRequestCrashReports,
+		core.RelayRequestCheckAutoParkProcesses,
 		core.RelayRequestHello,
 		core.RelayRequestStatus,
 		core.RelayRequestAttach,
@@ -129,6 +130,8 @@ func quiescedRequestClass(request core.RelayRequest) quiescedRequest {
 		core.RelayRequestRetireFinishedKeys,
 		core.RelayRequestReserveIdle,
 		core.RelayRequestReserveSuspendIdle,
+		core.RelayRequestReserveAutoParkIdle,
+		core.RelayRequestConfirmAutoParkIdle,
 		core.RelayRequestAckRetiredLogin,
 		core.RelayRequestInstallCredentials,
 		core.RelayRequestInstallSkills,
@@ -311,7 +314,9 @@ func (r *DurableRelay) reserveIdleAfterAntigravityRefresh(envelope core.RelayReq
 		commandID = reserve.CommandID
 	case core.RelayRequestReserveSuspendIdle:
 		commandID = reserve.CommandID
-	case core.RelayRequestCrashReports, core.RelayRequestAbortLiveBaseline, core.RelayRequestRetireFinishedKeys, core.RelayRequestListPinnedFinishedKeys, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestPrepareSync, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReadSyncRange, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestReleaseSync, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSessionTerminal, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
+	case core.RelayRequestReserveAutoParkIdle:
+		commandID = reserve.CommandID
+	case core.RelayRequestCrashReports, core.RelayRequestAbortLiveBaseline, core.RelayRequestRetireFinishedKeys, core.RelayRequestListPinnedFinishedKeys, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCheckAutoParkProcesses, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestConfirmAutoParkIdle, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestPrepareSync, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReadSyncRange, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestReleaseSync, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSessionTerminal, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
 		panic("unreachable: idle reservation only")
 	}
 	if r.isQuiesced() {
@@ -321,12 +326,16 @@ func (r *DurableRelay) reserveIdleAfterAntigravityRefresh(envelope core.RelayReq
 		(syncedEpoch == nil ||
 			(r.backgroundWork == BackgroundWorkPolicyAntigravityTasks && *syncedEpoch != r.AntigravityHookEpoch())) {
 		var payload core.RelayResponsePayload = core.RelayResponsePayloadIdleReservation{}
-		if _, suspend := envelope.Request.(core.RelayRequestReserveSuspendIdle); suspend {
-			detail := "the Antigravity task inventory changed while suspend was checking it"
-			if syncedEpoch == nil {
-				detail = "the Antigravity task inventory refresh returned no result"
-			}
+		detail := "the Antigravity task inventory changed while the worker was checking it"
+		if syncedEpoch == nil {
+			detail = "the Antigravity task inventory refresh returned no result"
+		}
+		switch envelope.Request.(type) {
+		case core.RelayRequestReserveSuspendIdle:
 			payload = core.RelayResponsePayloadSuspendReservation{Refused: core.SuspendBusyReasonUnknownBackgroundWork{Detail: &detail}}
+		case core.RelayRequestReserveAutoParkIdle:
+			payload = core.RelayResponsePayloadAutoParkReservation{BusyReason: &detail}
+		default:
 		}
 		return core.RelayResponseEnvelope{
 			RequestID:       envelope.RequestID,
@@ -351,11 +360,12 @@ func (r *DurableRelay) handleWithAntigravityStopBaseline(envelope core.RelayRequ
 
 // handleWithPreparation answers envelope; an attach it answers reports
 // harnessPreparation, which lives outside the relay.
-func (r *DurableRelay) handleWithPreparation(envelope core.RelayRequestEnvelope, observedBaselineDigest **[32]byte, harnessPreparation core.HarnessPreparation) core.RelayResponseEnvelope {
+func (r *DurableRelay) handleWithPreparation(envelope core.RelayRequestEnvelope, observedBaselineDigest **[32]byte, harnessPreparation core.HarnessPreparation, autoParkConnectionID ...uint64) core.RelayResponseEnvelope {
+	defer r.releaseAutoParkSealIfBarrierEnded()
 	before := r.timing
 	method := core.RelayRequestMethodName(envelope.Request)
 	requestID := envelope.RequestID
-	body, err := r.handleInner(&envelope, observedBaselineDigest, harnessPreparation)
+	body, err := r.handleInner(&envelope, observedBaselineDigest, harnessPreparation, autoParkConnectionID...)
 	if err != nil {
 		body = core.RelayResponseBodyError{Error: core.RelayProtocolError{
 			Code:      core.RelayErrorCodeInternal,
@@ -429,7 +439,7 @@ func (r *DurableRelay) envelopeRejection(envelope *core.RelayRequestEnvelope) co
 	return core.RelayProtocolRejection(envelope)
 }
 
-func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observedBaselineDigest **[32]byte, harnessPreparation core.HarnessPreparation) (core.RelayResponseBody, error) {
+func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observedBaselineDigest **[32]byte, harnessPreparation core.HarnessPreparation, autoParkConnectionID ...uint64) (core.RelayResponseBody, error) {
 	if body := r.envelopeRejection(envelope); body != nil {
 		return body, nil
 	}
@@ -699,6 +709,95 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			}
 		}
 		payload = core.RelayResponsePayloadFinishedKeysRetired{}
+	case core.RelayRequestReserveAutoParkIdle:
+		_, alreadyAccepted := r.snapshot.HandledCommands[request.CommandID]
+		if r.autoParkSealedFor != nil && *r.autoParkSealedFor != request.CommandID {
+			reason := "another idle-park reservation has sealed the worker"
+			payload = core.RelayResponsePayloadAutoParkReservation{BusyReason: &reason}
+			break
+		}
+		var ignoreBarrier *string
+		if alreadyAccepted && r.snapshot.CheckpointBarrier != nil && *r.snapshot.CheckpointBarrier == request.CommandID {
+			ignoreBarrier = &request.CommandID
+		}
+		busy := r.autoParkBusyReason(harnessPreparation, ignoreBarrier)
+		if busy != nil {
+			payload = core.RelayResponsePayloadAutoParkReservation{BusyReason: busy}
+			break
+		}
+		nowMs := core.EpochMillis()
+		idleAnchorMs := max(r.workerStartMs, r.lastBlockerEndedMs)
+		if r.snapshot.IdleSinceMs != nil {
+			idleAnchorMs = max(idleAnchorMs, *r.snapshot.IdleSinceMs)
+		}
+		idleMs := max(nowMs-idleAnchorMs, 0)
+		if request.MinIdleMs > 0 && idleMs < request.MinIdleMs {
+			retryAfterMs := request.MinIdleMs - idleMs
+			payload = core.RelayResponsePayloadAutoParkReservation{RetryAfterMs: &retryAfterMs}
+			break
+		}
+		var priorCommand core.RelayCommand
+		if dispatch, ok := r.snapshot.Dispatches[request.CommandID]; ok && alreadyAccepted {
+			priorCommand = dispatch.Command
+		}
+		barrier := core.ReservationBarrier(priorCommand, envelope.ProtocolVersion)
+		answer, refusal, err := r.submitCommand(request.CommandID, barrier)
+		if err != nil {
+			return nil, err
+		}
+		if refusal != nil {
+			return refused(refusal)
+		}
+		accepted, ok := answer.(core.RelayResponsePayloadAccepted)
+		if !ok {
+			panic("auto-park barrier submission returns its accepted ordinal")
+		}
+		ordinal := accepted.Ordinal
+		payload = core.RelayResponsePayloadAutoParkReservation{Ordinal: &ordinal}
+	case core.RelayRequestCheckAutoParkProcesses:
+		reason := "process checks are served by the worker runtime off the relay writer"
+		payload = core.RelayResponsePayloadAutoParkProcesses{Reason: &reason}
+	case core.RelayRequestConfirmAutoParkIdle:
+		confirmed := core.RelayResponsePayloadAutoParkConfirmed{}
+		fail := func(reason string) {
+			confirmed.Reason = &reason
+		}
+		switch {
+		case r.autoParkSealedFor != nil && *r.autoParkSealedFor != request.CommandID:
+			fail("another idle-park reservation has sealed the worker")
+		case r.snapshot.CheckpointBarrier == nil || *r.snapshot.CheckpointBarrier != request.CommandID:
+			fail("checkpoint barrier is not active")
+		case r.snapshot.CheckpointReadyThrough == nil || *r.snapshot.CheckpointReadyThrough != request.ReadyCursor:
+			fail("checkpoint barrier is not ready at the requested cursor")
+		case r.snapshot.LatestOrdinal != request.ReadyCursor:
+			fail("relay state advanced after the requested checkpoint cursor")
+		case r.cutSpoiledFor != nil && *r.cutSpoiledFor == request.CommandID:
+			fail("background work spoiled the checkpoint cut")
+		case r.holdEndedFor != nil && *r.holdEndedFor == request.CommandID:
+			fail("relay state changed while the checkpoint was held")
+		default:
+			launch := r.harnessLaunch.Load()
+			switch {
+			case launch == nil || launch.ReadyMs <= 0:
+				fail("harness launch is not ready")
+			case launch.ReadyMs != request.LaunchReadyMs:
+				fail("harness launch changed during the process check")
+			default:
+				if busy := r.autoParkBusyReason(harnessPreparation, &request.CommandID); busy != nil {
+					fail(*busy)
+				} else {
+					connectionID := uint64(0)
+					if len(autoParkConnectionID) > 0 {
+						connectionID = autoParkConnectionID[0]
+					}
+					barrier := request.CommandID
+					r.autoParkSealedFor = &barrier
+					r.autoParkSealedConnID = connectionID
+					confirmed.Confirmed = true
+				}
+			}
+		}
+		payload = confirmed
 	case core.RelayRequestReserveSuspendIdle:
 		_, alreadyAccepted := r.snapshot.HandledCommands[request.CommandID]
 		var priorCommand core.RelayCommand
@@ -755,7 +854,7 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		var refusedIdle bool
 		if r.verdictHarness != nil {
 			context := core.NewIdleContext(*r.verdictHarness, core.WorkerReplacementOther).
-				WithWorkerAdmissions(len(r.activeMonitors), len(r.reviewerAdmissions))
+				WithWorkerAdmissions(len(r.activeMonitors)+len(r.activeTimers), len(r.reviewerAdmissions))
 			if alreadyAccepted {
 				refusedIdle = context.WorkerAdmissionsBlock()
 			} else {
@@ -764,7 +863,7 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			}
 		} else {
 			// Without a harness there is no verdict.
-			refusedIdle = !alreadyAccepted || len(r.activeMonitors) > 0 || len(r.reviewerAdmissions) > 0
+			refusedIdle = !alreadyAccepted || len(r.activeMonitors)+len(r.activeTimers) > 0 || len(r.reviewerAdmissions) > 0
 		}
 		// Accepted waking mail still owns the next turn before it becomes a command.
 		if !alreadyAccepted && slices.ContainsFunc(r.snapshot.PendingMailboxEvents, func(event core.MailboxEvent) bool { return event.Wake }) {
@@ -1202,10 +1301,18 @@ func (r *DurableRelay) sessionTerminalJobCount() int {
 // suspendBusyReasonIgnoringBarrier is suspendBusyReason when the checkpoint
 // barrier named ignoreBarrier is the suspend's own and does not count.
 func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.HarnessPreparation, ignoreBarrier *string) core.SuspendBusyReason {
+	return r.suspendBusyReasonMailboxPolicy(preparation, ignoreBarrier, false)
+}
+
+func (r *DurableRelay) suspendBusyReasonMailboxPolicy(preparation core.HarnessPreparation, ignoreBarrier *string, wakingMailboxOnly bool) core.SuspendBusyReason {
 	if len(r.activeMonitors) != 0 {
 		first := slices.Min(slices.Collect(maps.Keys(r.activeMonitors)))
 		description := r.activeMonitors[first].description
 		return core.SuspendBusyReasonLiveMonitor{Count: len(r.activeMonitors), Description: &description}
+	}
+	if len(r.activeTimers) != 0 {
+		first := slices.Min(slices.Collect(maps.Keys(r.activeTimers)))
+		return core.SuspendBusyReasonBackgroundTask{Detail: fmt.Sprintf("%d timer(s) are scheduled: %s", len(r.activeTimers), r.activeTimers[first])}
 	}
 	if len(r.reviewerAdmissions) != 0 {
 		var work []string
@@ -1304,8 +1411,16 @@ func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.Harness
 		return core.SuspendBusyReasonQueuedPrompts{Count: count, Detail: stringPointer(fmt.Sprintf("%d queued prompt(s) are waiting to be sent", count))}
 	}
 	mailboxKeys := map[string]struct{}{}
-	for _, key := range state.UndeliveredMailboxEventKeys {
-		mailboxKeys[key] = struct{}{}
+	if wakingMailboxOnly {
+		for _, event := range r.snapshot.PendingMailboxEvents {
+			if event.Wake {
+				mailboxKeys[event.Key] = struct{}{}
+			}
+		}
+	} else {
+		for _, key := range state.UndeliveredMailboxEventKeys {
+			mailboxKeys[key] = struct{}{}
+		}
 	}
 	if r.activeHookLease != nil {
 		for _, event := range r.activeHookLease.Events {
@@ -1334,6 +1449,26 @@ func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.Harness
 		return core.SuspendBusyReasonRunningOrStartingTurn{Detail: stringPointer("relay state changed while suspend was checking the session")}
 	}
 	return nil
+}
+
+func (r *DurableRelay) autoParkBusyReason(preparation core.HarnessPreparation, ignoreBarrier *string) *string {
+	if r.sessionTerminals > 0 {
+		return stringPointer("a hosted session terminal is still open")
+	}
+	if r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil {
+		return stringPointer("a mailbox hook lease is still active")
+	}
+	if r.autoParkLocalBusy != nil {
+		if reason := r.autoParkLocalBusy(); reason != nil {
+			return reason
+		}
+	}
+	busy := r.suspendBusyReasonMailboxPolicy(preparation, ignoreBarrier, true)
+	if busy == nil {
+		return nil
+	}
+	reason := busy.String()
+	return &reason
 }
 
 // stringPointer is a pointer to a copy of text, for an optional detail.

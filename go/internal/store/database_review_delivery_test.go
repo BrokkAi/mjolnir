@@ -83,8 +83,9 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 			if err = conn.QueryRow("SELECT review_chains FROM turn_review_state WHERE session_id='lead'").Scan(&chains); err != nil || !strings.Contains(chains, `"round":3`) {
 				t.Fatalf("review state %s: %v", chains, err)
 			}
-			if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key='test-verdict'").Scan(&encoded); err != nil {
-				t.Fatal(err)
+			var unpark bool
+			if err = conn.QueryRow("SELECT event_json, unpark FROM mailbox_outbox WHERE event_key='test-verdict'").Scan(&encoded, &unpark); err != nil || !unpark {
+				t.Fatalf("review verdict unpark %v: %v", unpark, err)
 			}
 			var out core.MailboxEvent
 			if err = json.Unmarshal([]byte(encoded), &out); err != nil {

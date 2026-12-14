@@ -1115,3 +1115,44 @@ func TestReviewCheckinProtocolGatingAcrossUpgradeHandoff(t *testing.T) {
 		t.Fatalf("new worker withdraw: %#v, %v", withdrawn, err)
 	}
 }
+
+func TestParkedParentAwaySummaryStaysParkedAndDecisionAnswerWakes(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	record := runtimeTestSession("parked-parent", "default", core.SessionStateParked)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}
+	if _, err := store.ProposeDecision(store.ProposeDecisionInput{SessionID: record.ID, RequestID: "parked-choice", Proposal: proposal}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetOperatorAway(true, 0); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.PendingMailboxEvents(10)
+	if err != nil || len(pending) != 1 || pending[0].Unpark {
+		t.Fatalf("away summary = %#v, %v", pending, err)
+	}
+	if _, err := store.RespondDecision(store.RespondDecisionInput{SessionID: record.ID, DecisionID: "dec_parked-choice", Kind: core.DecisionResponseKindOption, OptionID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = store.PendingMailboxEvents(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range pending {
+		if row.Unpark {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("decision answer did not request wake: %#v", pending)
+	}
+	current, err := store.LoadSessionRecord(record.ID)
+	if err != nil || current == nil || current.State != core.SessionStateParked {
+		t.Fatalf("session = %#v, %v", current, err)
+	}
+}

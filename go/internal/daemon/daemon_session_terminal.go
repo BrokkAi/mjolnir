@@ -142,6 +142,13 @@ func (r *RuntimeState) sessionTerminalSend(ctx context.Context, link *sessionTer
 
 // ViewerAttachSessionTerminal attaches a viewer to the session's terminal.
 func (r *RuntimeState) ViewerAttachSessionTerminal(ctx context.Context, sessionID string, attach server.SessionTerminalAttach, shutdown context.Context) (string, server.TerminalStream, error) {
+	if attach.TerminalID == nil {
+		release, err := r.EnsureSessionAwakeForInput(ctx, sessionID)
+		if err != nil {
+			return "", nil, err
+		}
+		defer release()
+	}
 	relay, err := r.sessionTerminalRelay(ctx, sessionID)
 	if err != nil {
 		return "", nil, err

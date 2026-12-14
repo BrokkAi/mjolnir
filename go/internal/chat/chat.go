@@ -732,11 +732,12 @@ type ChatState struct {
 	// real composer — same key handling, same rendering — but nothing can be
 	// sent while no session is live, and no command completion is offered
 	// because no session can answer commands.
-	standby         bool
-	composerForward *async.Unbounded[composerIoUpdate]
-	composerRuntime composerRuntime
-	input           string
-	inputCursor     int
+	standby          bool
+	parkedWakePrompt bool
+	composerForward  *async.Unbounded[composerIoUpdate]
+	composerRuntime  composerRuntime
+	input            string
+	inputCursor      int
 	// inputImages: image bytes belong to tracked marker ranges in the
 	// composer text.
 	inputImages     []PromptImage
@@ -1076,6 +1077,9 @@ func ChatStateStandby(sessionID string, config *core.Config, header SessionHeade
 	state.SetToolDisplay(ToolDisplayFromConfig(&config.Advanced))
 	return state
 }
+
+// SetParkedWakePrompt describes a standby composer whose submission wakes its session.
+func (s *ChatState) SetParkedWakePrompt(parked bool) { s.parkedWakePrompt = parked }
 
 // SetDraft replaces the draft with draft, cursor at the end. An empty draft
 // leaves the composer alone.

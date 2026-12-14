@@ -182,6 +182,23 @@ func (s *utilMCPService) deliverWakeWithKey(key, text string) bool {
 	return true
 }
 
+func (s *utilMCPService) registerTimer(id, description string) error {
+	registered, err := RelayWriteResult(s.relay, func(relay *DurableRelay) (bool, error) {
+		return relay.registerTimer(id, description)
+	})
+	if err != nil {
+		return err
+	}
+	if !registered {
+		return errors.New("a checkpoint barrier is pending or active")
+	}
+	return nil
+}
+
+func (s *utilMCPService) unregisterTimer(id string) {
+	s.relay.Write(func(relay *DurableRelay) { relay.unregisterTimer(id) })
+}
+
 func (s *utilMCPService) call(ctx context.Context, request core.UtilMcpRpcRequest) (any, error) {
 	s.runtimeMu.Lock()
 	capabilities := s.capabilities
@@ -286,6 +303,13 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 			return nil, err
 		}
 	}
+	generation := utilMCPIDs.Add(1) - 1
+	timerID := fmt.Sprintf("wakeup:%d", generation)
+	if !stop {
+		if err := s.registerTimer(timerID, reason); err != nil {
+			return nil, err
+		}
+	}
 	s.wakeupMu.Lock()
 	defer s.wakeupMu.Unlock()
 	cancelled := 0
@@ -305,10 +329,10 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 		duration = minimum
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	generation := utilMCPIDs.Add(1) - 1
 	task := &utilMCPTask{generation: generation, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(task.done)
+		defer s.unregisterTimer(timerID)
 		timer := time.NewTimer(duration)
 		defer timer.Stop()
 		select {

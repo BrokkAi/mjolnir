@@ -2011,6 +2011,61 @@ func (c *RelayClient) ReserveIdle(ctx context.Context, commandID string, unreque
 	return false, errors.New("relay returned an unexpected idle reservation response")
 }
 
+// IdleAutoParkUnsupportedError identifies a worker without the atomic handshake.
+type IdleAutoParkUnsupportedError struct{}
+
+func (IdleAutoParkUnsupportedError) Error() string {
+	return "the session's worker does not support idle auto-park"
+}
+
+// ErrIdleAutoParkUnsupported is returned when the negotiated protocol is too old.
+var ErrIdleAutoParkUnsupported error = IdleAutoParkUnsupportedError{}
+
+func (c *RelayClient) ReserveAutoParkIdle(ctx context.Context, commandID string, minIdleMs int64) (*core.RelayResponsePayloadAutoParkReservation, error) {
+	if c.protocolVersion < core.RelayProtocolIdleAutoPark {
+		return nil, ErrIdleAutoParkUnsupported
+	}
+	payload, err := c.Call(ctx, core.RelayRequestReserveAutoParkIdle{CommandID: commandID, MinIdleMs: minIdleMs})
+	if err != nil {
+		return nil, err
+	}
+	result, ok := payload.(core.RelayResponsePayloadAutoParkReservation)
+	if !ok {
+		return nil, errors.New("relay returned an unexpected auto-park reservation response")
+	}
+	return &result, nil
+}
+
+func (c *RelayClient) CheckAutoParkProcesses(ctx context.Context, commandID string) (*core.RelayResponsePayloadAutoParkProcesses, error) {
+	if c.protocolVersion < core.RelayProtocolIdleAutoPark {
+		return nil, ErrIdleAutoParkUnsupported
+	}
+	payload, err := c.Call(ctx, core.RelayRequestCheckAutoParkProcesses{CommandID: commandID})
+	if err != nil {
+		return nil, err
+	}
+	result, ok := payload.(core.RelayResponsePayloadAutoParkProcesses)
+	if !ok {
+		return nil, errors.New("relay returned an unexpected auto-park processes response")
+	}
+	return &result, nil
+}
+
+func (c *RelayClient) ConfirmAutoParkIdle(ctx context.Context, commandID string, readyCursor uint64, launchReadyMs int64) (*core.RelayResponsePayloadAutoParkConfirmed, error) {
+	if c.protocolVersion < core.RelayProtocolIdleAutoPark {
+		return nil, ErrIdleAutoParkUnsupported
+	}
+	payload, err := c.Call(ctx, core.RelayRequestConfirmAutoParkIdle{CommandID: commandID, ReadyCursor: readyCursor, LaunchReadyMs: launchReadyMs})
+	if err != nil {
+		return nil, err
+	}
+	result, ok := payload.(core.RelayResponsePayloadAutoParkConfirmed)
+	if !ok {
+		return nil, errors.New("relay returned an unexpected auto-park confirmation response")
+	}
+	return &result, nil
+}
+
 // SessionTerminal runs one operation on the session terminal the worker
 // hosts. A read waits for output up to core.RelayChangeWaitBound, so it is
 // given that long on top of an ordinary request's time.

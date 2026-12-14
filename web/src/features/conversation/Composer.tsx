@@ -588,11 +588,13 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
     ? t('This session is not live.')
     : transitioning
       ? t('This session is transitioning…')
-      : canPrompt
-        ? t('Message the agent…')
-        : canShell
-          ? t('Shell command (!command)…')
-          : t('This session cannot take messages.');
+      : session.state === 'parked' && canPrompt
+        ? t('Session is parked — send a message to wake it.')
+        : canPrompt
+          ? t('Message the agent…')
+          : canShell
+            ? t('Shell command (!command)…')
+            : t('This session cannot take messages.');
 
   return (
     <div className="shrink-0 border-t border-line bg-surface pb-keyboard" data-testid="composer">

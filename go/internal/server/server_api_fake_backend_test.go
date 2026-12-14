@@ -375,6 +375,8 @@ func notifyOne(ch chan struct{}) {
 // in Go.
 type FakeBackend struct {
 	SubagentBackendDefaults
+	wakeInput func(context.Context, string) (func(), error)
+	holdInput func(string) func()
 
 	// mu guards the fields a test may change while a handler reads them:
 	// turnStates, transcript, childReport, events, bundleCalls, purgeCalls
@@ -762,6 +764,20 @@ func (b *FakeBackend) SetConfig(ctx context.Context, sessionID, key, value strin
 
 func (b *FakeBackend) PromptWithID(ctx context.Context, sessionID, text string, commandID *string) (uint64, error) {
 	return DefaultPromptWithID(ctx, b, sessionID, text, commandID)
+}
+
+func (b *FakeBackend) HoldSessionInput(sessionID string) func() {
+	if b.holdInput != nil {
+		return b.holdInput(sessionID)
+	}
+	return func() {}
+}
+
+func (b *FakeBackend) EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (func(), error) {
+	if b.wakeInput != nil {
+		return b.wakeInput(ctx, sessionID)
+	}
+	return func() {}, nil
 }
 
 func (b *FakeBackend) SubmitHumanPromptWithID(ctx context.Context, sessionID, text string, commandID *string) (uint64, error) {

@@ -1181,6 +1181,19 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	if refusal := r.quiescedRejection(); refusal != nil {
 		return nil, refusal, nil
 	}
+	if r.autoParkSealedFor != nil {
+		sealed := false
+		switch submitted := command.(type) {
+		case core.RelayCommandPrompt, core.RelayCommandMailboxWake, core.RelayCommandRunUserShell:
+			sealed = true
+		case core.RelayCommandDeliverMailboxEvent:
+			sealed = submitted.Event.Wake
+		default:
+		}
+		if sealed {
+			return invalidState("relay session is sealed for idle parking")
+		}
+	}
 	if err := core.EnsureSerializedBudget(command, core.RelayCommandByteBudget, "relay command"); err != nil {
 		return invalidRequest(err.Error())
 	}
@@ -2874,6 +2887,7 @@ func (r *DurableRelay) RecordCheckpointReady(commandID string) (uint64, error) {
 // indefinitely. It returns the ordinal of the event that cancelled the
 // barrier, if one was recorded.
 func (r *DurableRelay) CancelCheckpointBarrierOnDisconnect(commandID string) (uint64, bool, error) {
+	defer r.releaseAutoParkSealIfBarrierEnded()
 	if r.isQuiesced() {
 		return 0, false, nil
 	}

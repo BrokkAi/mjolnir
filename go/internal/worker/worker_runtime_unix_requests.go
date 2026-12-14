@@ -57,7 +57,7 @@ func liveSyncResponse(ctx context.Context, relay *RelayCell, envelope core.Relay
 			payload, err = readLiveSyncRequest(request, active)
 		case core.RelayRequestReleaseSync:
 			payload, err = releaseLiveSyncRequest(request, active)
-		case core.RelayRequestCrashReports, core.RelayRequestAbortLiveBaseline, core.RelayRequestRetireFinishedKeys, core.RelayRequestListPinnedFinishedKeys, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestReserveIdle, core.RelayRequestReserveSuspendIdle, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSessionTerminal, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
+		case core.RelayRequestCrashReports, core.RelayRequestAbortLiveBaseline, core.RelayRequestRetireFinishedKeys, core.RelayRequestListPinnedFinishedKeys, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestCheckAutoParkProcesses, core.RelayRequestConfirmAutoParkIdle, core.RelayRequestReserveAutoParkIdle, core.RelayRequestReserveIdle, core.RelayRequestReserveSuspendIdle, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSessionTerminal, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
 			panic("a live sync response was asked for another request")
 		}
 		if err != nil {
@@ -215,6 +215,80 @@ func internalRelayError(err error) core.RelayProtocolError {
 		Message:   err.Error(),
 		Retryable: true,
 	}
+}
+
+func checkAutoParkProcessesResponse(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, observer *WorkObserver) (core.RelayResponseEnvelope, error) {
+	return checkAutoParkProcessesResponseWithScan(ctx, relay, envelope, observer, scanProcesses)
+}
+
+func checkAutoParkProcessesResponseWithScan(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, observer *WorkObserver, scan func(*WorkObserver) core.Observed[core.ProcessFacts]) (core.RelayResponseEnvelope, error) {
+	response := core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion}
+	request := envelope.Request.(core.RelayRequestCheckAutoParkProcesses)
+	type scanStart struct {
+		rejection core.RelayResponseBody
+		launch    *harnessLaunchRecord
+		reason    *string
+	}
+	start := RelayReadValue(relay, func(guard *DurableRelay) scanStart {
+		if rejection := guard.envelopeRejection(&envelope); rejection != nil {
+			return scanStart{rejection: rejection}
+		}
+		if guard.snapshot.CheckpointBarrier == nil || *guard.snapshot.CheckpointBarrier != request.CommandID {
+			reason := "checkpoint barrier is not active"
+			return scanStart{reason: &reason}
+		}
+		if observer == nil || observer.HarnessLaunch == nil {
+			reason := "harness launch is not ready"
+			return scanStart{reason: &reason}
+		}
+		launch := observer.HarnessLaunch.Load()
+		if launch == nil || launch.ReadyMs <= 0 {
+			reason := "harness launch is not ready"
+			return scanStart{reason: &reason}
+		}
+		return scanStart{launch: launch}
+	})
+	if start.rejection != nil {
+		response.Body = start.rejection
+		return response, nil
+	}
+	if start.reason != nil {
+		response.Body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadAutoParkProcesses{Reason: start.reason}}
+		return response, nil
+	}
+	observed, scanErr := workFactsBlocking(func() core.Observed[core.ProcessFacts] {
+		return scan(observer)
+	})
+	if err := ctx.Err(); err != nil {
+		return core.RelayResponseEnvelope{}, err
+	}
+	answer := core.RelayResponsePayloadAutoParkProcesses{}
+	fail := func(reason string) {
+		answer.Reason = &reason
+	}
+	switch {
+	case scanErr != nil:
+		fail(fmt.Sprintf("process scan failed: %v", scanErr))
+	case observed.Value == nil:
+		if observed.Reason == "" {
+			fail("process scan failed")
+		} else {
+			fail(observed.Reason)
+		}
+	case observer.HarnessLaunch.Load() != start.launch:
+		fail("harness launch changed during the process scan")
+	default:
+		answer.RunningCount = int(observed.Value.Running)
+		if observed.Value.Running != 0 {
+			fail(fmt.Sprintf("%d non-harness process(es) are still running", observed.Value.Running))
+		} else {
+			readyMs := start.launch.ReadyMs
+			answer.Clean = true
+			answer.LaunchReadyMs = &readyMs
+		}
+	}
+	response.Body = core.RelayResponseBodyOk{Payload: answer}
+	return response, nil
 }
 
 // attachFailure is the protocol error an attach that failed is answered with:

@@ -436,7 +436,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			if err := tx.QueryRow("SELECT json_extract(record_json,'$.kind') FROM subagent_sessions WHERE child_session_id=?", session.ID).Scan(&kind); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return skip, err
 			}
-			decision := core.Ec2FenceMemberDecision(core.Ec2FenceMemberInput{HasTarget: true, Reviewer: kind.Valid && kind.String == string(core.SubagentKindReviewer), Parked: oldState == core.SessionStateParked, Borrowed: core.IsBorrowed(&backend) || (environmentOwner != "" && environmentOwner != session.ID), HasRecoveryCopy: session.HasRecoveryCopy(), AutoResumeEligible: (oldState == core.SessionStateRunning || oldState == core.SessionStateDisconnected) && session.PublishedMirrorAtMs != nil && len(session.AdditionalMounts) == 0})
+			decision := core.Ec2FenceMemberDecision(core.Ec2FenceMemberInput{HasTarget: true, Reviewer: kind.Valid && kind.String == string(core.SubagentKindReviewer), ParkedSubagent: oldState == core.SessionStateParked && kind.Valid, Borrowed: core.IsBorrowed(&backend) || (environmentOwner != "" && environmentOwner != session.ID), HasRecoveryCopy: session.HasRecoveryCopy(), AutoResumeEligible: (oldState == core.SessionStateRunning || oldState == core.SessionStateDisconnected || (oldState == core.SessionStateParked && !kind.Valid)) && session.PublishedMirrorAtMs != nil && len(session.AdditionalMounts) == 0})
 			previous, err := previousSessionError(tx, session.ID)
 			if err != nil {
 				return skip, err
@@ -461,7 +461,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			if _, err := tx.Exec("UPDATE sessions SET state=?, close_kind=NULL, last_error=?, updated_at=? WHERE session_id=?", session.State.AsStr(), session.LastError, session.UpdatedAt, session.ID); err != nil {
 				return skip, err
 			}
-			if oldState == core.SessionStateParked {
+			if oldState == core.SessionStateParked && kind.Valid {
 				if _, err := tx.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=?", session.ID); err != nil {
 					return skip, err
 				}

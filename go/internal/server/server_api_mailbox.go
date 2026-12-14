@@ -38,6 +38,10 @@ func enqueueEvent(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if strings.TrimSpace(request.Text) == "" || len(request.Text) > maxEventTextBytes {
 		return nil, ApiFailureBadRequestf("event text must contain 1 to %d bytes", maxEventTextBytes)
 	}
+	if request.Wake && state.subagent != nil {
+		release := state.subagent.HoldSessionInput(sessionID)
+		defer release()
+	}
 	eventKey := fmt.Sprintf("api:%s:%s", sessionID, request.Key)
 	event := core.MailboxEvent{
 		Key:         eventKey,
@@ -56,7 +60,7 @@ func enqueueEvent(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, apiFailureShutdown(state)
 	}
 	defer admission.Release()
-	enqueued, err := store.EnqueueMailboxEvent(eventKey, sessionID, string(eventJSON), request.Wake, false)
+	enqueued, err := store.EnqueueMailboxEvent(eventKey, sessionID, string(eventJSON), request.Wake, request.Wake)
 	if err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}

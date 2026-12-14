@@ -250,7 +250,7 @@ func (d *DashboardState) standbyPromptSession() (string, bool) {
 		return "", false
 	}
 	transition := d.TransitionKind(sessionID)
-	parked := (transition != nil && DashboardStateTransitionAcceptsPrompts(*transition)) ||
+	parked := d.IsParkedTopLevel(sessionID) || (transition != nil && DashboardStateTransitionAcceptsPrompts(*transition)) ||
 		(d.openingSession != nil && *d.openingSession == sessionID)
 	if !parked {
 		return "", false
@@ -268,6 +268,7 @@ func (d *DashboardState) standbyPromptMut(sessionID string) *chat.ChatState {
 		prompt = d.buildStandbyPrompt(sessionID)
 		d.standbyPrompts[sessionID] = prompt
 	}
+	prompt.SetParkedWakePrompt(d.IsParkedTopLevel(sessionID))
 	prompt.SetReviewerCounts(reviewers)
 	return prompt
 }

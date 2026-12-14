@@ -690,7 +690,7 @@ func (r *RuntimeState) restartFallback(ctx context.Context, sessionAdmission *co
 			}
 			defer syncExclusion.Release()
 			return controllerArg.CleanupStoppedTarget(ctx, sessionID, executor, syncExclusion)
-		case daemonLifecycleResultMove, daemonLifecycleResultPark:
+		case daemonLifecycleResultMove, daemonLifecycleResultPark, daemonLifecycleResultTopLevelPark:
 			panic("Restart fallback suspension returned another lifecycle result")
 		}
 		return nil

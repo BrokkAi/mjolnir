@@ -461,7 +461,7 @@ func EnqueueIdleAutoSuspendBlockedNotice(childSessionID, parentSessionID, episod
 		case core.RecipientDispositionClosedForGood:
 			return IdleAutoSuspendNoticeParentClosed, nil
 		}
-		result, err := enqueueMailboxEventWithAttempt(tx, eventKey, parentSessionID, eventJSON, true, false, nil)
+		result, err := enqueueMailboxEventWithAttempt(tx, eventKey, parentSessionID, eventJSON, true, true, nil)
 		if err != nil {
 			return IdleAutoSuspendNoticeStale, err
 		}

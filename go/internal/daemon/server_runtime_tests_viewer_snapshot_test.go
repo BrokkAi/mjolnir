@@ -439,3 +439,30 @@ func TestDisconnectedWorkerNeverProjectsCachedIdleAsReady(t *testing.T) {
 		t.Fatalf("relay state = %v, want unreachable", session.RelayState)
 	}
 }
+
+func TestPhoneSnapshotParkedTopLevelCapabilities(t *testing.T) {
+	controllerArg := controllerWithProfiles("codex")
+	parent := phoneSessionS1("parent", 0)
+	parent.State = core.SessionStateParked
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/parent"}
+	insertSessionFixtureS1(&controllerArg, parent, nil)
+	child := phoneSessionS1("child", 0)
+	child.State = core.SessionStateParked
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/child"}
+	insertSessionFixtureS1(&controllerArg, child, &parent.ID)
+	controllerArg.State.Subagents.Insert(child.ID, core.SubagentMetadata{Kind: core.SubagentKindWorker, ChildSessionID: child.ID, ParentSessionID: parent.ID})
+	views := viewerTestViews()
+	snapshot := viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1)
+	for session := range snapshot.Sessions.Iter() {
+		switch session.ID {
+		case parent.ID:
+			if !session.Capabilities.Prompt || !session.Capabilities.RunShell || !session.Capabilities.Open || session.Capabilities.Resume {
+				t.Fatalf("top-level capabilities = %+v", session.Capabilities)
+			}
+		case child.ID:
+			if session.Capabilities.Prompt || session.Capabilities.RunShell {
+				t.Fatalf("child capabilities = %+v", session.Capabilities)
+			}
+		}
+	}
+}

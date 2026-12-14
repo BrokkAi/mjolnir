@@ -142,6 +142,7 @@ session_order = "project"
 | `tool_output` | `"grouped"` or `"inline"` | `"grouped"` | Fold completed calls together or show calls inline. |
 | `tool_output_lines` | integer | `5` | Inline output rows including the omission marker; zero hides output. |
 | `auto_afk_minutes` | integer | `0` | Minutes without operator input before AFK; zero disables it. |
+| `idle_park_after_minutes` | integer | `60` | Minutes a top-level session must be genuinely idle before its worker and harness processes are parked. Its workspace and stored session remain intact, and explicit input or wake-worthy mail resumes it. Zero disables automatic parking. |
 | `symbols` | `"unicode"` or `"ascii"` | unset | Which glyphs the dashboard draws status marks, borders, chart bars, and separators with. Unset follows the terminal: ASCII when `TERM` is `linux` or the locale (`LC_ALL`, `LC_CTYPE`, `LANG`) names no UTF-8 encoding, Unicode otherwise. |
 | `implementation` | `"rust"` or `"go"` | unset | Left over from v3.1.0, which offered the Go build beside the Rust one; leave it unset. Mjolnir is released as the Go build only, and the move from a Rust install is one way: the Go build upgrades the store and the Rust build cannot open it afterwards. `"go"` changes nothing, and `"rust"` is ignored with a notice that says so. Settings shows the field only when the file already sets it, so it can be cleared. |
 

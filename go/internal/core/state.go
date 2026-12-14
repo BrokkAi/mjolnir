@@ -51,12 +51,13 @@ const (
 	// "archived" before the verb was renamed, so the alias keeps those
 	// records loading.
 	SessionStateStopped SessionState = "stopped"
-	// SessionStateParked: a Mjolnir sub-agent whose turn ended and whose
-	// parent was told: its worker process tree is stopped so it holds no
-	// processes in the parent's container, while its record, relation,
-	// target locator and worker root (relay journal, native session id)
-	// stay. Only a parent's send_message starts it again. Nothing that
-	// connects to, reconnects, recovers or upgrades live sessions acts on it.
+	// SessionStateParked: a sub-agent whose turn ended and whose parent was
+	// told, or a genuinely idle top-level session parked automatically. Its
+	// worker process tree is stopped while its record, relations, target
+	// locator and worker root (relay journal, native session id) stay. A
+	// sub-agent wakes for its parent's send_message; a top-level session wakes
+	// for explicit input or wake-worthy mail. Live-session polling, reconnects
+	// and upgrades skip both while parked.
 	SessionStateParked                SessionState = "parked"
 	SessionStateLost                  SessionState = "lost"
 	SessionStateError                 SessionState = "error"
@@ -502,15 +503,19 @@ func ClassifyPromptCompletion(stopReason string) PromptCompletion {
 
 // MaterializedTurnOutcome is the most recent finished prompt on a session.
 type MaterializedTurnOutcome struct {
-	AnsweredThrough   *uint64         `json:"answered_through,omitempty"`
-	Diagnostic        *TurnDiagnostic `json:"diagnostic,omitempty"`
-	Usage             *TokenUsage     `json:"usage,omitempty"`
-	CommandID         string          `json:"command_id"`
-	AcceptedOrdinal   *uint64         `json:"accepted_ordinal,omitempty"`
-	TurnStartPosition *uint64         `json:"turn_start_position,omitempty"`
-	CompletedOrdinal  uint64          `json:"completed_ordinal"`
-	CompletedAtMs     int64           `json:"completed_at_ms"`
-	Outcome           TurnOutcomeKind `json:"outcome"`
+	AssessmentAttention *AssessmentAttention `json:"assessment_attention,omitempty"`
+	AssessmentAction    *AssessmentAction    `json:"assessment_action,omitempty"`
+	QuestionMessage     *string              `json:"question_message,omitempty"`
+	QuestionDismissed   bool                 `json:"question_dismissed,omitempty"`
+	AnsweredThrough     *uint64              `json:"answered_through,omitempty"`
+	Diagnostic          *TurnDiagnostic      `json:"diagnostic,omitempty"`
+	Usage               *TokenUsage          `json:"usage,omitempty"`
+	CommandID           string               `json:"command_id"`
+	AcceptedOrdinal     *uint64              `json:"accepted_ordinal,omitempty"`
+	TurnStartPosition   *uint64              `json:"turn_start_position,omitempty"`
+	CompletedOrdinal    uint64               `json:"completed_ordinal"`
+	CompletedAtMs       int64                `json:"completed_at_ms"`
+	Outcome             TurnOutcomeKind      `json:"outcome"`
 	// WorkFacts is what the child's worker observed when this turn ended
 	// (see RelayCommandOutcome::Prompt).
 	WorkFacts *WorkFacts `json:"work_facts,omitempty"`

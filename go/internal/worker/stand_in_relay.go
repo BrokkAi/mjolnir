@@ -249,6 +249,11 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			checkpointOnly: checkpointOnly,
 			relay:          openLatchRelay(root, checkpointOnly, running, cfg.FreshNative, cfg.ReplacedUnused),
 		}
+		// The stand-in has no harness process; tests can provide its stable
+		// launch identity and drive the real relay confirmation/seal logic.
+		if standInExists(filepath.Join(root, "auto-park-observer")) {
+			s.relay.relay.harnessLaunch.Store(&harnessLaunchRecord{ReadyMs: 1})
+		}
 	}
 	relay := s.relay.relay
 	if command, commandID, ok := standInSubmitted(request.Request); ok && commandID == "discard-before-ready" {
@@ -335,6 +340,24 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		standInExists(filepath.Join(root, "internal-in-place-hold")) ||
 		standInExists(filepath.Join(root, "reject-in-place-hold")))
 	switch {
+	case standInExists(filepath.Join(root, "auto-park-observer")) && core.RelayRequestMethodName(request.Request) == "check_auto_park_processes":
+		payload := core.RelayResponsePayloadAutoParkProcesses{Clean: true}
+		ready := int64(1)
+		payload.LaunchReadyMs = &ready
+		processRequest := request.Request.(core.RelayRequestCheckAutoParkProcesses)
+		barrier := relay.OperationalState().CheckpointBarrier
+		if barrier == nil || *barrier != processRequest.CommandID {
+			reason := "checkpoint barrier is not active"
+			payload.Clean, payload.Reason, payload.LaunchReadyMs = false, &reason, nil
+		} else if standInExists(filepath.Join(root, "auto-park-running")) {
+			reason := "independent process is running"
+			payload.Clean, payload.Reason, payload.RunningCount = false, &reason, 1
+		}
+		response = core.RelayResponseEnvelope{RequestID: request.RequestID, ProtocolVersion: capProtocol(maxProtocol, request.ProtocolVersion), Body: core.RelayResponseBodyOk{Payload: payload}}
+	case standInExists(filepath.Join(root, "auto-park-reject-confirm")) && core.RelayRequestMethodName(request.Request) == "confirm_auto_park_idle":
+		// Simulate a replaced launch; the real confirmation must reject it.
+		relay.harnessLaunch.Store(&harnessLaunchRecord{ReadyMs: 2})
+		response = relay.Handle(*request)
 	case reserving && standInExists(filepath.Join(root, "upgrade-held-reviewer")):
 		response = core.RelayResponseEnvelope{
 			RequestID:       request.RequestID,
@@ -521,6 +544,13 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		response = relay.Handle(envelope)
 		if maxProtocol != nil {
 			response.ProtocolVersion = min(*maxProtocol, core.RelayProtocolVersion)
+		}
+	}
+	if _, ok := request.Request.(core.RelayRequestConfirmAutoParkIdle); ok && standInExists(filepath.Join(root, "auto-park-observer")) {
+		if body, ok := response.Body.(core.RelayResponseBodyOk); ok {
+			if confirmed, ok := body.Payload.(core.RelayResponsePayloadAutoParkConfirmed); ok && confirmed.Confirmed {
+				standInMust(os.WriteFile(filepath.Join(root, "auto-park-sealed"), []byte("sealed"), 0600), "record sealed auto-park")
+			}
 		}
 	}
 	disconnected := core.WriteRelayFrame(writer, response) != nil

@@ -37,6 +37,18 @@ func (d *DashboardState) IsStoppedSubagent(id string) bool {
 	return d.state.Get().IsStoppedSubagent(id) && d.TransitionKind(id) == nil
 }
 
+// IsParkedTopLevel identifies a settled parked session with no worker.
+func (d *DashboardState) IsParkedTopLevel(id string) bool {
+	session := d.state.Get().Sessions.GetShared(id)
+	return session != nil && session.State == core.SessionStateParked &&
+		!d.state.Get().Subagents.ContainsKey(id) && d.TransitionKind(id) == nil
+}
+
+// ForgetStoredConversation makes the next park load a fresh tail.
+func (d *DashboardState) ForgetStoredConversation(id string) {
+	delete(d.stoppedSubagents, id)
+}
+
 // BeginStoppedSubagent starts showing a stopped sub-agent. It returns
 // whether the host has to load its stored transcript: not when it is loaded
 // or loading already, and again after a load that failed.
@@ -52,6 +64,14 @@ func (d *DashboardState) BeginStoppedSubagent(id string) bool {
 		d.stoppedSubagents[id] = &StoppedSubagentPane{}
 		return true
 	}
+}
+
+// EnsureStoredConversation starts the initial read without retrying a failed read on every refresh.
+func (d *DashboardState) EnsureStoredConversation(id string) bool {
+	if _, ok := d.stoppedSubagents[id]; ok {
+		return false
+	}
+	return d.BeginStoppedSubagent(id)
 }
 
 // SetStoppedSubagentTranscript records the stored tail of a stopped
@@ -80,7 +100,12 @@ func (d *DashboardState) renderStoppedSubagent(frame *chat.Frame, paneID PaneId,
 	if session := d.state.Get().Sessions.GetShared(id); session != nil {
 		name = session.ListedTitle()
 	}
-	title := childPaneTitle(d, paneID, transcriptArea.Dx(), name, []string{l10n.Tc("sub-agent state", "stopped")})
+	parked := d.IsParkedTopLevel(id)
+	state := l10n.Tc("sub-agent state", "stopped")
+	if parked {
+		state = l10n.T("Parked")
+	}
+	title := childPaneTitle(d, paneID, transcriptArea.Dx(), name, []string{state})
 	tools := chat.ToolDisplayFromConfig(&d.config.Get().Advanced)
 	pane, ok := d.stoppedSubagents[id]
 	if !ok {
@@ -90,6 +115,11 @@ func (d *DashboardState) renderStoppedSubagent(frame *chat.Frame, paneID PaneId,
 	inner := block.Inner(transcriptArea)
 	frame.RenderWidget(block, transcriptArea)
 	switch {
+	case parked && pane.errorText != nil:
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.F("Could not load conversation: %s", *pane.errorText))).WithWrap(chat.Wrap{Trim: false}), inner)
+	case parked && pane.transcript == nil:
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("Loading")+chat.ThemeGlyphs().Ellipsis)), inner)
+	case parked && pane.empty:
 	case pane.errorText != nil:
 		frame.RenderWidget(
 			chat.NewParagraph(chat.RawText(
@@ -108,6 +138,10 @@ func (d *DashboardState) renderStoppedSubagent(frame *chat.Frame, paneID PaneId,
 		lines, scroll := pane.transcript.RichTailScrolled(inner.Dx(), inner.Dy(), pane.scroll, tools)
 		pane.scroll = scroll
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(lines...)), inner)
+	}
+	if parked {
+		drawStandbyPrompt(frame, promptArea, d, id, paneID, nil)
+		return
 	}
 	frame.RenderWidget(
 		chat.NewParagraph(chat.RawText(

@@ -116,10 +116,10 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 	if err := executor.BeginResumableWork(); err != nil {
 		return err
 	}
-	wake := c.UnparkSubagentWorker(ctx, admission, id, &struct {
+	wake := c.unparkSessionWorker(ctx, admission, id, &struct {
 		V0 *core.SessionRecord
 		V1 core.ParkedMoveLaunch
-	}{V0: &destination, V1: parkedMove}, executor, nil)
+	}{V0: &destination, V1: parkedMove}, executor, nil, nil)
 	held := executor.EndResumableWork("finish parked Move")
 	if wake != nil {
 		return wake

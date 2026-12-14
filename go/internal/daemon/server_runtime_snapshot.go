@@ -868,6 +868,12 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		// `conversation_available` is only known after the transcript loop
 		// above, so the capability that depends on it is settled here.
 		session.Capabilities.Open = session.ConversationAvailable && !session.Transitioning
+		if record := controllerArg.State.Sessions.GetShared(session.ID); record != nil && record.State == core.SessionStateParked && record.Target != nil && !session.Transitioning && operation == nil && !controllerArg.State.Subagents.ContainsKey(session.ID) {
+			session.Capabilities.Prompt = true
+			session.Capabilities.RunShell = true
+			session.Capabilities.Open = true
+			session.Capabilities.Resume = false
+		}
 	}
 	snapshot.Capacity = slices.Clone(views.capacity)
 	return snapshot

@@ -297,3 +297,7 @@ func (c *parkingMultiControl) Session(_ context.Context, id string) (client.Sess
 }
 
 func (e *parkingTestExports) CancelOrWaitIdleAutoSuspend(context.Context, string) {}
+
+func (e *parkingTestExports) UnparkSession(ctx context.Context, id string) error {
+	return e.UnparkSubagent(ctx, id)
+}

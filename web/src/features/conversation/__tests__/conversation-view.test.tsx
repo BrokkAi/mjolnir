@@ -89,6 +89,30 @@ describe('ConversationView', () => {
     expect(useTranscriptStore.getState().activeId).toBe('s1');
   });
 
+  it('shows Parked without waking the session and preserves the Resuming transition', () => {
+    const row = liveRow('s1', { state: 'parked' });
+    useSessionStore.getState().applySnapshot(snapshot([row]));
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+
+    render(<ConversationView sessionId="s1" />);
+
+    expect(screen.getByText('Parked')).toBeInTheDocument();
+    expect(screen.queryByText('Live')).not.toBeInTheDocument();
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(0);
+
+    act(() => {
+      useSessionStore.getState().applySnapshot(
+        snapshot([{ ...row, verdict: { ...row.verdict, transition: 'resuming' } }]),
+      );
+    });
+    expect(screen.getByText('Resuming')).toBeInTheDocument();
+    expect(screen.queryByText('Parked')).not.toBeInTheDocument();
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(0);
+  });
+
   it('shows a stopped session\u2019s stored history with a read-only notice instead of a composer', () => {
     const row = liveRow('c1', { title: 'Stopped child', lifecycle: 'suspended' });
     useSessionStore.getState().applySnapshot(

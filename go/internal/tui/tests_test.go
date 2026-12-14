@@ -4202,3 +4202,30 @@ func TestPastedImagePathsStageInAStartingSessionWithoutAnAttachmentStore(t *test
 		t.Fatalf("notice %q", notice)
 	}
 }
+
+func TestParkedTopLevelStoredConversationAndPrompt(t *testing.T) {
+	session := runningSession()
+	session.State = core.SessionStateParked
+	dashboard := dashboardWithSession(session)
+	if dashboard.PaneSessionIsSuspended(session.ID) || dashboard.PaneSessionCanAttach(session.ID) || dashboard.IsStoppedSubagent(session.ID) {
+		t.Fatal("parked top-level session must remain visible without attaching")
+	}
+	if !dashboard.BeginStoppedSubagent(session.ID) || dashboard.BeginStoppedSubagent(session.ID) {
+		t.Fatal("stored tail should load once")
+	}
+	stored := core.MaterializedSessionEmpty(session.ID)
+	stored.Transcript = []*core.TranscriptItem{agentMessage(3, "Stored parked conversation")}
+	dashboard.SetStoppedSubagentTranscript(session.ID, &stored, nil)
+	dashboard.FocusPrompt()
+	lines := renderCombinedGolden(dashboard, 100, 40)
+	screen := strings.Join(lines, "\n")
+	if !strings.Contains(screen, "Stored parked conversation") || !strings.Contains(screen, "send a message to wake") {
+		t.Fatalf("missing parked transcript or hint:\n%s", screen)
+	}
+	dashboard.HandleKey(key('h'))
+	requireStartupPrompt[DashboardActionQueueStartupPrompt](t, dashboard.HandleKey(key(tea.KeyEnter)), "h")
+	mutableSession(dashboard, session.ID).State = core.SessionStateRunning
+	if !dashboard.PaneSessionCanAttach(session.ID) {
+		t.Fatal("running session should be attachable after wake")
+	}
+}

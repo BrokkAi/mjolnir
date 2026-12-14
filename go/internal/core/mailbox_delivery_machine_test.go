@@ -2004,3 +2004,29 @@ func TestRefusalAndMutants(t *testing.T) {
 		checkDeliveryMutantAcyclic(t, model.system(), row.property)
 	}
 }
+
+func TestMailboxAdmissionAllowsIdleParkedTopLevelSession(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		state        SessionState
+		ownChild     bool
+		managedChild bool
+		moving       bool
+		want         Admission
+	}{
+		{name: "parked top-level", state: SessionStateParked, want: AdmissionAllowed},
+		{name: "parked top-level moving", state: SessionStateParked, moving: true, want: AdmissionUnavailable},
+		{name: "parked managed child", state: SessionStateParked, managedChild: true, want: AdmissionAllowed},
+		{name: "parked managed child moving", state: SessionStateParked, managedChild: true, moving: true, want: AdmissionAllowed},
+		{name: "own child", state: SessionStateParked, ownChild: true, want: AdmissionAllowed},
+		{name: "destroyed", state: SessionStateDestroyedWithDataLoss, ownChild: true, want: AdmissionDestroyed},
+		{name: "stopped", state: SessionStateStopped, want: AdmissionStopped},
+		{name: "destroying", state: SessionStateDestroying, want: AdmissionUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := Admit(test.state, test.ownChild, test.managedChild, test.moving); got != test.want {
+				t.Fatalf("admission = %v, want %v", got, test.want)
+			}
+		})
+	}
+}

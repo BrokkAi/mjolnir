@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -980,5 +981,34 @@ func TestASessionNobodyHasNamedIsPublishedByItsCreationTitleNotItsId(t *testing.
 	snapshot = ViewerSnapshotFromConfigState(&config, &state, 1)
 	if got := firstSession(&snapshot).Title; got != title {
 		t.Fatalf("title = %q, want %q", got, title)
+	}
+}
+
+func TestParkedResumeWakesSamePlacementAndRefusesDifferentPlacement(t *testing.T) {
+	calls := 0
+	backend := &FakeBackend{wakeInput: func(ctx context.Context, id string) (func(), error) {
+		calls++
+		return func() {}, nil
+	}}
+	app, _ := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+		session := firstSession(snapshot)
+		session.State = core.SessionStateParked.AsStr()
+		session.RetainedTarget = true
+		session.isSubagentSession = false
+	})
+	for _, body := range []string{`{}`, `{"workspace_id":"default","profile_id":"codex-1","target_id":"podman"}`} {
+		result := postJSON(app, "/api/v1/sessions/session-1/resume", apiBearer, body)
+		if result.Code != http.StatusAccepted {
+			t.Fatalf("same placement: %d %s", result.Code, result.Body.String())
+		}
+	}
+	for _, body := range []string{`{"workspace_id":"elsewhere"}`, `{"profile_id":"other"}`, `{"target_id":"raw"}`, `{"queue":"discard"}`} {
+		result := postJSON(app, "/api/v1/sessions/session-1/resume", apiBearer, body)
+		if result.Code != http.StatusConflict || !strings.Contains(result.Body.String(), "mj move") {
+			t.Fatalf("override %s: %d %s", body, result.Code, result.Body.String())
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("wake calls = %d, want 2", calls)
 	}
 }

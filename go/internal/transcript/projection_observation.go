@@ -553,13 +553,46 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		settleForegroundTools(index, mutation, index.runningTurnStart(current), event)
 		closeStreams(index, mutation, event.RecordedAtMs)
 		setExecution(mutation, core.MaterializedExecutionStateClosed{})
+	case core.RelayObservationTurnAssessmentUpdated:
+		mutation.LastActivityAtMs = nil
+		assessment := &observation.Assessment
+		if current.LastTurnOutcome != nil && assessment.MatchesCompletion(current.LastTurnOutcome) {
+			outcome := *current.LastTurnOutcome
+			outcome.QuestionDismissed = assessment.QuestionDismissed()
+			if outcome.QuestionDismissed {
+				outcome.AssessmentAttention, outcome.AssessmentAction, outcome.QuestionMessage = nil, nil, nil
+			} else if assessment.Current() {
+				if assessment.Attention != nil {
+					outcome.AssessmentAttention = assessment.Attention
+				}
+				if assessment.Action != nil {
+					outcome.AssessmentAction = assessment.Action
+				}
+				if assessment.QuestionMessage != nil {
+					outcome.QuestionMessage = assessment.QuestionMessage
+				}
+			}
+			mutation.LastTurnOutcome = &outcome
+		}
+	case core.RelayObservationQuestionTargetUpdated:
+		mutation.LastActivityAtMs = nil
+		if current.LastTurnOutcome != nil && observation.Question.CompletedOrdinal == current.LastTurnOutcome.CompletedOrdinal {
+			outcome := *current.LastTurnOutcome
+			message := observation.QuestionMessage
+			outcome.QuestionMessage = &message
+			mutation.LastTurnOutcome = &outcome
+		}
+	case core.RelayObservationQuestionLocatorFinished:
+		mutation.LastActivityAtMs = nil
+		if current.LastTurnOutcome != nil && observation.CompletedOrdinal == current.LastTurnOutcome.CompletedOrdinal {
+			outcome := *current.LastTurnOutcome
+			outcome.QuestionMessage = observation.QuestionMessage
+			mutation.LastTurnOutcome = &outcome
+		}
 	case core.RelayObservationManagedSubagentConfigured,
 		core.RelayObservationWorkLivenessChanged,
 		core.RelayObservationRetryAssessmentStarted,
 		core.RelayObservationHandbackCheckStarted,
-		core.RelayObservationQuestionTargetUpdated,
-		core.RelayObservationQuestionLocatorFinished,
-		core.RelayObservationTurnAssessmentUpdated,
 		core.RelayObservationRetryAssessmentResolved:
 	case core.RelayObservationFinishedKeysRetired:
 		// Daemon housekeeping, often replayed long after the session was
@@ -567,7 +600,10 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		mutation.LastActivityAtMs = nil
 	}
 	if outcome := mutation.LastTurnOutcome; outcome != nil {
-		outcome.AnsweredThrough = answeredThrough(current, event, outcome.CommandID)
+		previous := current.LastTurnOutcome
+		if previous == nil || previous.CommandID != outcome.CommandID || previous.CompletedOrdinal != outcome.CompletedOrdinal {
+			outcome.AnsweredThrough = answeredThrough(current, event, outcome.CommandID)
+		}
 	}
 	return nil
 }
@@ -586,6 +622,27 @@ func projectCommandQueued(
 	}
 	mutation.AcceptedCommands = append(mutation.AcceptedCommands, core.MaterializedAcceptedCommand{CommandID: commandID, AcceptedOrdinal: event.Ordinal, CommandDigest: digest})
 	mutation.FinishedKeyPins = append(mutation.FinishedKeyPins, observation.FinishedKeyPins...)
+	if current.LastTurnOutcome != nil {
+		outcome := *current.LastTurnOutcome
+		clear := false
+		switch command := observation.Command.(type) {
+		case core.RelayCommandDismissQuestion:
+			clear = command.Question.TurnID == outcome.CommandID && command.Question.CompletedOrdinal == outcome.CompletedOrdinal
+		case core.RelayCommandClearNotifications:
+			clear = true
+		case core.RelayCommandNotificationsRead:
+			if command.Through >= outcome.CompletedOrdinal && outcome.AssessmentAttention != nil && *outcome.AssessmentAttention == core.AssessmentAttentionImportant {
+				outcome.AssessmentAttention = nil
+				mutation.LastTurnOutcome = &outcome
+			}
+		default:
+		}
+		if clear {
+			outcome.QuestionDismissed = true
+			outcome.AssessmentAttention, outcome.AssessmentAction, outcome.QuestionMessage = nil, nil, nil
+			mutation.LastTurnOutcome = &outcome
+		}
+	}
 	switch command := observation.Command.(type) {
 	case core.RelayCommandInstallPromptContext:
 		if state, ok := ParseHandoff(command.Text); ok {

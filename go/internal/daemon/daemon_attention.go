@@ -731,6 +731,26 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		case record.State == core.SessionStateParked:
 			if hasQuestion {
 				state = core.SessionAttentionNeedsInput
+			} else if !runtimeArg.Subagents.ContainsKey(id) {
+				state = core.SessionAttentionIdle
+				if question, ok := semanticQuestion(runtimeArg, id); ok {
+					raisedQuestion = &question
+					state = core.SessionAttentionNeedsInput
+				} else if live == nil {
+					if tail := runtimeArg.Transcripts.GetShared(id); tail != nil {
+						if outcome := tail.Header.UnansweredInputOutcome(nil, tail.LatestUserPosition); outcome != nil {
+							raisedQuestion = &core.InferredQuestion{TurnID: outcome.CommandID, CompletedOrdinal: outcome.CompletedOrdinal}
+							state = core.SessionAttentionNeedsInput
+						} else if outcome := tail.Header.LastTurnOutcome; outcome != nil && outcome.AssessmentAttention != nil && *outcome.AssessmentAttention == core.AssessmentAttentionImportant && !outcome.QuestionDismissed && record.ViewedThroughEventOrdinal < outcome.CompletedOrdinal {
+							state = core.SessionAttentionImportant
+						}
+					}
+				} else if !live.SupportsNotificationStack() && live.Assessment != nil {
+					tail := runtimeArg.Transcripts.GetShared(id)
+					if tail != nil && tail.Header.LastTurnOutcome != nil && live.Assessment.AppliesTo(tail.Header.LastTurnOutcome) && live.Assessment.Attention != nil && *live.Assessment.Attention == core.AssessmentAttentionImportant && record.ViewedThroughEventOrdinal < live.Assessment.CompletedOrdinal {
+						state = core.SessionAttentionImportant
+					}
+				}
 			} else {
 				state = core.SessionAttentionIdle
 			}
@@ -1006,7 +1026,7 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 	}
 	var live *core.RelayOperationalState
 	// A parked parent can still own a child's form.
-	if view := runtimeArg.Sessions.GetShared(id); view != nil && view.Operational != nil && record.State != core.SessionStateParked {
+	if view := runtimeArg.Sessions.GetShared(id); view != nil && view.Operational != nil && (record.State != core.SessionStateParked || !runtimeArg.Subagents.ContainsKey(id)) {
 		live = view.Operational.Get()
 	}
 	var entries []core.NotificationStackEntry
@@ -1034,6 +1054,8 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 				message = core.EntryMessageFound{Value: target}
 			} else if live != nil && live.SupportsOpenRequest() {
 				message = core.EntryMessageNone{}
+			} else if tail := runtimeArg.Transcripts.GetShared(id); live == nil && tail != nil && tail.Header.LastTurnOutcome != nil && tail.Header.LastTurnOutcome.QuestionMessage != nil {
+				message = core.EntryMessageFound{Value: *tail.Header.LastTurnOutcome.QuestionMessage}
 			} else {
 				message = legacyCompletedReply(runtimeArg, id, raisedQuestion.CompletedOrdinal)
 			}
@@ -1057,6 +1079,11 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 				CompletedOrdinal: assessment.CompletedOrdinal,
 				Kind:             core.NotificationKindImportant,
 				Message:          legacyCompletedReply(runtimeArg, id, assessment.CompletedOrdinal),
+			}
+		} else if attention == core.SessionAttentionImportant && live == nil {
+			if tail := runtimeArg.Transcripts.GetShared(id); tail != nil && tail.Header.LastTurnOutcome != nil {
+				outcome := tail.Header.LastTurnOutcome
+				entry = &core.NotificationStackEntry{CompletedAtMs: outcome.CompletedAtMs, CompletedOrdinal: outcome.CompletedOrdinal, Kind: core.NotificationKindImportant, Message: legacyCompletedReply(runtimeArg, id, outcome.CompletedOrdinal)}
 			}
 		}
 		entries = []core.NotificationStackEntry{}

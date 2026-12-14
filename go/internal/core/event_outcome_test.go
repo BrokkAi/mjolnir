@@ -2,7 +2,10 @@
 
 package core
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestProviderFailureAndUnknownStopRetainDifferentEvidence(t *testing.T) {
 	accepted, start := uint64(1), uint64(2)
@@ -97,5 +100,34 @@ func TestHistoricalRuntimeFailuresDeserializeWithAnExplicitUnknownReason(t *test
 	interrupted, ok := event.(RuntimeEventCommandInterrupted)
 	if !ok || interrupted.Reason != OutcomeReasonLegacyUnclassified {
 		t.Fatalf("event = %#v", event)
+	}
+}
+
+func TestDurableTurnAssessmentRoundTripsAndHonorsDismissal(t *testing.T) {
+	action := AssessmentActionAwaitInput
+	attention := AssessmentAttentionImportant
+	message := "reply-1"
+	outcome := MaterializedTurnOutcome{CommandID: "turn", CompletedOrdinal: 3, Outcome: TurnOutcomeKindCompleted{StopReason: "EndTurn"}, AssessmentAction: &action, AssessmentAttention: &attention, QuestionMessage: &message}
+	data, err := json.Marshal(outcome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored MaterializedTurnOutcome
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if !restored.RequiresInput(nil) || restored.AssessmentAttention == nil || *restored.AssessmentAttention != attention || restored.QuestionMessage == nil || *restored.QuestionMessage != message {
+		t.Fatalf("restored = %+v", restored)
+	}
+	restored.QuestionDismissed = true
+	if restored.RequiresInput(nil) {
+		t.Fatal("dismissed assessment still requires input")
+	}
+	var old MaterializedTurnOutcome
+	if err := json.Unmarshal([]byte(`{"command_id":"old","completed_ordinal":1,"completed_at_ms":2,"outcome":{"kind":"completed","stop_reason":"AwaitingInput"}}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if !old.RequiresInput(nil) {
+		t.Fatal("historical outcome lost input request")
 	}
 }

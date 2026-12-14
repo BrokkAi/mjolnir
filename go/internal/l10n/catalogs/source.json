@@ -6408,6 +6408,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Could not load conversation: %s": {
+      "in": [
+        "internal/tui/stopped_subagents.go"
+      ]
+    },
     "Could not load form: %s": {
       "in": [
         "internal/tui/priority_cards.go"
@@ -9058,6 +9063,11 @@
         "internal/client/usage_format.go"
       ]
     },
+    "Idle auto-park after (minutes)": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "If the worker never becomes idle, the only way forward is to destroy it: %s": {
       "in": [
         "internal/cli/main.go"
@@ -9836,6 +9846,11 @@
     "Load balancing may consume credits": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Loading": {
+      "in": [
+        "internal/tui/stopped_subagents.go"
       ]
     },
     "Loading Guardian stats…": {
@@ -12006,10 +12021,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "Park a top-level session's worker and harness after this many minutes genuinely idle. Its workspace and history stay intact, and new input or wake-worthy mail resumes it. 0 disables automatic parking.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Parked": {
       "in": [
         "internal/core/state.go",
-        "internal/tui/render_sessions.go"
+        "internal/tui/render_sessions.go",
+        "internal/tui/stopped_subagents.go"
       ]
     },
     "Pass an inherited variable through, as KEY or KEY=SOURCE. Repeatable": {
@@ -15061,6 +15082,11 @@
         "internal/daemon/daemon_close.go"
       ]
     },
+    "Session is parked — send a message to wake it.": {
+      "in": [
+        "internal/chat/chat_active_render.go"
+      ]
+    },
     "Session mode: %s": {
       "in": [
         "internal/worker/relay_commands.go"
@@ -18051,6 +18077,12 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Use mj move to change the placement of a parked session.": {
+      "in": [
+        "internal/daemon/daemon_resume.go",
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "Use project": {
       "in": [
         "internal/tui/wizards_projects.go"
@@ -20807,6 +20839,11 @@
     "host migration only supports Unix hosts": {
       "in": [
         "internal/cli/migrate.go"
+      ]
+    },
+    "idle auto-park after %d min": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "idle; usage shows after the next request": {

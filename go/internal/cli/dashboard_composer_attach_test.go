@@ -176,3 +176,57 @@ func TestDiscardedParkedComposerCannotBeCapturedOrSavedAgain(t *testing.T) {
 		t.Fatal("no request can reach an unknown/deleted session")
 	}
 }
+
+func TestParkedTopLevelTakesLiveDraftIntoStandby(t *testing.T) {
+	var state core.StateState
+	dashboard := populatedDashboardWith(func(s *core.StateState) { state = *s })
+	id := "session-1"
+	dashboard.SetCurrentSession(&id)
+	warm := actionsOpenChat("session-1")
+	warm.SetDraft("unsent before parking")
+	state.Sessions.GetMut(id).State = core.SessionStateParked
+	dashboard.SetState(state)
+	if held, ok := dashboard.PaneSession(dashboard.FocusedPane()); !ok || held != id {
+		t.Fatal("parking released the pane")
+	}
+	c := dashboardContext{dashboard: dashboard, chats: map[string]*chat.ActiveChat{"session-1": warm}}
+	c.reconcileComposerOwnership()
+	if warm.HasLiveComposer() {
+		t.Fatal("parked chat retained the composer")
+	}
+	if draft, ok := dashboard.TakeStandbyPromptDraft("session-1"); !ok || draft != "unsent before parking" {
+		t.Fatalf("standby draft = %q, present = %t", draft, ok)
+	}
+}
+
+func TestParkedPaneReconcileNeverAttachesAndRearmsOnWake(t *testing.T) {
+	var state core.StateState
+	dashboard := populatedDashboardWith(func(s *core.StateState) {
+		s.Sessions.GetMut("session-1").State = core.SessionStateParked
+		state = *s
+	})
+	id := "session-1"
+	dashboard.SetCurrentSession(&id)
+	dashboard.BeginStoppedSubagent(id)
+	c := dashboardContext{dashboard: dashboard, chats: map[string]*chat.ActiveChat{}, openingChatSessions: map[tui.PaneId]string{}}
+	for range 3 {
+		c.reconcileConversationAttachments()
+	}
+	if got, ok := dashboard.PaneSession(dashboard.FocusedPane()); !ok || got != id {
+		t.Fatalf("pane = %q, present %v", got, ok)
+	}
+	if a := c.attachments[id]; a != nil && (a.pending() || a.selection != nil) {
+		t.Fatal("browsing parked session selected or started an attachment")
+	}
+	if len(c.openingChatSessions) != 0 {
+		t.Fatal("parked session opened an attachment")
+	}
+	state.Sessions.GetMut(id).State = core.SessionStateRunning
+	dashboard.SetState(state)
+	a := c.sessionAttachmentFor(id)
+	pane := dashboard.FocusedPane()
+	a.observePane(dashboard, pane, id)
+	if !dashboard.PaneSessionCanAttach(id) || !a.selectForPane(pane, id) {
+		t.Fatal("wake must rearm the existing pane for attachment")
+	}
+}

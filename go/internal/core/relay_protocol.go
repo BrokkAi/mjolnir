@@ -1060,6 +1060,12 @@ func RelayRequestMethodName(request RelayRequest) string {
 		return "reserve_idle"
 	case RelayRequestReserveSuspendIdle:
 		return "reserve_suspend_idle"
+	case RelayRequestReserveAutoParkIdle:
+		return "reserve_auto_park_idle"
+	case RelayRequestCheckAutoParkProcesses:
+		return "check_auto_park_processes"
+	case RelayRequestConfirmAutoParkIdle:
+		return "confirm_auto_park_idle"
 	case RelayRequestInstallPromptContext:
 		return "install_prompt_context"
 	case RelayRequestPrepareSync:
@@ -1197,6 +1203,8 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return 21
 	case RelayRequestReserveSuspendIdle:
 		return RelayAtomicSuspendProtocol
+	case RelayRequestReserveAutoParkIdle, RelayRequestCheckAutoParkProcesses, RelayRequestConfirmAutoParkIdle:
+		return RelayProtocolIdleAutoPark
 	case RelayRequestHistoryQuery:
 		protocol, _ := HistoryQueryProtocolRequirement(request.Query)
 		return protocol
@@ -2902,6 +2910,51 @@ func (v RelayRequestReserveSuspendIdle) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("method", "params", "reserve_suspend_idle", plain(v))
 }
 
+// RelayRequestReserveAutoParkIdle begins the protocol-120 top-level idle-park
+// handshake after the worker has been idle for at least MinIdleMs.
+type RelayRequestReserveAutoParkIdle struct {
+	CommandID string `json:"command_id"`
+	MinIdleMs int64  `json:"min_idle_ms"`
+}
+
+func (RelayRequestReserveAutoParkIdle) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestReserveAutoParkIdle.
+func (v RelayRequestReserveAutoParkIdle) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestReserveAutoParkIdle
+	return relayAdjacentJSON("method", "params", "reserve_auto_park_idle", plain(v))
+}
+
+// RelayRequestCheckAutoParkProcesses checks for processes outside the harness
+// launch away from the relay writer.
+type RelayRequestCheckAutoParkProcesses struct {
+	CommandID string `json:"command_id"`
+}
+
+func (RelayRequestCheckAutoParkProcesses) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestCheckAutoParkProcesses.
+func (v RelayRequestCheckAutoParkProcesses) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestCheckAutoParkProcesses
+	return relayAdjacentJSON("method", "params", "check_auto_park_processes", plain(v))
+}
+
+// RelayRequestConfirmAutoParkIdle confirms that the reserved cut and harness
+// launch are unchanged and seals new admissions before the worker stops.
+type RelayRequestConfirmAutoParkIdle struct {
+	CommandID     string `json:"command_id"`
+	ReadyCursor   uint64 `json:"ready_cursor"`
+	LaunchReadyMs int64  `json:"launch_ready_ms"`
+}
+
+func (RelayRequestConfirmAutoParkIdle) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestConfirmAutoParkIdle.
+func (v RelayRequestConfirmAutoParkIdle) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestConfirmAutoParkIdle
+	return relayAdjacentJSON("method", "params", "confirm_auto_park_idle", plain(v))
+}
+
 type RelayRequestAttachmentPresent struct {
 	Reference AttachmentRef `json:"reference"`
 }
@@ -3710,6 +3763,9 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"ack_mailbox":                     relayRequiredVariant[RelayRequestAckMailbox, RelayRequest](),
 	"reserve_idle":                    relayRequiredVariant[RelayRequestReserveIdle, RelayRequest](),
 	"reserve_suspend_idle":            relayRequiredVariant[RelayRequestReserveSuspendIdle, RelayRequest](),
+	"reserve_auto_park_idle":          relayRequiredVariant[RelayRequestReserveAutoParkIdle, RelayRequest](),
+	"check_auto_park_processes":       relayRequiredVariant[RelayRequestCheckAutoParkProcesses, RelayRequest](),
+	"confirm_auto_park_idle":          relayRequiredVariant[RelayRequestConfirmAutoParkIdle, RelayRequest](),
 	"attachment_present":              relayRequiredVariant[RelayRequestAttachmentPresent, RelayRequest](),
 	"install_attachment":              relayRequiredVariant[RelayRequestInstallAttachment, RelayRequest](),
 	"read_attachment":                 relayRequiredVariant[RelayRequestReadAttachment, RelayRequest](),
@@ -4144,6 +4200,52 @@ func (RelayResponsePayloadIdleReservation) isRelayResponsePayload() {}
 func (v RelayResponsePayloadIdleReservation) MarshalJSON() ([]byte, error) {
 	type plain RelayResponsePayloadIdleReservation
 	return relayAdjacentJSON("type", "data", "idle_reservation", plain(v))
+}
+
+// RelayResponsePayloadAutoParkReservation answers ReserveAutoParkIdle. A nil
+// Ordinal means no checkpoint barrier was admitted.
+type RelayResponsePayloadAutoParkReservation struct {
+	Ordinal      *uint64 `json:"ordinal"`
+	BusyReason   *string `json:"busy_reason"`
+	RetryAfterMs *int64  `json:"retry_after_ms"`
+}
+
+func (RelayResponsePayloadAutoParkReservation) isRelayResponsePayload() {}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadAutoParkReservation.
+func (v RelayResponsePayloadAutoParkReservation) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadAutoParkReservation
+	return relayAdjacentJSON("type", "data", "auto_park_reservation", plain(v))
+}
+
+// RelayResponsePayloadAutoParkProcesses answers CheckAutoParkProcesses.
+type RelayResponsePayloadAutoParkProcesses struct {
+	Clean         bool    `json:"clean"`
+	Reason        *string `json:"reason"`
+	RunningCount  int     `json:"running_count"`
+	LaunchReadyMs *int64  `json:"launch_ready_ms"`
+}
+
+func (RelayResponsePayloadAutoParkProcesses) isRelayResponsePayload() {}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadAutoParkProcesses.
+func (v RelayResponsePayloadAutoParkProcesses) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadAutoParkProcesses
+	return relayAdjacentJSON("type", "data", "auto_park_processes", plain(v))
+}
+
+// RelayResponsePayloadAutoParkConfirmed answers ConfirmAutoParkIdle.
+type RelayResponsePayloadAutoParkConfirmed struct {
+	Confirmed bool    `json:"confirmed"`
+	Reason    *string `json:"reason"`
+}
+
+func (RelayResponsePayloadAutoParkConfirmed) isRelayResponsePayload() {}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadAutoParkConfirmed.
+func (v RelayResponsePayloadAutoParkConfirmed) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadAutoParkConfirmed
+	return relayAdjacentJSON("type", "data", "auto_park_confirmed", plain(v))
 }
 
 // RelayResponsePayloadSuspendReservation answers ReserveSuspendIdle: a nil
@@ -5159,6 +5261,9 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	"command_retention_updated": relayVariant[RelayResponsePayloadCommandRetentionUpdated, RelayResponsePayload](false),
 	"command_retention_state":   relayVariant[RelayResponsePayloadCommandRetentionState, RelayResponsePayload](false),
 	"idle_reservation":          relayVariant[RelayResponsePayloadIdleReservation, RelayResponsePayload](false),
+	"auto_park_reservation":     relayVariant[RelayResponsePayloadAutoParkReservation, RelayResponsePayload](false),
+	"auto_park_processes":       relayVariant[RelayResponsePayloadAutoParkProcesses, RelayResponsePayload](false),
+	"auto_park_confirmed":       relayVariant[RelayResponsePayloadAutoParkConfirmed, RelayResponsePayload](false),
 	"suspend_reservation":       relayVariant[RelayResponsePayloadSuspendReservation, RelayResponsePayload](false),
 	"quiesce_accepted":          relayVariant[RelayResponsePayloadQuiesceAccepted, RelayResponsePayload](false),
 	"hello":                     relayVariant[RelayResponsePayloadHello, RelayResponsePayload](false),

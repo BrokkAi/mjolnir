@@ -139,6 +139,14 @@ func turnOutcomeKindResult(kind TurnOutcomeKind) TurnResult {
 // of that turn. Harness questions remain authoritative when no usable
 // assessment exists.
 func (o *MaterializedTurnOutcome) RequiresInput(assessment *TurnAssessment) bool {
+	if assessment == nil {
+		if o.QuestionDismissed {
+			return false
+		}
+		if o.AssessmentAction != nil && *o.AssessmentAction == AssessmentActionAwaitInput {
+			return true
+		}
+	}
 	if assessment != nil && assessment.MatchesCompletion(o) && assessment.QuestionDismissed() {
 		return false
 	}

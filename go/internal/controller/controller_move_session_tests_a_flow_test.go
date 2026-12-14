@@ -188,6 +188,14 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	if !preparation.InPlace {
 		t.Fatal("the preparation is not in place")
 	}
+	// A parked environment owner must be eligible for a fresh profile move.
+	controller.State.Sessions.GetMut(session.ID).State = core.SessionStateParked
+	parkedInPlace, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
+	requireNoError(t, err)
+	if !parkedInPlace.InPlace {
+		t.Fatal("parked profile move must be in place")
+	}
+	controller.State.Sessions.GetMut(session.ID).State = core.SessionStateRunning
 	var relation core.SubagentRecord
 	requireNoError(t, json.Unmarshal(taSubagentJSON(session.ID, "parent", "move child", "move-child", session.CreatedAt), &relation))
 	parent := store.CheckpointTestSession("parent")

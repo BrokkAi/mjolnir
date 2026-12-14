@@ -378,43 +378,93 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Du
 // Accept a durable wake and launch the worker. Its actor observes startup
 // independently, including after daemon replacement.
 func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string) error {
-	// A park still finishing would otherwise refuse this as a second
-	// lifecycle operation; waiting for it keeps a `send_message` that raced
-	// the park from failing.
-	r.waitForSubagentPark(ctx, childSessionID)
-	r.CancelOrWaitIdleAutoSuspend(ctx, childSessionID)
+	return r.UnparkSession(ctx, childSessionID)
+}
+
+// UnparkSession joins an ongoing wake even after its record becomes Running.
+func (r *RuntimeState) UnparkSession(ctx context.Context, sessionID string) error {
+	r.waitForSubagentPark(ctx, sessionID)
+	r.CancelOrWaitIdleAutoSuspend(ctx, sessionID)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, life, _, found := r.ChildParkSnapshot(childSessionID); found && life == core.ChildLifeParked {
-		watch, err := r.startOrJoinLifecycleControlledWork(ctx, childSessionID, lifecycleKindUnpark, nil, nil, nil,
-			// A close cancels preparation or readiness observation, then
-			// settles the child through its ordinary lifecycle.
-			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWindowsWake) (daemonLifecycleResult, error) {
-				executor := newDaemonStageReportingExecutor(control.executor().WithDeadline(unparkTimeout), state, sessionID)
-				loaded, err := blocking(ctx, controller.ControllerLoad)
-				if err != nil {
-					return nil, err
-				}
-				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor, prepared); err != nil {
-					return nil, err
-				}
-				return daemonLifecycleResultDone{}, nil
-			})
-		if err != nil {
-			return err
-		}
-		defer watch.Close()
-		_, err = runtimeStateWaitLifecycleResult(ctx, watch)
-		r.removeCompletedLifecycle(watch)
-		if err != nil {
-			return err
-		}
-		r.publishRevision()
-	} else if found && life == core.ChildLifeAutoSuspended {
-		return r.resumeAutoSuspendedChild(ctx, childSessionID)
+	type wakeState struct {
+		watch         lifecycleWatch
+		child, parked bool
 	}
-	return nil
+	snapshot := withOwner(r, func(owner *runtimeStateOwner) wakeState {
+		result := wakeState{child: owner.controller().State.Subagents.ContainsKey(sessionID)}
+		if active := owner.lifecycle[sessionID]; active != nil && active.kind == lifecycleKindUnpark && active.isRunning() {
+			result.watch = active.result.Clone()
+		}
+		if record := owner.controller().State.Sessions.GetShared(sessionID); record != nil {
+			result.parked = record.State == core.SessionStateParked
+		}
+		return result
+	})
+	waking := snapshot.watch != nil
+	if waking {
+		snapshot.watch.Close()
+	}
+	if snapshot.child && !waking {
+		_, life, _, found := r.ChildParkSnapshot(sessionID)
+		if found && life == core.ChildLifeAutoSuspended {
+			return r.resumeAutoSuspendedChild(ctx, sessionID)
+		}
+		if !found || life != core.ChildLifeParked {
+			// A wake can start between the two snapshots. Join it through
+			// normal lifecycle admission, which also honors waiting people.
+			waking = withOwner(r, func(owner *runtimeStateOwner) bool {
+				active := owner.lifecycle[sessionID]
+				return active != nil && active.kind == lifecycleKindUnpark && active.isRunning()
+			})
+			if !waking {
+				return nil
+			}
+		}
+	} else if !snapshot.child && !snapshot.parked && !waking {
+		return nil
+	}
+	watch, err := r.startOrJoinLifecycleControlledWork(ctx, sessionID, lifecycleKindUnpark, nil, nil, nil, unparkWorkerWork(snapshot.child))
+	if err != nil {
+		return err
+	}
+	defer watch.Close()
+	_, err = runtimeStateWaitLifecycleResult(ctx, watch)
+	r.removeCompletedLifecycle(watch)
+	if err == nil {
+		r.publishRevision()
+	}
+	return err
+}
+
+func unparkWorkerWork(child bool) lifecycleWork {
+	return func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWindowsWake) (daemonLifecycleResult, error) {
+		executor := newDaemonStageReportingExecutor(control.executor().WithDeadline(unparkTimeout), state, sessionID)
+		loaded, err := blocking(ctx, controller.ControllerLoad)
+		if err != nil {
+			return nil, err
+		}
+		if child {
+			err = loaded.UnparkSubagentWorker(ctx, &admission, sessionID, nil, &executor, prepared)
+		} else {
+			err = loaded.UnparkTopLevelWorker(ctx, &admission, sessionID, &executor, prepared)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return daemonLifecycleResultDone{}, nil
+	}
+}
+
+// EnsureSessionAwakeForInput holds housekeeping off until input is accepted.
+func (r *RuntimeState) EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (func(), error) {
+	release := r.HoldSessionInput(sessionID)
+	if err := r.UnparkSession(ctx, sessionID); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // ChildParkSnapshot is the child's record, its `ChildLife`, and whether
@@ -485,6 +535,11 @@ func (r *RuntimeState) waitForSubagentPark(ctx context.Context, childSessionID s
 // lifecycle, so a park either finishes before the wake (which then starts the
 // child again) or sees the hold.
 func (r *RuntimeState) HoldChildInput(child string) func() {
+	return r.HoldSessionInput(child)
+}
+
+// HoldSessionInput prevents a housekeeping park while input is routed.
+func (r *RuntimeState) HoldSessionInput(child string) func() {
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		if owner.inputRouting == nil {
 			owner.inputRouting = map[string]int{}
@@ -515,4 +570,56 @@ func (r *RuntimeState) childInputRouting(child string) bool {
 func (r *runtimeStateOwner) subagentParkRunning(child string) bool {
 	active, ok := r.lifecycle[child]
 	return ok && active.kind == lifecycleKindPark && active.isRunning()
+}
+
+// ParkIdleTopLevelSession serializes a housekeeping park with input and lifecycle work.
+func (r *RuntimeState) ParkIdleTopLevelSession(ctx context.Context, sessionID string, minIdleMs int64) (controller.TopLevelParkOutcome, error) {
+	result, err := r.runHousekeepingPark(ctx, sessionID, func(ctx context.Context, state *RuntimeState, id string, _ LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+		minutes := withOwner(state, func(owner *runtimeStateOwner) uint32 {
+			if owner.controller().State.Subagents.ContainsKey(id) {
+				return 0
+			}
+			return owner.controller().Config.Advanced.IdleParkAfterMinutes
+		})
+		if minutes == 0 || state.childInputRouting(id) {
+			return daemonLifecycleResultTopLevelPark{value: controller.TopLevelParkOutcome{Skipped: true}}, nil
+		}
+		pending, err := blocking(ctx, func() (*store.StartupDelivery, error) { return store.NextStartupDelivery(id) })
+		if err != nil {
+			return nil, err
+		}
+		if pending != nil {
+			return daemonLifecycleResultTopLevelPark{value: controller.TopLevelParkOutcome{Skipped: true}}, nil
+		}
+		mail, err := blocking(ctx, func() ([]store.MailboxOutboxEntry, error) {
+			return store.DeliverableMailboxEventsForTargets([]string{id}, int(^uint(0)>>1))
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range mail {
+			if row.Unpark {
+				return daemonLifecycleResultTopLevelPark{value: controller.TopLevelParkOutcome{Skipped: true}}, nil
+			}
+		}
+		loaded, err := blocking(ctx, controller.ControllerLoad)
+		if err != nil {
+			return nil, err
+		}
+		executor := core.CancellableProcessExecutorWithTimeout(parkTimeout)
+		outcome, err := loaded.ParkIdleTopLevelWorker(ctx, &admission, id, max(minIdleMs, int64(minutes)*60_000), executor, &state.sessionManager)
+		if err != nil {
+			return nil, err
+		}
+		return daemonLifecycleResultTopLevelPark{value: outcome}, nil
+	})
+	if err != nil {
+		var deferred *parkDeferred
+		if errors.As(err, &deferred) {
+			return controller.TopLevelParkOutcome{Busy: &controller.TopLevelParkBusy{Reason: "lifecycle busy"}}, nil
+		}
+		return controller.TopLevelParkOutcome{}, err
+	}
+	r.publishRevision()
+	return result.(daemonLifecycleResultTopLevelPark).value, nil
 }

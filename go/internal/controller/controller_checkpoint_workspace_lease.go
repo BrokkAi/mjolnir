@@ -509,3 +509,108 @@ func (i *IdleWorkspaceLease) Release(ctx context.Context) error {
 func checkpointBarrierIsReady(snapshot *core.ManagedSessionSnapshot, commandID string) bool {
 	return sessionruntime.CheckpointBarrierReadyOn(snapshot.Operational.Get(), commandID)
 }
+
+// IdleAutoParkLeaseResult either owns a sealed lease or describes a deferral.
+type IdleAutoParkLeaseResult struct {
+	Lease               *IdleWorkspaceLease
+	RetryAfterMs        *int64
+	Reason              string
+	UnsupportedProtocol bool
+}
+
+// AcquireForIdleAutoPark takes the worker's protocol-120 reservation and seals
+// its admission only after the off-writer process scan has completed.
+func AcquireForIdleAutoPark(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, harness core.HarnessKind, minIdleMs int64) (IdleAutoParkLeaseResult, error) {
+	owner, err := store.WorkerPermitAcquire(ctx, handle.ID(), admission)
+	if err != nil {
+		return IdleAutoParkLeaseResult{}, err
+	}
+	kept := false
+	defer func() {
+		if !kept {
+			owner.Release()
+		}
+	}()
+	result, err := withTimeout(ctx, idleWorkerReservationTimeout, "idle auto-park reservation timed out; worker was left running", func(ctx context.Context) (IdleAutoParkLeaseResult, error) {
+		lease, err := handle.LeaseIdleConnection(ctx, harness, core.WorkerReplacementIdlePark, admission)
+		if err != nil {
+			return IdleAutoParkLeaseResult{}, err
+		}
+		if lease == nil {
+			return IdleAutoParkLeaseResult{Reason: "session is busy"}, nil
+		}
+		transferred := false
+		defer func() {
+			if !transferred {
+				lease.Close()
+			}
+		}()
+		conn := lease.ConnectionMut()
+		if conn.ProtocolVersion() < core.RelayProtocolIdleAutoPark || conn.OperationalState().HarnessPreparationFailed() {
+			return IdleAutoParkLeaseResult{UnsupportedProtocol: true}, nil
+		}
+		commandID, err := core.NewCommandID("idle-auto-park")
+		if err != nil {
+			return IdleAutoParkLeaseResult{}, err
+		}
+		reservation, err := conn.ReserveAutoParkIdle(ctx, commandID, minIdleMs)
+		if err != nil {
+			return IdleAutoParkLeaseResult{}, err
+		}
+		if reservation.Ordinal == nil || reservation.RetryAfterMs != nil {
+			result := IdleAutoParkLeaseResult{RetryAfterMs: reservation.RetryAfterMs}
+			if reservation.BusyReason != nil {
+				result.Reason = *reservation.BusyReason
+			}
+			return result, nil
+		}
+		var cursor core.RelayCursor
+		for {
+			snapshot, err := conn.Sync(ctx)
+			if err != nil {
+				return IdleAutoParkLeaseResult{}, err
+			}
+			if checkpointBarrierIsReady(&snapshot, commandID) {
+				cursor = *snapshot.Operational.Get().CheckpointReady
+				if err := validateCheckpointBarrierSnapshot(&snapshot, commandID, &cursor); err != nil {
+					if CheckpointWasDeferred(err) {
+						return IdleAutoParkLeaseResult{Reason: err.Error()}, nil
+					}
+					return IdleAutoParkLeaseResult{}, err
+				}
+				break
+			}
+			if err := sleepWithContext(ctx, 25*time.Millisecond); err != nil {
+				return IdleAutoParkLeaseResult{}, err
+			}
+		}
+		processes, err := conn.CheckAutoParkProcesses(ctx, commandID)
+		if err != nil {
+			return IdleAutoParkLeaseResult{}, err
+		}
+		if !processes.Clean || processes.LaunchReadyMs == nil {
+			result := IdleAutoParkLeaseResult{Reason: "process scan did not establish a clean launch"}
+			if processes.Reason != nil {
+				result.Reason = *processes.Reason
+			}
+			return result, nil
+		}
+		confirmed, err := conn.ConfirmAutoParkIdle(ctx, commandID, cursor.Ordinal, *processes.LaunchReadyMs)
+		if err != nil {
+			return IdleAutoParkLeaseResult{}, err
+		}
+		if !confirmed.Confirmed {
+			result := IdleAutoParkLeaseResult{Reason: "auto-park confirmation rejected"}
+			if confirmed.Reason != nil {
+				result.Reason = *confirmed.Reason
+			}
+			return result, nil
+		}
+		transferred = true
+		return IdleAutoParkLeaseResult{Lease: &IdleWorkspaceLease{lease: lease, commandID: commandID, harness: harness, replacement: core.WorkerReplacementIdlePark, readyCursor: cursor, workerOwner: owner}}, nil
+	})
+	if err == nil && result.Lease != nil {
+		kept = true
+	}
+	return result, err
+}
