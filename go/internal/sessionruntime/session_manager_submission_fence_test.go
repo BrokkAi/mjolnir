@@ -722,3 +722,57 @@ func TestReconnectSkipsNotificationPruningWhenFenceLookupFails(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestActorDurableCommandAdmission(t *testing.T) {
+	const child = "MJ_TEST_ACTOR_DURABLE_COMMAND_ADMISSION"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestActorDurableCommandAdmission")
+		return
+	}
+	ctx := context.Background()
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	root := smRelayRoot(t)
+	opened, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := &lockedRelay{relay: opened}
+	target := LeasedRelayTarget(root)
+	relayClient, peer := relayAckRacePeer(t, relay, nil)
+	connection, err := connectStandaloneInner(ctx, &target, relayClient, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { connection.Close(); <-peer }()
+	db, err := sql.Open("sqlite", store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES (?1,'completed',60,'{"accepted_ordinal":37}')`, core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES (?1,'user:legacy',61,1,1,'{}')`, core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
+	}
+	latest := func() uint64 { relay.mu.Lock(); defer relay.mu.Unlock(); return relay.relay.LatestOrdinal() }
+	before := latest()
+	gate := core.NewRecoveryGate()
+	var repairWaiting *core.RefusalCause
+	ordinal, err := SubmitActorCommand(ctx, gate, &target, &connection, "completed", smPrompt("duplicate"), &repairWaiting)
+	if err != nil || ordinal != 37 {
+		t.Fatalf("completed: ordinal %d, error %v", ordinal, err)
+	}
+	_, err = SubmitActorCommand(ctx, gate, &target, &connection, "legacy", smPrompt("duplicate"), &repairWaiting)
+	if !IsFinalRejection(err) {
+		t.Fatalf("legacy: expected final rejection, got %v", err)
+	}
+	if connection == nil || submissionDropsConnection(err) {
+		t.Fatal("rejection dropped connection")
+	}
+	if got := latest(); got != before {
+		t.Fatalf("worker ordinal changed from %d to %d", before, got)
+	}
+}

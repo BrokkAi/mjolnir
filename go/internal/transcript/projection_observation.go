@@ -1309,7 +1309,7 @@ func deliveredMessages(index *ProjectionIndex, delivery *core.RelayEvent, events
 }
 
 func userShellItemID(commandID string) string {
-	return "shell:" + commandID
+	return core.UserShellItemPrefix + commandID
 }
 
 // clearContextQueuedItemID is the stable id of the transcript row that
@@ -1317,7 +1317,7 @@ func userShellItemID(commandID string) string {
 // command id, so the command's own completion can read back the acceptance
 // ordinal the row's position carries without a full transcript walk.
 func clearContextQueuedItemID(commandID string) string {
-	return "clear-queued:" + commandID
+	return core.ClearContextQueuedItemPrefix + commandID
 }
 
 // PlanProposalItemID is the stable id of the captured plan proposal created

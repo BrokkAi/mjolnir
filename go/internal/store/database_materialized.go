@@ -726,43 +726,98 @@ func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, err
 		return 0, false, err
 	}
 	defer done()
-	fields, err := readMaterializedSessionFields(connection, sessionID)
+	state, err := loadPromptAcceptanceStateWith(connection, sessionID, commandID)
 	if err != nil {
 		return 0, false, err
+	}
+	switch state := state.(type) {
+	case CommandSubmissionStateAccepted:
+		return state.Value, true, nil
+	case CommandSubmissionStateDeliveredWithoutOrdinal:
+		return 0, false, errors.New(DeliveredWithoutOrdinalMessage)
+	case CommandSubmissionStatePending:
+		return 0, false, nil
+	}
+	panic("unexpected prompt acceptance state")
+}
+
+func loadPromptAcceptanceStateWith(connection Queryer, sessionID, commandID string) (CommandSubmissionState, error) {
+	fields, err := readMaterializedSessionFields(connection, sessionID)
+	if err != nil {
+		return nil, err
 	}
 	if fields != nil {
 		if turn := fields.activeTurn; turn != nil && turn.CommandID == commandID {
 			if turn.AcceptedOrdinal == nil {
-				return 0, false, errors.New("accepted prompt has no acceptance ordinal")
+				return CommandSubmissionStateDeliveredWithoutOrdinal{}, nil
 			}
-			return *turn.AcceptedOrdinal, true, nil
+			return CommandSubmissionStateAccepted{Value: *turn.AcceptedOrdinal}, nil
 		}
 		if turn := fields.lastTurnOutcome; turn != nil && turn.CommandID == commandID {
 			if turn.AcceptedOrdinal == nil {
-				return 0, false, errors.New("completed prompt has no acceptance ordinal")
+				return CommandSubmissionStateDeliveredWithoutOrdinal{}, nil
 			}
-			return *turn.AcceptedOrdinal, true, nil
+			return CommandSubmissionStateAccepted{Value: *turn.AcceptedOrdinal}, nil
 		}
 	}
-	var ordinal *uint64
-	err = connection.QueryRow(`SELECT accepted_ordinal FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2
-         UNION ALL SELECT json_extract(body, '$.accepted_ordinal') FROM session_turn_usage
-         WHERE session_id=?1 AND command_id=?2 LIMIT 1`, sessionID, commandID).Scan(&ordinal)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, false, err
+	var ordinal uint64
+	err = connection.QueryRow(`SELECT accepted_ordinal FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2 AND accepted_ordinal IS NOT NULL
+		UNION ALL SELECT json_extract(body, '$.accepted_ordinal') FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND json_extract(body, '$.accepted_ordinal') IS NOT NULL
+		UNION ALL SELECT position FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?3 LIMIT 1`, sessionID, commandID, core.ClearContextQueuedItemPrefix+commandID).Scan(&ordinal)
+	if err == nil {
+		return CommandSubmissionStateAccepted{Value: ordinal}, nil
 	}
-	if ordinal != nil {
-		return *ordinal, true, nil
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
 	}
-	var started bool
-	if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id IN (?2, ?3))",
-		sessionID, "user:"+commandID, core.ContextBoundaryPrefix+commandID).Scan(&started); err != nil {
-		return 0, false, err
+	var delivered bool
+	err = connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2
+		UNION ALL SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2
+		UNION ALL SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id IN (?3, ?4, ?5))`, sessionID, commandID, "user:"+commandID, core.HarnessTurnItemPrefix+commandID, core.ContextBoundaryPrefix+commandID).Scan(&delivered)
+	if err != nil {
+		return nil, err
 	}
-	if started {
-		return 0, false, errors.New("input was delivered but its acceptance ordinal is unavailable; refusing to send it twice")
+	if delivered {
+		return CommandSubmissionStateDeliveredWithoutOrdinal{}, nil
 	}
-	return 0, false, nil
+	return CommandSubmissionStatePending{}, nil
+}
+
+func loadCommandAcceptanceStateWith(connection Queryer, sessionID, commandID string, command core.RelayCommand) (CommandSubmissionState, error) {
+	if command == nil || commandID == "" {
+		return nil, nil
+	}
+	if _, ok := core.RelayCommandPromptBlocks(command); ok {
+		return loadPromptAcceptanceStateWith(connection, sessionID, commandID)
+	}
+	var id string
+	clear := false
+	switch command.(type) {
+	case core.RelayCommandClearContext:
+		id, clear = core.ClearContextQueuedItemPrefix+commandID, true
+	case core.RelayCommandRunUserShell:
+		id = core.UserShellItemPrefix + commandID
+	default:
+		return nil, nil
+	}
+	var ordinal uint64
+	err := connection.QueryRow("SELECT position FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2", sessionID, id).Scan(&ordinal)
+	if err == nil {
+		return CommandSubmissionStateAccepted{Value: ordinal}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if clear {
+		var delivered bool
+		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2)", sessionID, core.ContextBoundaryPrefix+commandID).Scan(&delivered); err != nil {
+			return nil, err
+		}
+		if delivered {
+			return CommandSubmissionStateDeliveredWithoutOrdinal{}, nil
+		}
+	}
+	return CommandSubmissionStatePending{}, nil
 }
 
 // LoadMaterializedAgentMessageThrough is the newest agent message whose

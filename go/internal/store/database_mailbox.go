@@ -40,6 +40,21 @@ func (MailboxSubmissionStateDiscarded) isMailboxSubmissionState() {}
 func (MailboxSubmissionStateFailed) isMailboxSubmissionState()    {}
 func (MailboxSubmissionStateUncertain) isMailboxSubmissionState() {}
 
+// CommandSubmissionState describes durable evidence of a command's acceptance.
+//
+//sumtype:decl
+type CommandSubmissionState interface{ isCommandSubmissionState() }
+
+type CommandSubmissionStatePending struct{}
+type CommandSubmissionStateAccepted struct{ Value uint64 }
+type CommandSubmissionStateDeliveredWithoutOrdinal struct{}
+
+func (CommandSubmissionStatePending) isCommandSubmissionState()                 {}
+func (CommandSubmissionStateAccepted) isCommandSubmissionState()                {}
+func (CommandSubmissionStateDeliveredWithoutOrdinal) isCommandSubmissionState() {}
+
+const DeliveredWithoutOrdinalMessage = "input was delivered but its acceptance ordinal is unavailable; refusing to send it twice"
+
 // ActorSubmissionSnapshot is what one read transaction saw of a session and,
 // optionally, one of its mailbox events.
 type ActorSubmissionSnapshot struct {
@@ -50,11 +65,17 @@ type ActorSubmissionSnapshot struct {
 	ResumeWithParent bool
 	AutoSuspended    bool
 	Mailbox          MailboxSubmissionState
+	Command          CommandSubmissionState
 }
 
 // ActorSubmissionCheck reads the session and the optional mailbox event in
 // one transaction.
 func ActorSubmissionCheck(sessionID string, mailboxEventKey *string) (ActorSubmissionSnapshot, error) {
+	return ActorSubmissionCheckForCommand(sessionID, mailboxEventKey, "", nil)
+}
+
+// ActorSubmissionCheckForCommand reads lifecycle and durable acceptance in one snapshot.
+func ActorSubmissionCheckForCommand(sessionID string, mailboxEventKey *string, commandID string, command core.RelayCommand) (ActorSubmissionSnapshot, error) {
 	var snapshot ActorSubmissionSnapshot
 	connection, err := openReader(DatabasePath())
 	if err != nil {
@@ -117,6 +138,10 @@ func ActorSubmissionCheck(sessionID string, mailboxEventKey *string) (ActorSubmi
 		default:
 			snapshot.Mailbox = MailboxSubmissionStatePending{}
 		}
+	}
+	snapshot.Command, err = loadCommandAcceptanceStateWith(tx, sessionID, commandID, command)
+	if err != nil {
+		return snapshot, err
 	}
 	snapshot.IsSubagent = isSubagent
 	snapshot.ResumeWithParent = isSubagent && resume
