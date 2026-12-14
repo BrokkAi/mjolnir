@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // DefaultImage is the session image used when nothing names another. Session
@@ -114,6 +115,13 @@ func ResumeCompatibilityWithCheckout(
 			if previousLocal == targetLocal {
 				return ResumePlanInPlace, nil
 			}
+			if previousLocal {
+				return 0, errors.New(l10n.F("this session opens %s on this machine; resume it on a local bare target", directory))
+			}
+			previousTarget, err := ManagedWorktreeTarget(previous)
+			if err == nil {
+				return 0, errors.New(l10n.F("this session opens %s on %s; resume it on a bare target on that host", directory, managedWorktreeLocation(previousTarget)))
+			}
 			return 0, fmt.Errorf("this session opens %s directly on its host; resume it on the same kind of bare target", directory)
 		}
 		if session.Project != nil && session.Project.PrimaryIsPlainDirectory() {
@@ -125,6 +133,10 @@ func ResumeCompatibilityWithCheckout(
 		// needs Git, so the conversion plan decides that, not the picker.
 		if previousLocal {
 			return ResumePlanRawToWorkspace, nil
+		}
+		previousTarget, err := ManagedWorktreeTarget(previous)
+		if err == nil {
+			return 0, errors.New(l10n.F("this session opens %s on %s; resume it on a bare target on that host", directory, managedWorktreeLocation(previousTarget)))
 		}
 		return 0, fmt.Errorf("this session opens %s on an SSH host; resume it on a bare target there", directory)
 	}

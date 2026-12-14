@@ -540,7 +540,7 @@ func TestASessionThatOpensASubdirectoryOfItsWorktreeCannotConvert(t *testing.T) 
 	}
 }
 
-func TestUnmanagedRawSessionsRequireTheSameBareTargetKind(t *testing.T) {
+func TestUnmanagedRawSessionsExplainWhereTheyCanResume(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 	local := RawSessionOn("local-bare", "/home/dev/project")
 	remote := RawSessionOn("ssh-bare", "/srv/project")
@@ -554,13 +554,18 @@ func TestUnmanagedRawSessionsRequireTheSameBareTargetKind(t *testing.T) {
 	for _, row := range []struct {
 		session *core.SessionRecord
 		target  string
-	}{{&local, "ssh-bare"}, {&remote, "local-bare"}} {
+		want    string
+	}{
+		{&local, "ssh-bare", "this session opens /home/dev/project on this machine; resume it on a local bare target"},
+		{&remote, "local-bare", "this session opens /srv/project on dev@builder; resume it on a bare target on that host"},
+		{&remote, "podman", "this session opens /srv/project on dev@builder; resume it on a bare target on that host"},
+	} {
 		_, err := client.ResumeCompatibility(row.session, &config, row.target)
 		if err == nil {
 			t.Fatalf("a raw session resumed on %s", row.target)
 		}
-		if reason := err.Error(); !strings.Contains(reason, "directly on its host") {
-			t.Fatalf("%s", reason)
+		if reason := err.Error(); reason != row.want {
+			t.Fatalf("reason = %q, want %q", reason, row.want)
 		}
 	}
 }

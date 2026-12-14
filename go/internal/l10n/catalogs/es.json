@@ -5125,6 +5125,8 @@
     "this session has no turn to cancel": "esta sesión no tiene ningún turno que cancelar",
     "this session is active": "esta sesión está activa",
     "this session is not ready to take a prompt after %d seconds; check `mj sessions` for its startup or lifecycle operation before trying again": "esta sesión no está lista para recibir un prompt después de %d segundos; consulta `mj sessions` para ver su operación de inicio o de ciclo de vida antes de volver a intentarlo",
+    "this session opens %s on %s; resume it on a bare target on that host": "esta sesión abre %s en %s; reanúdala en un destino bare de ese host",
+    "this session opens %s on this machine; resume it on a local bare target": "esta sesión abre %s en esta máquina; reanúdala en un destino bare local",
     "this session records no %s; name one in the request": "esta sesión no tiene registrado %s; indícalo en la solicitud",
     "this session's agent offers no settings right now": "el agente de esta sesión no ofrece ninguna configuración por ahora",
     "this session's worker predates file attachments; restart the session to attach files": "el worker de esta sesión es anterior a los archivos adjuntos; reinicia la sesión para adjuntar archivos",

@@ -23840,6 +23840,16 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "this session opens %s on %s; resume it on a bare target on that host": {
+      "in": [
+        "internal/client/target.go"
+      ]
+    },
+    "this session opens %s on this machine; resume it on a local bare target": {
+      "in": [
+        "internal/client/target.go"
+      ]
+    },
     "this session records no %s; name one in the request": {
       "in": [
         "internal/server/server_api_sessions.go"
