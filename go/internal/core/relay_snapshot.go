@@ -246,6 +246,20 @@ func RelayCommandIsRelayLocal(command RelayCommand) bool {
 	}
 }
 
+// RelayCommandNeedsRetryFinish reports whether a non-terminal duplicate
+// submit must still reach the worker so it can resume relay-local completion.
+func RelayCommandNeedsRetryFinish(command RelayCommand) bool {
+	if RelayCommandIsRelayLocal(command) {
+		return true
+	}
+	switch command.(type) {
+	case RelayCommandCancelTurn, RelayCommandCancelTurnTarget:
+		return true
+	default:
+		return false
+	}
+}
+
 func RelayCommandIsEffectfulACP(command RelayCommand) bool {
 	switch command.(type) {
 	case RelayCommandClearContext, RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp,
@@ -1907,6 +1921,31 @@ func RelayCommandsEqual(a, b RelayCommand) bool {
 	}
 	right, err := relayCommandCanonicalJSON(b)
 	return err == nil && bytes.Equal(left, right)
+}
+
+// NormalizeRelayCommand applies the worker's context-command normalization so
+// command identity comparisons match what the worker accepts.
+func NormalizeRelayCommand(command RelayCommand) RelayCommand {
+	if prompt, ok := command.(RelayCommandPrompt); ok && len(prompt.Prompt) == 1 {
+		if maintenance, args, isContext := ContextCommandOf(prompt.Prompt); isContext {
+			if maintenance == ContextCommandClear && args == "" {
+				return RelayCommandClearContext{}
+			}
+			if maintenance == ContextCommandCompact {
+				text := "/compact"
+				if args != "" {
+					text += " " + args
+				}
+				return RelayCommandPrompt{Prompt: []acpschema.ContentBlock{relayTextBlock(text)}}
+			}
+		}
+	}
+	return command
+}
+
+// RelayCommandIdentityDigest identifies a command after worker context normalization.
+func RelayCommandIdentityDigest(command RelayCommand) (string, error) {
+	return relayCommandDigest(NormalizeRelayCommand(command))
 }
 
 func relayCommandDigest(command RelayCommand) (string, error) {

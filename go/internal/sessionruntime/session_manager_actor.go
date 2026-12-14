@@ -2810,11 +2810,14 @@ func SubmitActorCommand(ctx context.Context, gate *core.RecoveryGate, target *se
 			}
 			sessionID := target.SessionID
 			var key *string
+			var checkCommandID string
+			var checkCommand core.RelayCommand
 			if !beforeConnect {
 				key = mailboxKey
+				checkCommandID, checkCommand = commandID, command
 			}
 			reading := core.SpawnBlocking(func() async.Result[store.ActorSubmissionSnapshot] {
-				snapshot, err := store.ActorSubmissionCheck(sessionID, key)
+				snapshot, err := store.ActorSubmissionCheckForCommand(sessionID, key, checkCommandID, checkCommand)
 				return async.Result[store.ActorSubmissionSnapshot]{Value: snapshot, Err: err}
 			})
 			read, err := reading.Join(ctx)
@@ -2845,6 +2848,19 @@ func SubmitActorCommand(ctx context.Context, gate *core.RecoveryGate, target *se
 						prior = *firstError
 					}
 					return 0, fmt.Errorf("relay command %s prevented by mailbox state (%s) after: %s", commandID, mailboxSubmissionStateDebug(status), prior)
+				}
+			}
+			if snapshot.Command != nil {
+				switch status := snapshot.Command.(type) {
+				case store.CommandSubmissionStateAccepted:
+					return status.Value, nil
+				case store.CommandSubmissionStateUnverifiable:
+					return 0, &RelayRejected{Err: core.RelayProtocolError{Code: core.RelayErrorCodeInvalidState, Retryable: false, Message: store.UnverifiableLegacyCommandMessage}}
+				case store.CommandSubmissionStateConflict:
+					return 0, &RelayRejected{Err: core.RelayProtocolError{Code: core.RelayErrorCodeInvalidRequest, Retryable: false, Message: store.CommandIDConflictMessage}}
+				case store.CommandSubmissionStatePending:
+				case store.CommandSubmissionStateDeliveredWithoutOrdinal:
+					return 0, &RelayRejected{Err: core.RelayProtocolError{Code: core.RelayErrorCodeInvalidState, Retryable: false, Message: store.DeliveredWithoutOrdinalMessage}}
 				}
 			}
 			if !beforeConnect && mailboxKey != nil {

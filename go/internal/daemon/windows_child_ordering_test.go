@@ -15,11 +15,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+// installWindowsOrderingSSH makes the shared-connection check behave like ssh
+// before dispatching the test-specific remote commands.
+func installWindowsOrderingSSH(t *testing.T, bin, script string) {
+	t.Helper()
+	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDirectory, Directory: core.ShortTempDir(t)})
+	t.Cleanup(func() { core.SetSSHConnectionSharingForTest(nil) })
+	script = strings.Replace(script, "#!/bin/sh\n", "#!/bin/sh\ncase \" $* \" in *\" -O check \"*) exit 0 ;; esac\n", 1)
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
 
 // releaseFakeSSH runs before the test directory is removed, including on failure.
 func releaseFakeSSH(t *testing.T, release, entered, exited, pidPath string) {
@@ -75,10 +89,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -185,10 +196,7 @@ case "$*" in
  *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done; exit 255;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -295,10 +303,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -453,10 +458,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -555,10 +557,7 @@ func TestWindowsOwnedOrchestratorRefusedBeforeRegistration(t *testing.T) {
 : > "$MJ_ORCHESTRATOR_SSH_CALLED"
 exit 1
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
 	config := core.DefaultConfig()
 	config.Targets["win"] = win
@@ -624,10 +623,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -740,10 +736,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -788,13 +781,19 @@ esac
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var launches atomic.Int32
-	watch, err := state.startOrJoinLifecycle(ctx, child.ID, lifecycleKindUnpark, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+	acceptance, acceptanceWatch := async.NewWatch(&async.Result[struct{}]{})
+	defer acceptance.Close()
+	start := lifecycleStart{origin: core.LifecycleOriginAutomatic, phase: lifecyclePhaseExecuting{}}
+	started, err := state.admitLifecycleMode(ctx, child.ID, lifecycleKindUnpark, start, acceptanceWatch, admissionModeReplay, false, boxedLifecycleWork(func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 		launches.Add(1)
 		return daemonLifecycleResultDone{}, nil
-	})
+	}))
 	if err != nil {
+		acceptanceWatch.Close()
 		t.Fatal(err)
 	}
+	defer started.acceptance.Close()
+	watch := started.result
 	defer watch.Close()
 	cleanupWatch := watch.Clone()
 	t.Cleanup(func() {
@@ -810,16 +809,49 @@ esac
 		}
 	})
 	pollDaemonTest(t, daemonTestWait, "joined Windows preparation", func() bool { _, err := os.Stat(marker); return err == nil })
+	// A queued person's request still takes precedence over automatic wakes.
+	person := &lifecycleTicket{origin: core.LifecycleOriginPerson}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.lifecycleIntents[child.ID] = append(owner.lifecycleIntents[child.ID], person)
+		return struct{}{}
+	})
+	err = state.UnparkSubagent(ctx, child.ID)
+	(&lifecycleIntent{state: state, sessionID: child.ID, ticket: person}).Drop()
+	if err == nil || !strings.Contains(err.Error(), "a person's lifecycle request is waiting") {
+		t.Fatalf("wake with a person waiting: %v", err)
+	}
+	// Hold an automatic admission ticket at the registry boundary while the
+	// other wakes arrive. It must not be mistaken for a person's request.
+	ticket := &lifecycleTicket{origin: core.LifecycleOriginAutomatic}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.lifecycleIntents[child.ID] = append(owner.lifecycleIntents[child.ID], ticket)
+		return struct{}{}
+	})
+	intent := &lifecycleIntent{state: state, sessionID: child.ID, ticket: ticket}
+	defer intent.Drop()
 	firstCtx, cancelFirst := context.WithCancel(ctx)
 	defer cancelFirst()
 	first, second := make(chan error, 1), make(chan error, 1)
+	baseline := acceptance.ReceiverCount()
 	go func() { first <- state.UnparkSubagent(firstCtx, child.ID) }()
+	pollDaemonTest(t, daemonTestWait, "first wake joins lifecycle", func() bool {
+		select {
+		case err := <-first:
+			t.Fatalf("first wake returned early: %v", err)
+		default:
+		}
+		return acceptance.ReceiverCount() > baseline
+	})
+	baseline = acceptance.ReceiverCount()
 	go func() { second <- state.UnparkSubagent(ctx, child.ID) }()
-	select {
-	case err := <-second:
-		t.Fatalf("joined wake returned early: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
+	pollDaemonTest(t, daemonTestWait, "second wake joins lifecycle", func() bool {
+		select {
+		case err := <-second:
+			t.Fatalf("second wake returned early: %v", err)
+		default:
+		}
+		return acceptance.ReceiverCount() > baseline
+	})
 	cancelFirst()
 	select {
 	case err := <-first:
@@ -875,10 +907,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -949,10 +978,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -1061,10 +1087,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -1179,10 +1202,7 @@ printf '%s' "$$" > "$MJ_CLOSE_RETRY_PID"
 : > "$MJ_CLOSE_RETRY_MARKER"
 exec sleep 60
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
 	config := core.DefaultConfig()
 	config.Targets["win"] = win
@@ -1305,10 +1325,7 @@ case "$*" in
  *) exit 1;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
 	config := core.DefaultConfig()
 	config.Targets["win"] = win
@@ -1370,10 +1387,7 @@ case "$*" in
  *) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -1471,10 +1485,7 @@ case "$*" in
  *) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -1597,10 +1608,7 @@ func TestWindowsWakeWithMissingPinnedWorkerGivesNeutralGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := "#!/bin/sh\nprintf 'MJOLNIR-SSH-SESSION-STARTED\\nAMD64\\n'\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
 		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Error: "no worker at daemon startup"},
 	}})

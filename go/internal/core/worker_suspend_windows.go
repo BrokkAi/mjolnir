@@ -42,3 +42,12 @@ func workerIdentityIsAlive(w WorkerIdentity) (bool, error) {
 	}
 	return exit.HighDateTime == 0 && exit.LowDateTime == 0, nil
 }
+
+// WindowsWorkerIdentity parses the birth identity published in a worker's control record.
+func WindowsWorkerIdentity(pid uint32, birth string) (WorkerIdentity, error) {
+	start, ok := parseWindowsBirthFiletime(birth)
+	if !ok || pid == 0 || start == 0 {
+		return WorkerIdentity{}, errors.New("invalid Windows worker process identity")
+	}
+	return WorkerIdentity{Pid: pid, Start: start}, nil
+}

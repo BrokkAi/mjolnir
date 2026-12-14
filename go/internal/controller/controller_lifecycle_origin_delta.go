@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -643,31 +644,7 @@ func (o *originDeltaSuspend) requestStop(executor core.CommandExecutor) error {
 	} else if present {
 		return nil
 	}
-	args := []string{
-		o.root + "/hel",
-		"worker",
-		"quiesce",
-		"--root",
-		o.root,
-		"--operation",
-		o.operation,
-		"--checkout",
-		o.checkout,
-	}
-	for _, id := range o.childSessions {
-		args = append(args, "--child-session", id)
-	}
-	command, err := core.CommandOnLocator(
-		core.SshTrafficClassControl,
-		&o.backend,
-		o.sessionID,
-		args,
-		"request managed checkout process quiescence",
-	)
-	if err != nil {
-		return err
-	}
-	if _, deliveryErr := targets.ExecuteChecked(executor, command); deliveryErr != nil {
+	if deliveryErr := targets.OperationsFor(&o.backend, workerstaging.ControlWorker{}).RequestSuspendQuiescence(executor, o.sessionID, o.root, o.operation, o.checkout, o.childSessions, worker.RequestSuspend); deliveryErr != nil {
 		expected := o.captureScope()
 		// Delivery can fail after the worker's durable request is written.
 		request, present, readback := readWire[core.SuspendRequest](&o.backend, o.sessionID, o.root, core.WorkerSuspendRequest, executor)

@@ -269,6 +269,19 @@ type MaterializedConfigResult struct {
 	Value    *string
 }
 
+// MaterializedAcceptedCommand records a command's durable relay identity.
+type MaterializedAcceptedCommand struct {
+	CommandID       string
+	AcceptedOrdinal uint64
+	CommandDigest   string
+}
+
+// MaterializedCompletedCommand records the event that made a command terminal.
+type MaterializedCompletedCommand struct {
+	CommandID       string
+	TerminalOrdinal uint64
+}
+
 // MaterializedSessionMutation is the changes derived from one relay event.
 // nil leaves a scalar untouched; the double pointer on SessionTitle permits
 // explicitly clearing it.
@@ -302,6 +315,8 @@ type MaterializedSessionMutation struct {
 	LastTurnOutcome   *MaterializedTurnOutcome
 	LastCommandResult *CommandResult
 	ConfigResults     []MaterializedConfigResult
+	AcceptedCommands  []MaterializedAcceptedCommand
+	CompletedCommands []MaterializedCompletedCommand
 	ProviderCost      *ProviderCost
 	APIEvents         []ApiEventData
 }
