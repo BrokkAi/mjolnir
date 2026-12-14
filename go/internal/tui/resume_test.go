@@ -36,7 +36,7 @@ var (
 // daemon has answered with the stopped sessions in it.
 func resumeMergedRows(config *core.Config, state *core.StateState, profiles []ImportProfileOption, wiki []client.WikiRow) []ResumeRow {
 	history := resumeHistoryFrom(resumeCandidatesFor(config, state))
-	return mergedResumeRows(config, state, HistoryLoadLoaded{Value: &history}, profiles, wiki)
+	return mergedResumeRows(config, state, HistoryLoadLoaded{Value: &history}, profiles, wiki, false)
 }
 
 // resumeNewerThanTheCheckpoint is later than stoppedSession's checkpoint, so
@@ -1455,6 +1455,11 @@ func TestGoldenResumeDialogPreview(t *testing.T) {
 		row := resumeWikiRow(id, false)
 		row.Tool = "codex"
 		row.NativeID = &native
+		ended := "2026-09-02T00:00:00Z"
+		if native == "native-3" {
+			ended = "2026-09-03T00:00:00Z"
+		}
+		row.Ended = &ended
 		return row
 	}
 	recordHit := resumeWikiRow("record-hit", false)

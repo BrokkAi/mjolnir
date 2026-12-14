@@ -1051,7 +1051,7 @@ func harnessOfTool(tool string) (core.HarnessKind, bool) {
 //
 // Dedupe rule: a Hel record whose native_session_id matches a scanned native
 // session of the same harness replaces that native row entirely.
-func mergedResumeRows(config *core.Config, state *core.StateState, history HistoryLoad, profiles []ImportProfileOption, wiki []client.WikiRow) []ResumeRow {
+func mergedResumeRows(config *core.Config, state *core.StateState, history HistoryLoad, profiles []ImportProfileOption, wiki []client.WikiRow, indexedTime bool) []ResumeRow {
 	// Until the daemon answers, nothing says which stopped sessions exist or
 	// which native sessions Mjolnir already holds, so the Mjolnir and Import
 	// rows wait for it. Archived search hits do not.
@@ -1190,6 +1190,18 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			id, place := hit.ID, rank
 			row.wikiMatch = &id
 			row.wikiRank = &place
+			if indexedTime {
+				lastActive := hit.Ended
+				if lastActive == nil {
+					lastActive = hit.Started
+				}
+				row.lastActivityMs = 0
+				if lastActive != nil {
+					if at, ok := timestampMs(*lastActive); ok {
+						row.lastActivityMs = at
+					}
+				}
+			}
 			if snippet, ok := snippetText(hit); ok {
 				row.details = fmt.Sprintf("%s · %s", row.details, snippet)
 			}
@@ -1322,7 +1334,7 @@ func archiveDetails(hit *client.WikiRow) string {
 // to the history page.
 func buildResumeRows(config *core.Config, state *core.StateState, dialog *resumeRowsQuery, checkpointArchiveSizes map[string]*uint64) ([]ResumeRow, [resumeTabCount]int) {
 	searching := dialog.search != ""
-	merged := mergedResumeRows(config, state, dialog.history, dialog.profiles, dialog.wiki)
+	merged := mergedResumeRows(config, state, dialog.history, dialog.profiles, dialog.wiki, searching && dialog.inputs.mostRecent)
 	// Counted before the tab filter: the other tabs' hits are already ranked
 	// here, and throwing them away is what hid where a query matched.
 	var hits [resumeTabCount]int

@@ -76,6 +76,20 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	if err := store.SaveMaterializedSession(&conversation); err != nil {
 		t.Fatal(err)
 	}
+	const stoppedID = "1123456789abcdef0123456789abcdef"
+	stopped := runtimeTestSession(stoppedID, core.DefaultWorkspaceID, core.SessionStateStopped)
+	if err := store.SaveSession(&stopped); err != nil {
+		t.Fatal(err)
+	}
+	older := core.MaterializedSessionEmpty(stoppedID)
+	older.AppliedEventOrdinal = 1
+	older.AppliedEventDigest = fmt.Sprintf("%064x", 1)
+	olderActivity := activity - 1000
+	older.LastActivityAtMs = &olderActivity
+	older.Transcript = append(older.Transcript, &core.TranscriptItem{StableID: "prompt", Position: 1, CreatedAtMs: olderActivity, LastChangedAtMs: olderActivity, Body: core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"swsyncquokka older conversation"}`)}}})
+	if err := store.SaveMaterializedSession(&older); err != nil {
+		t.Fatal(err)
+	}
 	// This test pauses synchronization before migration; start with the runtime tokenizer.
 	index, err := brokksessionwiki.Open()
 	if err != nil {
@@ -167,8 +181,15 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	for _, row := range page.Rows {
 		rowIDs = append(rowIDs, row.ID)
 	}
-	if want := []string{id}; !reflect.DeepEqual(rowIDs, want) {
-		t.Fatalf("search rows = %v, want %v", rowIDs, want)
+	if len(rowIDs) != 2 || !reflect.DeepEqual(map[string]bool{rowIDs[0]: true, rowIDs[1]: true}, map[string]bool{id: true, stoppedID: true}) {
+		t.Fatalf("search rows = %v, want both sessions", rowIDs)
+	}
+	recentPage, err := state.WikiSearch(ctx, "swsyncquokka", 1, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recentPage.Rows) != 1 || recentPage.Rows[0].ID != stoppedID || recentPage.Rows[0].HelSessionID == nil || *recentPage.Rows[0].HelSessionID != stoppedID {
+		t.Fatalf("recent page = %+v, want held stopped session", recentPage.Rows)
 	}
 	live, err := state.SessionTextSearch(ctx, "swsyncquokka", false)
 	if err != nil {
@@ -178,8 +199,8 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	for _, hit := range live.Matches {
 		hitIDs = append(hitIDs, hit.SessionID)
 	}
-	if want := []string{id}; !reflect.DeepEqual(hitIDs, want) {
-		t.Fatalf("live matches = %v, want %v", hitIDs, want)
+	if len(hitIDs) != 2 || !reflect.DeepEqual(map[string]bool{hitIDs[0]: true, hitIDs[1]: true}, map[string]bool{id: true, stoppedID: true}) {
+		t.Fatalf("held matches = %v, want both sessions", hitIDs)
 	}
 }
 

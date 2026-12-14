@@ -2623,9 +2623,10 @@ func migrateTokenizer(conn store.Queryer) error {
 // decides whether a Mjolnir row names a session the user can simply resume.
 // Only top-level sessions are answered. includeToolMatches keeps tool-only
 // hits for agent history; the resume list requires conversational matches.
+// active is the subset excluded from recent text searches.
 // userOnly restricts message matches to the user's own messages.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
-func QueryRows(query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool) ([]client.WikiRow, error) {
+func QueryRows(query string, limit int, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool) ([]client.WikiRow, error) {
 	limit = min(max(limit, 1), MaxWikiLimit)
 	connection, err := readableIndex()
 	if err != nil {
@@ -2645,7 +2646,7 @@ func QueryRows(query string, limit int, live map[string]struct{}, includeToolMat
 	cache := mjimport.NativeScanCacheShared()
 	// Rows skipped as unclassifiable are logged by the visibility; the
 	// listing itself has no place to carry notices.
-	return queryRowsFrom(connection, query, limit, live, includeToolMatches, userOnly, recent, newQueryVisibility(&ownership, cache))
+	return queryRowsFrom(connection, query, limit, live, active, includeToolMatches, userOnly, recent, newQueryVisibility(&ownership, cache))
 }
 
 // MjolnirSessionIDs is the session ids SessionWiki has indexed under
@@ -2705,7 +2706,7 @@ func readSnapshot(conn store.Queryer) (store.Queryer, func(), error) {
 	}, nil
 }
 
-func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, visibility *queryVisibility) ([]client.WikiRow, error) {
+func queryRowsFrom(conn store.Queryer, query string, limit int, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, visibility *queryVisibility) ([]client.WikiRow, error) {
 	conn, release, err := readSnapshot(conn)
 	if err != nil {
 		return nil, err
@@ -2743,9 +2744,9 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	// over-fetch to keep children ranked first from shortening a page.
 	searchLimit := MaxWikiLimit
 	if recent {
-		// The recent page skips live sessions below, at most one candidate
+		// The recent page skips active sessions below, at most one candidate
 		// each, so they cannot shorten it either.
-		searchLimit += len(live)
+		searchLimit += len(active)
 	}
 	// One representative message per session, in rank or activity order. The
 	// snippet is built later, only for the sessions that make the page, because
@@ -2773,30 +2774,23 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 			return nil, err
 		}
 	}
-	for _, row := range named {
-		if len(rows) >= limit {
-			break
-		}
-		if visibility.isChildLenient(&row) {
-			continue
-		}
-		found[row.SessionID] = struct{}{}
-		rows = append(rows, wikiRow(row, nil, live))
+	// ID hits rank first, but share the message's snippet when both match.
+	messageIDs := make(map[string]int64, len(hits))
+	for _, hit := range hits {
+		messageIDs[hit.row.SessionID] = hit.messageID
 	}
-	// SessionWiki searches message text alone, so a session known by a title
-	// or a project that is never said out loud would be unfindable. By rank,
-	// those matches follow the full-text ones rather than displacing them;
-	// by activity, both kinds compete for the page on when they were last
-	// active. A title match carries no message (messageID 0), so no snippet.
-	candidates := hits
+	candidates := make([]searchCandidate, 0, len(named)+len(hits))
+	for _, row := range named {
+		candidates = append(candidates, searchCandidate{row: row, messageID: messageIDs[row.SessionID]})
+	}
+	candidates = append(candidates, hits...)
 	if !userOnly {
 		titled, err := namedLike(conn, query)
 		if err != nil {
 			return nil, err
 		}
-		candidates = slices.Clone(hits)
 		for _, row := range titled {
-			candidates = append(candidates, searchCandidate{row: row})
+			candidates = append(candidates, searchCandidate{row: row, messageID: messageIDs[row.SessionID]})
 		}
 	}
 	if recent {
@@ -2823,9 +2817,9 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 		if _, seen := found[hit.row.SessionID]; seen || visibility.isChildLenient(&hit.row) {
 			continue
 		}
-		// Live sessions are the newest and have their own search, so by
+		// Active sessions have their own search, so by
 		// activity they would fill the page the history tabs read.
-		if recent && liveSessionIDOf(&hit.row, live) != nil {
+		if recent && liveSessionIDOf(&hit.row, active) != nil {
 			continue
 		}
 		found[hit.row.SessionID] = struct{}{}
@@ -3098,7 +3092,7 @@ func namedLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow,
 	needle := strToLowercase(query)
 	statement, err := conn.Prepare(fmt.Sprintf(`SELECT session_id, tool, path, project, title, started, ended, msg_count, kind,
                 archived_at IS NOT NULL
-         FROM files ORDER BY started DESC LIMIT %d`, nameScanLimit))
+         FROM files ORDER BY COALESCE(ended, started) DESC, session_id LIMIT %d`, nameScanLimit))
 	if err != nil {
 		return nil, fmt.Errorf("prepare recent SessionWiki metadata scan: %w", err)
 	}

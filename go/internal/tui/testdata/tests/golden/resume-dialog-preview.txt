@@ -141,8 +141,8 @@ history sort started a new search: true
 │         │                                                                                                  │         │
 │         │ ╭ 2 matches · ? Syncing session index… ────────────────────────────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
-│         │ │codex-1         local/hel                 just now        Native alpha                        │ │         │
-│         │ │codex-1         local/hel                 just now        Native beta                         │ │         │
+│         │ │codex-1         local/hel                 Sep 3, 2026     Native beta                         │ │         │
+│         │ │codex-1         local/hel                 Sep 2, 2026     Native alpha                        │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │

@@ -190,14 +190,14 @@ func TestListingSessionsWorksWhileTheTokenizerMigratesButSearchingAsksToRetry(t 
 	snapshot := topLevelSnapshot{}
 	cache := mjimport.NewNativeScanCache()
 	visibility := newQueryVisibility(&snapshot, cache)
-	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, true, false, false, visibility)
+	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, nil, true, false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 {
 		t.Errorf("listed %d rows, want 1", len(rows))
 	}
-	_, err = queryRowsFrom(connection, "listed", 10, map[string]struct{}{}, true, false, false, visibility)
+	_, err = queryRowsFrom(connection, "listed", 10, map[string]struct{}{}, nil, true, false, false, visibility)
 	if err == nil {
 		t.Fatal("searching while the tokenizer migrates must fail")
 	}
@@ -1006,14 +1006,14 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		}
 	}
 	visibility := newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache())
-	ranked, err := queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, false, false, false, visibility)
+	ranked, err := queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, nil, false, false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(ranked) != 1 || ranked[0].ID != "older-strong" {
 		t.Fatalf("ranked page = %+v, want the older strong match", ranked)
 	}
-	recent, err := queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, false, false, true, visibility)
+	recent, err := queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, nil, false, false, true, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1030,10 +1030,16 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	// message match.
 	TagsTestingIndexRow(t, connection, "newest-titled", "codex")
 	queryTestInsertMessage(t, connection, "newest-titled", "user", "unrelated words")
-	if _, err := connection.Exec("UPDATE files SET title = 'restic notes', started = '2026-03-02T00:00:00Z', ended = '2026-04-01T00:00:00Z' WHERE session_id = 'newest-titled'"); err != nil {
+	if _, err := connection.Exec("UPDATE files SET title = 'restic notes', started = '2020-03-02T00:00:00Z', ended = '2026-04-01T00:00:00Z' WHERE session_id = 'newest-titled'"); err != nil {
 		t.Fatal(err)
 	}
-	recent, err = queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, false, false, true, visibility)
+	// More recently started rows must not hide an older session with new activity.
+	if _, err := connection.Exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2000)
+		INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count, started)
+		SELECT '/filler/' || x, 'codex', 'filler-' || x, '/other', 'other', 0, 0, 0, '2025-01-01T00:00:00Z' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	recent, err = queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, nil, false, false, true, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1049,14 +1055,47 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := map[string]struct{}{"live-now": {}}
-	recent, err = queryRowsFrom(connection, "restic", 1, live, false, false, true, visibility)
+	recent, err = queryRowsFrom(connection, "restic", 1, live, live, false, false, true, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(recent) != 1 || recent[0].ID != "newest-titled" {
 		t.Fatalf("recent page = %+v, want the newest session that is not live", recent)
 	}
-	ranked, err = queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, false, false, false, visibility)
+	TagsTestingIndexRow(t, connection, "held-stopped", mjolnirTool)
+	queryTestInsertMessage(t, connection, "held-stopped", "user", "restic stopped")
+	if _, err := connection.Exec("UPDATE files SET ended = '2026-05-01T12:00:00Z' WHERE session_id = 'held-stopped'"); err != nil {
+		t.Fatal(err)
+	}
+	live["held-stopped"] = struct{}{}
+	recent, err = queryRowsFrom(connection, "restic", 1, live, map[string]struct{}{"live-now": {}}, false, false, true, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recent) != 1 || recent[0].ID != "held-stopped" || recent[0].HelSessionID == nil || *recent[0].HelSessionID != "held-stopped" {
+		t.Fatalf("stopped page = %+v", recent)
+	}
+
+	const pasted = "abcdef1234567890"
+	TagsTestingIndexRow(t, connection, pasted, "codex")
+	TagsTestingIndexRow(t, connection, "mentions-id", "codex")
+	queryTestInsertMessage(t, connection, "mentions-id", "user", pasted)
+	if _, err := connection.Exec("UPDATE files SET ended = '2026-06-01T00:00:00Z' WHERE session_id = 'mentions-id'"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		recent bool
+		want   string
+	}{{false, pasted}, {true, "mentions-id"}} {
+		got, err := queryRowsFrom(connection, pasted, 1, nil, nil, false, false, tc.recent, visibility)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].ID != tc.want {
+			t.Fatalf("recent=%v: %+v, want %s", tc.recent, got, tc.want)
+		}
+	}
+	ranked, err = queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, nil, false, false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1267,24 +1306,24 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	rows, err := queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, false, false, visibility)
+	rows, err := queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, nil, false, false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, true, false, visibility)
+	rows, err = queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, nil, false, true, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "user-said")
 	// Both fixture sessions are titled "an indexed session", which no
 	// message says: a title match alone lists them, but not with the filter.
-	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, false, false, visibility)
+	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, nil, false, false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, true, false, visibility)
+	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, nil, false, true, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
