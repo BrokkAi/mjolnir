@@ -56,21 +56,30 @@ func sharedStoreSync(
 	return archived, true, err
 }
 
-func needsParse(adapter Adapter, key string, token int64, previous *rowState, since *int64) bool {
+func syncForced(adapter Adapter) bool {
+	forced, ok := adapter.(interface{ ForceSync() bool })
+	return ok && forced.ForceSync()
+}
+
+func needsParse(conn store.Queryer, adapter Adapter, key string, token int64, previous *rowState, since *int64) (bool, error) {
+	if syncForced(adapter) {
+		return true, nil
+	}
 	if previous != nil && previous.mtime == token && previous.size == 0 {
-		return false
+		current, err := liveMjToolActionsWitnessCurrent(conn, key)
+		return !current, err
 	}
 	if previous != nil && (previous.archived || previous.mtime < 0 || previous.size < 0) {
-		return true
+		return true, nil
 	}
 	if since == nil {
-		return true
+		return true, nil
 	}
 	activity := token
 	if modified, ok := adapter.ModifiedAt(key); ok {
 		activity = modified.Unix()
 	}
-	return activity >= *since
+	return activity >= *since, nil
 }
 
 func warnIncomplete(tool string) {
@@ -102,7 +111,10 @@ func syncAliased(
 			state := row.state
 			previous = &state
 		}
-		parse := needsParse(adapter, entry.Key, entry.Token, previous, options.since)
+		parse, err := needsParse(conn, adapter, entry.Key, entry.Token, previous, options.since)
+		if err != nil {
+			return 0, err
+		}
 		if parse {
 			total++
 		}
@@ -127,7 +139,7 @@ func syncAliased(
 			}
 			parsed = session
 		}
-		if err := claimAndIndex(conn, aliases, key, token, parsed, known, options); err != nil {
+		if err := claimAndIndex(conn, adapter, aliases, key, token, parsed, known, options); err != nil {
 			return 0, err
 		}
 		if src.parse {
@@ -160,6 +172,7 @@ func syncAliased(
 // published a different path spelling while we parsed.
 func claimAndIndex(
 	conn *store.Connection,
+	adapter Adapter,
 	aliases *pathKeys,
 	key string,
 	token int64,
@@ -178,8 +191,32 @@ func claimAndIndex(
 	}
 	if hasCurrent && current.state.mtime == token && current.state.size == 0 {
 		if current.state.archived {
-			if err := restoreUnchanged(tx, []string{current.key}); err != nil {
+			witnessCurrent, err := archivedMjToolActionsWitnessCurrent(tx, current.key)
+			if err != nil {
 				return err
+			}
+			if witnessCurrent {
+				if err := restoreUnchanged(tx, []string{current.key}); err != nil {
+					return err
+				}
+			} else if parsed != nil {
+				parsed.ID = current.sessionID
+				parsed.Path = current.key
+				if err := indexOne(tx, parsed, current.key, token, 0, options.outputMode, nil); err != nil {
+					return err
+				}
+			}
+		} else if parsed != nil {
+			witnessCurrent, err := liveMjToolActionsWitnessCurrent(tx, current.key)
+			if err != nil {
+				return err
+			}
+			if syncForced(adapter) || !witnessCurrent {
+				parsed.ID = current.sessionID
+				parsed.Path = current.key
+				if err := indexOne(tx, parsed, current.key, token, 0, options.outputMode, nil); err != nil {
+					return err
+				}
 			}
 		}
 	} else if parsed != nil && (!hasCurrent || aliases.unchangedSinceSnapshot(key, current)) {
@@ -216,10 +253,24 @@ func syncStore(
 		if row, found := known[entry.Key]; found {
 			previous = &row
 		}
-		if previous != nil && *previous == (rowState{mtime: entry.Token, archived: true}) {
+		restoreHere := previous != nil && *previous == (rowState{mtime: entry.Token, archived: true})
+		if restoreHere {
+			witnessCurrent, err := archivedMjToolActionsWitnessCurrent(conn, entry.Key)
+			if err != nil {
+				return 0, err
+			}
+			restoreHere = witnessCurrent
+		}
+		if restoreHere {
 			restore = append(restore, entry.Key)
-		} else if needsParse(adapter, entry.Key, entry.Token, previous, options.since) {
-			pending = append(pending, sharedKey{entry.Key, entry.Token})
+		} else {
+			parse, err := needsParse(conn, adapter, entry.Key, entry.Token, previous, options.since)
+			if err != nil {
+				return 0, err
+			}
+			if parse {
+				pending = append(pending, sharedKey{entry.Key, entry.Token})
+			}
 		}
 		seen = append(seen, entry.Key)
 	}
@@ -279,6 +330,13 @@ func indexSharedPending(
 		committed, err := committedResume(tx, item.key)
 		if err != nil {
 			return err
+		}
+		witnessCurrent, err := liveMjToolActionsWitnessCurrent(tx, item.key)
+		if err != nil {
+			return err
+		}
+		if !witnessCurrent {
+			committed = nil
 		}
 		session, resume, err := ParseSessionKeyResuming(adapter, item.key, committed)
 		if err != nil {

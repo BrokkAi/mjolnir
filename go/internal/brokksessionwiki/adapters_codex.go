@@ -5,6 +5,7 @@ package brokksessionwiki
 import (
 	"crypto/sha256"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -543,15 +544,13 @@ func (a *Codex) Parse(path string) (*Session, error) {
 				}
 				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: codexCallID(payload), Name: toolName, Args: args}))
 			case "function_call_output", "custom_tool_call_output":
-				var output string
-				var isError bool
+				var details codexOutputDetails
 				if value, ok := jsGet(payload, "output"); ok {
-					output, isError = codexUnwrapOutputValue(value)
+					details = codexUnwrapOutputValueDetails(value)
 				}
 				messages = append(messages, NewToolResultMessage(ts, ToolResult{
-					CallID:  codexCallID(payload),
-					Text:    boundedRedactedOutput(output),
-					IsError: isError,
+					CallID: codexCallID(payload), Text: boundedRedactedOutput(details.text), IsError: details.isError,
+					ExitCode: details.exitCode, DurationMs: details.durationMs,
 				}))
 			default:
 				// Reasoning and other rollout bookkeeping are not user
@@ -1461,65 +1460,133 @@ func codexMCPResultText(result any, present bool) string {
 // `exit_code`, sometimes with other text blocks between. The preamble is
 // dropped, every chunk is unwrapped, and any nonzero exit code or a failed
 // script marks the result.
+type codexOutputDetails struct {
+	text       string
+	isError    bool
+	exitCode   *int64
+	durationMs *int64
+}
+
 func codexUnwrapOutputValue(output any) (string, bool) {
+	details := codexUnwrapOutputValueDetails(output)
+	return details.text, details.isError
+}
+
+func codexUnwrapOutputValueDetails(output any) codexOutputDetails {
 	switch value := output.(type) {
 	case string:
-		return codexUnwrapOutput(value)
+		return codexUnwrapOutputDetails(value)
 	case []any:
+		var details codexOutputDetails
 		var parts []string
-		isError := false
+		ambiguousExit := false
+		ambiguousDuration := false
 		for _, block := range value {
 			text, ok := jsStr(jsIndex(block, "text"))
 			if !ok {
 				continue
 			}
 			if strings.HasPrefix(text, "Script completed\n") || strings.HasPrefix(text, "Script failed") {
-				isError = isError || strings.HasPrefix(text, "Script failed")
+				details.isError = details.isError || strings.HasPrefix(text, "Script failed")
 				continue
 			}
-			chunk, chunkError := codexUnwrapOutput(text)
-			isError = isError || chunkError
-			if chunk != "" {
-				parts = append(parts, chunk)
+			chunk := codexUnwrapOutputDetails(text)
+			details.isError = details.isError || chunk.isError
+			if chunk.exitCode != nil && !ambiguousExit {
+				if details.exitCode != nil && *details.exitCode != *chunk.exitCode {
+					details.exitCode = nil
+					ambiguousExit = true
+				} else {
+					code := *chunk.exitCode
+					details.exitCode = &code
+				}
+			}
+			if chunk.durationMs != nil && !ambiguousDuration {
+				if details.durationMs != nil && *details.durationMs != *chunk.durationMs {
+					details.durationMs = nil
+					ambiguousDuration = true
+				} else {
+					duration := *chunk.durationMs
+					details.durationMs = &duration
+				}
+			}
+			if chunk.text != "" {
+				parts = append(parts, chunk.text)
 			}
 		}
-		return strings.Join(parts, "\n"), isError
+		details.text = strings.Join(parts, "\n")
+		return details
 	}
-	return "", false
+	return codexOutputDetails{}
 }
 
 // codexUnwrapOutput unwraps Codex's JSON-encoded command result while
 // preserving ordinary text. Both current top-level exit_code and the older
 // metadata.exit_code shape are used to mark failed calls.
 func codexUnwrapOutput(text string) (string, bool) {
+	details := codexUnwrapOutputDetails(text)
+	return details.text, details.isError
+}
+
+func codexUnwrapOutputDetails(text string) codexOutputDetails {
 	parsed, ok := jsParse(text)
 	object, isObject := parsed.(jsonvalue.Object)
 	if !ok || !isObject {
-		if output, isError, ok := codexUnwrapTextOutput(text); ok {
-			return output, isError
+		if output, code, hasCode, ok := codexUnwrapTextOutputDetails(text); ok {
+			return codexOutputDetails{text: output, isError: hasCode && code != 0, exitCode: int64If(hasCode, code)}
 		}
-		return text, false
+		return codexOutputDetails{text: text}
 	}
 	output, ok := jsStr(jsIndex(object, "output"))
 	if !ok {
-		return text, false
+		return codexOutputDetails{text: text}
 	}
 	exitCode, hasCode := jsI64(jsIndex(object, "exit_code"))
 	if !hasCode {
 		exitCode, hasCode = jsI64(jsPath(object, "metadata", "exit_code"))
 	}
-	return output, hasCode && exitCode != 0
+	details := codexOutputDetails{
+		text: output, isError: hasCode && exitCode != 0, exitCode: int64If(hasCode, exitCode),
+	}
+	if seconds, valid := codexDurationSeconds(object); valid {
+		ms := int64(seconds * 1000)
+		details.durationMs = &ms
+	}
+	return details
 }
 
-// codexUnwrapTextOutput reads the plain-text command result: a header with
-// `Exit code: N` or `Process exited with code N`, then `Output:` and the
-// output itself.
-func codexUnwrapTextOutput(text string) (output string, isError bool, ok bool) {
+func int64If[T any](ok bool, value T) *T {
+	if !ok {
+		return nil
+	}
+	return &value
+}
+
+func codexDurationSeconds(object jsonvalue.Object) (float64, bool) {
+	value, found := object.Get("duration_seconds")
+	if !found {
+		value, _ = jsGet(jsIndex(object, "metadata"), "duration_seconds")
+	}
+	var seconds float64
+	switch number := value.(type) {
+	case float64:
+		seconds = number
+	case int64:
+		seconds = float64(number)
+	case uint64:
+		seconds = float64(number)
+	default:
+		return 0, false
+	}
+	return seconds, !math.IsNaN(seconds) && !math.IsInf(seconds, 0) && seconds >= 0 && seconds <= math.MaxInt64/1000
+}
+
+func codexUnwrapTextOutputDetails(text string) (output string, code int64, hasCode, ok bool) {
 	header, output, found := strings.Cut(text, "\nOutput:\n")
 	if !found {
 		header, found = strings.CutSuffix(text, "\nOutput:")
 		if !found {
-			return "", false, false
+			return "", 0, false, false
 		}
 		output = ""
 	}
@@ -1532,10 +1599,10 @@ func codexUnwrapTextOutput(text string) (output string, isError bool, ok bool) {
 			continue
 		}
 		if code, ok := codexParseI64(strings.TrimSpace(rest)); ok {
-			return output, code != 0, true
+			return output, code, true, true
 		}
 	}
-	return "", false, false
+	return "", 0, false, false
 }
 
 // codexParseI64 is `str::parse::<i64>`: an optional sign and decimal digits
@@ -1546,23 +1613,7 @@ func codexParseI64(text string) (int64, bool) {
 }
 
 func codexRedactJSONStrings(value any) any {
-	switch v := value.(type) {
-	case string:
-		return Redact(v)
-	case []any:
-		out := make([]any, len(v))
-		for i, element := range v {
-			out[i] = codexRedactJSONStrings(element)
-		}
-		return out
-	case jsonvalue.Object:
-		out := make(jsonvalue.Object, len(v))
-		for i, member := range v {
-			out[i] = jsonvalue.Member{Key: member.Key, Value: codexRedactJSONStrings(member.Value)}
-		}
-		return out
-	}
-	return value
+	return core.RedactJSONValue(value)
 }
 
 // codexIsBoilerplate: Codex wraps instructions and environment dumps in

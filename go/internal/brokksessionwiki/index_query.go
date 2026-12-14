@@ -1048,6 +1048,9 @@ func Forget(conn *store.Connection, sessionID string) error {
 	if err := deleteSessionMsgs(tx, sessionID); err != nil {
 		return err
 	}
+	if err := deleteMjToolActions(tx, sessionID); err != nil {
+		return err
+	}
 	for _, table := range []string{"files", "archive", "summaries", "tags", "notes"} {
 		if _, err := tx.Exec("DELETE FROM "+table+" WHERE session_id = ?1", sessionID); err != nil {
 			return err

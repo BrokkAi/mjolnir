@@ -746,7 +746,7 @@ func createCacheSchemaWithTokenizer(conn store.Queryer, tokenizer string) error 
 			return err
 		}
 	}
-	return nil
+	return ensureMjToolActionsSchema(conn)
 }
 
 func cacheSchemaNeedsWork(conn store.Queryer) (bool, error) {
@@ -925,6 +925,9 @@ func prepareIndex(conn *store.Connection, path string) error {
 		}); err != nil {
 			return err
 		}
+	}
+	if err := ensureMjToolActionsSchema(conn); err != nil {
+		return err
 	}
 	// Durable-table versioning, independent of user_version (the cache).
 	// `meta` was opened before any cache schema changes above.
@@ -1185,7 +1188,7 @@ func dropStillEmpty(conn store.Queryer, key string, top int64, sessionIDs []stri
          AND NOT EXISTS (SELECT 1 FROM notes WHERE session_id = ?1)
          AND NOT EXISTS (SELECT 1 FROM summaries WHERE session_id = ?1)`
 	var deletes []string
-	for _, table := range []string{"archive", "files"} {
+	for _, table := range []string{"mj_tool_actions", "mj_tool_actions_sessions", "archive", "files"} {
 		deletes = append(deletes, fmt.Sprintf("DELETE FROM %s WHERE session_id = ?1 AND %s", table, stillEmpty))
 	}
 	var updates []fixupUpdate
@@ -1534,6 +1537,18 @@ func rehydrateArchive(conn store.Queryer) error {
 		}
 		if err != nil {
 			return err
+		}
+		validActions, err := queryBool(conn, `SELECT EXISTS(
+			SELECT 1 FROM mj_tool_actions_sessions
+			WHERE session_id = ?1 AND archived = 1 AND msg_count = ?2
+		)`, a.SessionID, int64(len(messages)))
+		if err != nil {
+			return err
+		}
+		if !validActions {
+			if err := deleteMjToolActions(conn, a.SessionID); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

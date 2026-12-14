@@ -1,0 +1,179 @@
+package transcript
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func actionI64(value int64) *int64 { return &value }
+
+func actionJSON(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func actionPresentation(t *testing.T, item *core.TranscriptItem) *core.ToolCallPresentation {
+	t.Helper()
+	body, ok := item.Body.(core.TranscriptBodyTool)
+	if !ok || body.Presentation == nil {
+		t.Fatalf("missing tool presentation in %#v", item.Body)
+	}
+	return body.Presentation
+}
+
+func TestToolActionMetadataSurvivesRetentionWithoutInventingDuration(t *testing.T) {
+	secret := "sk-abcdef012345678901234567890123"
+	longSignal := strings.Repeat("s", 80)
+	for _, duration := range []*int64{nil, actionI64(0), actionI64(1234)} {
+		presentation := core.DefaultToolCallPresentation()
+		presentation.DurationMs = duration
+		body := core.TranscriptBody(core.TranscriptBodyTool{
+			Call: core.OpaqueToolCallFromValue(actionJSON(t, map[string]any{
+				"toolCallId": "shell", "title": "bash", "kind": "execute", "status": "failed",
+				"rawInput":  map[string]any{"cmd": "  printf " + secret + "\n" + strings.Repeat("é", 300)},
+				"rawOutput": map[string]any{"exit_code": 7, "signal": longSignal},
+				"content":   []any{map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": strings.Repeat("output\n", 4096)}}},
+			})),
+			Presentation: &presentation,
+		})
+		if !CompactToolCallForRetention(&body) {
+			t.Fatal("compaction changed nothing")
+		}
+		got := body.(core.TranscriptBodyTool).Presentation
+		if got.ExitCode == nil || *got.ExitCode != 7 || got.Signal == nil || len(*got.Signal) != 64 {
+			t.Fatalf("outcome = %#v", got)
+		}
+		if got.CommandPreview == nil || utf8.RuneCountInString(*got.CommandPreview) != 256 || !strings.HasSuffix(*got.CommandPreview, "…") {
+			t.Fatalf("preview = %#v", got.CommandPreview)
+		}
+		if strings.Contains(*got.CommandPreview, secret) || !strings.Contains(*got.CommandPreview, "[redacted:openai]") || strings.ContainsAny(*got.CommandPreview, "\n\t") {
+			t.Fatalf("unsafe preview %q", *got.CommandPreview)
+		}
+		switch {
+		case duration == nil && got.DurationMs != nil:
+			t.Fatalf("legacy duration = %v, want nil", *got.DurationMs)
+		case duration != nil && (got.DurationMs == nil || *got.DurationMs != *duration):
+			t.Fatalf("duration = %v, want %v", got.DurationMs, *duration)
+		}
+	}
+}
+
+func TestProtectedToolPreviewsContainOnlyAllowlistedIdentifiers(t *testing.T) {
+	for _, test := range []struct {
+		title string
+		input map[string]any
+		want  string
+	}{
+		{"mcp__mj-memory__search_history", map[string]any{"session_id": "abcdefgh-rest", "query": "private sk-abcdef012345678901234567890123"}, "abcdefgh"},
+		{"mcp  mj-memory  search_history private query", map[string]any{"session_id": "abcdefgh-rest", "query": "private"}, "abcdefgh"},
+		{"mcp__mj-util__web_fetch", map[string]any{"url": "https://user:password@example.invalid/private"}, ""},
+		{"web_fetch", map[string]any{"server": "mcp__mj_util", "tool": "web_fetch", "arguments": map[string]any{"url": "https://example.invalid/private"}}, ""},
+		{"mcp__mj-util__future_tool", map[string]any{"url": "https://example.invalid/private", "input": "secret body"}, ""},
+		{"mcp__mj-agents__send_message", map[string]any{"session_id": "12345678-rest", "message": "private handback"}, "12345678"},
+	} {
+		prior := "prior preview"
+		presentation := core.DefaultToolCallPresentation()
+		presentation.CommandPreview = &prior
+		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, map[string]any{
+			"toolCallId": "protected", "title": test.title, "kind": "other", "status": "completed", "rawInput": test.input,
+		})), Presentation: &presentation})
+		if !CompactToolCallForRetention(&body) {
+			t.Fatal("compaction changed nothing")
+		}
+		preview := body.(core.TranscriptBodyTool).Presentation.CommandPreview
+		if test.want == "" {
+			if preview != nil {
+				t.Fatalf("%s preview = %q, want nil", test.title, *preview)
+			}
+			encoded, err := json.Marshal(body)
+			if err != nil || strings.Contains(string(encoded), `"command_preview"`) {
+				t.Fatalf("%s serialized an empty preview: %s, %v", test.title, encoded, err)
+			}
+		} else if preview == nil || *preview != test.want {
+			t.Fatalf("%s preview = %v, want %q", test.title, preview, test.want)
+		}
+	}
+}
+
+func TestToolOutcomeUsesTerminalPrecedence(t *testing.T) {
+	exitZero := uint32(0)
+	signal := "SIGTERM"
+	call := &schema.ToolCall{RawOutput: actionJSON(t, map[string]any{"exit_code": 9, "signal": "SIGHUP"})}
+	outcome := ToolOutcomeForTool(call, []core.TerminalOutputRecord{{ExitCode: &exitZero, Signal: &signal}})
+	if outcome.ExitCode == nil || *outcome.ExitCode != 0 || outcome.Signal == nil || *outcome.Signal != signal || !outcome.IsError() {
+		t.Fatalf("outcome = %#v", outcome)
+	}
+}
+
+func TestFrozenDurationSurvivesWholeReplayAndPartialUpdate(t *testing.T) {
+	session := core.MaterializedSessionEmpty("frozen")
+	completed := schema.ToolCallStatusCompleted
+	inProgress := schema.ToolCallStatusInProgress
+	call := schema.ToolCall{
+		ToolCallID: "call", Title: "bash", Kind: toolKindPointer(schema.ToolKindExecute), Status: &inProgress,
+		RawInput: actionJSON(t, map[string]any{"command": "cargo test"}),
+	}
+	applyAt := func(at int64, observation core.RelayObservation) {
+		event := projectionEvent(t, &session, observation)
+		event.RecordedAtMs = at
+		projectionRedigest(t, &event)
+		projectionApply(t, &session, event)
+	}
+	applyAt(1000, projectionToolCall(call))
+	call.Status = &completed
+	call.RawOutput = actionJSON(t, map[string]any{"exit_code": 0})
+	applyAt(1000, projectionToolCall(call))
+	if got := actionPresentation(t, session.Transcript[0]).DurationMs; got == nil || *got != 0 {
+		t.Fatalf("initial duration = %v", got)
+	}
+	call.Title = "renamed"
+	call.RawInput = nil
+	applyAt(2000, projectionToolCall(call))
+	newTitle := "partial title"
+	applyAt(3000, projectionToolCallUpdate(schema.ToolCallUpdate{ToolCallID: "call", Title: &newTitle}))
+	presentation := actionPresentation(t, session.Transcript[0])
+	if presentation.DurationMs == nil || *presentation.DurationMs != 0 {
+		t.Fatalf("replayed duration = %v", presentation.DurationMs)
+	}
+	if presentation.CommandPreview == nil || *presentation.CommandPreview != "cargo test" || presentation.ExitCode == nil || *presentation.ExitCode != 0 {
+		t.Fatalf("replayed presentation = %#v", presentation)
+	}
+}
+
+func toolKindPointer(kind schema.ToolKind) *schema.ToolKind { return &kind }
+
+func TestKimiAdoptionFreezesRealToolDurationNotPlaceholderDuration(t *testing.T) {
+	session := core.MaterializedSessionEmpty("kimi")
+	applyAt := func(at int64, observation core.RelayObservation) {
+		event := projectionEvent(t, &session, observation)
+		event.RecordedAtMs = at
+		projectionRedigest(t, &event)
+		projectionApply(t, &session, event)
+	}
+	applyAt(1000, projectionFallbackTerminalTool("terminal", "cargo test"))
+	applyAt(2000, projectionTerminalOutput("terminal"))
+	applyAt(3000, projectionTerminalToolCall("real", "terminal"))
+	completed := schema.ToolCallStatusCompleted
+	applyAt(4000, projectionToolCallUpdate(schema.ToolCallUpdate{ToolCallID: "real", Status: &completed}))
+	for _, item := range session.Transcript {
+		if item.StableID != ToolItemID("real") {
+			continue
+		}
+		presentation := actionPresentation(t, item)
+		if item.CreatedAtMs != 1000 || presentation.DurationMs == nil || *presentation.DurationMs != 3000 {
+			t.Fatalf("created=%d duration=%v, want 1000 and 3000", item.CreatedAtMs, presentation.DurationMs)
+		}
+		return
+	}
+	t.Fatal("real tool is missing")
+}

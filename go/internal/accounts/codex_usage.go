@@ -373,7 +373,7 @@ func captureCodexStderrTail(stderr targets.ProxyReader) (*codexStderrTail, *core
 }
 
 func (t *codexStderrTail) push(line []byte) {
-	text := strings.TrimSpace(core.RedactSecrets(core.SanitizeTerminalText(strings.ToValidUTF8(string(line), "�"))))
+	text := strings.TrimSpace(core.RedactDiagnosticSecrets(core.SanitizeTerminalText(strings.ToValidUTF8(string(line), "�"))))
 	if text == "" {
 		return
 	}

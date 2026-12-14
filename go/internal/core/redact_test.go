@@ -5,7 +5,7 @@ package core
 import "testing"
 
 func TestRedactionRemovesTokenRunsAndKeepsOrdinaryText(t *testing.T) {
-	got := RedactSecrets("Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl, key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX")
+	got := RedactDiagnosticSecrets("Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl, key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX")
 	if got != "Bearer [redacted], key [redacted]" {
 		t.Fatalf("got %q", got)
 	}

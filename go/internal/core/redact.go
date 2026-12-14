@@ -1,35 +1,181 @@
-// Port of mj-core/src/redact.rs.
-
-// Secret redaction for text that leaves the process: provider diagnostics in
-// logs and the evidence Mjolnir sends to the Jev classifier.
-//
-// JSON values here are the untyped values of
-// github.com/BrokkAi/acp-go/jsonvalue (serde_json::Value's Go form): nil,
-// bool, string, int64, uint64, float64, []any and jsonvalue.Object.
-
 package core
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 )
 
-// secretRunChars is the shortest run of token characters that is redacted.
-// Shorter runs are left alone so that ordinary words, paths and numbers stay
-// readable.
-const secretRunChars = 24
-
-// RedactSecrets replaces every long run of token characters. Access, refresh
-// and id tokens, API keys and account ids are all long runs of base64url, hex
-// or dotted JWT segments, and a diagnostic has no use for them.
-func RedactSecrets(text string) string {
-	return redactTokenRuns(text, func(string) string { return "[redacted]" })
+// RedactSecrets replaces high-confidence credential shapes with
+// `[redacted:<kind>]` markers. Ordinary code is left alone when none of the
+// secret prefixes occurs.
+func RedactSecrets(s string) string {
+	suspicious := false
+	for _, marker := range []string{"eyJ", "PRIVATE KEY", "sk-", "AKIA", "gh", "xox", "AIza", "_live_"} {
+		if strings.Contains(s, marker) {
+			suspicious = true
+			break
+		}
+	}
+	if !suspicious {
+		return s
+	}
+	return redactTokens(redactPEMBlocks(s))
 }
 
-// anonymousLabel names text by the order in which labels first saw it.
+// RedactJSONValue redacts every string and object key while preserving the
+// JSON value's types and container shape.
+func RedactJSONValue(value any) any {
+	switch value := value.(type) {
+	case string:
+		return RedactSecrets(value)
+	case []any:
+		redacted := make([]any, len(value))
+		for i, element := range value {
+			redacted[i] = RedactJSONValue(element)
+		}
+		return redacted
+	case jsonvalue.Object:
+		redacted := make(jsonvalue.Object, len(value))
+		for i, member := range value {
+			redacted[i] = jsonvalue.Member{Key: RedactSecrets(member.Key), Value: RedactJSONValue(member.Value)}
+		}
+		return redacted
+	case map[string]any:
+		redacted := make(map[string]any, len(value))
+		for key, element := range value {
+			redacted[RedactSecrets(key)] = RedactJSONValue(element)
+		}
+		return redacted
+	}
+	return value
+}
+
+func redactPEMBlocks(s string) string {
+	if !strings.Contains(s, "PRIVATE KEY-----") {
+		return s
+	}
+	const begin = "-----BEGIN "
+	var out strings.Builder
+	i := 0
+	for i < len(s) {
+		rel := strings.Index(s[i:], begin)
+		if rel < 0 {
+			out.WriteString(s[i:])
+			break
+		}
+		start := i + rel
+		after := s[start+len(begin):]
+		headerRel := strings.Index(after, "-----")
+		if headerRel < 0 {
+			out.WriteString(s[i:])
+			break
+		}
+		header := after[:headerRel]
+		headerEnd := start + len(begin) + headerRel + 5
+		if !strings.Contains(header, "PRIVATE KEY") {
+			out.WriteString(s[i:headerEnd])
+			i = headerEnd
+			continue
+		}
+		footer := -1
+		if end := strings.Index(s[headerEnd:], "-----END"); end >= 0 {
+			if key := strings.Index(s[headerEnd+end:], "PRIVATE KEY-----"); key >= 0 {
+				footer = end + key + len("PRIVATE KEY-----")
+			}
+		}
+		out.WriteString(s[i:start])
+		out.WriteString("[redacted:private-key]")
+		if footer >= 0 {
+			i = headerEnd + footer
+		} else {
+			i = len(s)
+		}
+	}
+	return out.String()
+}
+
+func isTokenChar(ch rune) bool {
+	return ch < utf8.RuneSelf && (('a' <= ch && ch <= 'z') || ('A' <= ch && ch <= 'Z') || ('0' <= ch && ch <= '9') ||
+		ch == '_' || ch == '-' || ch == '.')
+}
+
+func secretKind(t string) (string, bool) {
+	if strings.HasPrefix(t, "eyJ") {
+		parts := strings.Split(t, ".")
+		if len(parts) == 3 && strings.HasPrefix(parts[1], "eyJ") && !slices.Contains(parts, "") {
+			return "jwt", true
+		}
+	}
+	if strings.HasPrefix(t, "sk-") && len(t) >= 20 {
+		return "openai", true
+	}
+	if (strings.HasPrefix(t, "sk_live_") || strings.HasPrefix(t, "rk_live_")) && len(t) >= 20 {
+		return "stripe", true
+	}
+	if strings.HasPrefix(t, "AIza") && len(t) >= 30 {
+		return "google", true
+	}
+	if strings.HasPrefix(t, "AKIA") && len(t) == 20 && strings.Trim(t[4:], "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == "" {
+		return "aws", true
+	}
+	if strings.HasPrefix(t, "github_pat_") && len(t) >= 40 {
+		return "github", true
+	}
+	switch t[:min(len(t), 4)] {
+	case "ghp_", "gho_", "ghu_", "ghs_", "ghr_":
+		if len(t) >= 20 {
+			return "github", true
+		}
+	}
+	if len(t) >= 15 {
+		switch t[:5] {
+		case "xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-":
+			return "slack", true
+		}
+	}
+	return "", false
+}
+
+func flushToken(token *strings.Builder, out *strings.Builder) {
+	if token.Len() == 0 {
+		return
+	}
+	text := token.String()
+	trimmed := strings.TrimRight(text, ".")
+	if kind, ok := secretKind(trimmed); ok {
+		out.WriteString("[redacted:" + kind + "]")
+		out.WriteString(text[len(trimmed):])
+	} else {
+		out.WriteString(text)
+	}
+	token.Reset()
+}
+
+func redactTokens(s string) string {
+	var out, token strings.Builder
+	for _, ch := range s {
+		if isTokenChar(ch) {
+			token.WriteRune(ch)
+		} else {
+			flushToken(&token, &out)
+			out.WriteRune(ch)
+		}
+	}
+	flushToken(&token, &out)
+	return out.String()
+}
+
+// RedactDiagnosticSecrets replaces every long token run in provider
+// diagnostics and classifier evidence. Session indexing uses the narrower
+// RedactSecrets policy above to avoid redacting ordinary source text.
+func RedactDiagnosticSecrets(text string) string {
+	return redactDiagnosticTokenRuns(text, func(string) string { return "[redacted]" })
+}
+
 func anonymousLabel(text string, labels map[string]int) string {
 	label, ok := labels[text]
 	if !ok {
@@ -39,10 +185,8 @@ func anonymousLabel(text string, labels map[string]int) string {
 	return fmt.Sprintf("[redacted token %d]", label)
 }
 
-// redactSecretsDistinct keeps punctuation outside labels so formatting cannot
-// change identifier equality.
 func redactSecretsDistinct(text string, labels map[string]int) string {
-	return redactTokenRuns(text, func(token string) string {
+	return redactDiagnosticTokenRuns(text, func(token string) string {
 		if !strings.ContainsFunc(token, redactASCIIAlphanumeric) {
 			return anonymousLabel(token, labels)
 		}
@@ -68,15 +212,14 @@ func redactASCIIAlphanumeric(ch rune) bool {
 	return ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z'
 }
 
-func redactTokenRuns(text string, replacement func(string) string) string {
-	isTokenChar := func(ch rune) bool {
+func redactDiagnosticTokenRuns(text string, replacement func(string) string) string {
+	isToken := func(ch rune) bool {
 		return redactASCIIAlphanumeric(ch) || ch == '-' || ch == '_' || ch == '.' || ch == '+'
 	}
 	var redacted, run strings.Builder
 	redacted.Grow(len(text))
 	flush := func() {
-		// Token characters are ASCII, so the byte length is the char count.
-		if run.Len() >= secretRunChars {
+		if run.Len() >= 24 {
 			redacted.WriteString(replacement(run.String()))
 		} else {
 			redacted.WriteString(run.String())
@@ -84,7 +227,7 @@ func redactTokenRuns(text string, replacement func(string) string) string {
 		run.Reset()
 	}
 	for _, ch := range text {
-		if isTokenChar(ch) {
+		if isToken(ch) {
 			run.WriteRune(ch)
 		} else {
 			flush()
@@ -95,24 +238,18 @@ func redactTokenRuns(text string, replacement func(string) string) string {
 	return redacted.String()
 }
 
-// RedactJSONStrings redacts every string value in serialized evidence, at any
-// depth, so a field added later is covered without being named here. Values
-// under `id` or a `*_id` key are Mjolnir's own identifiers, which the receiver
-// matches against each other, so they are kept.
+// RedactJSONStrings redacts every string value in serialized evidence, except
+// Mjolnir's own identifiers, which the receiver matches against each other.
 func RedactJSONStrings(value *any) {
-	redactJSONStringsWith(value, true, RedactSecrets)
+	redactJSONStringsWith(value, true, RedactDiagnosticSecrets)
 }
 
-// RedactJSONStringsDistinct redacts string values before serialization so
-// escapes cannot alter identity.
 func RedactJSONStringsDistinct(value *any, labels map[string]int) {
 	redactJSONStringsWith(value, false, func(text string) string {
 		return redactSecretsDistinct(text, labels)
 	})
 }
 
-// AnonymizeJSONStrings labels every string value: secret answer choices need
-// anonymous labels even when they are short.
 func AnonymizeJSONStrings(value *any, labels map[string]int) {
 	redactJSONStringsWith(value, false, func(text string) string {
 		return anonymousLabel(text, labels)

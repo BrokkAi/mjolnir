@@ -135,6 +135,9 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 	if err != nil {
 		return err
 	}
+	if err := syncMjToolActions(tx, session, key, mtime, size); err != nil {
+		return err
+	}
 	if staleFrom != nil {
 		if err := deleteSessionMsgsFrom(tx, session.ID, *staleFrom); err != nil {
 			return err
@@ -227,6 +230,10 @@ func restoreUnchanged(conn store.Queryer, keys []string) error {
 		if _, err := db.Exec("UPDATE files SET archived_at = NULL WHERE path = ?1", key); err != nil {
 			return err
 		}
+		if _, err := db.Exec(`UPDATE mj_tool_actions_sessions SET archived = 0
+			WHERE session_id = (SELECT session_id FROM files WHERE path = ?1)`, key); err != nil {
+			return err
+		}
 	}
 	if tx != nil {
 		return tx.Commit()
@@ -295,6 +302,9 @@ func foldMovedCopy(tx store.Queryer, session *Session, key string) error {
 			}
 		}
 		if err := deleteSessionMsgs(tx, row.sid); err != nil {
+			return err
+		}
+		if err := deleteMjToolActions(tx, row.sid); err != nil {
 			return err
 		}
 		for _, table := range []string{"files", "archive", "summaries", "tags", "notes"} {
@@ -492,8 +502,23 @@ func syncAdapter(
 		old, found := known[key]
 		switch {
 		case found && old.archived && old.mtime == mtime && old.size == size:
-			restore = append(restore, key)
+			witnessCurrent, err := archivedMjToolActionsWitnessCurrent(conn, key)
+			if err != nil {
+				return 0, err
+			}
+			if witnessCurrent {
+				restore = append(restore, key)
+			} else {
+				pending = append(pending, pendingFile{file, mtime, size})
+			}
 		case found && !old.archived && old.mtime == mtime && old.size == size:
+			witnessCurrent, err := liveMjToolActionsWitnessCurrent(conn, key)
+			if err != nil {
+				return 0, err
+			}
+			if !witnessCurrent {
+				pending = append(pending, pendingFile{file, mtime, size})
+			}
 		case (found && (old.archived || old.mtime < 0 || old.size < 0)) || since == nil || mtime >= *since:
 			pending = append(pending, pendingFile{file, mtime, size})
 		}
@@ -747,6 +772,9 @@ func archiveOrPrune(conn store.Queryer, tool string, seen []string, storePresent
 			if err := deleteSessionMsgs(conn, row.sid); err != nil {
 				return 0, err
 			}
+			if err := deleteMjToolActions(conn, row.sid); err != nil {
+				return 0, err
+			}
 		} else {
 			if err := archiveSession(conn, row.path, row.sid); err != nil {
 				return 0, err
@@ -770,6 +798,10 @@ func hasMessages(conn store.Queryer, sid string) (bool, error) {
 // are left in place so search keeps working; the archive copy is the
 // rebuild-survival backup (replayed by rehydrate_archive after a schema bump).
 func archiveSession(conn store.Queryer, path, sid string) error {
+	witnessCurrent, err := liveMjToolActionsWitnessCurrent(conn, path)
+	if err != nil {
+		return err
+	}
 	rows, err := conn.Query("SELECT role, text, full_text FROM messages WHERE session_id = ?1 ORDER BY id", sid)
 	if err != nil {
 		return err
@@ -808,6 +840,12 @@ func archiveSession(conn store.Queryer, path, sid string) error {
          FROM files WHERE path = ?1`, path, string(encoded)); err != nil {
 		return err
 	}
-	_, err = conn.Exec("UPDATE files SET archived_at = datetime('now') WHERE path = ?1", path)
+	if _, err = conn.Exec("UPDATE files SET archived_at = datetime('now') WHERE path = ?1", path); err != nil {
+		return err
+	}
+	if !witnessCurrent {
+		return deleteMjToolActions(conn, sid)
+	}
+	_, err = conn.Exec("UPDATE mj_tool_actions_sessions SET archived = 1 WHERE session_id = ?1", sid)
 	return err
 }

@@ -1,0 +1,145 @@
+package brokksessionwiki
+
+import (
+	"fmt"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// ensureMjToolActionsSchema installs Mjolnir-owned durable metadata without
+// participating in SessionWiki's cache or durable schema versions.
+func ensureMjToolActionsSchema(conn store.Queryer) error {
+	_, err := conn.Exec(`CREATE TABLE IF NOT EXISTS mj_tool_actions (
+		session_id TEXT NOT NULL,
+		msg_index INTEGER NOT NULL,
+		stable_id TEXT NOT NULL DEFAULT '',
+		tool_name TEXT NOT NULL,
+		tool_kind TEXT NOT NULL DEFAULT '',
+		preview TEXT NOT NULL DEFAULT '',
+		is_error INTEGER,
+		exit_code INTEGER,
+		signal TEXT,
+		started_at_ms INTEGER,
+		duration_ms INTEGER,
+		output_lines INTEGER,
+		error_snippet TEXT,
+		PRIMARY KEY (session_id, msg_index)
+	);
+	CREATE INDEX IF NOT EXISTS idx_mj_tool_actions_started ON mj_tool_actions(started_at_ms);
+	CREATE INDEX IF NOT EXISTS idx_mj_tool_actions_session_stable
+		ON mj_tool_actions(session_id, stable_id) WHERE stable_id <> '';
+	CREATE TABLE IF NOT EXISTS mj_tool_actions_sessions (
+		session_id TEXT PRIMARY KEY,
+		path TEXT NOT NULL,
+		mtime INTEGER NOT NULL,
+		size INTEGER NOT NULL,
+		msg_count INTEGER NOT NULL,
+		archived INTEGER NOT NULL DEFAULT 0,
+		schema_version INTEGER NOT NULL DEFAULT 1
+	);`)
+	return err
+}
+
+// HasMjToolActions probes capability without performing DDL, including on a
+// read-only connection to an index opened by an older build.
+func HasMjToolActions(conn store.Queryer) (bool, error) {
+	return queryBool(conn, `SELECT EXISTS(
+		SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mj_tool_actions'
+	) AND EXISTS(
+		SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mj_tool_actions_sessions'
+	)`)
+}
+
+func deleteMjToolActions(conn store.Queryer, sessionID string) error {
+	for _, table := range []string{"mj_tool_actions", "mj_tool_actions_sessions"} {
+		if _, err := conn.Exec("DELETE FROM "+table+" WHERE session_id = ?1", sessionID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncMjToolActions(tx store.Queryer, session *Session, key string, mtime, size int64) error {
+	if session.Subagent {
+		return deleteMjToolActions(tx, session.ID)
+	}
+	if _, err := tx.Exec("DELETE FROM mj_tool_actions WHERE session_id = ?1 AND msg_index >= ?2",
+		session.ID, int64(session.KeptMessages)); err != nil {
+		return err
+	}
+	insert, err := tx.Prepare(`INSERT INTO mj_tool_actions (
+		session_id, msg_index, stable_id, tool_name, tool_kind, preview, is_error,
+		exit_code, signal, started_at_ms, duration_ms, output_lines, error_snippet
+	) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	for index := range session.Messages {
+		event, ok := session.Messages[index].Tool.(*ToolEventSummary)
+		if !ok {
+			continue
+		}
+		summary := &event.Summary
+		toolName := summary.ActionToolName
+		if toolName == "" {
+			toolName = summary.Name
+		}
+		preview := oneLine(core.SanitizeTerminalText(core.RedactSecrets(summary.CommandPreview)), 256)
+		var snippet any
+		if summary.ErrorSnippet != nil {
+			snippet = core.SanitizeTerminalText(core.RedactSecrets(*summary.ErrorSnippet))
+		}
+		if _, err := insert.Exec(
+			session.ID, int64(session.KeptMessages+index), summary.StableID, toolName, summary.ToolKind, preview,
+			nullableBool(summary.IsError), summary.ExitCode, summary.Signal, summary.StartedAtMs, summary.DurationMs,
+			summary.Lines, snippet,
+		); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(`INSERT INTO mj_tool_actions_sessions (
+		session_id, path, mtime, size, msg_count, archived, schema_version
+	) VALUES (?1,?2,?3,?4,?5,0,1)
+	ON CONFLICT(session_id) DO UPDATE SET
+		path=excluded.path, mtime=excluded.mtime, size=excluded.size,
+		msg_count=excluded.msg_count, archived=0, schema_version=1`,
+		session.ID, key, mtime, size, int64(session.KeptMessages+len(session.Messages)))
+	return err
+}
+
+func nullableBool(value *bool) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+// MjToolActionsValidConditionSQL is the witness validity predicate for a
+// files row and its action witness. Aliases must be SQL identifiers supplied
+// by the caller, not user values.
+func MjToolActionsValidConditionSQL(filesAlias, witnessAlias string) string {
+	live := fmt.Sprintf(`%[1]s.archived = 0 AND %[1]s.path = %[2]s.path
+		AND %[1]s.mtime = %[2]s.mtime AND %[1]s.size = %[2]s.size
+		AND %[1]s.msg_count = %[2]s.msg_count`, witnessAlias, filesAlias)
+	return fmt.Sprintf(`((%[1]s.archived_at IS NULL AND %[2]s)
+		OR (%[1]s.archived_at IS NOT NULL AND
+			((%[3]s.archived = 1 AND %[3]s.msg_count = %[1]s.msg_count) OR %[2]s)))`,
+		filesAlias, live, witnessAlias)
+}
+
+func liveMjToolActionsWitnessCurrent(conn store.Queryer, key string) (bool, error) {
+	return queryBool(conn, `SELECT EXISTS(
+		SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
+		WHERE f.path = ?1 AND f.archived_at IS NULL AND w.path = f.path
+		  AND w.mtime = f.mtime AND w.size = f.size AND w.msg_count = f.msg_count AND w.archived = 0
+	)`, key)
+}
+
+func archivedMjToolActionsWitnessCurrent(conn store.Queryer, key string) (bool, error) {
+	return queryBool(conn, `SELECT EXISTS(
+		SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
+		WHERE f.path = ?1 AND f.archived_at IS NOT NULL AND w.path = f.path
+          AND w.mtime = f.mtime AND w.size = f.size AND w.msg_count = f.msg_count)`, key)
+}

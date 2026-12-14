@@ -93,15 +93,28 @@ type ToolCall struct {
 }
 
 type ToolResult struct {
-	CallID  *string
-	Text    string
-	IsError bool
+	CallID     *string
+	Text       string
+	IsError    bool
+	ExitCode   *int64
+	Signal     *string
+	DurationMs *int64
 }
 
 // ToolSummary is paired tool data retained in memory after its compact line
 // is rendered.
 type ToolSummary struct {
 	Name string
+	// ActionToolName is the qualified MCP or normalized executable/tool name;
+	// Name remains the ACP kind used by the compact FTS rendering.
+	ActionToolName string
+	StableID       string
+	ToolKind       string
+	CommandPreview string
+	ExitCode       *int64
+	Signal         *string
+	StartedAtMs    *int64
+	DurationMs     *int64
 	// Args is a JSON value in acp-go's jsonvalue representation.
 	Args   any
 	Output *string

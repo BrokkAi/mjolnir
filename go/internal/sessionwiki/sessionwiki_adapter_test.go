@@ -685,7 +685,7 @@ func TestToolRetentionPreservesWikiSummaryAndCompactsRawDetails(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode the compacted body: %v", err)
 			}
-			if len(compactJSON) >= 1024 {
+			if len(compactJSON) >= 1152 {
 				t.Errorf("%d bytes", len(compactJSON))
 			}
 			item.Body, err = core.DecodeTranscriptBody(compactJSON)

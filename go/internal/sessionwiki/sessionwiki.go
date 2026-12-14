@@ -61,7 +61,7 @@ const mjolnirTool = "mjolnir"
 // sessionParseFormatVersion: the low token slot identifies the Session
 // projection format. Raising it makes rows indexed by older parse rules
 // stale exactly once.
-const sessionParseFormatVersion int64 = 6
+const sessionParseFormatVersion int64 = 7
 const changeTokenSlotBits uint32 = 10
 
 // sessionChangeToken packs a session's change token with the summary and
@@ -631,6 +631,11 @@ type legacyTool struct {
 	call     acp.ToolCall
 }
 
+type compactTerminalTool struct {
+	index    int
+	stableID string
+}
+
 // pendingDetail is a retention-compacted mj-agents/mj-review row whose
 // spilled full body is read in finish(), and only when the row survives
 // the final context boundary.
@@ -646,10 +651,11 @@ type pendingDetail struct {
 // output can follow the call it belongs to. Modern summaries are complete at
 // the tool row.
 type transcriptIndex[R core.TerminalRecord] struct {
-	messages     []positionedMessage
-	contextStart uint64
-	terminals    *core.TerminalOutputs[R]
-	legacyTools  []legacyTool
+	messages             []positionedMessage
+	contextStart         uint64
+	terminals            *core.TerminalOutputs[R]
+	legacyTools          []legacyTool
+	compactTerminalTools []compactTerminalTool
 	// pendingDetails are the mj rows awaiting their spilled detail in
 	// finish(), resolved like legacyTools.
 	pendingDetails []pendingDetail
@@ -751,10 +757,11 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	// row) is normal and indexes title-only.
 	var mjTool core.MjolnirMCPTool
 	isMj := false
+	isProtected := false
 	if title != nil {
-		if parsedTool, _, ok := core.ParseMjolnirMCPToolTitle(*title); ok &&
-			(parsedTool.Server == core.SubagentMCPServer || parsedTool.Server == core.ReviewMCPServer) {
-			mjTool, isMj = parsedTool, true
+		if parsedTool, _, ok := core.ParseMjolnirMCPToolTitle(*title); ok && core.IsProtectedMjolnirMCPServer(parsedTool.Server) {
+			mjTool, isProtected = parsedTool, true
+			isMj = parsedTool.Server == core.SubagentMCPServer || parsedTool.Server == core.ReviewMCPServer
 		}
 	}
 	rawInput := member("rawInput")
@@ -766,14 +773,82 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	if kind, ok := member("kind").(string); ok {
 		name = kind
 	}
+	kindName := name
 	var args any = jsonvalue.Object{{Key: "description", Value: description}}
 	if isMj {
 		name = mjTool.Server + "." + mjTool.Tool
 		args = jsonvalue.Object{}
 	}
+	actionToolName := kindName
+	hasActionName := false
+	if isProtected {
+		actionToolName = mjTool.Server + "." + mjTool.Tool
+	} else if acpName, ok := member("name").(string); ok {
+		if acpName = transcript.OneLine(core.SanitizeTerminalText(acpName), 120); acpName != "" {
+			actionToolName = acpName
+			hasActionName = true
+		}
+	}
+	if !hasActionName && !isProtected {
+		if object, ok := rawInput.(jsonvalue.Object); ok {
+			server, hasServer := object.Get("server")
+			toolName, hasTool := object.Get("tool")
+			serverText, serverOK := server.(string)
+			toolText, toolOK := toolName.(string)
+			if hasServer && hasTool && serverOK && toolOK && serverText != "" && toolText != "" {
+				actionToolName = transcript.OneLine(core.SanitizeTerminalText(serverText+"."+toolText), 120)
+			}
+		}
+	}
+	toolKind := kindName
+	if presentation != nil {
+		toolKind = string(presentation.ToolKind)
+	}
 	summary := brokksessionwiki.ToolSummary{
-		Name: name,
-		Args: args,
+		Name: name, ActionToolName: actionToolName, StableID: stableID, ToolKind: toolKind, Args: args,
+	}
+	if presentation != nil {
+		summary.ExitCode = presentation.ExitCode
+		summary.Signal = presentation.Signal
+		summary.DurationMs = presentation.DurationMs
+		if presentation.CommandPreview != nil {
+			summary.CommandPreview = *presentation.CommandPreview
+		}
+	}
+	if isProtected && (presentation == nil || presentation.CommandPreview == nil) && rawInput != nil {
+		summary.CommandPreview = core.MjolnirSummaryArg(mjTool, rawInput, "")
+	}
+	if !compact || (!presentation.DetailTrimmed && presentation.ExitCode == nil && presentation.Signal == nil) {
+		outcome := transcript.ToolOutcomeFromRawOutput(member("rawOutput"))
+		for _, record := range terminalOutputs {
+			observeTerminalOutcome(&outcome, record)
+		}
+		if summary.ExitCode == nil {
+			summary.ExitCode = outcome.ExitCode
+		}
+		if summary.Signal == nil {
+			summary.Signal = outcome.Signal
+		}
+		if summary.CommandPreview == "" && !isProtected {
+			if call == nil {
+				var decoded acp.ToolCall
+				if json.Unmarshal(value, &decoded) == nil {
+					call = &decoded
+				}
+			}
+			if call != nil {
+				if preview := transcript.ToolCommandPreview(call); preview != nil {
+					summary.CommandPreview = *preview
+				}
+			}
+		}
+	}
+	if compact && len(terminalRefs) > 0 {
+		x.terminals.Tool(stableID, nil, terminalRefs)
+		x.compactTerminalTools = append(x.compactTerminalTools, compactTerminalTool{index: len(x.messages), stableID: stableID})
+	}
+	if createdAtMs > 0 {
+		summary.StartedAtMs = &createdAtMs
 	}
 	if settled {
 		switch {
@@ -842,6 +917,15 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 		x.pendingDetails = append(x.pendingDetails, pendingDetail{
 			index: messageIndex, stableID: stableID, item: item, tool: mjTool,
 		})
+	}
+}
+
+func observeTerminalOutcome[R core.TerminalRecord](outcome *transcript.ToolOutcome, record R) {
+	switch value := any(record).(type) {
+	case core.TerminalOutputRecord:
+		outcome.ObserveTerminal(value.ExitCode, value.Signal)
+	case core.CanonicalTerminalOutput:
+		outcome.ObserveTerminal(value.ExitCode, value.Signal)
 	}
 }
 
@@ -919,6 +1003,30 @@ func (x *transcriptIndex[R]) finish(title *string, legacyOutput func(records []R
 		if event, ok := entry.message.Tool.(*brokksessionwiki.ToolEventSummary); ok {
 			output, isError := legacyOutput(x.terminals.ForTool(legacy.stableID), &legacy.call)
 			setToolOutput(&event.Summary, output, isError)
+			rawOutput, _ := jsonvalue.Parse(legacy.call.RawOutput)
+			outcome := transcript.ToolOutcomeFromRawOutput(rawOutput)
+			for _, record := range x.terminals.ForTool(legacy.stableID) {
+				observeTerminalOutcome(&outcome, record)
+			}
+			event.Summary.ExitCode, event.Summary.Signal = outcome.ExitCode, outcome.Signal
+			entry.message.Text = brokksessionwiki.RenderSummary(&event.Summary)
+		}
+	}
+	for _, compact := range x.compactTerminalTools {
+		entry := &x.messages[compact.index]
+		if !inContext(entry.position) {
+			continue
+		}
+		if event, ok := entry.message.Tool.(*brokksessionwiki.ToolEventSummary); ok {
+			outcome := transcript.ToolOutcome{ExitCode: event.Summary.ExitCode, Signal: event.Summary.Signal}
+			for _, record := range x.terminals.ForTool(compact.stableID) {
+				observeTerminalOutcome(&outcome, record)
+			}
+			event.Summary.ExitCode, event.Summary.Signal = outcome.ExitCode, outcome.Signal
+			if outcome.IsError() {
+				isError := true
+				event.Summary.IsError = &isError
+			}
 			entry.message.Text = brokksessionwiki.RenderSummary(&event.Summary)
 		}
 	}
@@ -2127,18 +2235,64 @@ func (w WikiIndexer) IndexBeforeDestroy(ctx context.Context, sessionID string, w
 	}
 	pending := result.pending
 	if len(pending) == 0 {
-		return IndexedBeforeDestroyCurrent{}
+		return indexRootDirectlyBeforeDestroy(ctx, root, deferredWriteRetry, IndexedBeforeDestroyCurrent{})
 	}
 	// The pass is left with the indexer when the wait ends first, so the
 	// waiter outlives the caller.
 	waiter := context.WithoutCancel(ctx)
-	return indexBeforeDestroyWith(
+	outcome := indexBeforeDestroyWith(
 		ctx,
 		func() error { return w.SyncNow(waiter, false) },
 		wait,
 		func() ([]capturedSession, error) { return captureSessions(pending) },
 		deferredWriteRetry,
 	)
+	if _, synced := outcome.(IndexedBeforeDestroySynced); synced {
+		return indexRootDirectlyBeforeDestroy(ctx, root, deferredWriteRetry, outcome)
+	}
+	return outcome
+}
+
+// indexRootDirectlyBeforeDestroy bypasses the seconds-truncated live token for
+// the final read, capturing a tool that settled in the destroy's own second.
+func indexRootDirectlyBeforeDestroy(ctx context.Context, root string, retry time.Duration, success IndexedBeforeDestroy) IndexedBeforeDestroy {
+	type read struct {
+		captured []capturedSession
+		err      error
+	}
+	reading, err := core.SpawnBlocking(func() read {
+		captured, err := captureSessions([]string{root})
+		return read{captured: captured, err: err}
+	}).Join(ctx)
+	if err != nil {
+		return IndexedBeforeDestroyFailed{Reason: fmt.Sprintf("reading the session for its final index write stopped: %v", err)}
+	}
+	if reading.err != nil {
+		return IndexedBeforeDestroyFailed{Reason: fmt.Sprintf("could not read the session for its final index write: %v", reading.err)}
+	}
+	if len(reading.captured) == 0 {
+		return success
+	}
+	captured := forceCapturedWrites(reading.captured)
+	written, err := core.SpawnBlocking(func() error { return writeCaptured(captured) }).Join(ctx)
+	switch {
+	case err != nil:
+		return IndexedBeforeDestroyFailed{Reason: fmt.Sprintf("writing the session's final index rows stopped: %v", err)}
+	case written == nil:
+		return success
+	case store.IsBusyError(written):
+		writeCapturedLater(captured, retry)
+		return IndexedBeforeDestroyDeferred{}
+	}
+	return IndexedBeforeDestroyFailed{Reason: fmt.Sprintf("could not write the session's final index rows: %v", written)}
+}
+
+func forceCapturedWrites(captured []capturedSession) []capturedSession {
+	forced := slices.Clone(captured)
+	for i := range forced {
+		forced[i].force = true
+	}
+	return forced
 }
 
 // indexWriteRefusal is why this process may not write the index, if it may
@@ -2229,7 +2383,7 @@ func indexBeforeDestroyWith(ctx context.Context, sync func() error, wait time.Du
 	if reading.err != nil {
 		return IndexedBeforeDestroyFailed{Reason: fmt.Sprintf("could not read the session to index it: %v", reading.err)}
 	}
-	captured := reading.captured
+	captured := forceCapturedWrites(reading.captured)
 	if len(captured) == 0 {
 		return IndexedBeforeDestroyCurrent{}
 	}
@@ -2324,6 +2478,7 @@ type capturedSession struct {
 	token   int64
 	session *brokksessionwiki.Session
 	tags    MjTags
+	force   bool
 }
 
 func captureSessions(sessionIDs []string) ([]capturedSession, error) {
@@ -2437,6 +2592,8 @@ func (a *capturedAdapter) current() *capturedSession {
 }
 
 func (a *capturedAdapter) Name() string { return mjolnirTool }
+
+func (a *capturedAdapter) ForceSync() bool { return a.current().force }
 
 func (a *capturedAdapter) Root() (string, bool) {
 	// Path::parent: none for the root or an empty path, an empty parent for a

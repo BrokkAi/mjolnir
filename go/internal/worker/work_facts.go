@@ -421,7 +421,7 @@ func workFactsBlocking[T any](work func() T) (result T, err error) {
 func commandText(raw string) string {
 	clean := core.SanitizeTerminalText(raw)
 	clean = strings.Join(strings.Fields(clean), " ")
-	clean = core.RedactSecrets(clean)
+	clean = core.RedactDiagnosticSecrets(clean)
 	if utf8.RuneCountInString(clean) <= core.CommandChars {
 		return clean
 	}

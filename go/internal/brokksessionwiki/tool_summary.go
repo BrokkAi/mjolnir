@@ -7,10 +7,12 @@ package brokksessionwiki
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -46,6 +48,11 @@ func toolPartResult(message *Message) (ToolResult, bool) {
 	}
 	result, ok := event.Part.(ToolPartResult)
 	return result.Result, ok
+}
+
+type timedResult struct {
+	result ToolResult
+	ts     *time.Time
 }
 
 // FoldToolParts folds adapter-emitted tool parts into one compact,
@@ -117,21 +124,21 @@ func FoldToolParts(session *Session) {
 		}
 	}
 
-	resultValues := make([]*ToolResult, count)
+	resultValues := make([]*timedResult, count)
 	for index := range session.Messages {
 		if result, ok := toolPartResult(&session.Messages[index]); ok {
-			resultValues[index] = &result
+			resultValues[index] = &timedResult{result: result, ts: session.Messages[index].Ts}
 		}
 	}
 	oldMessages := session.Messages
 	folded := make([]Message, 0, len(oldMessages))
 	for index, message := range oldMessages {
 		if call, ok := toolPartCall(&message); ok {
-			var result *ToolResult
+			var result *timedResult
 			if callResults[index] >= 0 {
 				result = resultValues[callResults[index]]
 			}
-			summary := summaryForCall(call, result)
+			summary := summaryForCall(call, message.Ts, result)
 			message.Text = RenderSummary(&summary)
 			message.Tool = &ToolEventSummary{Summary: summary}
 			folded = append(folded, message)
@@ -152,21 +159,56 @@ func FoldToolParts(session *Session) {
 	session.Messages = folded
 }
 
-func summaryForCall(call ToolCall, result *ToolResult) ToolSummary {
-	if result == nil {
-		return ToolSummary{Name: call.Name, Args: call.Args}
+func summaryForCall(call ToolCall, started *time.Time, result *timedResult) ToolSummary {
+	summary := ToolSummary{Name: call.Name, ActionToolName: call.Name, Args: call.Args}
+	if call.ID != nil {
+		summary.StableID = *call.ID
 	}
-	lines := lineCount(result.Text)
-	output := result.Text
-	isError := result.IsError
-	return ToolSummary{Name: call.Name, Args: call.Args, Output: &output, IsError: &isError, Lines: &lines}
+	if started != nil {
+		ms := started.UnixMilli()
+		summary.StartedAtMs = &ms
+	}
+	if tool, _, ok := core.ParseMjolnirMCPToolTitle(call.Name); ok && core.IsProtectedMjolnirMCPServer(tool.Server) {
+		summary.CommandPreview = core.MjolnirSummaryArg(tool, call.Args, "")
+	} else if core.IsProtectedMjolnirMCPToolName(call.Name) {
+		summary.CommandPreview = ""
+	} else {
+		summary.CommandPreview = oneLine(primaryArg(call.Name, call.Args), 256)
+	}
+	if result == nil {
+		return summary
+	}
+	lines := lineCount(result.result.Text)
+	output := result.result.Text
+	isError := result.result.IsError
+	summary.Output = &output
+	summary.IsError = &isError
+	summary.Lines = &lines
+	summary.ExitCode = result.result.ExitCode
+	summary.Signal = result.result.Signal
+	switch {
+	case result.result.DurationMs != nil && *result.result.DurationMs >= 0:
+		duration := *result.result.DurationMs
+		summary.DurationMs = &duration
+	case started != nil && result.ts != nil && !result.ts.Before(*started):
+		duration := result.ts.Sub(*started).Milliseconds()
+		summary.DurationMs = &duration
+	}
+	return summary
 }
 
 func summaryForOrphan(result ToolResult) ToolSummary {
 	lines := lineCount(result.Text)
 	output := result.Text
 	isError := result.IsError
-	return ToolSummary{Name: "tool", Args: jsonvalue.Object{}, Output: &output, IsError: &isError, Lines: &lines}
+	summary := ToolSummary{
+		Name: "tool", ActionToolName: "tool", Args: jsonvalue.Object{}, Output: &output,
+		IsError: &isError, Lines: &lines, ExitCode: result.ExitCode, Signal: result.Signal,
+	}
+	if result.DurationMs != nil && *result.DurationMs >= 0 {
+		summary.DurationMs = result.DurationMs
+	}
+	return summary
 }
 
 func lineCount(text string) int {

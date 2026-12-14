@@ -145,6 +145,13 @@ func mjolnirMCPKnownTool(server, tool string) bool {
 		return slices.Contains(subagentMCPAllTools, tool)
 	case ReviewMCPServer:
 		return slices.Contains(ReviewMCPTools, tool)
+	case MemoryMcpServer:
+		return slices.Contains([]string{"search_history", "read_session", "query_actions"}, tool)
+	case UtilMCPServer:
+		return slices.Contains([]string{
+			"web_fetch", "monitor", "monitor_stop", "monitor_list", "cron_create", "cron_list", "cron_delete",
+			"schedule_wakeup", "gh_subscribe", "gh_unsubscribe", "gh_subscriptions",
+		}, tool)
 	}
 	return false
 }
@@ -158,6 +165,13 @@ func mjolnirMCPMaxToolWords(server string) int {
 		tools = subagentMCPAllTools
 	case ReviewMCPServer:
 		tools = ReviewMCPTools
+	case MemoryMcpServer:
+		tools = []string{"search_history", "read_session", "query_actions"}
+	case UtilMCPServer:
+		tools = []string{
+			"web_fetch", "monitor", "monitor_stop", "monitor_list", "cron_create", "cron_list", "cron_delete",
+			"schedule_wakeup", "gh_subscribe", "gh_unsubscribe", "gh_subscriptions",
+		}
 	}
 	maximum := 0
 	for _, tool := range tools {
@@ -185,7 +199,7 @@ func parseDSHMjolnirTitle(title string) (MjolnirMCPTool, string, bool) {
 		return MjolnirMCPTool{}, "", false
 	}
 	server := strings.ReplaceAll(serverPart, "_", "-")
-	if server != SubagentMCPServer && server != ReviewMCPServer {
+	if !IsProtectedMjolnirMCPServer(server) {
 		return MjolnirMCPTool{}, "", false
 	}
 	words := strings.Fields(after)
