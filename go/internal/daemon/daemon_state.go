@@ -12,7 +12,6 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 	"weak"
 
@@ -219,7 +218,6 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	initLocked(&state.phoneStatusField, client.WebViewerStatus(client.WebViewerStatusStarting{}))
 	initLocked(&state.fencedMoveRecovery, map[string]fencedMoveRecoveryState{})
 	initLocked(&state.sourceStopRecovery, map[string]sourceStopRecoveryState{})
-	initLocked(&state.workspaceCloses, map[string]*atomic.Bool{})
 	initLocked(&state.loginTerminals, map[string]loginInput{})
 	initLocked(&state.sessionTerminals, map[string]*sessionTerminalLink{})
 	initLocked(&state.workspaceResumeAdmission, map[string]*async.RwLock[struct{}]{})

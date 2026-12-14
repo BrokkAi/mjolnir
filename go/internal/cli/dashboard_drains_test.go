@@ -215,3 +215,14 @@ func TestDashboardCreateRequestRemembersOnlyOrdinaryLaunches(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceDeleteSuccessPostsNotice(t *testing.T) {
+	dashboard := populatedDashboard()
+	c := dashboardContext{dashboard: dashboard, controller: controller.Controller{State: core.NewStateState()}}
+	entries := []tui.WorkspaceManagementEntry{}
+	workspaceID := "deleted"
+	c.applyDashboardIoUpdate(dashboardIoUpdateWorkspaceManagement{result: workspaceManagementResult{entries: &entries, deletedWorkspaceID: &workspaceID}})
+	if notice := drainsTestNotice(dashboard); notice == nil || *notice != "Workspace deleted." {
+		t.Fatalf("notice = %v", drainsTestDescribe(notice))
+	}
+}

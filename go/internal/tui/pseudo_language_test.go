@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -50,6 +52,27 @@ func TestDashboardInPseudoLanguageGolden(t *testing.T) {
 	resuming.BeginSessionOperation("session-1", SessionOperationKindResuming, nil)
 	pinCombinedGoldenOperationClock(t, resuming)
 	show("resuming session", 120, 44, renderCombinedGolden(resuming, 120, 44))
+
+	resumePicker := pseudo(dashboardWithRawSshSession(core.SessionStateStopped))
+	resumeAction := resumePicker.BeginResumeFor("session-1")
+	captureAction(resumeAction)
+	wzAction(t, resumeAction, DashboardActionNone{})
+	answerTargetChecks(resumePicker, nil)
+	resumePicker.HandleKey(key(tea.KeyEnter))
+	show("resume target refusal", 140, 40, capturedDrawn(resumePicker, 140, 40))
+
+	managed := legacyManagedSession(stoppedSession())
+	managed.TargetTemplateID = "machine"
+	managedPicker := dashboardWithSession(managed)
+	managedPicker.config.Set(standardLocalTargetsConfig())
+	managedPicker.config.Mut().Targets["machine"] = bareSshTarget()
+	pseudo(managedPicker)
+	managedAction := managedPicker.BeginResumeFor("session-1")
+	captureAction(managedAction)
+	wzAction(t, managedAction, DashboardActionNone{})
+	answerTargetChecks(managedPicker, nil)
+	managedPicker.HandleKey(key(tea.KeyEnter))
+	show("managed worktree resume target refusal", 140, 40, capturedDrawn(managedPicker, 140, 40))
 
 	welcome := welcomeDashboard()
 	pseudo(welcome)

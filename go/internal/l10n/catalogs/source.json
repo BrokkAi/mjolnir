@@ -2280,6 +2280,7 @@
         "internal/daemon/daemon_session_move.go",
         "internal/reviewhost/review_host_persist.go",
         "internal/server/server_actions.go",
+        "internal/server/server_viewer_types.go",
         "internal/sessiontypes/lib.go"
       ]
     },
@@ -2806,6 +2807,11 @@
     "%s is a configured image: this build installs the host worker it was built with, and runs the image's worker only when it has none and the image's is build %s. %s": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "%s is a directory project without a committed Git checkout; resume it on a local bare target": {
+      "in": [
+        "internal/client/target.go"
       ]
     },
     "%s is already an attached directory destination.": {
@@ -4350,6 +4356,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "Another operation on this workspace is in progress. Wait for it to finish, then delete the workspace.": {
+      "in": [
+        "internal/daemon/daemon_close_workspace.go"
+      ]
+    },
     "Another operation remains; clean it up with mj ec2 destroy %s --region %s.": {
       "in": [
         "internal/cli/ec2_destroy.go"
@@ -4977,11 +4988,6 @@
         "internal/cli/root.go"
       ]
     },
-    "Cancel deletion": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ]
-    },
     "Cancel import": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -5109,7 +5115,7 @@
         "internal/buildcache/git_cache.go"
       ]
     },
-    "Cannot prepare host-only Git sources %s on the container host. Make sure Git and sh are available and the host has an absolute home directory.": {
+    "Cannot prepare host-only Git sources %s on the container host. Make sure Git is available and the host has an absolute home directory.": {
       "in": [
         "internal/buildcache/git_cache.go"
       ]
@@ -5841,11 +5847,6 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Confirm suspending workspace sessions, preserving history, and discarding drafts.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -6052,11 +6053,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Continue working": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ]
-    },
     "Continue? [y/N] ": {
       "in": [
         "internal/cli/main.go"
@@ -6185,11 +6181,6 @@
       ]
     },
     "Could not cancel the Move for %s: %s": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
-    "Could not cancel workspace close: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -7131,9 +7122,14 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Delete %s?\n\n%s\nResumable histories are preserved.\n%s\nRemove this workspace after all sessions are suspended.": {
+    "Delete %s?\n\nSuspend or close open sessions first.\nResumable histories are preserved.\n%s": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Delete a workspace after its sessions are suspended or closed, preserving history and discarding drafts.": {
+      "in": [
+        "internal/tui/actions.go"
       ]
     },
     "Delete session in the command palette removes it for good.": {
@@ -7156,8 +7152,9 @@
         "internal/tui/workspaces.go"
       ]
     },
-    "Deleting workspace in the background; reopen Delete workspace to cancel.": {
+    "Deleting workspace…": {
       "in": [
+        "internal/cli/dashboard_io_spawn.go",
         "internal/tui/workspaces.go"
       ]
     },
@@ -12083,7 +12080,8 @@
     },
     "PgUp/PgDn scroll the full details. Esc dismisses.": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/workspaces.go"
       ]
     },
     "PgUp/PgDn: scroll": {
@@ -16098,12 +16096,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Suspend %d session and stop their sub-agents.": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ],
-      "other": "Suspend %d sessions and stop their sub-agents."
-    },
     "Suspend (history only)…": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -16217,11 +16209,6 @@
     "Suspending ends that turn, saves a recovery copy, and frees the target.": {
       "in": [
         "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Suspending sessions · Esc returns to the dashboard": {
-      "in": [
-        "internal/tui/workspaces.go"
       ]
     },
     "Suspending…": {
@@ -17648,6 +17635,16 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "This workspace no longer exists. Close this dialog or refresh the workspace list.": {
+      "in": [
+        "internal/daemon/daemon_close_workspace.go"
+      ]
+    },
+    "This workspace still has open sessions:\n%s\nSuspend or close them first, then delete the workspace.": {
+      "in": [
+        "internal/daemon/daemon_close_workspace.go"
+      ]
+    },
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": {
       "in": [
         "internal/cli/dashboard_workspace_settings.go"
@@ -18543,11 +18540,6 @@
         "internal/tui/workspaces.go"
       ]
     },
-    "Working: deleting workspace": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ]
-    },
     "Working…": {
       "in": [
         "internal/chat/components_dialog_core.go"
@@ -18559,11 +18551,6 @@
       ]
     },
     "Workspace deleted.": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
-    "Workspace deletion cancellation requested; completed suspensions cannot be undone.": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -24875,6 +24862,7 @@
     },
     "this machine": {
       "in": [
+        "internal/client/target.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_github.go"
       ]
@@ -25005,9 +24993,34 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "this session opens %s on %s; resume it on a bare target on that host": {
+      "in": [
+        "internal/client/target.go"
+      ]
+    },
+    "this session opens %s on the machine it last ran on; resume it on a bare target on that machine": {
+      "in": [
+        "internal/client/target.go"
+      ]
+    },
+    "this session opens %s on this machine; resume it on a local bare target": {
+      "in": [
+        "internal/client/target.go"
+      ]
+    },
+    "this session opens %s, a subdirectory of its checkout; resume it on a bare target": {
+      "in": [
+        "internal/client/target.go"
+      ]
+    },
     "this session records no %s; name one in the request": {
       "in": [
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session works directly in %s on %s; resume it on a bare target there": {
+      "in": [
+        "internal/client/target.go"
       ]
     },
     "this session's agent offers no settings right now": {
@@ -25018,6 +25031,11 @@
     "this session's worker predates file attachments; restart the session to attach files": {
       "in": [
         "internal/sessionruntime/worker_client_relay.go"
+      ]
+    },
+    "this session's working tree lives on %s; resume it there": {
+      "in": [
+        "internal/client/target.go"
       ]
     },
     "this target's host capacity is not ready yet; refresh the target and retry": {
@@ -25616,11 +25634,6 @@
     "workspace %s  %s": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "workspace close cancellation is unavailable": {
-      "in": [
-        "internal/server/server_api_subagent_backend.go"
       ]
     },
     "workspace close is unavailable": {

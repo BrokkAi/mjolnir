@@ -904,7 +904,12 @@ func TestDaemonWaiterIgnoresShutdownSignalsAndRecordsANonzeroExit(t *testing.T) 
 }
 
 func TestStartClientCommandRetriesTextFileBusy(t *testing.T) {
-	directory := t.TempDir()
+	// The script prints the physical working directory, and macOS reaches its
+	// temporary directory through a symlink.
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(directory, "script.sh")
 	mustWrite(t, path, []byte("#!/bin/sh\nprintf '%s|%s|%s\\n' \"$1\" \"$TEST_ENV\" \"$PWD\"\n"), 0o755)
 	if err := os.Chmod(path, 0o755); err != nil {

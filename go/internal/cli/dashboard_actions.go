@@ -337,10 +337,8 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		spawnWorkspaceCreate(action.Generation, action.Name, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionRenameWorkspace:
 		spawnWorkspaceRename(action.Generation, action.WorkspaceID, action.Name, c.dashboardIoTx, c.criticalOperations)
-	case tui.DashboardActionCancelWorkspaceClose:
-		spawnWorkspaceCloseCancel(action.WorkspaceID, c.dashboardIoTx)
 	case tui.DashboardActionCloseWorkspace:
-		spawnWorkspaceClose(action.Generation, action.WorkspaceID, c.dashboardIoTx)
+		spawnWorkspaceClose(action.Generation, action.WorkspaceID, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionRecoverWorkspaceDraft:
 		var failure *string
 		if action.SessionID != nil {

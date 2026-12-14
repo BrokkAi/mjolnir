@@ -2,9 +2,10 @@
 // fact here comes from a row the daemon computed; nothing is recomputed that
 // the daemon already decided (attention, verdicts, capabilities).
 
-import type { SessionAttention, SessionRow, SnapshotMetadata } from '@/api/types';
+import type { DecisionCard, SessionAttention, SessionRow, SnapshotMetadata } from '@/api/types';
 import { sessionActivityLabel } from '@/features/dashboard/SessionCard';
 import { t, tf } from '@/l10n';
+import { countsDecisionCard } from '@/stores/selectors';
 
 const RANK: Record<SessionAttention, number> = {
   needs_input: 0,
@@ -20,6 +21,27 @@ const RANK: Record<SessionAttention, number> = {
 
 export function rank(attention: SessionAttention): number {
   return RANK[attention] ?? 6;
+}
+
+export function visibleDecisionCounts(cards: readonly DecisionCard[], rows: Record<string, SessionRow>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const card of cards) {
+    if (!countsDecisionCard(card, rows[card.session_id])) continue;
+    counts.set(card.session_id, (counts.get(card.session_id) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function newestDecisionForSession(
+  cards: readonly DecisionCard[],
+  rows: Record<string, SessionRow>,
+  sessionId: string,
+): DecisionCard | undefined {
+  return cards.find(card => card.session_id === sessionId && countsDecisionCard(card, rows[sessionId]));
+}
+
+export function effectiveAttention(row: SessionRow, decisionCounts?: ReadonlyMap<string, number>): SessionAttention {
+  return (decisionCounts?.get(row.id) ?? 0) > 0 && rank(row.attention) > 2 ? 'important' : row.attention;
 }
 
 /** What each attention state is called, in the language shown when it is drawn. */
@@ -42,7 +64,7 @@ export interface Tree {
   treeAttention: (row: SessionRow) => SessionAttention;
 }
 
-export function buildTree(rows: Record<string, SessionRow>): Tree {
+export function buildTree(rows: Record<string, SessionRow>, decisionCounts?: ReadonlyMap<string, number>): Tree {
   const children = new Map<string, SessionRow[]>();
   const roots: SessionRow[] = [];
   for (const row of Object.values(rows)) {
@@ -59,10 +81,11 @@ export function buildTree(rows: Record<string, SessionRow>): Tree {
   for (const list of children.values()) list.sort(byCreation);
   const childrenOf = (id: string) => children.get(id) ?? [];
   const treeAttention = (row: SessionRow): SessionAttention => {
-    let best = row.attention;
+    let best = effectiveAttention(row, decisionCounts);
     const visit = (id: string) => {
       for (const child of childrenOf(id)) {
-        if (rank(child.attention) < rank(best)) best = child.attention;
+        const attention = effectiveAttention(child, decisionCounts);
+        if (rank(attention) < rank(best)) best = attention;
         visit(child.id);
       }
     };

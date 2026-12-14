@@ -22,9 +22,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-// Answers every command with success and a home directory. Like the real
-// executor, it refuses to start a command once cancelled and stops a running
-// one; it holds the cache cleanup's container listing until released.
+// Answers every command with success, creating the directory a clone would.
+// Like the real executor, it refuses to start a command once cancelled and
+// stops a running one; it holds the cache cleanup's container listing until
+// released.
 type gitCacheGcExecutor struct {
 	core.CommandExecutorDefaults
 	mu             *sync.Mutex
@@ -33,6 +34,8 @@ type gitCacheGcExecutor struct {
 	releaseListing *atomic.Bool
 	cancel         context.Context
 }
+
+func (e *gitCacheGcExecutor) CancellationRequested() bool { return e.cancel.Err() != nil }
 
 func (e *gitCacheGcExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
@@ -72,7 +75,12 @@ func (e *gitCacheGcExecutor) Execute(command *core.CommandSpec) (core.CommandOut
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	return core.CommandOutput{Status: 0, Stdout: []byte("/home/test"), Stderr: []byte{}}, nil
+	if command.Program == "git" && slices.Contains(command.Args, "clone") {
+		if err := os.MkdirAll(command.Args[len(command.Args)-1], 0o700); err != nil {
+			return core.CommandOutput{}, err
+		}
+	}
+	return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 }
 
 // The deferred cleanup is restartable background work: it holds no handoff
@@ -96,6 +104,16 @@ func TestTheGitCacheCleanupHoldsNoAdmissionAndAHandoffCancelsIt(t *testing.T) {
 		defer mu.Unlock()
 		return slices.Clone(purposes)
 	}
+	// This computer's cache is worked on in this process, under HOME.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	// The cleanup writes this once it has finished.
+	marker := filepath.Join(home, ".cache", "mjolnir", "git", "last-gc")
+	finished := func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	}
 	target := podmanTarget()
 	bundle := core.ProjectBundleSpec{
 		Primary: "app",
@@ -109,7 +127,7 @@ func TestTheGitCacheCleanupHoldsNoAdmissionAndAHandoffCancelsIt(t *testing.T) {
 		}},
 	}
 	var mounts []core.AdditionalMount
-	prepared, err := buildcache.Prepare(target, "session-12345678", &bundle, &mounts, nil, nil, executor(context.Background()))
+	prepared, err := buildcache.Prepare(target, "session-12345678", &bundle, &mounts, nil, nil, nil, executor(context.Background()))
 	requireNoError(t, err)
 	if prepared == nil {
 		t.Fatal("the fake host has Git")
@@ -145,12 +163,12 @@ func TestTheGitCacheCleanupHoldsNoAdmissionAndAHandoffCancelsIt(t *testing.T) {
 	releaseListing.Store(true)
 	_, err = task.Join(t.Context())
 	requireNoError(t, err)
-	wantAll := []string{"find live container Git cache snapshots", "prune the container host Git cache"}
-	if got := recorded(); !slices.Equal(got, wantAll) {
-		t.Fatalf("purposes = %q, want %q", got, wantAll)
+	if got := recorded(); !slices.Contains(got, "find live container Git cache snapshots") || !finished() {
+		t.Fatalf("the cleanup did not finish: %q", got)
 	}
+	requireNoError(t, os.Remove(marker))
 
-	// A handoff cancels the running cleanup before its second command,
+	// A handoff cancels the running cleanup before it prunes,
 	// whether it is waiting (draining) or has closed admission, and closing
 	// is not held back by the cleanup.
 	for _, closing := range []bool{false, true} {
@@ -171,7 +189,7 @@ func TestTheGitCacheCleanupHoldsNoAdmissionAndAHandoffCancelsIt(t *testing.T) {
 		_, err := task.Join(t.Context())
 		requireNoError(t, err)
 		want := []string{"find live container Git cache snapshots"}
-		if got := recorded(); !slices.Equal(got, want) {
+		if got := recorded(); !slices.Equal(got, want) || finished() {
 			t.Fatalf("the cancelled cleanup must not reach the prune: %q", got)
 		}
 	}

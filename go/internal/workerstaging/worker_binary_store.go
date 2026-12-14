@@ -23,20 +23,28 @@ import (
 
 // PrestageHostContainerWorker warms the host store used by subsequent
 // container launches.
-func PrestageHostContainerWorker(executor core.CommandExecutor, ssh *core.SshTarget, platform targets.TargetPlatform) (err error) {
+func PrestageHostContainerWorker(executor core.CommandExecutor, ssh *core.SshTarget, platform targets.TargetPlatform) error {
+	_, err := PublishHostWorker(executor, ssh, platform)
+	return err
+}
+
+// PublishHostWorker makes this build's worker for platform available in the
+// SSH host's worker store and returns its path there, relative to the login
+// home. A build the store already holds is not uploaded again.
+func PublishHostWorker(executor core.CommandExecutor, ssh *core.SshTarget, platform targets.TargetPlatform) (path string, err error) {
 	ctx, cancel := workerDownloadContext(context.Background(), executor)
 	defer cancel(&err)
 	availability, err := workerBinaryForArch(ctx, platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
 	if err != nil {
-		return err
+		return "", err
 	}
 	source, err := materializeWorkerSource(ctx, availability)
 	if err != nil {
-		return err
+		return "", err
 	}
 	digest, err := core.WorkerExecutableDigest(source)
 	if err != nil {
-		return err
+		return "", err
 	}
 	target := ssh.Clone()
 	host := core.TargetsTargetLocator{
@@ -46,9 +54,12 @@ func PrestageHostContainerWorker(executor core.CommandExecutor, ssh *core.SshTar
 	}
 	store, err := StoreRoot(&host, "prestage")
 	if err != nil {
-		return err
+		return "", err
 	}
-	return ensurePublished(executor, &host, "prestage", source, store, digest)
+	if err := ensurePublished(executor, &host, "prestage", source, store, digest); err != nil {
+		return "", err
+	}
+	return core.Text(store) + "/" + digest + "/hel", nil
 }
 
 // StoreRoot is beside the session roots, in their target filesystem (inside
