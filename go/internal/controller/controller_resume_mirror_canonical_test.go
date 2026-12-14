@@ -495,10 +495,13 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		}
 	}
 
-	// Case 3: S > F (worker live-sync fields ahead of daemon projection):
-	// NotificationStack and NativeUseEvidence ordinals beyond frontier are clamped.
+	// Case 3: S = F + 1 (worker ahead by exactly the ordinal restore assigns
+	// to its synthetic CommandInterrupted): notification and native-use
+	// metadata at F+1 must be clamped against original prefix F (never
+	// admitted by the synthetic frontier F+1), and input held by an unseen
+	// worker-ahead active prompt must be preserved across first run and retry.
 	{
-		const id = "worker-ahead-of-projection"
+		const id = "worker-ahead-by-one-synthetic-boundary"
 		session := store.CheckpointTestSession(id)
 		state := core.NewStateState()
 		state.Sessions.Insert(id, session)
@@ -513,26 +516,129 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: "prompt-ahead", StartedAtMs: 100})
 		requireNoError(t, store.SaveMaterializedSession(&projection))
 
-		aheadOrdinal := projection.AppliedEventOrdinal + 50
-		openedAhead := projection.AppliedEventOrdinal + 10
+		originalFrontier := projection.AppliedEventOrdinal
+		syntheticOrdinal := originalFrontier + 1
+		openedAtSynthetic := syntheticOrdinal
+		existingPending := "base-pending-context"
 		fields := core.SyncWorkerFields{
-			Ordinal: aheadOrdinal,
+			Ordinal: syntheticOrdinal,
 			NotificationStack: &core.NotificationStack{
-				Revision: aheadOrdinal,
+				Revision: syntheticOrdinal,
 				Entries: []core.NotificationStackEntry{
 					{CompletedOrdinal: 1, CompletedAtMs: 100, Kind: core.NotificationKindImportant},
-					{CompletedOrdinal: aheadOrdinal, CompletedAtMs: 200, Kind: core.NotificationKindImportant},
+					{CompletedOrdinal: syntheticOrdinal, CompletedAtMs: 200, Kind: core.NotificationKindImportant},
 				},
 			},
 			NativeUseEvidence: &core.NativeSessionUseEvidence{
 				Version:         1,
 				NativeSessionID: "native-ahead",
-				OpenedOrdinal:   &openedAhead,
+				OpenedOrdinal:   &openedAtSynthetic,
 				Usage:           core.NativeSessionUseUnused,
 			},
 			Mailbox: core.CheckpointMailboxRead{
 				Mailbox: core.CanonicalMailbox{
-					PromptContexts: map[string]string{"prompt-ahead": "mail"},
+					PromptContexts: map[string]string{
+						"prompt-ahead":  "mail",
+						"prompt-unseen": "unseen-mail",
+					},
+					QuotaInput: core.CanonicalQuotaInput{
+						Pending: []json.RawMessage{rawBlock("prior-pending")},
+						Claimed: map[string][]json.RawMessage{
+							"prompt-unseen": {rawBlock("unseen-claimed")},
+						},
+						Steered: map[string][]json.RawMessage{
+							"prompt-unseen": {rawBlock("unseen-steered")},
+						},
+						FrozenPromptContexts: map[string]string{
+							"prompt-unseen": "unseen-frozen",
+						},
+					},
+				},
+				WakePrompts: map[string][]json.RawMessage{},
+			},
+			PendingPromptContext: &existingPending,
+		}
+
+		for attempt := 0; attempt < 2; attempt++ {
+			result, err := prepareMirrorCanonicalWithFields(id, fields)
+			requireNoError(t, err)
+			requireNoError(t, result.Canonical.Validate())
+			seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+			requireNoError(t, err)
+			requireNoError(t, seed.Validate())
+			if result.Canonical.EventFrontier != syntheticOrdinal {
+				t.Fatalf("attempt %d: EventFrontier = %d, want %d", attempt, result.Canonical.EventFrontier, syntheticOrdinal)
+			}
+			if result.Canonical.NotificationStack == nil || result.Canonical.NotificationStack.Revision != originalFrontier || len(result.Canonical.NotificationStack.Entries) != 1 || result.Canonical.NotificationStack.Entries[0].CompletedOrdinal != 1 {
+				t.Fatalf("attempt %d: NotificationStack = %+v, want revision %d with only ordinal 1", attempt, result.Canonical.NotificationStack, originalFrontier)
+			}
+			if result.Canonical.NativeUseEvidence == nil || result.Canonical.NativeUseEvidence.OpenedOrdinal != nil || result.Canonical.NativeUseEvidence.Usage != core.NativeSessionUseUnknown {
+				t.Fatalf("attempt %d: NativeUseEvidence = %+v, want nil OpenedOrdinal and Unknown usage", attempt, result.Canonical.NativeUseEvidence)
+			}
+			if result.Canonical.Mailbox == nil {
+				t.Fatalf("attempt %d: expected mailbox with preserved worker-ahead quota input", attempt)
+			}
+			mb := result.Canonical.Mailbox
+			if len(mb.PromptContexts) != 0 || len(mb.QuotaInput.Claimed) != 0 || len(mb.QuotaInput.Steered) != 0 || len(mb.QuotaInput.FrozenPromptContexts) != 0 {
+				t.Fatalf("attempt %d: expected all non-queued command maps pruned, got %+v", attempt, mb)
+			}
+			wantPending := []json.RawMessage{rawBlock("unseen-claimed"), rawBlock("unseen-steered"), rawBlock("prior-pending")}
+			if len(mb.QuotaInput.Pending) != len(wantPending) {
+				t.Fatalf("attempt %d: Pending len = %d, want %d: %s", attempt, len(mb.QuotaInput.Pending), len(wantPending), mb.QuotaInput.Pending)
+			}
+			for i := range wantPending {
+				if string(mb.QuotaInput.Pending[i]) != string(wantPending[i]) {
+					t.Fatalf("attempt %d: Pending[%d] = %s, want %s", attempt, i, mb.QuotaInput.Pending[i], wantPending[i])
+				}
+			}
+			wantCtx := "unseen-frozen\n\nbase-pending-context"
+			if result.Canonical.PendingPromptContext == nil || *result.Canonical.PendingPromptContext != wantCtx {
+				t.Fatalf("attempt %d: PendingPromptContext = %v, want %q", attempt, result.Canonical.PendingPromptContext, wantCtx)
+			}
+		}
+	}
+
+	// Case 4: daemon projection is idle at F while worker is ahead at F+2 with
+	// an unseen active prompt holding quota/steered/frozen input and a
+	// notification at F+1.
+	{
+		const id = "worker-ahead-idle-projection"
+		session := store.CheckpointTestSession(id)
+		state := core.NewStateState()
+		state.Sessions.Insert(id, session)
+		requireNoError(t, store.SaveState(&state))
+
+		projection := core.MaterializedSessionEmpty(id)
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+			CommandID:   "prompt-done",
+			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("done")}},
+			CreatedAtMs: 100,
+		})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: "prompt-done", StartedAtMs: 100})
+		mirrorCanonicalApply(t, &projection, core.RelayObservationCommandCompleted{
+			CommandID: "prompt-done",
+			Outcome:   core.RelayCommandOutcomePrompt{StopReason: string(acpschema.StopReasonEndTurn)},
+		})
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+
+		originalFrontier := projection.AppliedEventOrdinal
+		fields := core.SyncWorkerFields{
+			Ordinal: originalFrontier + 2,
+			NotificationStack: &core.NotificationStack{
+				Revision: originalFrontier + 1,
+				Entries: []core.NotificationStackEntry{
+					{CompletedOrdinal: originalFrontier, CompletedAtMs: 100, Kind: core.NotificationKindImportant},
+					{CompletedOrdinal: originalFrontier + 1, CompletedAtMs: 200, Kind: core.NotificationKindImportant},
+				},
+			},
+			Mailbox: core.CheckpointMailboxRead{
+				Mailbox: core.CanonicalMailbox{
+					PromptContexts: map[string]string{"prompt-new": "mail"},
+					QuotaInput: core.CanonicalQuotaInput{
+						Claimed:              map[string][]json.RawMessage{"prompt-new": {rawBlock("new-claimed")}},
+						Steered:              map[string][]json.RawMessage{"prompt-new": {rawBlock("new-steered")}},
+						FrozenPromptContexts: map[string]string{"prompt-new": "new-frozen"},
+					},
 				},
 				WakePrompts: map[string][]json.RawMessage{},
 			},
@@ -541,17 +647,59 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		result, err := prepareMirrorCanonicalWithFields(id, fields)
 		requireNoError(t, err)
 		requireNoError(t, result.Canonical.Validate())
-		seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
-		requireNoError(t, err)
-		requireNoError(t, seed.Validate())
-		if result.Canonical.NotificationStack == nil || result.Canonical.NotificationStack.Revision != result.Canonical.EventFrontier || len(result.Canonical.NotificationStack.Entries) != 1 {
-			t.Fatalf("NotificationStack = %+v, want revision %d with 1 entry", result.Canonical.NotificationStack, result.Canonical.EventFrontier)
+		if result.Canonical.NotificationStack == nil || result.Canonical.NotificationStack.Revision != originalFrontier || len(result.Canonical.NotificationStack.Entries) != 1 {
+			t.Fatalf("idle worker-ahead NotificationStack = %+v, want revision %d with 1 entry", result.Canonical.NotificationStack, originalFrontier)
 		}
-		if result.Canonical.NativeUseEvidence == nil || result.Canonical.NativeUseEvidence.OpenedOrdinal != nil || result.Canonical.NativeUseEvidence.Usage != core.NativeSessionUseUnknown {
-			t.Fatalf("NativeUseEvidence = %+v, want nil OpenedOrdinal and Unknown usage", result.Canonical.NativeUseEvidence)
+		if result.Canonical.Mailbox == nil || len(result.Canonical.Mailbox.QuotaInput.Pending) != 2 {
+			t.Fatalf("idle worker-ahead QuotaInput.Pending = %+v, want 2 retained blocks", result.Canonical.Mailbox)
 		}
-		if result.Canonical.Mailbox != nil {
-			t.Fatalf("expected empty mailbox to become nil after pruning sole active prompt context, got %+v", result.Canonical.Mailbox)
+		if result.Canonical.PendingPromptContext == nil || *result.Canonical.PendingPromptContext != "new-frozen" {
+			t.Fatalf("idle worker-ahead PendingPromptContext = %v, want %q", result.Canonical.PendingPromptContext, "new-frozen")
+		}
+	}
+
+	// Case 5: autonomous turn settled via synthetic SessionRestarted at F+1
+	// also bounds worker metadata at original prefix F on both first call and retry.
+	{
+		const id = "worker-ahead-autonomous-restart"
+		session := store.CheckpointTestSession(id)
+		state := core.NewStateState()
+		state.Sessions.Insert(id, session)
+		requireNoError(t, store.SaveState(&state))
+
+		projection := core.MaterializedSessionEmpty(id)
+		mirrorCanonicalApply(t, &projection, core.RelayObservationHarnessTurnStarted{StartedAtMs: 100})
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+
+		originalFrontier := projection.AppliedEventOrdinal
+		syntheticOrdinal := originalFrontier + 1
+		openedAtSynthetic := syntheticOrdinal
+		fields := core.SyncWorkerFields{
+			Ordinal: syntheticOrdinal,
+			NotificationStack: &core.NotificationStack{
+				Revision: syntheticOrdinal,
+				Entries: []core.NotificationStackEntry{
+					{CompletedOrdinal: syntheticOrdinal, CompletedAtMs: 200, Kind: core.NotificationKindImportant},
+				},
+			},
+			NativeUseEvidence: &core.NativeSessionUseEvidence{
+				Version:         1,
+				NativeSessionID: "native-auto",
+				OpenedOrdinal:   &openedAtSynthetic,
+				Usage:           core.NativeSessionUseUnused,
+			},
+		}
+
+		for attempt := 0; attempt < 2; attempt++ {
+			result, err := prepareMirrorCanonicalWithFields(id, fields)
+			requireNoError(t, err)
+			requireNoError(t, result.Canonical.Validate())
+			if result.Canonical.NotificationStack == nil || result.Canonical.NotificationStack.Revision != originalFrontier || len(result.Canonical.NotificationStack.Entries) != 0 {
+				t.Fatalf("attempt %d: autonomous NotificationStack = %+v, want revision %d with 0 entries", attempt, result.Canonical.NotificationStack, originalFrontier)
+			}
+			if result.Canonical.NativeUseEvidence == nil || result.Canonical.NativeUseEvidence.OpenedOrdinal != nil || result.Canonical.NativeUseEvidence.Usage != core.NativeSessionUseUnknown {
+				t.Fatalf("attempt %d: autonomous NativeUseEvidence = %+v, want nil OpenedOrdinal and Unknown usage", attempt, result.Canonical.NativeUseEvidence)
+			}
 		}
 	}
 }
