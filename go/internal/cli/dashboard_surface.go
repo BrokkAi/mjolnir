@@ -331,7 +331,7 @@ func (c *dashboardContext) routeSelection(event tea.Msg) selectionRouting {
 		}
 		return selectionRoutingConsumed{}
 	}
-	if isMouse && !c.selection.OwnsPointer() && c.dashboard.AbsorbsLiveFormBurstClick(c.chats, mouse) {
+	if isMouse && c.dashboard.AbsorbsLiveFormBurstClick(c.chats, mouse) && !c.selection.OwnsPointer() {
 		c.selection.Clear()
 		c.dashboard.CancelComponentPointer()
 		return selectionRoutingConsumed{}
