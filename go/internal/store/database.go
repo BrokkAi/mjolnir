@@ -47,7 +47,8 @@ const oraclePoolRevision int64 = 198
 const phoneEligibleRevision int64 = 199
 const acceptedCommandsRevision int64 = phoneEligibleRevision + 1
 const harnessScopedChoicesRevision int64 = acceptedCommandsRevision + 1
-const schemaVersion int64 = harnessScopedChoicesRevision
+const startupStepsMetadataIndexRevision int64 = harnessScopedChoicesRevision + 1
+const schemaVersion int64 = startupStepsMetadataIndexRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

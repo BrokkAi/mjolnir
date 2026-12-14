@@ -112,6 +112,9 @@ func TestSendMessageWhileStartingIsQueuedOnce(t *testing.T) {
 	if err := store.FailRetainedStartupStep(step.CommandID, "the message was not delivered: the session is Error"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.PruneSettledStartupDeliveries(); err != nil {
+		t.Fatal(err)
+	}
 	refused := send("while-starting-1", "peer-1", "context for the first turn", 101)
 	if !refused.IsError {
 		t.Fatal(refused.Message)

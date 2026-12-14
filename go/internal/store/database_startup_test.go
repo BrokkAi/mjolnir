@@ -100,17 +100,28 @@ func TestSettledStepsLeaveTheTableOnceNothingWillReadThem(t *testing.T) {
                         ('session-1','old','startup-legacy-dismissed','{}','dismissed'),
                         ('session-1','older','startup-superseded-done','{}','done'),
                         ('session-1','old','startup-legacy-failed','{}','failed'),
-                        ('session-2','only','startup-latest-done','{}','done')`); err != nil {
+                        ('session-2','only','startup-latest-done','{}','done'),
+                        ('session-3','prior','startup-exposed-done','{}','done'),
+                        ('session-3','newest','startup-newest-dismissed','{}','dismissed'),
+                        ('session-4','mixed','startup-mixed-done','{}','done'),
+                        ('session-4','mixed','startup-mixed-pending','{}','pending'),
+                        ('session-4','newer','startup-newer-pending','{}','pending'),
+                        ('session-5',NULL,'prompt-done','{"Prompt":{"prompt":[]}}','done'),
+                        ('session-5',NULL,'prompt-failed','{"Prompt":{"prompt":[]}}','failed'),
+                        ('session-5',NULL,'prompt-dismissed','{"Prompt":{"prompt":[]}}','dismissed')`); err != nil {
 		t.Fatal(err)
 	}
 	_ = connection.Close()
-	if removed, err := PruneSettledStartupDeliveries(); err != nil || removed != 3 {
+	if removed, err := PruneSettledStartupDeliveries(); err != nil || removed != 5 {
 		t.Fatalf("first prune removed %d: %v", removed, err)
 	}
 	if removed, err := PruneSettledStartupDeliveries(); err != nil || removed != 0 {
 		t.Fatalf("second prune removed %d: %v", removed, err)
 	}
-	if remaining := startupTestRemaining(t); !slices.Equal(remaining, []string{"startup-legacy-failed", "startup-latest-done"}) {
+	if remaining := startupTestRemaining(t); !slices.Equal(remaining, []string{
+		"startup-legacy-failed", "startup-latest-done", "startup-exposed-done",
+		"startup-mixed-pending", "startup-newer-pending", "prompt-done", "prompt-failed", "prompt-dismissed",
+	}) {
 		t.Fatalf("a session's latest API group keeps its status until its client dismisses it; older settled groups are never read again: %v", remaining)
 	}
 }

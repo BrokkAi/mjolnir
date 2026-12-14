@@ -5574,6 +5574,68 @@ func TestAcceptedCommandsForwardMigration(t *testing.T) {
 	}
 }
 
+func TestStartupStepsMetadataIndexMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection := schemaTestWriter(t, path)
+	defer connection.Close()
+	schemaTestExec(t, connection, `INSERT INTO startup_steps(session_id,group_id,command_id,step_json,phase)
+VALUES ('session','group','command','{"payload":"preserved"}','failed');
+DROP INDEX startup_steps_session_sequence;
+CREATE INDEX startup_steps_session_sequence ON startup_steps(session_id, sequence);
+DELETE FROM schema_migrations WHERE version > ?1;`, harnessScopedChoicesRevision)
+	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d", harnessScopedChoicesRevision))
+	// Abort after the index replacement to prove DDL and the ledger roll back together.
+	schemaTestExec(t, connection, `CREATE TRIGGER fail_metadata_index_migration BEFORE INSERT ON schema_migrations
+BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
+	if err := migrateSchema(connection, nil); err == nil {
+		t.Fatal("migration unexpectedly succeeded")
+	}
+	columns := func() string {
+		t.Helper()
+		return schemaTestText(t, connection, "SELECT group_concat(name, ',') FROM pragma_index_info('startup_steps_session_sequence')")
+	}
+	if got := columns(); got != "session_id,sequence" {
+		t.Fatalf("index after rollback = %q", got)
+	}
+	schemaTestExpectState(t, schemaTestState(t, connection), harnessScopedChoicesRevision, minimumCompatibleVersion)
+	schemaTestExec(t, connection, "DROP TRIGGER fail_metadata_index_migration")
+	schemaTestMust(t, migrateSchema(connection, nil))
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestMust(t, state.ensureSupportedBy(harnessScopedChoicesRevision))
+	if got := columns(); got != "session_id,sequence,group_id,phase" {
+		t.Fatalf("index after migration = %q", got)
+	}
+	if got := schemaTestText(t, connection, "SELECT step_json FROM startup_steps WHERE command_id='command' AND group_id='group' AND phase='failed'"); got != `{"payload":"preserved"}` {
+		t.Fatalf("preserved row = %q", got)
+	}
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{pruneLegacyStartupStepsSQL, []string{"SCAN startup_steps USING INDEX startup_steps_session_sequence"}},
+		{pruneSupersededStartupStepsSQL, []string{"SCAN old USING COVERING INDEX startup_steps_session_sequence", "SEARCH latest USING COVERING INDEX startup_steps_session_sequence"}},
+	} {
+		rows, err := connection.Query("EXPLAIN QUERY PLAN " + tc.query)
+		schemaTestMust(t, err)
+		var details []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			schemaTestMust(t, rows.Scan(&id, &parent, &unused, &detail))
+			details = append(details, detail)
+		}
+		schemaTestMust(t, rows.Err())
+		schemaTestMust(t, rows.Close())
+		plan := strings.Join(details, "\n")
+		for _, want := range tc.want {
+			if !strings.Contains(plan, want) {
+				t.Fatalf("query plan missing %q: %s", want, plan)
+			}
+		}
+	}
+}
+
 func TestHarnessScopedChoicesForwardMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	for _, id := range []string{"moved", "deleted", "new"} {
@@ -5589,7 +5651,7 @@ func TestHarnessScopedChoicesForwardMigration(t *testing.T) {
 	c := schemaTestWriter(t, path)
 	defer c.Close()
 	state := schemaTestState(t, c)
-	schemaTestExpectState(t, state, harnessScopedChoicesRevision, harnessScopedChoicesRevision)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	schemaTestIncompatible(t, state.ensureSupportedBy(acceptedCommandsRevision), harnessScopedChoicesRevision)
 	if got := schemaTestInt(t, c, `SELECT count(*) FROM session_turn_selections WHERE command_id='old' AND harness_kind IS NULL`); got != 2 {
 		t.Fatalf("legacy unknown harness rows = %d", got)
