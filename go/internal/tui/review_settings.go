@@ -192,7 +192,7 @@ func (d *ReviewSettingsDialog) Equal(other *ReviewSettingsDialog) bool {
 		slices.Equal(d.effortFailures, other.effortFailures) &&
 		suggestedEqual &&
 		slices.EqualFunc(d.suggestedAdjustments, other.suggestedAdjustments, func(a, b core.EffortAdjustment) bool {
-			return a.Model == b.Model && a.Requested == b.Requested && reviewOptionalEqual(a.Used, b.Used)
+			return core.HarnessEqual(a.Harness, b.Harness) && a.Model == b.Model && a.Requested == b.Requested && reviewOptionalEqual(a.Used, b.Used)
 		}) &&
 		pendingEqual &&
 		reviewOptionalEqual(d.effortNotice, other.effortNotice) &&
@@ -240,7 +240,7 @@ func adjustedEffortsNotice(adjustments []core.EffortAdjustment) string {
 		if item.Used != nil {
 			used = *item.Used
 		}
-		parts = append(parts, l10n.F("%s: %s → %s", item.Model, item.Requested, used))
+		parts = append(parts, l10n.F("%s: %s → %s", core.FormatHarnessModelLabel(item.Model, item.Harness), item.Requested, used))
 	}
 	return l10n.F("Adjusted reviewer efforts: %s", strings.Join(parts, ", "))
 }
@@ -260,8 +260,8 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 		_, priced := usagePriced[profile]
 		return priced
 	})
-	efforts := func(model string) ([]core.SessionConfigChoice, bool) {
-		return knownEfforts(view, nil, model)
+	efforts := func(harness core.HarnessKind, model string) ([]core.SessionConfigChoice, bool) {
+		return knownEfforts(view, &harness, model)
 	}
 	d.modelsKnown = models != nil
 	if models != nil {

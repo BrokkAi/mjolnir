@@ -28,16 +28,16 @@ func TestCellCostObservationMatchesUnknownEffortAndAggregatesNoneEffort(t *testi
 		{schedulerText("high"), 6.0, 3},
 		{schedulerText("low"), 10.0, 5},
 	} {
-		snapshot.CellCosts[store.NewCellCostKey("orchestrator", "grok-4.7", c.effort)] = store.CellCostObservation{
+		snapshot.CellCosts[store.NewHarnessCellCostKey("orchestrator", core.HarnessKindGrok, "grok-4.7", c.effort)] = store.CellCostObservation{
 			TotalAPIUsd: c.totalAPIUsd,
 			SampleCount: c.sampleCount,
 		}
 	}
-	got := snapshot.CellCostObservation(" Supervisor ", " x-ai/grok-4.7 ", schedulerText(" HIGH "))
+	got := snapshot.CellCostObservation(" Supervisor ", core.HarnessKindGrok, " x-ai/grok-4.7 ", schedulerText(" HIGH "))
 	if want := (store.CellCostObservation{TotalAPIUsd: 8.0, SampleCount: 4}); got == nil || *got != want {
 		t.Fatalf("supervisor high = %+v", got)
 	}
-	got = snapshot.CellCostObservation("orchestrator", "grok-4.7", nil)
+	got = snapshot.CellCostObservation("orchestrator", core.HarnessKindGrok, "grok-4.7", nil)
 	if want := (store.CellCostObservation{TotalAPIUsd: 18.0, SampleCount: 9}); got == nil || *got != want {
 		t.Fatalf("orchestrator any effort = %+v", got)
 	}
@@ -1387,7 +1387,7 @@ func TestReserveReportsKeepTransientLastGoodAndAPIEmptyWindows(t *testing.T) {
 
 // Hard-won: ac0842d: a reviewer configured by display name or identity
 // resolved for planning but not for the draw's membership lookup.
-func TestReviewerAliasMembershipMatchesIdentityAndLaunchValues(t *testing.T) {
+func TestReviewerAliasMembershipUsesRequestedLegRatherThanCandidateAliases(t *testing.T) {
 	now := int64(1_700_000_000)
 	reset := now + 5*86_400
 	config := reserveTestConfig(t)
@@ -1424,14 +1424,17 @@ func TestReviewerAliasMembershipMatchesIdentityAndLaunchValues(t *testing.T) {
 		t.Fatal("agy pool")
 	}
 	both := NewProtectedGroupKey(claudePool, agyPool)
-	if membership, ok := plan.ReviewerLegMembership["Claude Opus 5.5"]; !ok || !membership.Equal(RoleReserveProtected(both)) {
+	if membership, ok := plan.ReviewerLegMembership[ReviewerLegKey{Model: "Claude Opus 5.5"}]; !ok || !membership.Equal(RoleReserveProtected(both)) {
 		t.Fatalf("leg = %+v (%v)", membership, ok)
 	}
 	snapshot := QuotaTelemetrySnapshot{WeeklyReserves: &plan}
-	for _, model := range []string{"opus", "claude-opus-5-5", "Claude Opus 5.5"} {
-		if got := snapshot.ResolveCallerMembership("reviewer", []string{model}, nil); !got.Equal(RoleReserveProtected(both)) {
-			t.Fatalf("%s = %+v", model, got)
+	for _, model := range []string{"opus", "claude-opus-5-5"} {
+		if got := snapshot.ResolveCallerMembership("reviewer", &core.SubagentChoice{Model: model}, nil); !got.Equal(RoleReserveFlexible) {
+			t.Fatalf("unrequested alias %s = %+v", model, got)
 		}
+	}
+	if got := snapshot.ResolveCallerMembership("reviewer", &core.SubagentChoice{Model: "Claude Opus 5.5"}, nil); !got.Equal(RoleReserveProtected(both)) {
+		t.Fatalf("requested leg = %+v", got)
 	}
 }
 
@@ -1741,5 +1744,25 @@ func TestAnUndatedWeeklyWindowStillEnforcesTheReserveAfterPendingBurn(t *testing
 	reservation.Commit(nil)
 	if counters := telemetry.Snapshot().PaidSpillCounters; counters.UnsafeSubFallback != 1 {
 		t.Fatalf("the incoming burn exceeds the unreserved surplus: %+v", counters)
+	}
+}
+
+func TestCellCostObservationNeverFallsBackAcrossHarnesses(t *testing.T) {
+	high := schedulerText("high")
+	snapshot := QuotaTelemetrySnapshot{CellCosts: map[store.CellCostKey]store.CellCostObservation{
+		store.NewHarnessCellCostKey("reviewer", core.HarnessKindClaude, "claude-opus-5-5", high):      {TotalAPIUsd: 1, SampleCount: 1},
+		store.NewHarnessCellCostKey("reviewer", core.HarnessKindAntigravity, "claude-opus-5-5", high): {TotalAPIUsd: 2, SampleCount: 1},
+	}}
+	for _, tc := range []struct {
+		harness core.HarnessKind
+		want    float64
+	}{{core.HarnessKindClaude, 1}, {core.HarnessKindAntigravity, 2}} {
+		got := snapshot.CellCostObservation("reviewer", tc.harness, "claude-opus-5-5", high)
+		if got == nil || got.TotalAPIUsd != tc.want || got.SampleCount != 1 {
+			t.Fatalf("%s observation = %+v", tc.harness, got)
+		}
+	}
+	if got := snapshot.CellCostObservation("reviewer", core.HarnessKindDsh, "claude-opus-5-5", high); got != nil {
+		t.Fatalf("cross-harness fallback = %+v", got)
 	}
 }

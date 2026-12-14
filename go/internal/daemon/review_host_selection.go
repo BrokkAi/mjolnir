@@ -82,7 +82,7 @@ func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choic
 		if pinnedProfile != nil {
 			selected, selectErr = server.ResolvePinnedReviewerModelProfileSelection(ctx, backend, *pinnedProfile, choice.Model, choice.Effort)
 		} else {
-			selected, selectErr = server.ResolveReviewerModelProfileSelection(ctx, backend, choice.Model, choice.Effort, "reviewer")
+			selected, selectErr = server.ResolveReviewerChoiceProfileSelection(ctx, backend, choice, "reviewer")
 		}
 		if selectErr != nil {
 			return nil, fmt.Errorf("reviewer model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(selectErr))
@@ -115,7 +115,7 @@ func apiFailureMessage(err error) string {
 // Resolves one model choice, such as the brief writer's, to a profile the
 // way every reviewer is resolved.
 func resolveChoice(ctx context.Context, backend server.SubagentBackend, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
-	selected, err := server.ResolveReviewerModelProfileSelection(ctx, backend, choice.Model, choice.Effort, "brief_writer")
+	selected, err := server.ResolveReviewerChoiceProfileSelection(ctx, backend, choice, "brief_writer")
 	if err != nil {
 		return core.ResolvedReviewSettings{}, fmt.Errorf("model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(err))
 	}
@@ -154,7 +154,7 @@ func configuredChoices(ctx context.Context, settings core.ReviewConfig, config *
 			found := false
 			for _, candidate := range ready.Offered {
 				if candidate.ProfileID == *pinned {
-					available = []accounts.AvailableProfile{{ID: candidate.ProfileID, Choices: candidate.Choices}}
+					available = []accounts.AvailableProfile{{ID: candidate.ProfileID, Harness: candidate.Harness, Choices: candidate.Choices}}
 					found = true
 					break
 				}
@@ -172,16 +172,18 @@ func configuredChoices(ctx context.Context, settings core.ReviewConfig, config *
 					}
 					return nil, false, fmt.Errorf("review profile %s is unavailable: %s", core.RustDebugString(*pinned), strings.Join(core.ErrorChain(discoverErr), ": "))
 				}
-				available = []accounts.AvailableProfile{{ID: *pinned, Choices: discovered}}
+				available = []accounts.AvailableProfile{{ID: *pinned, Harness: config.Profiles[*pinned].Kind, Choices: discovered}}
 			}
 		} else {
-			var readyModels []core.SessionConfigChoice
+			profiles := make([]core.AutoconfigureProfileModels, 0, len(ready.Offered))
 			for _, candidate := range ready.Offered {
-				readyModels = append(readyModels, candidate.Choices.Models...)
+				profiles = append(profiles, core.AutoconfigureProfileModels{
+					Harness: candidate.Harness, Models: candidate.Choices.Models, UsagePriced: usagePriced[candidate.ProfileID],
+				})
 			}
 			candidates := ready
-			noEfforts := func(string) ([]core.SessionConfigChoice, bool) { return nil, false }
-			if _, ok := core.Autoconfigure(core.MergedModelOffers(readyModels), noEfforts); !ok {
+			noEfforts := func(core.HarnessKind, string) ([]core.SessionConfigChoice, bool) { return nil, false }
+			if _, ok := core.Autoconfigure(core.ModelOffers(profiles), noEfforts); !ok {
 				candidates, err = backend.ReviewerAutoconfigureCandidates(ctx)
 				if err != nil {
 					return nil, false, err
@@ -192,7 +194,7 @@ func configuredChoices(ctx context.Context, settings core.ReviewConfig, config *
 			}
 			unavailableProfiles = candidates.Unavailable
 			for _, candidate := range candidates.Offered {
-				available = append(available, accounts.AvailableProfile{ID: candidate.ProfileID, Choices: candidate.Choices})
+				available = append(available, accounts.AvailableProfile{ID: candidate.ProfileID, Harness: candidate.Harness, Choices: candidate.Choices})
 			}
 		}
 		if pinned != nil {

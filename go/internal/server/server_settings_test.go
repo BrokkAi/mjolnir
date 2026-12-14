@@ -555,7 +555,7 @@ func TestSettingsReviewAutoconfigureReturnsPresetDraftWithoutSaving(t *testing.T
 	}
 	reply := mustParse(t, body)
 	review := valueMember(valueMember(reply, "draft"), "review")
-	want := `[{"model":"claude-sonnet-4.5","effort":"high"},{"model":"claude-sonnet-4.5","effort":"high"}]`
+	want := `[{"harness":"claude","model":"claude-sonnet-4.5","effort":"high"},{"harness":"claude","model":"claude-sonnet-4.5","effort":"high"}]`
 	if got := mustMarshal(t, valueMember(review, "reviewers")); got != want {
 		t.Fatalf("reviewers = %s, want %s", got, want)
 	}

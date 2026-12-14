@@ -883,6 +883,7 @@ type RecentPlacementRow struct {
 	SessionID             string
 	ProfileID             string
 	Category              string
+	Harness               *core.HarnessKind
 	Model                 *string
 	Effort                *string
 	CreatedAtEpochSeconds int64
@@ -933,18 +934,25 @@ func usageASCIILower(value string) string {
 	return string(out)
 }
 
-// CellCostKey is one (category, model, effort) cell. It is comparable so it
-// can key a Go map; Effort with HasEffort false is Rust's `None`.
+// CellCostKey is one (category, harness, model, effort) cell. It is
+// comparable so it can key a Go map; an empty Harness is a legacy unscoped
+// cell, and Effort with HasEffort false is Rust's `None`.
 type CellCostKey struct {
 	Category  string
+	Harness   core.HarnessKind
 	Model     string
 	Effort    string
 	HasEffort bool
 }
 
-// NewCellCostKey builds a key from an optional effort.
+// NewCellCostKey builds a legacy unscoped key from an optional effort.
 func NewCellCostKey(category, model string, effort *string) CellCostKey {
-	key := CellCostKey{Category: category, Model: model}
+	return NewHarnessCellCostKey(category, "", model, effort)
+}
+
+// NewHarnessCellCostKey builds a harness-scoped key from an optional effort.
+func NewHarnessCellCostKey(category string, harness core.HarnessKind, model string, effort *string) CellCostKey {
+	key := CellCostKey{Category: category, Harness: harness, Model: model}
 	if effort != nil {
 		key.Effort, key.HasEffort = *effort, true
 	}
@@ -964,6 +972,7 @@ func (k CellCostKey) EffortOption() *string {
 func (k CellCostKey) Compare(other CellCostKey) int {
 	return cmp.Or(
 		cmp.Compare(k.Category, other.Category),
+		cmp.Compare(k.Harness, other.Harness),
 		cmp.Compare(k.Model, other.Model),
 		usageCompareBool(k.HasEffort, other.HasEffort),
 		cmp.Compare(k.Effort, other.Effort),
@@ -1001,11 +1010,11 @@ func turnCostTicks(usage *core.TokenUsage, model *string) (*uint64, error) {
 	return attributedTurnCostTicks(usage, selection)
 }
 
-func LoadCellCostObservations(maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
-	return LoadCellCostObservationsFrom(DatabasePath(), maxPerCell)
+func LoadCellCostObservations(maxPerCell int, canonicalModel func(harness core.HarnessKind, profileID *string, model string) string) (map[CellCostKey]CellCostObservation, error) {
+	return LoadCellCostObservationsFrom(DatabasePath(), maxPerCell, canonicalModel)
 }
 
-func LoadCellCostObservationsFrom(path string, maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
+func LoadCellCostObservationsFrom(path string, maxPerCell int, canonicalModel func(harness core.HarnessKind, profileID *string, model string) string) (map[CellCostKey]CellCostObservation, error) {
 	if maxPerCell == 0 {
 		return map[CellCostKey]CellCostObservation{}, nil
 	}
@@ -1014,10 +1023,10 @@ func LoadCellCostObservationsFrom(path string, maxPerCell int) (map[CellCostKey]
 		return nil, err
 	}
 	defer connection.Close()
-	return cellCostObservations(connection, maxPerCell)
+	return cellCostObservations(connection, maxPerCell, canonicalModel)
 }
 
-func cellCostObservations(connection Queryer, maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
+func cellCostObservations(connection Queryer, maxPerCell int, canonicalModel func(harness core.HarnessKind, profileID *string, model string) string) (map[CellCostKey]CellCostObservation, error) {
 	sessions, err := environmentTextRows(connection, 1, `WITH categorized AS MATERIALIZED (
             SELECT DISTINCT session_id FROM session_turn_selections WHERE category IS NOT NULL
          )
@@ -1036,24 +1045,39 @@ nextSession:
 		categories := map[string]bool{}
 		models := map[string]bool{}
 		efforts := map[string]bool{}
+		var sessionHarness *core.HarnessKind
+		harnessUnknown := false
 		err := func() error {
-			rows, err := connection.Query("SELECT category, model, effort FROM session_turn_selections WHERE session_id = ?1", sessionID)
+			rows, err := connection.Query("SELECT category, model, effort, profile, harness_kind FROM session_turn_selections WHERE session_id = ?1", sessionID)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var category, model, effort *string
-				if err := rows.Scan(&category, &model, &effort); err != nil {
+				var category, model, effort, profileID, harnessText *string
+				if err := rows.Scan(&category, &model, &effort, &profileID, &harnessText); err != nil {
 					return err
+				}
+				if harnessText == nil {
+					harnessUnknown = true
+				} else if harness, err := core.ParseHarnessKind(*harnessText); err != nil {
+					harnessUnknown = true
+				} else if sessionHarness != nil && *sessionHarness != harness {
+					harnessUnknown = true
+				} else {
+					sessionHarness = &harness
 				}
 				if category != nil {
 					if canonical, ok := CanonicalObservedCategory(*category); ok {
 						categories[canonical] = true
 					}
 				}
-				if model != nil {
-					if normalized := core.UsagePricingNormalizeModel(strings.TrimSpace(*model)); normalized != "" {
+				if model != nil && sessionHarness != nil && !harnessUnknown {
+					launchModel := strings.TrimSpace(*model)
+					if canonicalModel != nil {
+						launchModel = canonicalModel(*sessionHarness, profileID, launchModel)
+					}
+					if normalized := core.UsagePricingNormalizeModel(launchModel); normalized != "" {
 						models[normalized] = true
 					}
 				}
@@ -1068,7 +1092,7 @@ nextSession:
 		if err != nil {
 			return nil, err
 		}
-		if len(categories) == 0 || len(models) != 1 || len(efforts) > 1 {
+		if sessionHarness == nil || harnessUnknown || len(categories) == 0 || len(models) != 1 || len(efforts) > 1 {
 			continue
 		}
 		var model string
@@ -1081,7 +1105,7 @@ nextSession:
 		}
 		var needingKeys []CellCostKey
 		for _, category := range slices.Sorted(maps.Keys(categories)) {
-			key := NewCellCostKey(category, model, effort)
+			key := NewHarnessCellCostKey(category, *sessionHarness, model, effort)
 			if observation, ok := results[key]; !ok || observation.SampleCount < maxPerCell {
 				needingKeys = append(needingKeys, key)
 			}
@@ -1172,7 +1196,7 @@ func usageRFC3339Seconds(seconds int64) string {
 func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]RecentPlacementRow, error) {
 	type placementRow struct {
 		sessionID, profileID, category, createdAt string
-		model, effort                             *string
+		harnessText, model, effort                *string
 	}
 	var rows []placementRow
 	err := func() error {
@@ -1181,6 +1205,7 @@ func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]Recen
             COALESCE(s.last_profile, sc.profile_id),
             COALESCE(sa.category, 'primary'),
             sc.created_at,
+            sts.harness_kind,
             sts.model,
             sts.effort
          FROM session_contexts sc
@@ -1200,7 +1225,7 @@ func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]Recen
 		defer result.Close()
 		for result.Next() {
 			var row placementRow
-			if err := result.Scan(&row.sessionID, &row.profileID, &row.category, &row.createdAt, &row.model, &row.effort); err != nil {
+			if err := result.Scan(&row.sessionID, &row.profileID, &row.category, &row.createdAt, &row.harnessText, &row.model, &row.effort); err != nil {
 				return err
 			}
 			rows = append(rows, row)
@@ -1217,10 +1242,17 @@ func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]Recen
 			continue
 		}
 		if timestamp := parsed.Unix(); timestamp >= sinceEpochSeconds {
+			var harness *core.HarnessKind
+			if row.harnessText != nil {
+				if parsedHarness, err := core.ParseHarnessKind(*row.harnessText); err == nil {
+					harness = &parsedHarness
+				}
+			}
 			placements = append(placements, RecentPlacementRow{
 				SessionID:             row.sessionID,
 				ProfileID:             row.profileID,
 				Category:              row.category,
+				Harness:               harness,
 				Model:                 row.model,
 				Effort:                row.effort,
 				CreatedAtEpochSeconds: timestamp,
@@ -1240,8 +1272,10 @@ type HourlyRoleDemandBucket struct {
 	// column still attributes to the session's last profile. Nil when both
 	// are missing.
 	ProfileID *string
+	Harness   *core.HarnessKind
 	Role      string
 	Model     *string
+	Effort    *string
 	// PinnedSessionID is populated only for `primary` and `orchestrator`
 	// turns so active legacy-pinned sessions can be partitioned at solve time
 	// without inflating ephemeral child bucket cardinality.
@@ -1254,7 +1288,7 @@ type HourlyRoleDemandBucket struct {
 // hourlyRoleDemandSQL matches the expression indexed by
 // `session_turn_usage_completed_time` (migration 125) exactly so the time
 // window reads as an index range scan.
-const hourlyRoleDemandSQL = `SELECT u.session_id, u.body, s.model, s.effort,
+const hourlyRoleDemandSQL = `SELECT u.session_id, u.body, s.model, s.effort, s.harness_kind,
             COALESCE(s.profile, sess.last_profile), COALESCE(s.category, a.category),
             a.kind, a.child_session_id IS NOT NULL
     FROM session_turn_usage u
@@ -1290,7 +1324,7 @@ func hourlyDemandRole(isChild bool, category, kind *string) string {
 
 // LoadHourlyRoleDemandBuckets loads every completed turn in [sinceMs,
 // untilMs], aggregated into hourly role demand buckets by (hour, profile,
-// role, model, pinned session id).
+// harness, role, model, effort, pinned session id).
 func LoadHourlyRoleDemandBuckets(sinceMs, untilMs int64, catalogs core.ModelCatalogs) ([]HourlyRoleDemandBucket, error) {
 	return LoadHourlyRoleDemandBucketsFrom(DatabasePath(), sinceMs, untilMs, catalogs)
 }
@@ -1304,15 +1338,19 @@ func LoadHourlyRoleDemandBucketsFrom(path string, sinceMs, untilMs int64, catalo
 	return hourlyRoleDemandBuckets(connection, sinceMs, untilMs, catalogs)
 }
 
-// hourlyDemandKey is Rust's (hour, profile, role, model, pinned session)
-// tuple key; the Has fields false are Rust's `None`.
+// hourlyDemandKey is the (hour, profile, harness, role, model, effort,
+// pinned session) tuple key; the Has fields false are Rust's `None`.
 type hourlyDemandKey struct {
 	hourStartMs int64
 	profileID   string
 	hasProfile  bool
+	harness     core.HarnessKind
+	hasHarness  bool
 	role        string
 	model       string
 	hasModel    bool
+	effort      string
+	hasEffort   bool
 	pinned      string
 	hasPinned   bool
 }
@@ -1331,15 +1369,26 @@ func usageOptionalValue(value string, present bool) *string {
 	return &value
 }
 
+func usageOptionalHarnessValue(value core.HarnessKind, present bool) *core.HarnessKind {
+	if !present {
+		return nil
+	}
+	return &value
+}
+
 // compare orders keys as Rust's tuple Ord does (`None` first).
 func (k hourlyDemandKey) compare(other hourlyDemandKey) int {
 	return cmp.Or(
 		cmp.Compare(k.hourStartMs, other.hourStartMs),
 		usageCompareBool(k.hasProfile, other.hasProfile),
 		cmp.Compare(k.profileID, other.profileID),
+		usageCompareBool(k.hasHarness, other.hasHarness),
+		cmp.Compare(k.harness, other.harness),
 		cmp.Compare(k.role, other.role),
 		usageCompareBool(k.hasModel, other.hasModel),
 		cmp.Compare(k.model, other.model),
+		usageCompareBool(k.hasEffort, other.hasEffort),
+		cmp.Compare(k.effort, other.effort),
 		usageCompareBool(k.hasPinned, other.hasPinned),
 		cmp.Compare(k.pinned, other.pinned),
 	)
@@ -1354,6 +1403,7 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 	type demandRow struct {
 		sessionID, body string
 		selection       core.UsageSelection
+		harnessText     *string
 		profileID       *string
 		category, kind  *string
 		isChild         bool
@@ -1373,7 +1423,7 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 	defer rows.Close()
 	for rows.Next() {
 		var row demandRow
-		if err := rows.Scan(&row.sessionID, &row.body, &row.selection.Model, &row.selection.Effort,
+		if err := rows.Scan(&row.sessionID, &row.body, &row.selection.Model, &row.selection.Effort, &row.harnessText,
 			&row.profileID, &row.category, &row.kind, &row.isChild); err != nil {
 			return nil, err
 		}
@@ -1384,7 +1434,13 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 		role := hourlyDemandRole(row.isChild, row.category, row.kind)
 		key := hourlyDemandKey{hourStartMs: core.HourStartMs(turn.CompletedAtMs), role: role}
 		key.profileID, key.hasProfile = usageOptionalKey(row.profileID)
+		if row.harnessText != nil {
+			if harness, err := core.ParseHarnessKind(*row.harnessText); err == nil {
+				key.harness, key.hasHarness = harness, true
+			}
+		}
 		key.model, key.hasModel = usageOptionalKey(pricedModel(row.profileID, row.selection.Model))
+		key.effort, key.hasEffort = usageOptionalKey(row.selection.Effort)
 		if role == "primary" || role == "orchestrator" {
 			key.pinned, key.hasPinned = row.sessionID, true
 		}
@@ -1439,8 +1495,10 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 		result = append(result, HourlyRoleDemandBucket{
 			HourStartMs:     key.hourStartMs,
 			ProfileID:       usageOptionalValue(key.profileID, key.hasProfile),
+			Harness:         usageOptionalHarnessValue(key.harness, key.hasHarness),
 			Role:            key.role,
 			Model:           usageOptionalValue(key.model, key.hasModel),
+			Effort:          usageOptionalValue(key.effort, key.hasEffort),
 			PinnedSessionID: usageOptionalValue(key.pinned, key.hasPinned),
 			PricedUsd:       float64(bucket.pricedTicks) / float64(core.UsdTicksPerDollar),
 			PricedTurns:     bucket.pricedTurns,

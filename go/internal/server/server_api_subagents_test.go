@@ -709,7 +709,7 @@ func TestAPinnedProfileMustBeEligibleAndOfferTheModel(t *testing.T) {
 	choose := func(profile, model string) (SubagentSelection, error) {
 		return resolveModelProfileSelectionFrom(context.Background(), backend, candidates(), &profile, model,
 			effortRequirement{kind: effortRequirementAny}, nil,
-			modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: "codex"}, nil)
+			modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: "codex"}, nil, nil)
 	}
 	selected, err := choose("codex", "luna")
 	if got := requireSelected(t, selected, err).ProfileID; got != "codex" {
@@ -826,7 +826,7 @@ func TestRedrawAfterFailedDiscoveryRechecksRunwayAgainstConcurrentReservations(t
 		selected, err := resolveModelProfileSelectionFrom(context.Background(), backend,
 			accounts.SubagentCandidates{Offered: slices.Clone(offered), Unavailable: [][2]string{}},
 			nil, "gpt-6.1-sol", effortRequirement{kind: effortRequirementExact, exact: "high"}, nil,
-			modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: "probe-fails-zero"}, ptr("subtle"))
+			modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: "probe-fails-zero"}, ptr("subtle"), nil)
 		selected = requireSelected(t, selected, err)
 		placed := len(telemetryStore.Snapshot().RecentPlacements["runway-one"])
 		// The selection is dropped at the end of its iteration.
@@ -925,7 +925,7 @@ func TestReviewerDrawKeepsQuotaAheadOfCachedPaidEfforts(t *testing.T) {
 	}
 	selected, err := resolveModelProfileSelectionMatching(context.Background(), backend, nil, "fixed",
 		effortRequirement{kind: effortRequirementExact, exact: "high"}, nil,
-		modelProfileCandidateSource{kind: candidateSourceReviewersReady}, nil)
+		modelProfileCandidateSource{kind: candidateSourceReviewersReady}, nil, nil)
 	if got := requireSelected(t, selected, err).ProfileID; got != "subscription" {
 		t.Fatalf("profile = %s, want subscription", got)
 	}
@@ -948,7 +948,7 @@ func TestReviewerConfiguredOrDefaultEffortSkipsStalledModelEffortProbe(t *testin
 		} {
 			start := time.Now()
 			selected, err := resolveModelProfileSelectionMatching(context.Background(), backend, nil, "fixed",
-				entry.requirement, nil, modelProfileCandidateSource{kind: candidateSourceReviewersReady}, nil)
+				entry.requirement, nil, modelProfileCandidateSource{kind: candidateSourceReviewersReady}, nil, nil)
 			selected = requireSelected(t, selected, err)
 			if selected.ProfileID != "stalled-default" {
 				t.Fatalf("profile = %s, want stalled-default", selected.ProfileID)
@@ -979,7 +979,7 @@ func TestReviewerConfiguredOrDefaultEffortSkipsStalledModelEffortProbe(t *testin
 			start := time.Now()
 			selected, err := resolveModelProfileSelectionMatching(context.Background(), backend, nil, "fixed",
 				effortRequirement{kind: effortRequirementExact, exact: "high"}, nil,
-				modelProfileCandidateSource{kind: candidateSourceReviewersReady}, nil)
+				modelProfileCandidateSource{kind: candidateSourceReviewersReady}, nil, nil)
 			selected = requireSelected(t, selected, err)
 			if selected.ProfileID != "unknown" {
 				t.Fatalf("profile = %s, want unknown", selected.ProfileID)

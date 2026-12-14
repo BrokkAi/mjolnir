@@ -5797,7 +5797,7 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accou
 	deadline := time.NewTimer(20 * time.Second)
 	defer deadline.Stop()
 	var answered, failed []string
-	var models []core.SessionConfigChoice
+	var profiles []core.AutoconfigureProfileModels
 	timedOut := false
 	for received := 0; received < len(ids) && !timedOut; received++ {
 		var found capabilityAnswer
@@ -5814,10 +5814,12 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accou
 			unavailable = append(unavailable, [2]string{found.id, "its discovery returned nothing"})
 		} else if found.err == nil {
 			for _, choice := range found.choices {
-				models = append(models, choice.Models...)
+				profiles = append(profiles, core.AutoconfigureProfileModels{
+					Harness: config.Profiles[found.id].Kind, Models: choice.Models,
+				})
 			}
 			answered = append(answered, found.id)
-			if _, configured := core.Autoconfigure(core.MergedModelOffers(models), func(string) ([]core.SessionConfigChoice, bool) {
+			if _, configured := core.Autoconfigure(core.ModelOffers(profiles), func(core.HarnessKind, string) ([]core.SessionConfigChoice, bool) {
 				return nil, false
 			}); configured {
 				break

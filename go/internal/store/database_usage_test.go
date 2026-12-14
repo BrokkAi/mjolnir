@@ -633,16 +633,17 @@ func TestRecentPlacementsRebuildIdenticallyFromSqlite(t *testing.T) {
 	_, err = connection.Exec(`INSERT INTO subagent_accounting(child_session_id, parent_session_id, task_name, category)
              VALUES ('new-child', 'new-primary', 'worker', 'subtle')`)
 	usageMust(t, err)
-	_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort)
-             VALUES ('new-child', 'first', 'gpt-6.2-sol', 'high'),
-                    ('new-child', 'second', 'gpt-6.2-astra', NULL)`)
+	_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, harness_kind)
+             VALUES ('new-child', 'first', 'gpt-6.2-sol', 'high', 'codex'),
+                    ('new-child', 'second', 'gpt-6.2-astra', NULL, 'codex')`)
 	usageMust(t, err)
 	usageMust(t, connection.Close())
 
 	astra := "gpt-6.2-astra"
+	codex := core.HarnessKindCodex
 	expected := []RecentPlacementRow{
 		{SessionID: "new-primary", ProfileID: "codex1", Category: "primary", CreatedAtEpochSeconds: base + 10},
-		{SessionID: "new-child", ProfileID: "codex1", Category: "subtle", Model: &astra, CreatedAtEpochSeconds: base + 20},
+		{SessionID: "new-child", ProfileID: "codex1", Category: "subtle", Harness: &codex, Model: &astra, CreatedAtEpochSeconds: base + 20},
 	}
 	rebuilt, err := LoadRecentPlacementsSinceFrom(path, base)
 	usageMust(t, err)
@@ -704,12 +705,12 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 		if c.id == "claude-breakdown" {
 			model = opus
 		}
-		_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, category)
-                 VALUES (?1, 'turn', ?2, ?3, ?4)`, c.id, model, c.effort, c.category)
+		_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, category, harness_kind)
+                 VALUES (?1, 'turn', ?2, ?3, ?4, 'codex')`, c.id, model, c.effort, c.category)
 		usageMust(t, err)
 		if c.followup != nil {
-			_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort)
-                     VALUES (?1, 'last', ?2, ?3)`, c.id, c.followup.model, c.followup.effort)
+			_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, harness_kind)
+                     VALUES (?1, 'last', ?2, ?3, 'codex')`, c.id, c.followup.model, c.followup.effort)
 			usageMust(t, err)
 		}
 		usage := map[string]any{
@@ -771,13 +772,13 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 	usageMust(t, connection.Close())
 	usageMust(t, deleteSessionFrom(path, "destroyed"))
 
-	observed, err := LoadCellCostObservationsFrom(path, 2)
+	observed, err := LoadCellCostObservationsFrom(path, 2, nil)
 	usageMust(t, err)
 	expected := map[CellCostKey]CellCostObservation{
 		// 250k input tokens each at $4.00/M and $0.10/M.
-		NewCellCostKey("subtle", opus, nil):  {TotalAPIUsd: 1.025, SampleCount: 1},
-		NewCellCostKey("subtle", sol, &high): {TotalAPIUsd: 3.0, SampleCount: 2},
-		NewCellCostKey("reviewer", sol, nil): {TotalAPIUsd: 4.0, SampleCount: 2},
+		NewHarnessCellCostKey("subtle", core.HarnessKindCodex, opus, nil):  {TotalAPIUsd: 1.025, SampleCount: 1},
+		NewHarnessCellCostKey("subtle", core.HarnessKindCodex, sol, &high): {TotalAPIUsd: 3.0, SampleCount: 2},
+		NewHarnessCellCostKey("reviewer", core.HarnessKindCodex, sol, nil): {TotalAPIUsd: 4.0, SampleCount: 2},
 	}
 	if !reflect.DeepEqual(observed, expected) {
 		t.Fatalf("observations = %+v", observed)
@@ -1181,5 +1182,112 @@ func TestHistoricalSteeredSelectionsAreExcludedFromSessionAndTree(t *testing.T) 
 	usageMust(t, err)
 	if tree == nil || tree.Summary.Coverage.UnfinishedTurns != 0 {
 		t.Fatalf("usage tree = %+v", tree)
+	}
+}
+
+func TestCellCostObservationsCanonicalizeWithinHarnessAndRejectMixedHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "harness-cells.sqlite3")
+	connection, err := open(path)
+	usageMust(t, err)
+	var workspace string
+	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
+	type selection struct {
+		harness *string
+		model   string
+	}
+	insert := func(id, currentHarness string, selections []selection, dollars uint64) {
+		t.Helper()
+		created := "2026-11-23T00:00:00Z"
+		_, err := connection.Exec(`INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
+                 VALUES (?1, 'b1', ?2, ?3, 'profile')`, id, workspace, created)
+		usageMust(t, err)
+		_, err = connection.Exec(`INSERT INTO sessions(session_id, title, harness_kind, last_profile, target_template_id, state, updated_at)
+                 VALUES (?1, 't', ?2, 'profile', 'local', 'stopped', ?3)`, id, currentHarness, created)
+		usageMust(t, err)
+		for index, selection := range selections {
+			command := fmt.Sprintf("turn-%d", index)
+			_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, profile, category, harness_kind)
+                         VALUES (?1, ?2, ?3, 'high', 'profile', 'reviewer', ?4)`, id, command, selection.model, selection.harness)
+			usageMust(t, err)
+		}
+		cost := core.ProviderTurnCostFromUsdTicks(dollars*core.UsdTicksPerDollar, false)
+		body, err := json.Marshal(map[string]any{
+			"command_id": "turn-0", "completed_ordinal": 1, "completed_at_ms": 600_000,
+			"outcome": map[string]any{"kind": "completed", "stop_reason": "EndTurn"},
+			"usage": map[string]any{
+				"scope": "turn", "total_tokens": 1, "input_tokens": 1, "output_tokens": 0,
+				"provider_details": map[string]any{"cost": cost},
+			},
+		})
+		usageMust(t, err)
+		_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
+                 VALUES (?1, 'turn-0', 1, 0, ?2)`, id, string(body))
+		usageMust(t, err)
+	}
+	claude, antigravity := demandText("claude"), demandText("antigravity")
+	insert("claude", "claude", []selection{{claude, "opus"}}, 1)
+	insert("moved", "antigravity", []selection{{claude, "opus"}}, 3)
+	insert("antigravity", "antigravity", []selection{{antigravity, "claude-opus-5-5"}}, 2)
+	insert("mixed", "claude", []selection{{claude, "opus"}, {antigravity, "claude-opus-5-5"}}, 4)
+	insert("unknown", "claude", []selection{{nil, "opus"}}, 8)
+	usageMust(t, connection.Close())
+
+	observed, err := LoadCellCostObservationsFrom(path, 10, func(harness core.HarnessKind, _ *string, model string) string {
+		if harness == core.HarnessKindClaude && model == "opus" {
+			return "claude-opus-5-5"
+		}
+		return model
+	})
+	usageMust(t, err)
+	expected := map[CellCostKey]CellCostObservation{
+		NewHarnessCellCostKey("reviewer", core.HarnessKindClaude, "claude-opus-5-5", demandText("high")):      {TotalAPIUsd: 4, SampleCount: 2},
+		NewHarnessCellCostKey("reviewer", core.HarnessKindAntigravity, "claude-opus-5-5", demandText("high")): {TotalAPIUsd: 2, SampleCount: 1},
+	}
+	if !reflect.DeepEqual(observed, expected) {
+		t.Fatalf("observations = %+v, want %+v", observed, expected)
+	}
+	placements, err := LoadRecentPlacementsSinceFrom(path, 0)
+	usageMust(t, err)
+	for _, placement := range placements {
+		if placement.SessionID == "moved" && (placement.Harness == nil || *placement.Harness != core.HarnessKindClaude) {
+			t.Fatalf("moved placement lost its selection harness: %+v", placement)
+		}
+	}
+}
+
+func TestHourlyRoleDemandGroupsHarnessAndEffort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "harness-demand.sqlite3")
+	const hour int64 = 1_800_000_000_000
+	for _, id := range []string{"claude-a", "claude-b", "claude-low", "agy"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+	}
+	connection, err := open(path)
+	usageMust(t, err)
+	insert := func(id, command, harness, effort string, ordinal uint64) {
+		t.Helper()
+		_, err := connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, profile, category, harness_kind)
+                 VALUES (?1, ?2, 'gpt-6.2-sol', ?3, 'profile', 'reviewer', ?4)`, id, command, effort, harness)
+		usageMust(t, err)
+		insertDemandTurn(t, connection, id, command, ordinal, hour+100, pricedDemandUsage())
+	}
+	insert("claude-a", "a", "claude", "high", 1)
+	insert("claude-b", "b", "claude", "high", 2)
+	insert("claude-low", "low", "claude", "low", 3)
+	insert("agy", "agy", "antigravity", "high", 4)
+	usageMust(t, connection.Close())
+	buckets, err := LoadHourlyRoleDemandBucketsFrom(path, hour, hour+core.HourMs-1, core.ModelCatalogs{})
+	usageMust(t, err)
+	if len(buckets) != 3 {
+		t.Fatalf("buckets = %+v", buckets)
+	}
+	antigravity, claude := core.HarnessKindAntigravity, core.HarnessKindClaude
+	expected := []HourlyRoleDemandBucket{
+		{HourStartMs: hour, ProfileID: demandText("profile"), Harness: &antigravity, Role: "reviewer", Model: demandText("gpt-6.2-sol"), Effort: demandText("high"), PricedUsd: 1, PricedTurns: 1},
+		{HourStartMs: hour, ProfileID: demandText("profile"), Harness: &claude, Role: "reviewer", Model: demandText("gpt-6.2-sol"), Effort: demandText("high"), PricedUsd: 2, PricedTurns: 2},
+		{HourStartMs: hour, ProfileID: demandText("profile"), Harness: &claude, Role: "reviewer", Model: demandText("gpt-6.2-sol"), Effort: demandText("low"), PricedUsd: 1, PricedTurns: 1},
+	}
+	if !reflect.DeepEqual(buckets, expected) {
+		t.Fatalf("buckets = %+v, want %+v", buckets, expected)
 	}
 }

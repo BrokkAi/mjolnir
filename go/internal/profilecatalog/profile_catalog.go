@@ -869,7 +869,7 @@ func (c *ProfileCatalog) upgradeLegacyReview(ctx context.Context, attempt int) e
 			slog.Warn("profile discovery failed during legacy review upgrade", "profile_id", id, "error", result.err.Error())
 			omitted = append(omitted, id)
 		default:
-			available = append(available, accounts.AvailableProfile{ID: id, Choices: result.choices})
+			available = append(available, accounts.AvailableProfile{ID: id, Harness: discoveryConfig.Profiles[id].Kind, Choices: result.choices})
 		}
 	}
 	pinnedAvailable := legacy.Profile != nil && slices.ContainsFunc(available, func(profile accounts.AvailableProfile) bool {

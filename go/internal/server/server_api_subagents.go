@@ -267,8 +267,14 @@ func cloneOptionalString(value *string) *string {
 // drawAndReserve draws candidates in place through the backend's shared
 // telemetry store and wraps the reservation of the first one in a slot (empty
 // when none survived).
-func drawAndReserve[T accounts.ScheduledCandidateRef](ctx context.Context, store *accounts.QuotaTelemetryStore, candidates *[]T, placement accounts.Placement, category, anchor *string, powerRanking *accounts.PowerRankingSnapshot) (ReservationSlot, error) {
-	reservation, err := accounts.DrawAndReserve(store, candidates, placement, category, anchor, powerRanking, nowEpochSeconds())
+func drawAndReserve[T accounts.ScheduledCandidateRef](ctx context.Context, store *accounts.QuotaTelemetryStore, candidates *[]T, placement accounts.Placement, category, anchor *string, powerRanking *accounts.PowerRankingSnapshot, reviewerChoice *core.SubagentChoice) (ReservationSlot, error) {
+	var reservation *accounts.PlacementReservation
+	var err error
+	if reviewerChoice != nil {
+		reservation, err = accounts.DrawAndReserveForReviewer(store, candidates, placement, category, anchor, powerRanking, nowEpochSeconds(), reviewerChoice)
+	} else {
+		reservation, err = accounts.DrawAndReserve(store, candidates, placement, category, anchor, powerRanking, nowEpochSeconds())
+	}
 	if err != nil {
 		return ReservationSlot{}, ApiFailureFromError(ctx, err)
 	}
@@ -511,7 +517,7 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 	for index := range eligible {
 		drawPool[index] = &eligible[index].scheduled
 	}
-	reservation, err := drawAndReserve(ctx, telemetryStore, &drawPool, accounts.PlacementTopLevel, nil, nil, &powerRanking)
+	reservation, err := drawAndReserve(ctx, telemetryStore, &drawPool, accounts.PlacementTopLevel, nil, nil, &powerRanking, nil)
 	if err != nil {
 		return ProviderSessionSelection{}, err
 	}
@@ -641,7 +647,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		if single.Effort != nil {
 			requirement = effortRequirement{kind: effortRequirementExact, exact: *single.Effort}
 		}
-		return resolveModelProfileSelectionMatching(ctx, backend, nil, single.Model, requirement, nil, source, category)
+		return resolveModelProfileSelectionMatching(ctx, backend, nil, single.Model, requirement, nil, source, category, &single)
 	}
 	if len(choices) == 0 {
 		return SubagentSelection{}, ApiFailureBadRequestf("no model choices configured")
@@ -740,7 +746,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	var selectionErrors []string
 	for len(eligible) > 0 {
 		drawPool := slices.Clone(eligible)
-		reservation, err := drawAndReserve(ctx, telemetryStore, &drawPool, placement, category, anchor, &powerRanking)
+		reservation, err := drawAndReserve(ctx, telemetryStore, &drawPool, placement, category, anchor, &powerRanking, nil)
 		if err != nil {
 			return SubagentSelection{}, err
 		}
@@ -801,7 +807,7 @@ func resolveSessionModelProfileSelection(ctx context.Context, backend SubagentBa
 	}
 	category := "primary"
 	return resolveModelProfileSelectionMatching(ctx, backend, nil, model, requirement, nil,
-		modelProfileCandidateSource{kind: candidateSourceSession, rankingAnchor: rankingAnchor}, &category)
+		modelProfileCandidateSource{kind: candidateSourceSession, rankingAnchor: rankingAnchor}, &category, nil)
 }
 
 // candidateSourceKind is which candidate set a selection draws from.
@@ -871,13 +877,19 @@ type effortRequirement struct {
 // ResolveReviewerModelProfileSelection: a reviewer uses the same
 // enabled-profile chooser and effort validation as spawn.
 func ResolveReviewerModelProfileSelection(ctx context.Context, backend SubagentBackend, model string, effort *string, category string) (SubagentSelection, error) {
+	return ResolveReviewerChoiceProfileSelection(ctx, backend, core.SubagentChoice{Model: model, Effort: effort}, category)
+}
+
+// ResolveReviewerChoiceProfileSelection preserves the requested leg for quota
+// reserve membership in addition to resolving its model and effort.
+func ResolveReviewerChoiceProfileSelection(ctx context.Context, backend SubagentBackend, choice core.SubagentChoice, category string) (SubagentSelection, error) {
 	requirement := effortRequirement{kind: effortRequirementDefault}
-	if effort != nil {
-		requirement = effortRequirement{kind: effortRequirementExact, exact: *effort}
+	if choice.Effort != nil {
+		requirement = effortRequirement{kind: effortRequirementExact, exact: *choice.Effort}
 	}
 	timed, cancel := context.WithTimeout(ctx, reviewerDiscoveryTimeout)
 	defer cancel()
-	selected, err := resolveReviewerSelectionWithin(timed, backend, model, requirement, category)
+	selected, err := resolveReviewerSelectionWithin(timed, backend, choice, requirement, category)
 	if err == nil {
 		return selected, nil
 	}
@@ -885,14 +897,15 @@ func ResolveReviewerModelProfileSelection(ctx context.Context, backend SubagentB
 	// because it ran out, whatever the backend reported.
 	if timed.Err() != nil && ctx.Err() == nil {
 		return SubagentSelection{}, ApiFailureUnavailablef(
-			"reviewer model discovery timed out for model %s", core.RustDebugString(model))
+			"reviewer model discovery timed out for model %s", core.RustDebugString(choice.Model))
 	}
 	return SubagentSelection{}, err
 }
 
-func resolveReviewerSelectionWithin(ctx context.Context, backend SubagentBackend, model string, requirement effortRequirement, category string) (SubagentSelection, error) {
+func resolveReviewerSelectionWithin(ctx context.Context, backend SubagentBackend, choice core.SubagentChoice, requirement effortRequirement, category string) (SubagentSelection, error) {
+	model := choice.Model
 	ready := modelProfileCandidateSource{kind: candidateSourceReviewersReady}
-	if selected, err := resolveModelProfileSelectionMatching(ctx, backend, nil, model, requirement, nil, ready, &category); err == nil {
+	if selected, err := resolveModelProfileSelectionMatching(ctx, backend, nil, model, requirement, nil, ready, &category, &choice); err == nil {
 		return selected, nil
 	}
 	// A profile that offers the model but cannot serve this slot does not
@@ -949,7 +962,7 @@ func resolveReviewerSelectionWithin(ctx context.Context, backend SubagentBackend
 			checkedIDs[index] = entry[0]
 		}
 		selected, err := resolveModelProfileSelectionFrom(ctx, backend, candidates, nil, model, requirement, nil,
-			modelProfileCandidateSource{kind: candidateSourceReviewers}, &category)
+			modelProfileCandidateSource{kind: candidateSourceReviewers}, &category, &choice)
 		if err == nil {
 			return selected, nil
 		}
@@ -1021,6 +1034,7 @@ func resolveModelProfileSelectionMatching(
 	inheritedEffort *string,
 	source modelProfileCandidateSource,
 	category *string,
+	reviewerChoice *core.SubagentChoice,
 ) (SubagentSelection, error) {
 	var (
 		candidates accounts.SubagentCandidates
@@ -1039,7 +1053,7 @@ func resolveModelProfileSelectionMatching(
 	if err != nil {
 		return SubagentSelection{}, ApiFailureFromError(ctx, err)
 	}
-	return resolveModelProfileSelectionFrom(ctx, backend, candidates, profileID, model, requirement, inheritedEffort, source, category)
+	return resolveModelProfileSelectionFrom(ctx, backend, candidates, profileID, model, requirement, inheritedEffort, source, category, reviewerChoice)
 }
 
 func resolveModelProfileSelectionFrom(
@@ -1052,6 +1066,7 @@ func resolveModelProfileSelectionFrom(
 	inheritedEffort *string,
 	source modelProfileCandidateSource,
 	category *string,
+	reviewerChoice *core.SubagentChoice,
 ) (SubagentSelection, error) {
 	offered, unavailable := slices.Clone(candidates.Offered), candidates.Unavailable
 	if profileID != nil {
@@ -1115,10 +1130,11 @@ func resolveModelProfileSelectionFrom(
 	}
 	var unhealthy []string
 	type drawContext struct {
-		store        *accounts.QuotaTelemetryStore
-		powerRanking accounts.PowerRankingSnapshot
-		anchor       *string
-		placement    accounts.Placement
+		store          *accounts.QuotaTelemetryStore
+		powerRanking   accounts.PowerRankingSnapshot
+		anchor         *string
+		placement      accounts.Placement
+		reviewerChoice *core.SubagentChoice
 	}
 	var draw *drawContext
 	if profileID == nil {
@@ -1156,7 +1172,7 @@ func resolveModelProfileSelectionFrom(
 			return SubagentSelection{}, ApiFailureFromError(ctx, err)
 		}
 		anchor, placement := source.anchorAndPlacement(category)
-		draw = &drawContext{store: backend.QuotaTelemetryStore(), powerRanking: powerRanking, anchor: anchor, placement: placement}
+		draw = &drawContext{store: backend.QuotaTelemetryStore(), powerRanking: powerRanking, anchor: anchor, placement: placement, reviewerChoice: reviewerChoice}
 	}
 	reviewerSource := source.kind == candidateSourceReviewers || source.kind == candidateSourceReviewersReady
 	offeredAnyEffort := false
@@ -1164,7 +1180,7 @@ func resolveModelProfileSelectionFrom(
 	for len(matching) > 0 {
 		var reservation ReservationSlot
 		if draw != nil {
-			slot, err := drawAndReserve(ctx, draw.store, &matching, draw.placement, category, draw.anchor, &draw.powerRanking)
+			slot, err := drawAndReserve(ctx, draw.store, &matching, draw.placement, category, draw.anchor, &draw.powerRanking, draw.reviewerChoice)
 			if err != nil {
 				return SubagentSelection{}, err
 			}

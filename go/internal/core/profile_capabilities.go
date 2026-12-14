@@ -621,12 +621,12 @@ func (v ProfileCapabilitiesView) Options(harness *HarnessKind, model *string) *S
 // value, with usagePriced saying which profiles are billed per use.
 func (v ProfileCapabilitiesView) ModelOffers(usagePriced func(string) bool) []AutoconfigureModelOffer {
 	ready := []AutoconfigureProfileModels{}
-	for id := range v.Config.EnabledProfiles() {
+	for id, profile := range v.Config.EnabledProfiles() {
 		entry, ok := v.Entry(id)
 		if !ok || entry.Choices.Kind != CapabilityStateReady {
 			continue
 		}
-		ready = append(ready, AutoconfigureProfileModels{Models: entry.Choices.Value.Models, UsagePriced: usagePriced(id)})
+		ready = append(ready, AutoconfigureProfileModels{Harness: profile.Kind, Models: entry.Choices.Value.Models, UsagePriced: usagePriced(id)})
 	}
 	return ModelOffers(ready)
 }

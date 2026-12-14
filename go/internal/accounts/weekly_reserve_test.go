@@ -911,10 +911,9 @@ func TestAliasesResolveAcrossHarnessesAndPaidFallbacksStayFlexible(t *testing.T)
 	if !requireMembership(t, plan.RoleMembership, "oracle").Equal(RoleReserveProtected(both)) {
 		t.Fatalf("oracle = %+v", requireMembership(t, plan.RoleMembership, "oracle"))
 	}
-	for _, key := range []string{"Claude Opus 5.5", "claude-opus-5-5", "opus"} {
-		if membership, ok := plan.ReviewerLegMembership[key]; !ok || !membership.Equal(RoleReserveProtected(both)) {
-			t.Fatalf("%s = %+v (%v)", key, membership, ok)
-		}
+	key := ReviewerLegKey{Model: "Claude Opus 5.5"}
+	if membership, ok := plan.ReviewerLegMembership[key]; !ok || !membership.Equal(RoleReserveProtected(both)) {
+		t.Fatalf("reviewer leg = %+v (%v)", membership, ok)
 	}
 	if !requireMembership(t, plan.RoleMembership, "subtle").Equal(RoleReserveFlexible) {
 		t.Fatalf("an OpenCode paid fallback must make the role flexible: %+v", requireMembership(t, plan.RoleMembership, "subtle"))
@@ -1181,4 +1180,103 @@ func requireMembership(t *testing.T, memberships map[string]RoleReserveMembershi
 		t.Fatalf("no membership recorded for %s", role)
 	}
 	return membership
+}
+
+// Hard-won: live DSH/MiniMax DeepSeek-Flash catalogs made Kimi's subtle reserve look subscription-only.
+func TestDeepSeekFlashHarnessCollisionDoesNotReserveKimi(t *testing.T) {
+	kimi := subProfile("kimi", core.HarnessKindKimi, []string{"kimi-code/k3.1-pro"},
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(67), reserveI64(reserveTestNow+120*3600), nil)}, nil, nil)
+	dsh := apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"})
+	dsh.Models[0].Name = "DeepSeek-Flash"
+	mcode := apiProfile("mcode", core.HarnessKindMcode, []string{"m:minimax:deepseek-flash:v:thinking"})
+	mcode.Models[0].Name = "DeepSeek-Flash"
+	profiles := []ReserveProfileInput{kimi, dsh, mcode}
+	dshHarness := core.HarnessKindDsh
+	for _, tc := range []struct {
+		name    string
+		harness *core.HarnessKind
+	}{
+		{name: "dsh pinned", harness: &dshHarness},
+		{name: "legacy unqualified", harness: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kimiHarness := core.HarnessKindKimi
+			roles := []ReserveRoleInput{{Role: "subtle", Choices: []ReserveRoleChoice{
+				{Harness: &kimiHarness, Model: "kimi-code/k3.1-pro"},
+				{Harness: tc.harness, Model: "deepseek-flash"},
+			}}}
+			plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(),
+				spreadBuckets("subtle", "kimi", "kimi-code/k3.1-pro", 100.0, 168, nil),
+				map[ProfilePoolKey]map[int64]bool{}, map[EmpiricalBudgetKey]float64{}, map[string]PinnedSession{}, 0.5, reserveTestNow)
+			if membership := requireMembership(t, plan.RoleMembership, "subtle"); membership.Protected {
+				t.Fatalf("subtle = %+v", membership)
+			}
+			kimiPool := plan.ProfileToPool[NewProfilePoolKey("kimi", nil)]
+			if got := plan.Pools[kimiPool].TotalReservedPct; got != 0 {
+				t.Fatalf("Kimi weekly reserve = %v", got)
+			}
+		})
+	}
+}
+
+func TestResolveCallerMembershipUsesRequestedHarnessAndEffortLeg(t *testing.T) {
+	protectedPool := PoolIdentity{AccountKey: "protected"}
+	highPool := PoolIdentity{AccountKey: "high"}
+	maxPool := PoolIdentity{AccountKey: "max"}
+	protected := RoleReserveProtected(NewProtectedGroupKey(protectedPool))
+	high := RoleReserveProtected(NewProtectedGroupKey(highPool))
+	max := RoleReserveProtected(NewProtectedGroupKey(maxPool))
+	plan := CrossRoleReservePlan{ReviewerLegMembership: map[ReviewerLegKey]RoleReserveMembership{
+		{Model: "claude-opus-5-5"}:                                                                   RoleReserveFlexible,
+		{Harness: core.HarnessKindClaude, Model: "claude-opus-5-5"}:                                  protected,
+		{Harness: core.HarnessKindClaude, Model: "claude-opus-5-5", Effort: "high", HasEffort: true}: high,
+		{Harness: core.HarnessKindClaude, Model: "claude-opus-5-5", Effort: "max", HasEffort: true}:  max,
+	}}
+	snapshot := QuotaTelemetrySnapshot{WeeklyReserves: &plan}
+	claude := core.HarnessKindClaude
+	antigravity := core.HarnessKindAntigravity
+	for _, tc := range []struct {
+		name     string
+		choice   core.SubagentChoice
+		expected RoleReserveMembership
+	}{
+		{name: "unqualified flexible", choice: core.SubagentChoice{Model: "claude-opus-5-5"}, expected: RoleReserveFlexible},
+		{name: "Claude protected", choice: core.SubagentChoice{Harness: &claude, Model: "claude-opus-5-5"}, expected: protected},
+		{name: "high effort", choice: core.SubagentChoice{Harness: &claude, Model: "anthropic/claude-opus-5-5", Effort: schedulerText("high")}, expected: high},
+		{name: "max effort", choice: core.SubagentChoice{Harness: &claude, Model: "claude-opus-5-5", Effort: schedulerText("max")}, expected: max},
+		{name: "ad hoc Antigravity override", choice: core.SubagentChoice{Harness: &antigravity, Model: "claude-opus-5-5"}, expected: RoleReserveFlexible},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := snapshot.ResolveCallerMembership("reviewer", &tc.choice, nil); !got.Equal(tc.expected) {
+				t.Fatalf("membership = %+v, want %+v", got, tc.expected)
+			}
+		})
+	}
+}
+
+func TestHistoricalReviewerDemandDoesNotCrossPinnedHarnesses(t *testing.T) {
+	claude := subProfile("claude", core.HarnessKindClaude, []string{"claude-opus-5-5"},
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-claude"), reservePrice(200))
+	profiles := []ReserveProfileInput{claude}
+	roles := []ReserveRoleInput{reserveRole("reviewer", reserveChoiceSpec{"claude-opus-5-5", core.HarnessKindClaude})}
+	build := func(model string, harness core.HarnessKind) CrossRoleReservePlan {
+		buckets := spreadBuckets("reviewer", "claude", model, 100.0, 168, nil)
+		for index := range buckets {
+			buckets[index].Harness = core.CloneHarness(&harness)
+		}
+		return BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+			map[ProfilePoolKey]map[int64]bool{}, reserveBudgets(reserveBudgetSpec{"Anthropic", reservePrice(200), 1000.0}),
+			map[string]PinnedSession{}, 0.5, reserveTestNow)
+	}
+	claudePool := PoolIdentity{AccountKey: "acct:hash-claude"}
+	for _, model := range []string{"claude-opus-5-5", "unmatched-opus"} {
+		plan := build(model, core.HarnessKindAntigravity)
+		if got := plan.Pools[claudePool].TotalReservedPct; got != 0 {
+			t.Fatalf("Antigravity %s charged Claude: %v", model, got)
+		}
+	}
+	plan := build("claude-opus-5-5", core.HarnessKindClaude)
+	if got := plan.Pools[claudePool].TotalReservedPct; !(got > 0) {
+		t.Fatal("a matching Claude turn no longer reserves its own pool")
+	}
 }

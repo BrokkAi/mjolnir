@@ -306,6 +306,35 @@ func spawnPowerRankingRefresh(state *RuntimeState, cancellation context.Context)
 	})
 }
 
+func quotaAdvertisedModels(state *RuntimeState, config *core.Config) core.ModelCatalogs {
+	var snapshot *core.ProfileCapabilitiesSnapshot
+	if catalog, ok := state.profileCatalog.Get(); ok {
+		snapshot = catalog.Snapshot().Get()
+	}
+	fallback := profilecatalog.AdvertisedModels()
+	models := core.ModelCatalogs{}
+	for id, profile := range config.Profiles {
+		if !profile.Enabled {
+			continue
+		}
+		var discovered []core.SessionConfigChoice
+		found := false
+		if snapshot != nil {
+			if entry, listed := snapshot.Profiles[profile.CapabilitiesKey(id)]; listed && entry.Choices.Kind == core.CapabilityStateReady {
+				discovered, found = slices.Clone(entry.Choices.Value.Models), true
+			}
+		}
+		if !found {
+			discovered, found = fallback[id]
+			discovered = slices.Clone(discovered)
+		}
+		if found {
+			models[id] = discovered
+		}
+	}
+	return models
+}
+
 func spawnQuotaTelemetryRefresh(state *RuntimeState, reports *async.Mutex[map[string]accounts.QuotaReportPublication], quotasRx *async.WatchReceiver[map[string]accounts.QuotaReportPublication], cancellation context.Context) {
 	_ = core.Spawn(func() struct{} {
 		pollTick := intervalTicks(cancellation, 10*time.Minute)
@@ -334,8 +363,12 @@ func spawnQuotaTelemetryRefresh(state *RuntimeState, reports *async.Mutex[map[st
 			case <-categoryTick:
 				telemetry := state.quotaTelemetry
 				powerRanking := state.powerRanking
+				config := withOwner(state, func(owner *runtimeStateOwner) core.Config {
+					return core.DeepClone(owner.controller().Config)
+				})
+				advertised := quotaAdvertisedModels(state, &config)
 				refreshed, joinErr := core.SpawnBlocking(func() error {
-					if err := telemetry.RefreshCategoryStatsFromStore(); err != nil {
+					if err := telemetry.RefreshCategoryStatsFromStore(&config, advertised); err != nil {
 						return err
 					}
 					snapshot := powerRanking.Snapshot()
@@ -388,36 +421,8 @@ func refreshQuotaTelemetry(state *RuntimeState, reports *async.Mutex[map[string]
 	})
 	config, pinnedSessions := held.config, held.pinned
 	now := int64(core.EpochSeconds())
-	// Discovered capabilities are authoritative once the daemon's
-	// catalogue has them; the global discovery cache only fills
-	// profiles still pending there.
 	catalog, hasCatalog := state.profileCatalog.Get()
-	var catalogSnapshot *core.ProfileCapabilitiesSnapshot
-	if hasCatalog {
-		snapshot := catalog.Snapshot()
-		catalogSnapshot = snapshot.Get()
-	}
-	fallbackModels := profilecatalog.AdvertisedModels()
-	advertisedModels := map[string][]core.SessionConfigChoice{}
-	for id, profile := range config.Profiles {
-		if !profile.Enabled {
-			continue
-		}
-		var discovered []core.SessionConfigChoice
-		found := false
-		if catalogSnapshot != nil {
-			if entry, listed := catalogSnapshot.Profiles[profile.CapabilitiesKey(id)]; listed && entry.Choices.Kind == core.CapabilityStateReady {
-				discovered, found = slices.Clone(entry.Choices.Value.Models), true
-			}
-		}
-		if !found {
-			discovered, found = fallbackModels[id]
-			discovered = slices.Clone(discovered)
-		}
-		if found {
-			advertisedModels[id] = discovered
-		}
-	}
+	advertisedModels := quotaAdvertisedModels(state, &config)
 	// The effort lists each advertised launch value is known to
 	// serve, from the same catalogue the subagent API consults. A
 	// confirmed empty list means the model has no efforts; a
