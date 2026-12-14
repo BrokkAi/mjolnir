@@ -35,7 +35,7 @@ import { t, tc, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { NoContainerEngine } from '../../components/NoContainerEngine';
-import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
+import { ProfilePicker, providerForProfile, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { MountsEditor } from './MountsEditor';
 import { PathInput } from './PathInput';
 import { GIB, displayGiB, formatGiB, parseGiB } from '../gib';
@@ -301,8 +301,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       );
     }
     const preferred = options.profiles.find(profile => profile.id === preferredProfile) ?? (!options.primary_configured ? options.profiles[0] : undefined);
-    if (preferred && providers[preferred.id] && (!picker.picked.current || !profileId)) {
-      picker.setExpanded([JSON.stringify(providers[preferred.id])]);
+    const preferredProvider = preferred && providerForProfile(providers, preferred.id);
+    if (preferredProvider && (!picker.picked.current || !profileId)) {
+      picker.setExpanded([JSON.stringify(preferredProvider)]);
     }
     setTargetId(initialTarget(listedTargets(options), preferredTarget));
   }, [options, providers, providersLoaded]);

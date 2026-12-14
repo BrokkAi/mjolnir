@@ -161,6 +161,68 @@ describe('move session', () => {
     expect(screen.getByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
   });
 
+  it('refreshes provider membership and invalidates Auto when a profile configuration changes', async () => {
+    const targets = [viewerTarget('t1'), viewerTarget('t2')];
+    const rowWithProfile = (capabilitiesKey: string) => snapshot([SESSION], { meta: {
+      profiles: [{ ...viewerProfile('p1'), capabilities_key: capabilitiesKey }], targets, bundles: [],
+    } });
+    useSessionStore.getState().applySnapshot(rowWithProfile('old'));
+    let finish: (response: Response) => void = () => {};
+    let lookups = 0;
+    const requests: Array<Record<string, unknown>> = [];
+    mockFetch({
+      '/api/v1/profiles/providers': () => ++lookups === 1
+        ? jsonResponse({ providers: { p1: 'Anthropic' } })
+        : new Promise<Response>(resolve => { finish = resolve; }),
+      '/api/v1/profiles/select': (_url, init) => {
+        requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return jsonResponse('p1');
+      },
+      '/api/v1/moves/prepare': () => jsonResponse(preparation([])),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
+    await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
+    expect(requests[0]).toMatchObject({ move_session_id: 's1', provider: 'Anthropic' });
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await screen.findByRole('heading', { name: 'Preparation' });
+
+    act(() => useSessionStore.getState().applySnapshot(rowWithProfile('new')));
+    expect(screen.getByText('Loading providers…')).toBeInTheDocument();
+    expect(screen.queryByText('The selected provider is no longer available.')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Confirm move' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'p1 (claude)' })).toBeInTheDocument();
+    await act(async () => finish(jsonResponse({ providers: { p1: 'OpenAI' } })));
+    expect(screen.getByText('The selected provider is no longer available.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+  });
+
+  it('waits for a new Auto result when membership refresh keeps the same provider', async () => {
+    const targets = [viewerTarget('t1'), viewerTarget('t2')];
+    const rowWithProfile = (capabilitiesKey: string) => snapshot([SESSION], { meta: {
+      profiles: [{ ...viewerProfile('p1'), capabilities_key: capabilitiesKey }], targets, bundles: [],
+    } });
+    useSessionStore.getState().applySnapshot(rowWithProfile('old'));
+    let finishSelection: (response: Response) => void = () => {};
+    let selections = 0;
+    mockFetch({
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+      '/api/v1/profiles/select': () => ++selections === 1
+        ? jsonResponse('p1') : new Promise<Response>(resolve => { finishSelection = resolve; }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
+    await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled();
+    act(() => useSessionStore.getState().applySnapshot(rowWithProfile('new')));
+    await waitFor(() => expect(selections).toBe(2));
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    await act(async () => finishSelection(jsonResponse('p1')));
+    await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled();
+  });
+
   it('ignores a stale provider selection after a target change and pins the new result', async () => {
     useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
       profiles: [viewerProfile('p1'), viewerProfile('p2')],
@@ -188,6 +250,45 @@ describe('move session', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(selections).toHaveLength(1));
     expect(selections[0]).toMatchObject({ profile_id: 'p2', target_template_id: 't1' });
+  });
+
+  it('invalidates a prepared move when the named account disappears and requires a replacement', async () => {
+    const targets = [viewerTarget('t1'), viewerTarget('t2')];
+    useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles: [viewerProfile('p1'), viewerProfile('p2')], targets, bundles: [],
+    } }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic', p2: 'Anthropic' } }),
+      '/api/v1/moves/prepare': (_url, init) => {
+        const selection = JSON.parse(String(init?.body)) as MoveSelection;
+        selections.push(selection);
+        return jsonResponse({ ...preparation([]), selection });
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await screen.findByRole('heading', { name: 'Preparation' });
+    expect(selections[0].profile_id).toBe('p1');
+
+    act(() => useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles: [], targets, bundles: [],
+    } })));
+    expect(screen.getByText('No profiles configured')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('p1: The selected account is no longer available.');
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Confirm move' })).not.toBeInTheDocument();
+
+    act(() => useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles: [viewerProfile('p2')], targets, bundles: [],
+    } })));
+    await screen.findByRole('button', { name: 'Auto (Anthropic)' });
+    const expand = screen.queryByRole('button', { name: 'Expand Anthropic accounts' });
+    if (expand) fireEvent.click(expand);
+    fireEvent.click(screen.getByRole('button', { name: 'p2 (claude)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(selections).toHaveLength(2));
+    expect(selections[1].profile_id).toBe('p2');
   });
 
   it('requires a new choice when an automatic account is no longer offered', async () => {
@@ -219,9 +320,9 @@ describe('move session', () => {
     });
     render(<MoveView workspaceId="w1" sessionId="s1" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
-    useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+    act(() => useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
       profiles: [viewerProfile('p2')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
-    } }));
+    } })));
     expect(await screen.findByText('The selected provider is no longer available.')).toBeInTheDocument();
     await act(async () => finish(jsonResponse('p1')));
     expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();

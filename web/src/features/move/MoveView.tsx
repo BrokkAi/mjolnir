@@ -101,7 +101,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const [profileId, setProfileId] = useState('');
   const [targetId, setTargetId] = useState('');
   const profiles = useMemo(() => (meta?.profiles ?? []).map(profile => ({ id: profile.id, harness: profile.harness_kind })), [meta?.profiles]);
-  const picker = useProfilePicker(profiles, profileId, setProfileId, targetId);
+  const catalogRevision = useMemo(() => JSON.stringify((meta?.profiles ?? [])
+    .map(profile => [profile.id, profile.harness_kind, profile.capabilities_key])
+    .sort((a, b) => a[0].localeCompare(b[0]))), [meta?.profiles]);
+  const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision });
+  const profileOffered = profiles.some(profile => profile.id === profileId);
+  const profileValid = Boolean(profileId) && profileOffered && !picker.pending;
   const [clearAllocation, setClearAllocation] = useState(false);
   const [cpuText, setCpuText] = useState('');
   const [memoryText, setMemoryText] = useState('');
@@ -219,8 +224,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, []);
 
   useEffect(() => {
-    if (picker.pending) invalidate();
-  }, [picker.pending, invalidate]);
+    if (!profileValid) invalidate();
+  }, [profileValid, invalidate]);
 
   const buildSelection = useCallback(
     (skip: string[]): MoveSelection => {
@@ -267,7 +272,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const runPrepare = useCallback(
     async (skip: string[]) => {
       if (!detail) return;
-      if (!targetId || !profileId || picker.pending) {
+      if (!targetId || !profileValid) {
         setPrepareError(t('Choose a destination profile and target.'));
         return;
       }
@@ -299,7 +304,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         }
       }
     },
-    [detail, targetId, profileId, picker.pending, allocationError, mountsIncomplete, buildSelection],
+    [detail, targetId, profileValid, allocationError, mountsIncomplete, buildSelection],
   );
 
   const toggleSkip = useCallback(
@@ -323,7 +328,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [skipInput, skipKeepPaths, runPrepare]);
 
   const confirm = useCallback(async () => {
-    if (!preparation || moving || picker.pending) return;
+    if (!preparation || moving || !profileValid) return;
     if (preparation.active && !acknowledge) return;
     setMoving(true);
     setMoveError('');
@@ -349,7 +354,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [
     preparation,
     moving,
-    picker.pending,
+    profileValid,
     acknowledge,
     queueChoice,
     dispatchAction,
@@ -362,12 +367,11 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const canPrepare =
     Boolean(detail) &&
     Boolean(targetId) &&
-    Boolean(profileId) &&
-    !picker.pending &&
+    profileValid &&
     !preparing &&
     !allocationError &&
     !mountsIncomplete;
-  const canConfirm = Boolean(preparation) && !picker.pending && !preparing && !moving && (!preparation?.active || acknowledge);
+  const canConfirm = Boolean(preparation) && profileValid && !preparing && !moving && (!preparation?.active || acknowledge);
 
   const compatibleTargets = useMemo(() => {
     const ids = [
@@ -457,6 +461,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               <div className="flex flex-col gap-1 text-xs text-muted">
                 <span>{t('Profile')}</span>
                 {profiles.length === 0 && <p>{t('No profiles configured')}</p>}
+                {!picker.autoProvider && profileId && !profileOffered && (
+                  <p role="alert" className="text-danger">{profileId}: {t('The selected account is no longer available.')}</p>
+                )}
                 <ProfilePicker picker={picker} profileId={profileId} onChange={invalidate} />
               </div>
               <label className="flex flex-col gap-1 text-xs text-muted">

@@ -36,7 +36,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 			if provider := picker.effectiveFocusedProvider(d); provider != nil {
 				d.invalidateSessionPreflight()
 				generation := d.SessionPreflightGeneration()
-				request := client.ProviderProfileSelectionRequest{Provider: provider}
+				request := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &wizard.sessionID}
 				picker.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: request}
 				d.notices.Set(l10n.T("Selecting profile…"))
 				d.mode = ModeResume{wizard}

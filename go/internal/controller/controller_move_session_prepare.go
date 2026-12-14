@@ -22,6 +22,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// MoveProfileHarnessAllowed keeps a reviewer's launch harness across a Move.
+func MoveProfileHarnessAllowed(source core.HarnessKind, relation *core.SubagentRecord, destination core.HarnessKind) bool {
+	return relation == nil || relation.ReviewerLaunch == nil || destination == source
+}
+
 // Limits are the destination host's latest totals when a reading is
 // available, so a destination-default size is clamped exactly as a new
 // launch on that target is; nil leaves it unclamped.
@@ -184,7 +189,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
-	if !(subagentRecord == nil || subagentRecord.ReviewerLaunch == nil || profile.Kind == source.HarnessKind) {
+	if !MoveProfileHarnessAllowed(source.HarnessKind, subagentRecord, profile.Kind) {
 		return none, core.RefusalPreconditionf("reviewer sessions cannot move to a different harness")
 	}
 	nonOrchestrator := isSubagent && !(subagentRecord != nil && subagentRecord.Orchestrator)

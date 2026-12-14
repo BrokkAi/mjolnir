@@ -16,6 +16,7 @@ When moving a session, choose an account the same way as in Create. Pick a provi
 - [x] (2026-12-14) Made named accounts available during discovery in all three interfaces. Terminal Move offers a provider row once its identity is known and preserves the account selection as results arrive.
 - [x] (2026-12-14) Received approval at the review check-in to repair terminal destination ownership and publish the three interfaces together.
 - [x] (2026-12-14) Stored the terminal destination by account ID or provider, and required a fresh Move choice when that destination becomes unavailable. The focused Move, Resume, Restore and picker tests passed.
+- [x] (2026-12-14) Filtered automatic reviewer accounts by harness, displayed prepared transcript loss during terminal Move review, and reconciled unavailable browser accounts and refreshed provider groups. Focused checks passed.
 - [ ] Complete integrated validation and review, then push the current branch to `origin/master`.
 
 ## Surprises & Discoveries
@@ -32,6 +33,8 @@ The same review found two discovery issues. The terminal could silently switch f
 
 Third review traced two terminal paths to competing destination state. A direct configuration reload can reorder account rows while the picker retains an ID and preparation retains an index. A lost provider can clear the picker focus while leaving a previously selected account in the wizard. Both paths can prepare a different account from the one the user selected.
 
+Review after the terminal redesign found that preparation can report transcript loss for an automatic Move and the terminal must show that result during review. It also found that a provider can contain accounts for multiple harnesses, while a reviewer session must keep its source harness. The browser picker needs to discard stale preparations when an account disappears or its provider membership is refreshed, and provider lookup must read only entries actually returned by the service.
+
 ## Decision Log
 
 - Keep automatic selection scoped to a chosen provider. Create's Auto (Primary) operates across configured primary models. A Move starts from an existing session and defaults to its current profile when available. This keeps the default predictable and lets users opt into automatic selection by choosing a provider. 2026-12-14, Codex.
@@ -41,7 +44,7 @@ Third review traced two terminal paths to competing destination state. A direct 
 
 ## Outcomes & Retrospective
 
-The three interfaces now offer provider and named account selection. Named accounts are selectable during discovery. The terminal keeps the chosen destination through configuration reloads and asks for a new choice if it becomes unavailable. Final web and desktop checks and the focused terminal and translation checks passed. Broader terminal validation and review are in progress.
+The three interfaces now offer provider and named account selection. Named accounts are selectable during discovery. The terminal keeps the chosen destination through configuration reloads and asks for a new choice if it becomes unavailable. Move review shows the prepared transcript-loss warning, and the scheduler keeps reviewer Moves on their source harness. The final browser bundle and desktop build passed their checks. Go validation and review are in progress.
 
 ## Context and Orientation
 
@@ -56,6 +59,8 @@ The background service implements `/api/v1/profiles/providers` and `/api/v1/prof
 Share the Create provider grouping, expand and collapse behavior, and automatic provider selection with Move in each UI implementation. Preserve each wizard's default account and Move's destination preparation, including the ability to select profiles explicitly. In the terminal, send provider selection through the existing background action and apply a completion only to the request and wizard that produced it. Keep cross-harness warnings based on the resolved account. In the browser and desktop, invalidate Move preparation when the destination selection changes and use the current provider result only when it belongs to the current selection. Keep existing Create behavior and reuse translated picker text.
 
 In the shared terminal `ResumeWizard`, store the account ID at initialization and derive flat list positions only where Resume renders or handles selection. For Move, make selecting a provider replace the account choice until the existing scheduler returns an available account in that provider. Reconcile configuration and availability refreshes against that identity, discard stale requests or preparations, and keep advancement disabled while the chosen destination is unavailable. Let preparation read the wizard's concrete account directly. Keep the controller's prepared selection as the confirmation authority.
+
+Pass the Move session ID to the existing provider selection request. Reuse the controller's reviewer harness constraint to filter candidates before the quota scheduler chooses an account. Render the terminal transcript-loss warning from the preparation that powers confirmation. In the browser and desktop, refresh the provider map when configured account discovery inputs change. Keep named profiles visible during refresh and require the restored provider map to resolve an automatic choice before preparing again.
 
 ## Milestones
 
@@ -79,10 +84,10 @@ Canceling or retrying a provider lookup leaves the session intact. The lookup on
 
 Focused terminal tests passed with `go/scripts/go-dev test ./internal/tui -run 'Test.*(Move|Wizard|ProfilePicker)' -count=1`. The focused browser and Create/Move React suites passed with two and twenty tests respectively. The browser test uses Chromium against the fixture server and checks the concrete destination through the preparation handed to confirmation.
 
-The full web suite passed 478 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Go package tests for `./internal/tui ./internal/cli ./internal/server` passed after the discovery changes. The final navigation refinement is covered by focused terminal tests and a full terminal and lint recheck.
+The full web suite passed 481 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, the reviewer-specific quota pool, and the provider request's client and server contracts.
 
 ## Interfaces and Dependencies
 
-Reuse `client.ProviderProfileSelectionRequest` and the browser API functions `getProfileProviders` and `selectProviderProfile`. The existing `MoveSelection.ProfileID` carries the resolved account. Go's terminal dashboard and the React renderer keep their respective UI implementations, with Create and Move sharing picker behavior within each.
+Reuse `client.ProviderProfileSelectionRequest` and the browser API functions `getProfileProviders` and `selectProviderProfile`. The selection request accepts an optional `move_session_id` so the service can apply the source session's Move eligibility before the draw. The existing `MoveSelection.ProfileID` carries the resolved account. Go's terminal dashboard and the React renderer keep their respective UI implementations, with Create and Move sharing picker behavior within each.
 
-Updated on 2026-12-14 with the three reviews' findings, the approved terminal destination design, and validation results.
+Updated on 2026-12-14 with the approved terminal destination design, reviewer eligibility and transcript-loss checks, and validation results.

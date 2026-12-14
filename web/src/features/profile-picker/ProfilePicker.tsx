@@ -7,12 +7,18 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export function providerForProfile(providers: Record<string, QuotaProvider>, id: string): QuotaProvider | undefined {
+  return Object.hasOwn(providers, id) ? providers[id] : undefined;
+}
+
 function providerLabel(provider: QuotaProvider): string {
   if (typeof provider !== 'string') return provider.Other;
   if (provider === 'XAI') return 'xAI';
   if (provider === 'Zai') return 'Z.ai';
   return provider;
 }
+
+const NO_PROVIDERS: Record<string, QuotaProvider> = {};
 
 // Owns both request identity and selection state, so a late answer cannot
 // replace a later account, provider, or target choice.
@@ -21,14 +27,20 @@ export function useProfilePicker(
   profileId: string,
   setProfileId: (id: string) => void,
   targetId: string,
+  move?: { sessionId: string; catalogRevision: string },
 ) {
   const [providers, setProviders] = useState<Record<string, QuotaProvider>>({});
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [providerRevision, setProviderRevision] = useState<string | undefined>();
+  const catalogRevision = move?.catalogRevision;
+  const moveSessionId = move?.sessionId;
   const [reload, setReload] = useState(0);
   const [retry, setRetry] = useState(0);
   const [autoProvider, setAutoProvider] = useState<QuotaProvider | null>(null);
-  const [resolvedTarget, setResolvedTarget] = useState<string | null>(null);
+  const [resolution, setResolution] = useState<{ target: string; revision?: string; sessionId?: string } | null>(null);
+  const resolvedTarget = resolution && resolution.revision === catalogRevision && resolution.sessionId === moveSessionId
+    ? resolution.target : null;
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState<string[]>([]);
   const generation = useRef(0);
@@ -39,16 +51,18 @@ export function useProfilePicker(
     getProfileProviders(controller.signal).then(result => {
       if (controller.signal.aborted) return;
       setProviders(result.providers);
+      setProviderRevision(catalogRevision);
       setLookupError(null);
       setLoaded(true);
     }).catch(failure => {
       if (controller.signal.aborted) return;
       setProviders({});
+      setProviderRevision(catalogRevision);
       setLookupError(describe(failure));
       setLoaded(true);
     });
     return () => controller.abort();
-  }, [reload]);
+  }, [reload, catalogRevision]);
 
   const chooseProfile = (id: string) => {
     picked.current = true;
@@ -59,23 +73,25 @@ export function useProfilePicker(
   const chooseProvider = (provider: QuotaProvider) => {
     picked.current = true;
     generation.current += 1;
-    setResolvedTarget(null);
+    setResolution(null);
     setAutoProvider(provider);
   };
   const retrySelection = () => {
     generation.current += 1;
-    setResolvedTarget(null);
+    setResolution(null);
     setRetry(value => value + 1);
   };
   const targetChanging = () => {
     generation.current += 1;
-    setResolvedTarget(null);
+    setResolution(null);
   };
 
+  const providersCurrent = loaded && providerRevision === catalogRevision;
+  const currentProviders = providersCurrent ? providers : NO_PROVIDERS;
   const groups = useMemo(() => {
     const result = new Map<string, { provider: QuotaProvider; profiles: LaunchProfile[] }>();
     for (const profile of profiles) {
-      const provider = providers[profile.id];
+      const provider = providerForProfile(currentProviders, profile.id);
       if (!provider) continue;
       const key = JSON.stringify(provider);
       const group = result.get(key) ?? { provider, profiles: [] };
@@ -83,11 +99,11 @@ export function useProfilePicker(
       result.set(key, group);
     }
     return [...result.entries()];
-  }, [profiles, providers]);
-  const ungrouped = profiles.filter(profile => !providers[profile.id]);
-  const notice = lookupError ?? (loaded && ungrouped.length
+  }, [profiles, currentProviders]);
+  const ungrouped = profiles.filter(profile => !providerForProfile(currentProviders, profile.id));
+  const notice = providersCurrent ? lookupError ?? (ungrouped.length
     ? tf('No provider returned for %s.', ungrouped.map(profile => profile.id).join(', '))
-    : null);
+    : null) : null;
   const selectedGroup = autoProvider && groups.find(([, group]) =>
     JSON.stringify(group.provider) === JSON.stringify(autoProvider),
   )?.[1];
@@ -98,29 +114,33 @@ export function useProfilePicker(
     if (!autoProvider || !providerAvailable) return;
     const controller = new AbortController();
     const request = ++generation.current;
-    setResolvedTarget(null);
+    setResolution(null);
     setError('');
-    selectProviderProfile({ provider: autoProvider, profile_id: null, target_template_id: targetId || null }, controller.signal)
+    selectProviderProfile({
+      provider: autoProvider, profile_id: null, target_template_id: targetId || null,
+      ...(moveSessionId ? { move_session_id: moveSessionId } : {}),
+    }, controller.signal)
       .then(id => {
         if (!controller.signal.aborted && generation.current === request) {
           setProfileId(id);
-          setResolvedTarget(targetId);
+          setResolution({ target: targetId, revision: catalogRevision, sessionId: moveSessionId });
         }
       })
       .catch(failure => {
         if (!controller.signal.aborted && generation.current === request) setError(describe(failure));
       });
     return () => controller.abort();
-  }, [autoProvider, providerAvailable, targetId, retry, setProfileId]);
+  }, [autoProvider, providerAvailable, targetId, retry, setProfileId, moveSessionId, catalogRevision]);
 
   useEffect(() => {
-    if (autoProvider || !providers[profileId]) return;
-    const key = JSON.stringify(providers[profileId]);
+    const provider = providerForProfile(currentProviders, profileId);
+    if (autoProvider || !provider) return;
+    const key = JSON.stringify(provider);
     setExpanded(current => current.includes(key) ? current : [...current, key]);
-  }, [providers, profileId, autoProvider]);
+  }, [currentProviders, profileId, autoProvider]);
 
   return {
-    providers, loaded, picked, autoProvider, error, providerAvailable, accountAvailable, resolvedTarget,
+    providers: currentProviders, loaded: providersCurrent, picked, autoProvider, error, providerAvailable, accountAvailable, resolvedTarget,
     expanded, setExpanded, groups, ungrouped, notice, chooseProfile, chooseProvider, retrySelection, targetChanging,
     pending: autoProvider !== null && (!providerAvailable || resolvedTarget !== targetId || !accountAvailable),
     reload: () => setReload(value => value + 1),
@@ -215,7 +235,7 @@ export function ProfilePicker({ picker, profileId, primary, onChange }: {
           </div>
         );
       })}
-      {autoProvider && !picker.providerAvailable && (
+      {loaded && autoProvider && !picker.providerAvailable && (
         <div role="alert" className="text-xs text-danger">
           {t('The selected provider is no longer available.')}{' '}
           <button type="button" onClick={picker.reload} className="underline">{t('Retry')}</button>

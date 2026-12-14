@@ -38,6 +38,49 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			return "", fmt.Errorf("target %s is no longer configured", id)
 		}
 	}
+	if request.MoveSessionID != nil {
+		type moveSource struct {
+			session  *core.SessionRecord
+			relation *core.SubagentRecord
+		}
+		source, err := blocking(ctx, func() (moveSource, error) {
+			session, err := store.ReadDurableSessionRecord(*request.MoveSessionID)
+			if err != nil {
+				return moveSource{}, err
+			}
+			if session == nil {
+				return moveSource{}, fmt.Errorf("unknown session %s", *request.MoveSessionID)
+			}
+			relation, err := store.LoadSubagent(session.ID)
+			return moveSource{session: session, relation: relation}, err
+		})
+		if err != nil {
+			return "", err
+		}
+		profiles := make(map[string]core.HarnessProfile)
+		for id, profile := range config.EnabledProfiles() {
+			if controller.MoveProfileHarnessAllowed(source.session.HarnessKind, source.relation, profile.Kind) {
+				profiles[id] = profile
+			}
+		}
+		config.Profiles = profiles
+		if request.ProfileID != nil {
+			profile, ok := config.EnabledProfile(*request.ProfileID)
+			if !ok {
+				return "", core.RefusalPreconditionf("profile %s is not eligible for this Move", *request.ProfileID)
+			}
+			provider, err := blocking(ctx, func() (core.QuotaProvider, error) {
+				return profile.QuotaProvider(), nil
+			})
+			if err != nil {
+				return "", err
+			}
+			if provider != request.Provider {
+				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
+			}
+			return *request.ProfileID, nil
+		}
+	}
 	if request.ProfileID != nil {
 		if _, enabled := config.EnabledProfile(*request.ProfileID); enabled {
 			return *request.ProfileID, nil

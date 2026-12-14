@@ -22635,9 +22635,19 @@
         "internal/core/config_harness.go"
       ]
     },
+    "profile %s does not belong to the selected provider": {
+      "in": [
+        "internal/daemon/daemon_dashboard_api.go"
+      ]
+    },
     "profile %s has an empty home path": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s is not eligible for this Move": {
+      "in": [
+        "internal/daemon/daemon_dashboard_api.go"
       ]
     },
     "profile %s is unavailable: %s": {

@@ -241,23 +241,23 @@ describe('new session wizard', () => {
   it('reports a provider lookup failure, permits manual selection, and retries the lookup', async () => {
     let requests = 0;
     mockFetch({
-      '/api/v1/options': () => jsonResponse({ ...LAUNCH_OPTIONS, primary_configured: true, default: { target_id: 't1' } }),
+      '/api/v1/options': () => jsonResponse({ ...LAUNCH_OPTIONS, profiles: [{ id: 'constructor', harness: 'claude' }], primary_configured: true, default: { target_id: 't1' } }),
       '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
       '/api/v1/profiles/providers': () => ++requests === 1
         ? new Response(JSON.stringify({ error: 'provider service unavailable' }), { status: 503 })
-        : jsonResponse({ providers: { p1: 'Anthropic' } }),
+        : jsonResponse({ providers: { constructor: 'Anthropic' } }),
       '/api/v1/preflight/new': () => jsonResponse(preflight()),
     });
     render(<NewSessionView workspaceId="w1" />);
     const notice = await screen.findByRole('alert');
     expect(notice).toHaveTextContent('Could not load provider groups: provider service unavailable');
     expect(screen.queryByRole('button', { name: /Auto \(Anthropic\)/ })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
-    expect(screen.getByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'constructor (claude)' }));
+    expect(screen.getByRole('button', { name: 'constructor (claude)' })).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }));
     await screen.findByRole('button', { name: 'Auto (Anthropic)' });
     expect(requests).toBe(2);
-    expect(await screen.findByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByRole('button', { name: 'constructor (claude)' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   // Hard-won: #2010: the one-time defaults replaced the account the user had

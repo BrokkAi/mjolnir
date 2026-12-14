@@ -6247,6 +6247,7 @@
     },
     "The selected account is no longer available.": {
       "in": [
+        "web/src/features/move/MoveView.tsx",
         "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },

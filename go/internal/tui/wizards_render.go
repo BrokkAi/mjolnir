@@ -824,6 +824,7 @@ type ReviewWizardView struct {
 	preparationError   PreparationIssue
 	submitEnabled      bool
 	activeInterruption bool
+	crossHarness       bool
 	// inPlaceMove is true when the prepared move keeps the environment and
 	// replaces only the harness and profile, so the review must not promise a
 	// fresh environment.
@@ -911,6 +912,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			chat.StyledSpan(l10n.T("Compute:")+" ", muted),
 			chat.RawSpan(resourceAllocationDescription(view.allocation)),
 		),
+	}
+	if moving && view.crossHarness {
+		lines = append(lines, blank, chat.StyledLine(l10n.T("Lossy: text only; tool calls + reasoning dropped."), warning))
 	}
 	if view.addMachineNote != "" {
 		lines = append(lines, blank, chat.StyledLine(view.addMachineNote, muted))
@@ -1769,6 +1773,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			subagents:          subagents,
 			stoppedSubagents:   stoppedSubagents,
 			activeInterruption: activeInterruption,
+			crossHarness:       preparation != nil && preparation.CrossHarness,
 			destinationChecksPending: preparation != nil &&
 				preparation.DestinationChecks == core.DestinationChecksAfterProvisioning,
 			inPlaceMove:             preparation != nil && preparation.InPlace,

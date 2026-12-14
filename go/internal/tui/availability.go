@@ -277,7 +277,7 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	launching := mode.step == WizardStepLaunching
 	targetKeys := availabilityTargetKeys(d.config.Get())
 	firstTarget := slices.IndexFunc(targetKeys, d.targetOffered)
-	if !launching && (len(profiles) == 0 || firstTarget < 0) {
+	if !launching && ((!mode.moving && len(profiles) == 0) || firstTarget < 0) {
 		d.closeWizardWithoutChoices(profileID, targetID, len(profiles) == 0)
 		return
 	}

@@ -7092,8 +7092,19 @@ func TestMoveSingleProviderOffersAutomaticSelectionFromCurrentAccount(t *testing
 	if !ok {
 		t.Fatal("Up then Enter must choose automatic provider placement")
 	}
-	if selection.Request.Provider != (core.QuotaProviderOpenAI{}) || selection.Request.ProfileID != nil {
+	if selection.Request.Provider != (core.QuotaProviderOpenAI{}) || selection.Request.ProfileID != nil ||
+		selection.Request.MoveSessionID == nil || *selection.Request.MoveSessionID != wizard.sessionID {
 		t.Fatalf("selection %#v", selection.Request)
+	}
+	otherRequest := selection.Request
+	otherID := "another-session"
+	otherRequest.MoveSessionID = &otherID
+	if providerSelectionRequestsEqual(&selection.Request, &otherRequest) {
+		t.Fatal("different Move sessions must not share a selection request")
+	}
+	otherRequest.MoveSessionID = nil
+	if providerSelectionRequestsEqual(&selection.Request, &otherRequest) {
+		t.Fatal("Move and Create selection requests must differ")
 	}
 	dashboard.ApplyProviderProfileSelection(selection.Generation, "codex-2", nil)
 	if got := wizard.destinationProfile(); got != "codex-2" {
@@ -7130,8 +7141,9 @@ func TestMoveKeepsAccountAcrossDirectConfigInsertion(t *testing.T) {
 }
 
 func TestMoveUnavailableProviderRetainsChoiceAndRejectsLateSelection(t *testing.T) {
-	for _, keepMember := range []bool{false, true} {
-		t.Run(fmt.Sprintf("keepMember=%t", keepMember), func(t *testing.T) {
+	for _, scenario := range []struct{ keepMember, allUnavailable bool }{{false, false}, {true, false}, {false, true}} {
+		keepMember, allUnavailable := scenario.keepMember, scenario.allUnavailable
+		t.Run(fmt.Sprintf("keepMember=%t/allUnavailable=%t", keepMember, allUnavailable), func(t *testing.T) {
 			d := dashboardWithSession(runningSession())
 			d.FocusSessions()
 			wzAction(t, d.beginMove(), DashboardActionNone{})
@@ -7148,6 +7160,9 @@ func TestMoveUnavailableProviderRetainsChoiceAndRejectsLateSelection(t *testing.
 			config := *d.config.Get()
 			config.Profiles = maps.Clone(config.Profiles)
 			for _, id := range []string{"codex-1", "codex-2"} {
+				if allUnavailable {
+					continue
+				}
 				if keepMember && id == "codex-2" {
 					continue
 				}
@@ -7155,7 +7170,18 @@ func TestMoveUnavailableProviderRetainsChoiceAndRejectsLateSelection(t *testing.
 				p.Enabled = false
 				config.Profiles[id] = p
 			}
-			d.SetConfig(config)
+			if allUnavailable {
+				availability := availabilityAnswer(d, nil, nil)
+				for id := range config.Profiles {
+					availability.Profiles[id] = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "not installed"}
+				}
+				d.SetRuntimeConfig(config, core.NewSharedSnapshot(availability))
+			} else {
+				d.SetConfig(config)
+			}
+			if _, ok := d.mode.(ModeResume); !ok {
+				t.Fatal("Move must remain open without available accounts")
+			}
 			if w.picker.focusedProvider != (core.QuotaProviderOpenAI{}) {
 				t.Fatal("provider choice was discarded")
 			}
@@ -7179,6 +7205,16 @@ func TestMoveUnavailableProviderRetainsChoiceAndRejectsLateSelection(t *testing.
 			items := w.picker.items(d, w.picker.effectiveExpandedProviders(d))
 			if p, ok := items[w.ProfileListSelected(d)].(ProfilePickerItemProvider); !ok || p.Provider != (core.QuotaProviderOpenAI{}) {
 				t.Fatal("unavailable provider is not visibly selected")
+			}
+			if allUnavailable {
+				availability := availabilityAnswer(d, nil, nil)
+				for _, id := range []string{"codex-1", "codex-2"} {
+					availability.Profiles[id] = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: "not installed"}
+				}
+				d.SetRuntimeConfig(config, core.NewSharedSnapshot(availability))
+				if w.picker.focusedProvider != (core.QuotaProviderOpenAI{}) || w.ProfileAdvanceEnabled(d) {
+					t.Fatal("a newly available account must not silently replace the unavailable provider")
+				}
 			}
 			// One remaining provider: Up, Right, Right explicitly picks its account.
 			readyKey(d, key(tea.KeyUp))
@@ -7227,5 +7263,118 @@ func TestMoveReopensSkippedProfileAfterAccountDisappears(t *testing.T) {
 	readyKey(d, key(tea.KeyEscape))
 	if _, ok := d.mode.(ModeDashboard); !ok {
 		t.Fatal("unavailable choice must remain cancellable")
+	}
+}
+
+func TestMoveRetainsUnavailableAccountWhenAllProfilesDisappear(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	wzAction(t, d.beginMove(), DashboardActionNone{})
+	wzAction(t, readyKey(d, key(tea.KeyEnter)), DashboardActionNone{})
+	w := resumeWizard(d)
+	if w.step != WizardStepTarget {
+		t.Fatal("expected target page")
+	}
+	config := *d.config.Get()
+	config.Profiles = maps.Clone(config.Profiles)
+	for id, profile := range config.Profiles {
+		profile.Enabled = false
+		config.Profiles[id] = profile
+	}
+	d.SetConfig(config)
+	if _, ok := d.mode.(ModeResume); !ok {
+		t.Fatal("Move must remain open")
+	}
+	if w.step != WizardStepProfile || w.destinationProfile() != "codex-1" || w.ProfileAdvanceEnabled(d) {
+		t.Fatal("lost account must remain selected and unavailable")
+	}
+	terminal := newWizardsTerminal(120, 30)
+	terminal.draw(d)
+	rendered := strings.Join(terminal.lines(), "\n")
+	wzContains(t, rendered, "codex-1")
+	wzContains(t, rendered, "(unavailable)")
+	wzContains(t, rendered, "Choose an available profile or provider.")
+	readyKey(d, key(tea.KeyEscape))
+	if _, ok := d.mode.(ModeDashboard); !ok {
+		t.Fatal("Move must remain cancellable")
+	}
+}
+
+func TestWizardStillClosesWhenRequiredChoicesDisappear(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		moving        bool
+		removeTargets bool
+	}{
+		{name: "resume without profiles"},
+		{name: "move without targets", moving: true, removeTargets: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d := dashboardWithSession(stoppedSession())
+			if test.moving {
+				d.FocusSessions()
+				d.beginMove()
+			} else {
+				openResumeWizard(d)
+			}
+			config := *d.config.Get()
+			if test.removeTargets {
+				config.Targets = map[string]core.TargetTemplate{}
+			} else {
+				config.Profiles = maps.Clone(config.Profiles)
+				for id, profile := range config.Profiles {
+					profile.Enabled = false
+					config.Profiles[id] = profile
+				}
+			}
+			d.SetConfig(config)
+			if _, ok := d.mode.(ModeDashboard); !ok {
+				t.Fatal("wizard must close when its required choices disappear")
+			}
+			if notice, ok := d.notices.Current(); !ok || notice == "" {
+				t.Fatal("closing the wizard must explain why")
+			}
+		})
+	}
+}
+
+func TestMoveReviewShowsPreparedCrossHarnessWarningForAutoProvider(t *testing.T) {
+	for _, crossHarness := range []bool{false, true} {
+		t.Run(fmt.Sprintf("crossHarness=%t", crossHarness), func(t *testing.T) {
+			d := dashboardWithSession(runningSession())
+			for _, id := range []string{"codex-1", "codex-2"} {
+				profile := d.config.Get().Profiles[id]
+				d.quotaProviders.resolved[id] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderAnthropic{}, Generation: d.quotaProviders.generation}
+			}
+			d.FocusSessions()
+			wzAction(t, d.beginMove(), DashboardActionNone{})
+			readyKey(d, key(tea.KeyHome))
+			selection, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+			if !ok || selection.Request.Provider != (core.QuotaProviderAnthropic{}) {
+				t.Fatalf("provider selection %#v", selection)
+			}
+			action := d.ApplyProviderProfileSelection(selection.Generation, "claude-1", nil)
+			if _, ok := action.(DashboardActionMoveSession); !ok {
+				action = readyKey(d, key(tea.KeyEnter))
+			}
+			move, ok := action.(DashboardActionMoveSession)
+			if !ok || move.PreparationRequestID == nil || move.ProfileID != "claude-1" {
+				t.Fatalf("preparation request %#v", action)
+			}
+			preparation := movePreparation()
+			preparation.Selection.ProfileID = wzPtr("claude-1")
+			preparation.CrossHarness = crossHarness
+			if !d.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+				t.Fatal("preparation was not accepted")
+			}
+			terminal := newWizardsTerminal(120, 30)
+			terminal.draw(d)
+			rendered := strings.Join(terminal.lines(), "\n")
+			if crossHarness {
+				wzContains(t, rendered, "Lossy: text only; tool calls + reasoning dropped.")
+			} else {
+				wzNotContains(t, rendered, "Lossy: text only; tool calls + reasoning dropped.")
+			}
+		})
 	}
 }
