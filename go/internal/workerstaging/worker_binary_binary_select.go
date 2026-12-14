@@ -46,12 +46,19 @@ func (r preparationReader) Read(p []byte) (int, error) {
 func workerDownloadContext(parent context.Context, executor core.CommandExecutor) (context.Context, func(*error)) {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
+	// The poller records the cause before cancelling; done publishes it.
+	var executorStopped, executorCancelled bool
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
 		for {
+			if ctx.Err() != nil {
+				return
+			}
 			if executor.CancellationRequested() {
+				executorStopped = true
+				executorCancelled = executor.CancellationRequestedWithoutDeadline()
 				cancel()
 				return
 			}
@@ -63,11 +70,15 @@ func workerDownloadContext(parent context.Context, executor core.CommandExecutor
 		}
 	}()
 	return ctx, func(err *error) {
-		if errors.Is(*err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) {
-			*err = errors.Join(core.OperationCancelled("operation cancelled"), *err)
-		}
 		cancel()
 		<-done
+		if executorStopped && errors.Is(*err, context.Canceled) {
+			if executorCancelled {
+				*err = errors.Join(core.OperationCancelled("operation cancelled"), *err)
+			} else {
+				*err = fmt.Errorf("worker staging timed out: %w", context.DeadlineExceeded)
+			}
+		}
 	}
 }
 

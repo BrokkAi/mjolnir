@@ -298,6 +298,10 @@ type downloadCancellationExecutor struct {
 
 func (e *downloadCancellationExecutor) CancellationRequested() bool { return e.cancelled.Load() }
 
+func (e *downloadCancellationExecutor) CancellationRequestedWithoutDeadline() bool {
+	return e.CancellationRequested()
+}
+
 func TestWorkerBinaryForCancelsColdDownload(t *testing.T) {
 	const isolated = "MJ_TEST_CANCEL_WORKER_SOURCE_DOWNLOAD"
 	if os.Getenv(isolated) == "" {
@@ -464,6 +468,59 @@ func TestWindowsCleanupPreparationDoesNotPublishWithoutConfirmedMiss(t *testing.
 			err := PrepareWindowsCleanupWorker(context.Background(), executor, locator)
 			if (err != nil) != tc.wantErr || calls != 2 {
 				t.Fatalf("err=%v calls=%d", err, calls)
+			}
+		})
+	}
+}
+
+func TestWorkerDownloadDistinguishesDeadlineFromCancellation(t *testing.T) {
+	const isolated = "MJ_TEST_WORKER_DOWNLOAD_DEADLINE"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	entered := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		entered <- struct{}{}
+		<-request.Context().Done()
+	}))
+	defer server.Close()
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(core.WorkerBuildStamp())))
+	key := WorkerBinarySourceKey{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Availability: WorkerBinaryAvailabilityRemote{URL: server.URL, SHA256: digest, Triple: "x86_64-pc-windows-msvc"}}}})
+	for _, reason := range []string{"deadline", "cancel"} {
+		t.Run(reason, func(t *testing.T) {
+			flag := new(atomic.Bool)
+			bounded := core.NewCancellableProcessExecutor(flag).WithDeadline(2 * time.Second)
+			executor := &workerTestExecutor{
+				execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+					return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+				},
+				cancelled:                bounded.CancellationRequested,
+				cancelledWithoutDeadline: bounded.CancellationRequestedWithoutDeadline,
+			}
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+			done := make(chan error, 1)
+			go func() { _, err := WorkerBinaryFor(locator, executor); done <- err }()
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				t.Fatal("download did not start before deadline")
+			}
+			if reason == "cancel" {
+				flag.Store(true)
+			}
+			select {
+			case err := <-done:
+				if reason == "deadline" {
+					if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, core.ErrOperationCancelled) {
+						t.Fatalf("deadline misclassified: %v", err)
+					}
+				} else if !errors.Is(err, core.ErrOperationCancelled) || !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancellation misclassified: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("download did not stop")
 			}
 		})
 	}
