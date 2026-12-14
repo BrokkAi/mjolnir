@@ -360,12 +360,9 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Du
 	if err != nil {
 		return nil, err
 	}
-	var prepared *controller.PreparedWindowsWake
 	// The deadline covers preparation commands, while transfers remain untimed (#1571), as in the wake callback.
-	err = prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, attempt.Cancellation(), timeout, false, func(ctx context.Context, executor core.CancellableProcessExecutor) error {
-		var err error
-		prepared, err = loaded.PrepareWindowsWake(ctx, t.sessionID, executor)
-		return err
+	prepared, err := prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, attempt.Cancellation(), timeout, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (*controller.PreparedWindowsWake, error) {
+		return loaded.PrepareWindowsWake(ctx, t.sessionID, executor)
 	})
 	if err != nil {
 		prepared.Close()

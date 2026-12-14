@@ -526,8 +526,8 @@ func prepareChildReportHost(ctx context.Context, request sessiontypes.RegisterSu
 			return childReportPreparation{}, err
 		}
 		if location.locator != nil {
-			err = prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(_ context.Context, executor core.CancellableProcessExecutor) error {
-				return workerstaging.PrepareWindowsCleanupWorker(executor, location.locator)
+			_, err = prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+				return struct{}{}, workerstaging.PrepareWindowsCleanupWorker(ctx, executor, location.locator)
 			})
 		}
 		current, checkErr := blocking(ctx, func() (childReportPreparation, error) {

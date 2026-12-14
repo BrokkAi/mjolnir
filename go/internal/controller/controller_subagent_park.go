@@ -632,7 +632,7 @@ func (c *Controller) PrepareWindowsWake(ctx context.Context, sessionID string, e
 	if !ok || windows.Local() {
 		return nil, nil
 	}
-	if err := workerstaging.PrepareWindowsCleanupWorker(executor, &backend); err != nil {
+	if err := workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &backend); err != nil {
 		return nil, fmt.Errorf("prepare Windows wake helper: %w", err)
 	}
 	plan, err := workerstaging.WorkerBinaryRefreshPlan(&backend, sessionID)
