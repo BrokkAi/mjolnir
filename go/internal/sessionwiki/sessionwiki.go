@@ -2739,14 +2739,16 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live, active map
 	if err := ensureSearchTokenizer(conn); err != nil {
 		return nil, err
 	}
-	// SessionWiki filters conversational roles before its candidate cap and
-	// session grouping. Native-child filtering still happens here, so
-	// over-fetch to keep children ranked first from shortening a page.
-	searchLimit := MaxWikiLimit
-	if recent {
-		// The recent page skips active sessions below, at most one candidate
-		// each, so they cannot shorten it either.
-		searchLimit += len(active)
+	// admitted is whether a matching session may take a place on the page:
+	// child sessions never do, and by activity neither do active sessions,
+	// which have their own search and would otherwise fill the page the
+	// history tabs read. Candidates are counted only once admitted, so
+	// neither can shorten the page.
+	admitted := func(row *brokksessionwiki.SessionRow) bool {
+		if visibility.isChildLenient(row) {
+			return false
+		}
+		return !recent || liveSessionIDOf(row, active) == nil
 	}
 	// One representative message per session, in rank or activity order. The
 	// snippet is built later, only for the sessions that make the page, because
@@ -2754,7 +2756,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live, active map
 	var hits []searchCandidate
 	var matchExpression *string
 	if fts, ok := compileFTSMatch(parseQuery(query).groups); ok {
-		candidates, err := searchCandidates(conn, fts, includeToolMatches, userOnly, recent, searchLimit)
+		candidates, err := searchCandidates(conn, fts, includeToolMatches, userOnly, recent, limit, admitted)
 		if err != nil {
 			return nil, err
 		}
@@ -2784,7 +2786,10 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live, active map
 		candidates = append(candidates, searchCandidate{row: row, messageID: messageIDs[row.SessionID]})
 	}
 	candidates = append(candidates, hits...)
-	if !userOnly {
+	// By rank, title and project matches follow every ID and message match,
+	// so they are read only when those leave room on the page. By activity
+	// they compete for every place.
+	if !userOnly && (recent || admittedSessions(candidates, admitted) < limit) {
 		titled, err := namedLike(conn, query)
 		if err != nil {
 			return nil, err
@@ -2814,12 +2819,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live, active map
 		if len(rows) >= limit {
 			break
 		}
-		if _, seen := found[hit.row.SessionID]; seen || visibility.isChildLenient(&hit.row) {
-			continue
-		}
-		// Active sessions have their own search, so by
-		// activity they would fill the page the history tabs read.
-		if recent && liveSessionIDOf(&hit.row, active) != nil {
+		if _, seen := found[hit.row.SessionID]; seen || !admitted(&hit.row) {
 			continue
 		}
 		found[hit.row.SessionID] = struct{}{}
@@ -2855,16 +2855,29 @@ func lastActivityOf(row *brokksessionwiki.SessionRow) string {
 	return ""
 }
 
+// admittedSessions is how many distinct sessions among candidates may take a
+// place on the page.
+func admittedSessions(candidates []searchCandidate, admitted func(*brokksessionwiki.SessionRow) bool) int {
+	sessions := map[string]struct{}{}
+	for index := range candidates {
+		if admitted(&candidates[index].row) {
+			sessions[candidates[index].row.SessionID] = struct{}{}
+		}
+	}
+	return len(sessions)
+}
+
 // searchCandidate is one session's representative message for a search.
 type searchCandidate struct {
 	messageID int64
 	row       brokksessionwiki.SessionRow
 }
 
-// searchCandidates is one representative message per session, at most limit
-// of them, in rank order or session activity order. userOnly keeps only the
+// searchCandidates is one representative message per admitted session, at
+// most limit of them, in rank order or session activity order. Sessions that
+// admitted refuses are read past without counting. userOnly keeps only the
 // user's own messages.
-func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, userOnly bool, recent bool, limit int) ([]searchCandidate, error) {
+func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, userOnly bool, recent bool, limit int, admitted func(*brokksessionwiki.SessionRow) bool) ([]searchCandidate, error) {
 	query := `SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.ended, f.msg_count, f.kind, f.archived_at IS NOT NULL
              FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
              JOIN files f ON f.session_id = m.session_id
@@ -2879,8 +2892,7 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
              JOIN files f ON f.session_id = m.session_id
              WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) AND (?3 = 0 OR m.role = 'user')
              GROUP BY f.session_id
-             ORDER BY COALESCE(f.ended, f.started) DESC, f.session_id LIMIT ?4`
-		args = append(args, limit)
+             ORDER BY COALESCE(f.ended, f.started) DESC, f.session_id`
 	}
 	statement, err := conn.Prepare(query)
 	if err != nil {
@@ -2904,6 +2916,9 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 			continue
 		}
 		seen[row.SessionID] = struct{}{}
+		if !admitted(row) {
+			continue
+		}
 		hits = append(hits, candidate)
 		if len(hits) >= limit {
 			break

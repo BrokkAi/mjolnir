@@ -994,6 +994,19 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	if !slices.Equal(ids, []string{"main"}) {
 		t.Errorf("ids = %q, want [main]", ids)
 	}
+	// By activity too: a newer child session is read past without taking
+	// the one place on the page.
+	if _, err := connection.Exec("UPDATE files SET started = '2026-06-01T00:00:00Z', ended = '2026-06-02T00:00:00Z' WHERE session_id = 'sub'"); err != nil {
+		t.Fatal(err)
+	}
+	childVisibility := newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache())
+	recentPage, err := queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, nil, false, false, true, childVisibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recentPage) != 1 || recentPage[0].ID != "main" {
+		t.Fatalf("recent page = %+v, want the top-level session past the newer child", recentPage)
+	}
 
 	for _, session := range []struct{ id, text, started, ended string }{
 		{"older-strong", "restic restic restic restic", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"},
