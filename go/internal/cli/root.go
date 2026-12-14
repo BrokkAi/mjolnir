@@ -72,6 +72,9 @@ type commandDaemonRun struct{ args daemonRunArgs }
 // commandDaemonWaitExit is the hidden `mj daemon-wait-exit`.
 type commandDaemonWaitExit struct{ args daemonWaitExitArgs }
 
+// commandBuildInfo is the hidden `mj build-info`.
+type commandBuildInfo struct{}
+
 // commandMigrate is `mj migrate`: move this Mjolnir store to another Unix
 // host.
 type commandMigrate struct{ args migrateArgs }
@@ -256,6 +259,7 @@ func (commandWorkspaces) isCommand()       {}
 func (commandDaemon) isCommand()           {}
 func (commandDaemonRun) isCommand()        {}
 func (commandDaemonWaitExit) isCommand()   {}
+func (commandBuildInfo) isCommand()        {}
 func (commandMigrate) isCommand()          {}
 func (commandMigrateReceive) isCommand()   {}
 func (commandMigratePin) isCommand()       {}
@@ -401,6 +405,11 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	waitExitCmd.Hidden = true
 	add(waitExitCmd)
 	bindDaemonWaitExit(&waitExit, waitExitCmd, func() error { return done(commandDaemonWaitExit{waitExit})() })
+
+	buildInfoCmd := subcommand("build-info", "")
+	buildInfoCmd.Hidden = true
+	add(buildInfoCmd)
+	leaf(buildInfoCmd, func() error { return done(commandBuildInfo{})() })
 
 	var migrate migrateArgs
 	migrateCmd := subcommand("migrate", "Move this Mjolnir store to another Unix host")
