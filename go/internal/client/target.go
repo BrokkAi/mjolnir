@@ -27,15 +27,11 @@ func ManagedWorktreeTarget(template core.TargetTemplate) (core.ManagedWorktreeTa
 		return core.ManagedWorktreeTargetLocal{}, nil
 	case core.TargetTemplateSshBare:
 		ssh := template.SSH
-		destination := ssh.Host
-		if ssh.User != nil {
-			destination = *ssh.User + "@" + ssh.Host
-		}
 		// The same arguments the controller's SSH backend uses. Only the
 		// location they name (see core.ManagedWorktreeTarget.SameLocation)
 		// decides whether a resume stays put.
-		sshArgs := core.SSHArgsWithIdentity(ssh.ExtraArgs, ssh.IdentityFile)
-		return core.ManagedWorktreeTargetSsh{Destination: destination, SSHArgs: sshArgs, Os: ssh.Os}, nil
+		target := core.SshTargetFromSshConnection(&ssh)
+		return core.ManagedWorktreeTargetSsh{Destination: target.Destination, SSHArgs: target.SSHArgs, Os: target.Os}, nil
 	default:
 		return nil, errors.New("managed raw worktrees require a bare target")
 	}
@@ -183,9 +179,11 @@ func recordedCheckoutPlacementOf(session *core.SessionRecord, config *core.Confi
 		case core.TargetLocatorLocalBare:
 			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementLocalBare}
 		case core.TargetLocatorSshBare:
-			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare, host: target.Host}
+			host := core.SshTargetFromSshConnection(&core.SshConnection{Host: target.Host}).Destination
+			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare, host: host}
 		case core.TargetLocatorSshHostBare:
-			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare, host: target.Host}
+			host := core.SshTargetFromSshConnection(&core.SshConnection{Host: target.Host}).Destination
+			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare, host: host}
 		default:
 			return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementOther}
 		}
@@ -198,10 +196,7 @@ func recordedCheckoutPlacementOf(session *core.SessionRecord, config *core.Confi
 			}
 		case core.TargetTemplateSshBare{}.KindName():
 			if connection, ok := runtime.Connection.(core.TargetConnectionSsh); ok {
-				host := connection.SSH.Host
-				if connection.SSH.User != nil {
-					host = *connection.SSH.User + "@" + host
-				}
+				host := core.SshTargetFromSshConnection(&connection.SSH).Destination
 				return recordedCheckoutPlacement{known: true, recorded: true, kind: checkoutPlacementSSHBare, host: host}
 			}
 		default:
