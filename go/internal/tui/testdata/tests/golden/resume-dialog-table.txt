@@ -6,13 +6,13 @@
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
 │          │                                                                                                                   │           │
 │  Priori  │ Search:                                                                                                           │           │
-│          │                                                                                                                   │           │
-│No sessi  │ ☐ User messages only                                                                                              │           │
-│Create n  │                                                                                                                   │           │
-│          │ ╭ Suspended sessions · newest first · ? Syncing session index… ─────────────────────────────────────────────────╮ │           │
+│          │ ☐ User messages only                                                                                              │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ ╭ Suspended sessions · newest first · ? Syncing session index… ─────────────────────────────────────────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
 │          │ │codex-1         localhost/bifrost-fird    Aug 9, 2026     ACP pretty name                                      │ │           │
 │          │ │codex-1         precision-3260/bifrost    Aug 9, 2026     ACP pretty name                                      │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
@@ -41,12 +41,12 @@
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
 │          │                                                                                                                   │           │
 │  Priori  │ Search:                                                                                                           │           │
-│          │                                                                                                                   │           │
-│No sessi  │ ☐ User messages only                                                                                              │           │
-│Create n  │                                                                                                                   │           │
-│          │ ╭ Importable sessions · newest first · ? Syncing session index… ────────────────────────────────────────────────╮ │           │
+│          │ ☐ User messages only                                                                                              │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ ╭ Importable sessions · newest first · ? Syncing session index… ────────────────────────────────────────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
 │          │ │codex-1         local/hel                 just now        Native project                                       │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
@@ -76,12 +76,12 @@
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │  Prior  │ Search:                                                                                          │         │
-│         │                                                                                                  │         │
-│No sess  │ ☐ User messages only                                                                             │         │
-│Create   │                                                                                                  │         │
-│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
+│         │ ☐ User messages only                                                                             │         │
+│No sess  │                                                                                                  │         │
+│Create   │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         retired-target            Aug 9, 2026     ? ACP pretty name                   │ │         │
+│         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -112,13 +112,13 @@ ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pre
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
 │          │                                                                                                                   │           │
 │  Priori  │ Search:                                                                                                           │           │
-│          │                                                                                                                   │           │
-│No sessi  │ ☐ User messages only                                                                                              │           │
-│Create n  │                                                                                                                   │           │
-│          │ ╭ Suspended sessions · newest first · ? Syncing session index… ─────────────────────────────────────────────────╮ │           │
+│          │ ☐ User messages only                                                                                              │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ ╭ Suspended sessions · newest first · ? Syncing session index… ─────────────────────────────────────────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
 │          │ │codex-1         podman                    Jun 1, 2026     ? Newest record                                      │ │           │
 │          │ │codex-1         podman                    Jan 1, 2026     ? ACP pretty name                                    │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
@@ -147,13 +147,13 @@ ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pre
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │  Prior  │ Search:                                                                                          │         │
-│         │                                                                                                  │         │
-│No sess  │ ☐ User messages only                                                                             │         │
-│Create   │                                                                                                  │         │
-│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
+│         │ ☐ User messages only                                                                             │         │
+│No sess  │                                                                                                  │         │
+│Create   │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? Archived record                   │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? Current record                    │ │         │
+│         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -183,12 +183,12 @@ native archive metadata: true
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │  Prior  │ Search:                                                                                          │         │
-│         │                                                                                                  │         │
-│No sess  │ ☐ User messages only                                                                             │         │
-│Create   │                                                                                                  │         │
-│         │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
+│         │ ☐ User messages only                                                                             │         │
+│No sess  │                                                                                                  │         │
+│Create   │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         local/hel                 Jan 1, 1970     Archived in Codex                   │ │         │
+│         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -219,12 +219,12 @@ archive shortcut action: None
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │  Prior  │ Search:                                                                                          │         │
-│         │                                                                                                  │         │
-│No sess  │ ☐ User messages only                                                                             │         │
-│Create   │                                                                                                  │         │
-│         │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
+│         │ ☐ User messages only                                                                             │         │
+│No sess  │                                                                                                  │         │
+│Create   │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         local/hel                 Jan 1, 1970     Archived in Codex                   │ │         │
+│         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -255,12 +255,12 @@ d key action: None
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │  Prior  │ Search:                                                                                          │         │
-│         │                                                                                                  │         │
-│No sess  │ ☐ User messages only                                                                             │         │
-│Create   │                                                                                                  │         │
-│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
+│         │ ☐ User messages only                                                                             │         │
+│No sess  │                                                                                                  │         │
+│Create   │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? ACP pretty name                   │ │         │
+│         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -335,16 +335,16 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │          │  Live   Suspended   Import   Archived                                                                             │           │
 │No sessi  │                                                                                                                   │           │
 │Create n  │ Search:                                                                                                           │           │
-│          │                                                                                                                   │           │
 │          │ ☐ User messages only                                                                                              │           │
 │          │                                                                                                                   │           │
 │          │ ╭ Archived sessions · newest first · ? Syncing session index… ──────────────────────────────────────────────────╮ │           │
-│          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            ▐ │           │
-│          │ │codex-2         localhost/project         Sep 1, 2026     archived bare                                        ▐ │           │
-│          │ │codex-2         podman                    Sep 1, 2026     archived container                                   ▐ │           │
-│          │ │codex-2         local/sub                 Sep 1, 2026     archived nested                                      ▐ │           │
-│          │ │codex-2         was-a-target              Sep 1, 2026     archived retired                                     ▐ │           │
+│          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
+│          │ │codex-2         localhost/project         Sep 1, 2026     archived bare                                        │ │           │
+│          │ │codex-2         podman                    Sep 1, 2026     archived container                                   │ │           │
+│          │ │codex-2         local/sub                 Sep 1, 2026     archived nested                                      │ │           │
+│          │ │codex-2         was-a-target              Sep 1, 2026     archived retired                                     │ │           │
 │          │ │mjolnir         local/project             Sep 1, 2026     archived untagged                                    │ │           │
+│          │ │codex-2         localhost/project         Sep 1, 2026     archived worktree                                    │ │           │
 │          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │           │
 │          │                                                                                                                   │           │
 │          │ ╭ Archived transcript ──────────────────────────────────────────────────────────────────────────────────────────╮ │           │
@@ -373,12 +373,12 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │  Prior  │ Search:                                                                                          │         │
-│         │                                                                                                  │         │
-│No sess  │ ☐ User messages only                                                                             │         │
-│Create   │                                                                                                  │         │
-│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
+│         │ ☐ User messages only                                                                             │         │
+│No sess  │                                                                                                  │         │
+│Create   │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? ACP pretty name                   │ │         │
+│         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -408,12 +408,12 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │  Prior  │ Search:                                                                                          │         │
-│         │                                                                                                  │         │
-│No sess  │ ☐ User messages only                                                                             │         │
-│Create   │                                                                                                  │         │
-│         │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
+│         │ ☐ User messages only                                                                             │         │
+│No sess  │                                                                                                  │         │
+│Create   │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         local/hel                 just now        Native                              │ │         │
+│         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -443,12 +443,12 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │  Prior  │ Search:                                                                                          │         │
-│         │                                                                                                  │         │
-│No sess  │ ☐ User messages only                                                                             │         │
-│Create   │                                                                                                  │         │
-│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
+│         │ ☐ User messages only                                                                             │         │
+│No sess  │                                                                                                  │         │
+│Create   │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? ACP pretty name                   │ │         │
+│         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -478,12 +478,12 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │  Prior  │ Search:                                                                                          │         │
-│         │                                                                                                  │         │
-│No sess  │ ☐ User messages only                                                                             │         │
-│Create   │                                                                                                  │         │
-│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
+│         │ ☐ User messages only                                                                             │         │
+│No sess  │                                                                                                  │         │
+│Create   │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         podman                    Nov 14, 2023    ? ACP pretty name                   │ │         │
+│         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -513,12 +513,12 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │  Prior  │ Search:                                                                                          │         │
-│         │                                                                                                  │         │
-│No sess  │ ☐ User messages only                                                                             │         │
-│Create   │                                                                                                  │         │
-│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
+│         │ ☐ User messages only                                                                             │         │
+│No sess  │                                                                                                  │         │
+│Create   │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? ACP pretty name                   │ │         │
+│         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -585,12 +585,12 @@ mode after selecting Hel row: "Resume wizard"
 │ Create  │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │  Prior  │ Search:                                                                                          │         │
-│         │                                                                                                  │         │
-│No sess  │ ☐ User messages only                                                                             │         │
-│Create   │                                                                                                  │         │
-│         │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
+│         │ ☐ User messages only                                                                             │         │
+│No sess  │                                                                                                  │         │
+│Create   │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         local/hel                 just now        Native                              │ │         │
+│         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -659,14 +659,14 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 │         │  Live   Suspended   Import   Archived                                                            │         │
 │hel ───  │                                                                                                  │         │
 │  · Swe  │ Search:                                                                                          │         │
-│  Idle   │                                                                                                  │         │
-│  │ No   │ ☐ User messages only                                                                             │         │
-│  │      │                                                                                                  │         │
-│         │ ╭ Live sessions · every workspace · newest first · ? Syncing session index… ───────────────────╮ │         │
-│  · Cou  │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
-│  Idle   │ │Default                   Aug 9, 2026     ? Sweep the hearth                                  │ │         │
-│  │ No   │ │Default                   Aug 9, 2026     ? Count the coins                                   │ │         │
-│  │      │ │Other                     Aug 9, 2026     ? Raise the mast                                    │ │         │
+│  Idle   │ ☐ User messages only                                                                             │         │
+│  │ No   │                                                                                                  │         │
+│  │      │ ╭ Live sessions · every workspace · newest first · ? Syncing session index… ───────────────────╮ │         │
+│         │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
+│  · Cou  │ │Default                   Aug 9, 2026     ? Sweep the hearth                                  │ │         │
+│  Idle   │ │Default                   Aug 9, 2026     ? Count the coins                                   │ │         │
+│  │ No   │ │Other                     Aug 9, 2026     ? Raise the mast                                    │ │         │
+│  │      │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -700,12 +700,12 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 │         │  Live   Suspended   Import   Archived                                                            │         │
 │hel ───  │                                                                                                  │         │
 │  · Swe  │ Search:                                                                                          │         │
-│  Idle   │                                                                                                  │         │
-│  │ No   │ ☐ User messages only                                                                             │         │
-│  │      │                                                                                                  │         │
-│         │ ╭ Archived sessions · newest first · ? Syncing session index… ─────────────────────────────────╮ │         │
-│  · Cou  │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
-│  Idle   │ │No archived sessions                                                                          │ │         │
+│  Idle   │ ☐ User messages only                                                                             │         │
+│  │ No   │                                                                                                  │         │
+│  │      │ ╭ Archived sessions · newest first · ? Syncing session index… ─────────────────────────────────╮ │         │
+│         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
+│  · Cou  │ │No archived sessions                                                                          │ │         │
+│  Idle   │ │                                                                                              │ │         │
 │  │ No   │ │                                                                                              │ │         │
 │  │      │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -746,12 +746,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │         │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
 │hel ───  │                                                                                                  │         │
 │  · Swe  │ Search: mast                                                                                     │         │
-│  Idle   │                                                                                                  │         │
-│  │ No   │ ☐ User messages only                                                                             │         │
-│  │      │                                                                                                  │         │
-│         │ ╭ 1 match · ? Syncing session index… ──────────────────────────────────────────────────────────╮ │         │
-│  · Cou  │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
-│  Idle   │ │Other                     Aug 9, 2026     ? Raise the mast                                    │ │         │
+│  Idle   │ ☐ User messages only                                                                             │         │
+│  │ No   │                                                                                                  │         │
+│  │      │ ╭ 1 match · ? Syncing session index… ──────────────────────────────────────────────────────────╮ │         │
+│         │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
+│  · Cou  │ │Other                     Aug 9, 2026     ? Raise the mast                                    │ │         │
+│  Idle   │ │                                                                                              │ │         │
 │  │ No   │ │                                                                                              │ │         │
 │  │      │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -787,12 +787,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │         │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
 │hel ───  │                                                                                                  │         │
 │  · Swe  │ Search: mast                                                                                     │         │
-│  Idle   │                                                                                                  │         │
-│  │ No   │ ☐ User messages only                                                                             │         │
-│  │      │                                                                                                  │         │
-│         │ ╭ ? Searching… · ? Syncing session index… ─────────────────────────────────────────────────────╮ │         │
-│  · Cou  │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
-│  Idle   │ │No matching sessions                                                                          │ │         │
+│  Idle   │ ☐ User messages only                                                                             │         │
+│  │ No   │                                                                                                  │         │
+│  │      │ ╭ ? Searching… · ? Syncing session index… ─────────────────────────────────────────────────────╮ │         │
+│         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
+│  · Cou  │ │No matching sessions                                                                          │ │         │
+│  Idle   │ │                                                                                              │ │         │
 │  │ No   │ │                                                                                              │ │         │
 │  │      │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -828,12 +828,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │         │  Live · blocked · 0   Suspended · 0   Import · 0   Archived · 0                                  │         │
 │hel ───  │                                                                                                  │         │
 │  · Swe  │ Search: mast                                                                                     │         │
-│  Idle   │                                                                                                  │         │
-│  │ No   │ ☐ User messages only                                                                             │         │
-│  │      │                                                                                                  │         │
-│         │ ╭ 0 matches · ? Syncing session index… ────────────────────────────────────────────────────────╮ │         │
-│  · Cou  │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
-│  Idle   │ │No matching live sessions                                                                     │ │         │
+│  Idle   │ ☐ User messages only                                                                             │         │
+│  │ No   │                                                                                                  │         │
+│  │      │ ╭ 0 matches · ? Syncing session index… ────────────────────────────────────────────────────────╮ │         │
+│         │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
+│  · Cou  │ │No matching live sessions                                                                     │ │         │
+│  Idle   │ │                                                                                              │ │         │
 │  │ No   │ │                                                                                              │ │         │
 │  │      │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -866,12 +866,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
 │          │                                                                                                                   │           │
 │  Priori  │ Search:                                                                                                           │           │
-│          │                                                                                                                   │           │
-│No sessi  │ ☐ User messages only                                                                                              │           │
-│Create n  │                                                                                                                   │           │
-│          │ ╭ Live sessions · every workspace · newest first · Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ──────────────╮ │           │
+│          │ ☐ User messages only                                                                                              │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ ╭ Live sessions · every workspace · newest first · Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ──────────────╮ │           │
 │          │ │  WORKSPACE                 LAST ACTIVE     SESSION                                                            │ │           │
 │          │ │No live sessions                                                                                               │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
@@ -901,12 +901,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │  P  │ Search:                                                         │      │
-│     │                                                                 │      │
-│No   │ ☐ User messages only                                            │      │
-│Cre  │                                                                 │  ng. │
-│     │ ╭ Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ─────────────╮ │      │
+│     │ ☐ User messages only                                            │      │
+│No   │                                                                 │      │
+│Cre  │ ╭ Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ─────────────╮ │  ng. │
 │     │ │  WORKSPACE            LAST ACTIVE     SESSION               │ │      │
 │     │ │No live sessions                                             │ │      │
+│     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -936,12 +936,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
 │          │                                                                                                                   │           │
 │  Priori  │ Search:                                                                                                           │           │
-│          │                                                                                                                   │           │
-│No sessi  │ ☐ User messages only                                                                                              │           │
-│Create n  │                                                                                                                   │           │
-│          │ ╭ Live sessions · every workspace · newest first · Index sync failed: database is locked ───────────────────────╮ │           │
+│          │ ☐ User messages only                                                                                              │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ ╭ Live sessions · every workspace · newest first · Index sync failed: database is locked ───────────────────────╮ │           │
 │          │ │  WORKSPACE                 LAST ACTIVE     SESSION                                                            │ │           │
 │          │ │No live sessions                                                                                               │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
@@ -971,12 +971,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │  P  │ Search:                                                         │      │
-│     │                                                                 │      │
-│No   │ ☐ User messages only                                            │      │
-│Cre  │                                                                 │  ng. │
-│     │ ╭ Index sync failed: database is locked ──────────────────────╮ │      │
+│     │ ☐ User messages only                                            │      │
+│No   │                                                                 │      │
+│Cre  │ ╭ Index sync failed: database is locked ──────────────────────╮ │  ng. │
 │     │ │  WORKSPACE            LAST ACTIVE     SESSION               │ │      │
 │     │ │No live sessions                                             │ │      │
+│     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1006,12 +1006,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
 │          │                                                                                                                   │           │
 │  Priori  │ Search:                                                                                                           │           │
-│          │                                                                                                                   │           │
-│No sessi  │ ☐ User messages only                                                                                              │           │
-│Create n  │                                                                                                                   │           │
-│          │ ╭ ? Loading suspended sessions… · Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ───────────────────────────────╮ │           │
+│          │ ☐ User messages only                                                                                              │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ ╭ ? Loading suspended sessions… · Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ───────────────────────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
 │          │ │No suspended sessions                                                                                          │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
@@ -1041,12 +1041,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
 │          │                                                                                                                   │           │
 │  Priori  │ Search:                                                                                                           │           │
-│          │                                                                                                                   │           │
-│No sessi  │ ☐ User messages only                                                                                              │           │
-│Create n  │                                                                                                                   │           │
-│          │ ╭ Could not list suspended sessions: history lookup failed · Index sync failed: index unavailable ──────────────╮ │           │
+│          │ ☐ User messages only                                                                                              │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ ╭ Could not list suspended sessions: history lookup failed · Index sync failed: index unavailable ──────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
 │          │ │No suspended sessions                                                                                          │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
@@ -1076,12 +1076,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │  P  │ Search:                                                         │      │
-│     │                                                                 │      │
-│No   │ ☐ User messages only                                            │      │
-│Cre  │                                                                 │  ng. │
-│     │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │      │
+│     │ ☐ User messages only                                            │      │
+│No   │                                                                 │      │
+│Cre  │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │  ng. │
 │     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No suspended sessions                                        │ │      │
+│     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1111,12 +1111,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │  P  │ Search:                                                         │      │
-│     │                                                                 │      │
-│No   │ ☐ User messages only                                            │      │
-│Cre  │                                                                 │  ng. │
-│     │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │      │
+│     │ ☐ User messages only                                            │      │
+│No   │                                                                 │      │
+│Cre  │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │  ng. │
 │     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No suspended sessions                                        │ │      │
+│     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1146,12 +1146,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │  P  │ Search:                                                         │      │
-│     │                                                                 │      │
-│No   │ ☐ User messages only                                            │      │
-│Cre  │                                                                 │  ng. │
-│     │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │      │
+│     │ ☐ User messages only                                            │      │
+│No   │                                                                 │      │
+│Cre  │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │  ng. │
 │     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No suspended sessions                                        │ │      │
+│     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1181,12 +1181,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
 │          │                                                                                                                   │           │
 │  Priori  │ Search:                                                                                                           │           │
-│          │                                                                                                                   │           │
-│No sessi  │ ☐ User messages only                                                                                              │           │
-│Create n  │                                                                                                                   │           │
-│          │ ╭ ? Loading suspended sessions… · Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ───────────────────────────────╮ │           │
+│          │ ☐ User messages only                                                                                              │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ ╭ ? Loading suspended sessions… · Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ───────────────────────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
 │          │ │No importable sessions                                                                                         │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
@@ -1216,12 +1216,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Create   │  Live   Suspended   Import   Archived                                                                             │           │
 │          │                                                                                                                   │           │
 │  Priori  │ Search:                                                                                                           │           │
-│          │                                                                                                                   │           │
-│No sessi  │ ☐ User messages only                                                                                              │           │
-│Create n  │                                                                                                                   │           │
-│          │ ╭ Could not list suspended sessions: history lookup failed · Index sync failed: index unavailable ──────────────╮ │           │
+│          │ ☐ User messages only                                                                                              │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ ╭ Could not list suspended sessions: history lookup failed · Index sync failed: index unavailable ──────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
 │          │ │No importable sessions                                                                                         │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
@@ -1251,12 +1251,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │  P  │ Search:                                                         │      │
-│     │                                                                 │      │
-│No   │ ☐ User messages only                                            │      │
-│Cre  │                                                                 │  ng. │
-│     │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │      │
+│     │ ☐ User messages only                                            │      │
+│No   │                                                                 │      │
+│Cre  │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │  ng. │
 │     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No importable sessions                                       │ │      │
+│     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1286,12 +1286,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │  P  │ Search:                                                         │      │
-│     │                                                                 │      │
-│No   │ ☐ User messages only                                            │      │
-│Cre  │                                                                 │  ng. │
-│     │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │      │
+│     │ ☐ User messages only                                            │      │
+│No   │                                                                 │      │
+│Cre  │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │  ng. │
 │     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No importable sessions                                       │ │      │
+│     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1321,12 +1321,12 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │ Cr  │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │  P  │ Search:                                                         │      │
-│     │                                                                 │      │
-│No   │ ☐ User messages only                                            │      │
-│Cre  │                                                                 │  ng. │
-│     │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │      │
+│     │ ☐ User messages only                                            │      │
+│No   │                                                                 │      │
+│Cre  │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │  ng. │
 │     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No importable sessions                                       │ │      │
+│     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │

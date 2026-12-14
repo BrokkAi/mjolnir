@@ -945,12 +945,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │No sessi  │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                                             │           │
 │· Esc cl  │                                                                                                                   │           │
 │filter    │ Search: needle                                                                                                    │           │
-│          │                                                                                                                   │           │
 │          │ ☐ User messages only                                                                                              │           │
 │          │                                                                                                                   │           │
 │          │ ╭ 1 match · ? Syncing session index… ───────────────────────────────────────────────────────────────────────────╮ │           │
 │          │ │  WORKSPACE                 LAST ACTIVE     SESSION                                                            │ │           │
 │          │ │elsewhere                 Aug 9, 2026     ? unrelated title                                                    │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │

@@ -2932,7 +2932,7 @@ func resumeBands(inner uv.Rectangle, preview bool) []uv.Rectangle {
 	preview = preview && previewFits(inner)
 	constraints := []chat.Constraint{
 		chat.ConstraintLength(1), chat.ConstraintLength(1), // tabs, gap
-		chat.ConstraintLength(1), chat.ConstraintLength(1), // search, gap
+		chat.ConstraintLength(1), chat.ConstraintLength(0), // search, directly above
 		chat.ConstraintLength(1), chat.ConstraintLength(1), // user-only checkbox, gap
 		chat.ConstraintMin(listPanelFloor), chat.ConstraintLength(1), // list, gap
 	}
