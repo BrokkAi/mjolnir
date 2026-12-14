@@ -65,9 +65,10 @@ flow. You do not need to choose a home directory or install the agent's CLI.
 The welcome offers this path only when first-run discovery finds no installed
 agent. When a configured agent is already present, Mjolnir continues to use its
 existing profile. The ordinary **Add** action remains available for an advanced
-profile with a home you manage yourself. DSH has no interactive sign-in: export
-`DEEPSEEK_API_KEY` before starting Mjolnir and add its profile through the
-advanced path; see [Profiles](/profiles/).
+profile with a home you manage yourself. DSH and MiniMax Code have no interactive
+sign-in. Managed setup asks for their API key, `DEEPSEEK_API_KEY` or
+`MINIMAX_API_KEY`, unless it is already exported when you start Mjolnir, and saves
+it to `secrets.toml` beside `config.toml`; see [Profiles](/profiles/).
 
 Managed setup configures the account, not where a session runs. When you create
 the session, choose a local Podman, Docker, or Apple container if you want the

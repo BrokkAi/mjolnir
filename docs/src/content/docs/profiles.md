@@ -854,7 +854,9 @@ DEEPSEEK_API_KEY = { from_secret = "DEEPSEEK_API_KEY" }
 ```
 
 When detection adds a DSH profile and `secrets.toml` beside `config.toml`
-defines `DEEPSEEK_API_KEY`, it writes that `environment` entry for you.
+defines `DEEPSEEK_API_KEY`, it writes that `environment` entry for you. Managed
+setup does the same when the key is not already exported: it asks for the key,
+saves it to `secrets.toml`, and writes this entry.
 
 The first three are the places DSH reads, so a session uses the key `dsh`
 itself uses. A DeepSeek account sign-in is not an API key: dsh-acp cannot send

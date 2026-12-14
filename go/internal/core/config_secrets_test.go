@@ -275,3 +275,22 @@ func TestSavedSecretsReadBackAndStayPrivate(t *testing.T) {
 		}
 	}
 }
+
+// A key saved from setup is the value a profile's from_secret entry reads,
+// when the secrets file sits beside the configuration.
+func TestAKeySavedFromSetupIsWhatTheProfileEntryReads(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := SaveSecrets(SecretsPathBeside(configPath), map[string]string{"MINIMAX_API_KEY": "sk-minimax"}); err != nil {
+		t.Fatal(err)
+	}
+	read := WithSecretResolver(SecretResolverBeside(configPath), func() environmentRead {
+		environment, err := readEnvironmentTOML(`MINIMAX_API_KEY = { from_secret = "MINIMAX_API_KEY" }`)
+		return environmentRead{environment, err}
+	})
+	if read.err != nil {
+		t.Fatal(read.err)
+	}
+	if got, ok := read.environment.Get("MINIMAX_API_KEY"); !ok || got != "sk-minimax" {
+		t.Fatalf("MINIMAX_API_KEY = %q, %v", got, ok)
+	}
+}

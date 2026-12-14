@@ -176,9 +176,11 @@ mj doctor
 Mjolnir runs a coding agent and can install its own pinned copy when you sign
 in. Choose **Set up a managed agent** on the welcome screen or in Settings →
 Agent Profiles; Mjolnir creates the profile and opens sign-in. If you already
-have an agent installed and signed in, **Detect profiles** finds it. DSH needs no
-sign-in in Mjolnir: it uses the API key saved in DSH, or `DEEPSEEK_API_KEY`
-exported before starting `mj`, and discovery offers it. Then go to a project directory and run `mj`:
+have an agent installed and signed in, **Detect profiles** finds it. DSH and
+MiniMax Code have no sign-in in Mjolnir. Managed setup asks for their API key,
+`DEEPSEEK_API_KEY` or `MINIMAX_API_KEY`, and saves it to `secrets.toml` beside
+`config.toml`, unless the key is already exported before you start `mj`. Then go
+to a project directory and run `mj`:
 
 ```sh
 cd path/to/your/repository
