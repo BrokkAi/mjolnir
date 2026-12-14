@@ -259,6 +259,13 @@ interface UiState {
   /** The decision Previous and Next step from; it survives Open Session and Back. */
   activeDecisionId: string | null;
   setActiveDecisionId: (id: string | null) => void;
+  /** A requested decision to scroll to and activate once its card renders in Priority → Decisions. */
+  pendingDecisionId: string | null;
+  setPendingDecisionId: (id: string | null) => void;
+  /** Launch failure alerts dismissed in this tab, shared between Priority and Workspaces. */
+  dismissedLaunchFailures: Record<string, true>;
+  dismissLaunchFailure: (id: string) => void;
+  clearDismissedLaunchFailures: () => void;
   /** Decision Card interaction state by decision id; it survives Open Session and Back. */
   decisionDrafts: Record<string, DecisionDraft>;
   setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
@@ -338,9 +345,26 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({ selectedWorkspaceId: id });
   },
   priorityTab: 'activity',
-  setPriorityTab: priorityTab => set({ priorityTab }),
+  setPriorityTab: priorityTab =>
+    set({
+      priorityTab,
+      ...(priorityTab === 'decisions' ? {} : { pendingDecisionId: null }),
+    }),
   activeDecisionId: null,
   setActiveDecisionId: activeDecisionId => set({ activeDecisionId }),
+  pendingDecisionId: null,
+  setPendingDecisionId: pendingDecisionId => set({ pendingDecisionId }),
+  dismissedLaunchFailures: {},
+  dismissLaunchFailure: id =>
+    set(state =>
+      state.dismissedLaunchFailures[id]
+        ? state
+        : { dismissedLaunchFailures: { ...state.dismissedLaunchFailures, [id]: true } },
+    ),
+  clearDismissedLaunchFailures: () =>
+    set(state =>
+      Object.keys(state.dismissedLaunchFailures).length === 0 ? state : { dismissedLaunchFailures: {} },
+    ),
   decisionDrafts: {},
   setDecisionDraft: (decisionId, patch) =>
     set(state => ({
@@ -424,6 +448,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       implicitRoute: false,
       drawerOpen: false,
       ...(changesHash ? { layers: [] } : {}),
+      ...(route.name === 'priority' ? {} : { pendingDecisionId: null }),
       ...(route.name === 'settings' ? {} : { settingsReturn: null, pendingSettingsAction: null }),
     });
     if (changesHash) {
@@ -498,6 +523,7 @@ export function syncRouteFromLocation(): void {
     route,
     implicitRoute: implicit,
     drawerOpen: false,
+    ...(route.name === 'priority' ? {} : { pendingDecisionId: null }),
     ...(route.name === 'settings' ? {} : { settingsReturn: null, pendingSettingsAction: null }),
   });
 }

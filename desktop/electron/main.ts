@@ -188,6 +188,8 @@ function handleProtocol(request: Request): Promise<Response> {
 }
 
 let window: BrowserWindow | null = null;
+let ready = false;
+let rendererReady = false;
 let pendingTarget: DeepLinkTarget | null = null;
 
 function send(channel: string, value: unknown): void {
@@ -206,11 +208,16 @@ function deliverTarget(target: DeepLinkTarget): void {
 function openTarget(target: DeepLinkTarget): void {
   if (!window) {
     pendingTarget = target;
+    if (ready) createWindow();
     return;
   }
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
+  if (!rendererReady) {
+    pendingTarget = target;
+    return;
+  }
   deliverTarget(target);
 }
 
@@ -352,9 +359,11 @@ function createWindow(): void {
       spellcheck: true,
     },
   });
+  rendererReady = false;
   window.once('ready-to-show', () => window?.show());
   window.on('closed', () => {
     window = null;
+    rendererReady = false;
   });
   // The window only ever shows the app. Links open in the person's browser.
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -366,12 +375,8 @@ function createWindow(): void {
     event.preventDefault();
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
-  window.webContents.once('did-finish-load', () => {
-    if (pendingTarget) {
-      const target = pendingTarget;
-      pendingTarget = null;
-      deliverTarget(target);
-    }
+  window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) rendererReady = false;
   });
   void window.loadURL(APP_ORIGIN + '/');
 }
@@ -437,6 +442,14 @@ function registerIpc(): void {
   });
   // A window that loads after the download finished still learns of it.
   ipcMain.handle('mj:app-update', () => appUpdate);
+  // The renderer claims any deep link or notification target queued while the
+  // window was launching or reloading, and opens direct delivery for later ones.
+  ipcMain.handle('mj:take-pending-target', () => {
+    rendererReady = true;
+    const target = pendingTarget;
+    pendingTarget = null;
+    return target;
+  });
   ipcMain.on('mj:restart-to-update', () => {
     // Without a question, and opening the app again afterwards.
     if (appUpdate !== null) autoUpdater.quitAndInstall(true, true);
@@ -543,7 +556,7 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
   app.on('activate', () => {
-    if (!window) createWindow();
+    if (ready && !window) createWindow();
   });
 
   void app.whenReady().then(async () => {
@@ -565,10 +578,12 @@ if (!app.requestSingleInstanceLock()) {
     // Before anything is drawn or said: the menus, and what finding the daemon reports.
     await loadLanguage();
     Menu.setApplicationMenu(buildMenu());
-    pendingTarget = parseDeepLink(process.argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
+    // Preserve a macOS `open-url` target received before `whenReady` settled.
+    pendingTarget ??= parseDeepLink(process.argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
     // The window opens at once and shows "Connecting…"; finding or starting
     // the daemon must not hold up the first paint.
     void connections.start();
+    ready = true;
     createWindow();
     keepUpdated();
   });

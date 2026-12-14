@@ -196,8 +196,20 @@ function useSystemAttention(): void {
     }
     seenDecisions.current = new Set(visible.map(card => card.decision_id));
   }, [rows, decisionCards, loaded, decisionCardsSynced]);
-  useEffect(() => bridge?.onOpenSession(id => useDesktop.getState().open(id)), []);
-  useEffect(() => bridge?.onOpenPriority(openPriority), []);
+  useEffect(() => {
+    if (!bridge) return;
+    const offSession = bridge.onOpenSession(id => useDesktop.getState().open(id));
+    const offPriority = bridge.onOpenPriority(openPriority);
+    void bridge.takePendingTarget().then(target => {
+      if (!target) return;
+      if (target.kind === 'session') useDesktop.getState().open(target.sessionId);
+      else openPriority(target);
+    });
+    return () => {
+      offSession();
+      offPriority();
+    };
+  }, []);
 }
 
 function Welcome({ onConnections }: { onConnections: () => void }) {

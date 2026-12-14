@@ -8,6 +8,7 @@
 import { CheckCircle2 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { SessionRow } from '../../api/types';
+import { LaunchFailureAlerts } from '../../components/LaunchFailureAlerts';
 import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
@@ -107,13 +108,20 @@ function useRememberedScroll(ref: RefObject<HTMLElement | null>, tab: PriorityTa
 
 export default function NotificationsView({ emptyAction }: NotificationsViewProps) {
   const workspaces = useSessionStore(state => state.meta?.workspaces);
+  const rawLaunchFailures = useSessionStore(state => state.meta?.launch_failures);
   const serverTime = useSessionStore(state => state.meta?.server_time_ms);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
+  const decisionCardsSynced = useSessionStore(state => state.decisionCardsCursor !== null);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
   const setTab = useUiStore(state => state.setPriorityTab);
+  const dismissedLaunchFailures = useUiStore(state => state.dismissedLaunchFailures);
+  const launchFailures = useMemo(
+    () => (rawLaunchFailures ?? []).filter(failure => !dismissedLaunchFailures[failure.id]),
+    [rawLaunchFailures, dismissedLaunchFailures],
+  );
 
   const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
   // Retire optimistic dismissals once the server stream moves past the dismissed target.
@@ -133,6 +141,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const navRef = useRef<HTMLDivElement>(null);
   const activeDecisionId = useUiStore(state => state.activeDecisionId);
   const setActiveDecisionId = useUiStore(state => state.setActiveDecisionId);
+  const pendingDecisionId = useUiStore(state => state.pendingDecisionId);
+  const setPendingDecisionId = useUiStore(state => state.setPendingDecisionId);
   useRememberedScroll(rootRef, tab, navRef);
 
   const rows = useMemo<SessionRow[]>(() => Object.values(sessionsById), [sessionsById]);
@@ -161,6 +171,19 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const setActive = useCallback((id: string) => {
     activeIdRef.current = id;
     setActiveDecisionId(id);
+  }, [setActiveDecisionId]);
+  const claimActive = useCallback((id: string) => {
+    if (useUiStore.getState().pendingDecisionId) setPendingDecisionId(null);
+    setActive(id);
+  }, [setActive, setPendingDecisionId]);
+  const scrollToDecision = useCallback((main: HTMLElement, targetEl: HTMLElement) => {
+    const barHeight = navRef.current?.getBoundingClientRect().height ?? 0;
+    // Land on the session's header when this is the first card of its group.
+    const group = targetEl.closest('[data-decision-session-group]');
+    const first = group?.querySelector('[data-decision-id]') === targetEl;
+    const anchor = first && group ? group : targetEl;
+    main.scrollTop += anchor.getBoundingClientRect().top - main.getBoundingClientRect().top - barHeight;
+    targetEl.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
   }, []);
   const now = serverTime ?? Date.now();
   const workspaceNames = useMemo(() => {
@@ -178,26 +201,33 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
       const targetEl = Array.from(main.querySelectorAll<HTMLElement>('[data-decision-id]'))
         .find(el => el.dataset.decisionId === target.id);
       if (!targetEl) return;
-      setActive(target.id);
-      const barHeight = navRef.current?.getBoundingClientRect().height ?? 0;
-      // Land on the session's header when this is the first card of its group.
-      const group = targetEl.closest('[data-decision-session-group]');
-      const first = group?.querySelector('[data-decision-id]') === targetEl;
-      const anchor = first && group ? group : targetEl;
-      main.scrollTop += anchor.getBoundingClientRect().top - main.getBoundingClientRect().top - barHeight;
-      targetEl.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
+      claimActive(target.id);
+      scrollToDecision(main, targetEl);
     },
-    [activeIndex, orderedDecisions, setActive],
+    [activeIndex, claimActive, orderedDecisions, scrollToDecision],
   );
 
-  // When the active card resolves, or is out of view as the tab opens, take the
-  // topmost visible card instead of the first in the list: no scroll event
-  // follows, and the person is looking somewhere else.
+  // When a deep link or notification targets a decision, apply it as soon as
+  // its card renders. Otherwise, when the active card resolves or is out of
+  // view as the tab opens, take the topmost visible card instead of the first
+  // in the list: no scroll event follows, and the person is looking somewhere
+  // else.
   useLayoutEffect(() => {
     if (tab !== 'decisions') return;
     const main = rootRef.current?.closest('main');
     if (!main) return;
     const cards = Array.from(main.querySelectorAll<HTMLElement>('[data-decision-id]'));
+    if (pendingDecisionId) {
+      const targetEl = cards.find(el => el.dataset.decisionId === pendingDecisionId);
+      if (targetEl) {
+        setActive(pendingDecisionId);
+        scrollToDecision(main, targetEl);
+        setPendingDecisionId(null);
+        return;
+      }
+      if (!decisionCardsSynced) return;
+      setPendingDecisionId(null);
+    }
     const mainRect = main.getBoundingClientRect();
     const top = mainRect.top + (navRef.current?.getBoundingClientRect().height ?? 0);
     const inView = (el: HTMLElement) => {
@@ -208,7 +238,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     if (current && inView(current)) return;
     const next = cards.find(inView)?.dataset.decisionId ?? orderedDecisions[0]?.id ?? null;
     if (next && next !== activeIdRef.current) setActive(next);
-  }, [tab, orderedDecisionKey, setActive]);
+  }, [tab, orderedDecisionKey, pendingDecisionId, decisionCardsSynced, setActive, scrollToDecision, setPendingDecisionId]);
 
   // Scrolling by hand past the active card makes the topmost visible one active.
   useEffect(() => {
@@ -282,14 +312,15 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     [dispatchAction],
   );
 
+  const activityCount = entries.length + launchFailures.length;
   const awaitingCount = useMemo(() => {
     const shownIds = new Set(items.map(item => item.row.id));
     let unshownElicitations = 0;
     for (const row of elicitationRows) {
       if (!shownIds.has(row.id)) unshownElicitations += 1;
     }
-    return entries.length + unshownElicitations;
-  }, [elicitationRows, entries.length, items]);
+    return activityCount + unshownElicitations;
+  }, [activityCount, elicitationRows, items]);
 
   return (
     <div ref={rootRef} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 p-4 pb-8">
@@ -338,7 +369,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         <div role="tablist" aria-label={t('Priority views')} className="flex flex-wrap gap-2">
           {(
             [
-              ['activity', tf('Activity (%d)', entries.length)],
+              ['activity', tf('Activity (%d)', activityCount)],
               ['decisions', tf('Decisions (%d)', decisionCount)],
             ] as [PriorityTab, string][]
           ).map(([value, label]) => (
@@ -358,7 +389,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         </div>
       </header>
 
-      {entries.length === 0 && decisionCount === 0 ? (
+      {activityCount === 0 && decisionCount === 0 ? (
         <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
           <CheckCircle2 className="size-9 text-ok" aria-hidden />
           <h2 className="text-lg font-semibold text-fg">{t('All caught up')}</h2>
@@ -379,14 +410,14 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
             <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
               <h2 className="text-lg font-semibold text-fg">{t('No decisions waiting')}</h2>
               <p className="max-w-sm text-sm text-muted">
-                {tn(entries.length, '%d other item needs you.', '%d other items need you.', entries.length)}
+                {tn(activityCount, '%d other item needs you.', '%d other items need you.', activityCount)}
               </p>
               <button
                 type="button"
                 onClick={() => setTab('activity')}
                 className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg"
               >
-                {tf('View Activity (%d)', entries.length)}
+                {tf('View Activity (%d)', activityCount)}
               </button>
             </section>
           ) : (
@@ -460,8 +491,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                             role="listitem"
                             data-priority-entry={`decision:${entry.id}`}
                             data-decision-id={entry.id}
-                            onClickCapture={() => setActive(entry.id)}
-                            onFocusCapture={() => setActive(entry.id)}
+                            onClickCapture={() => claimActive(entry.id)}
+                            onFocusCapture={() => claimActive(entry.id)}
                           >
                             <DecisionCardItem card={entry.card} row={row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
                           </li>
@@ -471,8 +502,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                             role="listitem"
                             data-priority-entry={`decision:${entry.id}`}
                             data-decision-id={entry.id}
-                            onClickCapture={() => setActive(entry.id)}
-                            onFocusCapture={() => setActive(entry.id)}
+                            onClickCapture={() => claimActive(entry.id)}
+                            onFocusCapture={() => claimActive(entry.id)}
                           >
                             <InlineElicitationCard row={entry.row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
                           </li>
@@ -486,8 +517,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
           )}
         </div>
       ) : (
-        <div role="tabpanel" aria-label={t('Activity')}>
-          {entries.length === 0 ? (
+        <div role="tabpanel" aria-label={t('Activity')} className="flex min-w-0 flex-col gap-3">
+          {activityCount === 0 ? (
             <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
               <CheckCircle2 className="size-9 text-ok" aria-hidden />
               <h2 className="text-lg font-semibold text-fg">{t('All caught up')}</h2>
@@ -500,30 +531,35 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
               </button>
             </section>
           ) : (
-            <ul role="list" className="flex min-w-0 flex-col gap-3">
-              {entries.map(entry => {
-                if (entry.kind === 'decision') {
-                  const row = rowMap.get(entry.card.session_id)!;
-                  return (
-                    <li key={`decision:${entry.id}`} role="listitem" data-priority-entry={`decision:${entry.id}`}>
-                      <DecisionCardItem card={entry.card} row={row} workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} />
-                    </li>
-                  );
-                }
-                const { item } = entry;
-                return (
-                  <li key={`notification:${entry.id}`} role="listitem" className="min-w-0" data-priority-entry={`notification:${entry.id}`}>
-                    <NotificationItem
-                      item={item}
-                      workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
-                      now={now}
-                      onDismiss={onDismiss}
-                      onMute={onMute}
-                    />
-                  </li>
-                );
-              })}
-            </ul>
+            <>
+              <LaunchFailureAlerts failures={launchFailures} rows={sessionsById} from="priority" />
+              {entries.length > 0 && (
+                <ul role="list" className="flex min-w-0 flex-col gap-3">
+                  {entries.map(entry => {
+                    if (entry.kind === 'decision') {
+                      const row = rowMap.get(entry.card.session_id)!;
+                      return (
+                        <li key={`decision:${entry.id}`} role="listitem" data-priority-entry={`decision:${entry.id}`}>
+                          <DecisionCardItem card={entry.card} row={row} workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} />
+                        </li>
+                      );
+                    }
+                    const { item } = entry;
+                    return (
+                      <li key={`notification:${entry.id}`} role="listitem" className="min-w-0" data-priority-entry={`notification:${entry.id}`}>
+                        <NotificationItem
+                          item={item}
+                          workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
+                          now={now}
+                          onDismiss={onDismiss}
+                          onMute={onMute}
+                        />
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </>
           )}
         </div>
       )}

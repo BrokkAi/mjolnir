@@ -39,6 +39,10 @@ export interface OpenPriorityTarget {
   decisionId?: string | null;
 }
 
+export type PendingTarget =
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'priority'; tab: 'activity' | 'decisions' | null; decisionId: string | null };
+
 export interface DesktopBridge {
   platform: 'darwin' | 'win32' | 'linux';
   appVersion: string;
@@ -63,6 +67,8 @@ export interface DesktopBridge {
   notify(input: { title: string; body: string; sessionId?: string; decisionId?: string }): void;
   onOpenSession(handler: (sessionId: string) => void): () => void;
   onOpenPriority(handler: (target: OpenPriorityTarget) => void): () => void;
+  /** Claim a deep link or notification target queued while the renderer was starting, and mark it ready for live ones. */
+  takePendingTarget(): Promise<PendingTarget | null>;
   onCommand(handler: (command: string) => void): () => void;
   /**
    * The terminal has the keyboard, or gave it up. While it has it on Linux

@@ -116,7 +116,7 @@ const originalDispatch = useSessionStore.getState().dispatchAction;
 beforeAll(loadScreens, 60_000);
 
 beforeEach(() => {
-  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
+  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, pendingDecisionId: null, dismissedLaunchFailures: {}, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
 });
 afterEach(() => {
   cleanup();
@@ -1362,6 +1362,70 @@ describe('Decisions tab', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Next ›' }));
       expect(screen.getByText('4 / 4')).toBeInTheDocument();
     } finally { restore(); }
+  });
+
+  it('applies a pending decision target once its card arrives in the Decisions tab', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate([liveRow('s1', { title: 'Decider' })], []);
+      useSessionStore.setState({ decisionCardsCursor: null });
+      useUiStore.setState({ priorityTab: 'decisions', pendingDecisionId: 'd3' });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      expect(useUiStore.getState().pendingDecisionId).toBe('d3');
+
+      act(() => {
+        useSessionStore.setState({
+          decisionCards: [1, 2, 3].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+          decisionCardsCursor: { incarnation: 'inc', sequence: 1 },
+        });
+      });
+
+      const main = container.querySelector('main') as HTMLElement;
+      expect(screen.getByText('3 / 3')).toBeInTheDocument();
+      expect(main.scrollTop).toBe(200);
+      expect(useUiStore.getState().activeDecisionId).toBe('d3');
+      expect(useUiStore.getState().pendingDecisionId).toBeNull();
+    } finally { restore(); }
+  });
+
+  it('clears a pending decision target when the feed syncs without that card', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate([liveRow('s1', { title: 'Decider' })], []);
+      useSessionStore.setState({ decisionCardsCursor: null });
+      useUiStore.setState({ priorityTab: 'decisions', pendingDecisionId: 'gone' });
+      render(<AppShell><NotificationsView /></AppShell>);
+
+      act(() => {
+        useSessionStore.setState({
+          decisionCards: [decision('d1', 's1', NOW - 1_000)],
+          decisionCardsCursor: { incarnation: 'inc', sequence: 1 },
+        });
+      });
+
+      expect(screen.getByText('1 / 1')).toBeInTheDocument();
+      expect(useUiStore.getState().pendingDecisionId).toBeNull();
+    } finally { restore(); }
+  });
+
+  it('surfaces launch failures counted by attentionCount and lets them be dismissed', () => {
+    hydrate([], []);
+    useSessionStore.setState(state => ({
+      meta: {
+        ...state.meta!,
+        launch_failures: [{ id: 'lf-1', workspace_id: 'w1', error: 'Clone failed.' }],
+      },
+    }));
+    render(<NotificationsView />);
+    expect(screen.getByText('1 awaiting you')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (1)' })).toBeInTheDocument();
+    expect(screen.getByText('A session could not be started')).toBeInTheDocument();
+    expect(screen.getByText('Clone failed.')).toBeInTheDocument();
+    expect(screen.queryByText('All caught up')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss launch failure' }));
+    expect(screen.queryByText('A session could not be started')).not.toBeInTheDocument();
+    expect(screen.getByText('All caught up')).toBeInTheDocument();
   });
 
   it('does not swallow Alt+brackets when there is only one decision', () => {

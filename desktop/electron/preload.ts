@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('mjDesktop', {
   notify: (input: { title: string; body: string; sessionId?: string; decisionId?: string }) => ipcRenderer.send('mj:notify', input),
   onOpenSession: (handler: (sessionId: string) => void) => listen('mj:open-session', handler),
   onOpenPriority: (handler: (target: { tab?: 'activity' | 'decisions' | null; decisionId?: string | null }) => void) => listen('mj:open-priority', handler),
+  takePendingTarget: () => ipcRenderer.invoke('mj:take-pending-target'),
   onCommand: (handler: (command: string) => void) => listen('mj:command', handler),
   setTerminalFocus: (focused: boolean) => ipcRenderer.send('mj:terminal-focus', focused),
   setLanguage: (language: string) => ipcRenderer.send('mj:language', language),

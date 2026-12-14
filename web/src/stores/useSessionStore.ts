@@ -448,6 +448,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     clearAllDraftState();
     clearAllElicitationDrafts();
     useUiStore.getState().clearElicitationSubmissions();
+    useUiStore.getState().clearDismissedLaunchFailures();
+    useUiStore.getState().setPendingDecisionId(null);
     set({
       auth: 'signed_out',
       streamStatus: 'idle',

@@ -1141,7 +1141,7 @@
     },
     "A session could not be started": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/components/LaunchFailureAlerts.tsx"
       ]
     },
     "A turn was running when this check ran. Select \"Interrupt active work\" below to stop active work, or leave it unchecked to suspend only if idle.": {
@@ -1734,7 +1734,7 @@
     },
     "Check the project and target, then retry. Details are in the daemon logs.": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/components/LaunchFailureAlerts.tsx"
       ]
     },
     "Checked before the move": {
@@ -2599,7 +2599,7 @@
     },
     "Dismiss launch failure": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/components/LaunchFailureAlerts.tsx"
       ]
     },
     "Dismiss notice": {
@@ -3360,7 +3360,7 @@
     },
     "Launch failures": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/components/LaunchFailureAlerts.tsx"
       ]
     },
     "Leave a page": {
@@ -4272,7 +4272,7 @@
     },
     "Open": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/components/LaunchFailureAlerts.tsx"
       ]
     },
     "Open Session ↗": {
