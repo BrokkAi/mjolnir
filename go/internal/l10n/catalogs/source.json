@@ -20123,8 +20123,7 @@
     },
     "create %s: %w": {
       "in": [
-        "internal/cli/app_command.go",
-        "internal/cli/daemon.go"
+        "internal/cli/app_command.go"
       ]
     },
     "create a file in %s: %w": {
@@ -23221,11 +23220,6 @@
     "repairing Git tracking": {
       "in": [
         "internal/cli/dashboard_actions.go"
-      ]
-    },
-    "replace daemon metadata %s: %w": {
-      "in": [
-        "internal/cli/daemon.go"
       ]
     },
     "repo values must use OWNER/NAME form": {

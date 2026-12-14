@@ -359,31 +359,13 @@ func writeMetadata(path string, metadata any) error {
 	if err := os.MkdirAll(parent, 0o777); err != nil {
 		return fmt.Errorf("create daemon data directory %s: %w", parent, err)
 	}
-	filename := filepath.Base(path)
-	if filename == "." || filename == ".." || filename == string(filepath.Separator) {
-		return errors.New("daemon metadata path has no filename")
-	}
-	temporary := filepath.Join(parent, fmt.Sprintf(".%s.%d.tmp", filename, os.Getpid()))
 	body, err := core.SerdeJSONPretty(metadata)
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", temporary, err)
-	}
-	if _, err := file.Write(body); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporary, path); err != nil {
+	// AtomicWrite replaces a record that a client is reading. A plain rename
+	// is refused on Windows while any handle holds the destination.
+	if err := core.AtomicWrite(path, body); err != nil {
 		return fmt.Errorf("publish daemon metadata %s: %w", path, err)
 	}
 	return nil
