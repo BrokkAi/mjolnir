@@ -504,10 +504,10 @@ export const preflightResume = (request: PreflightResumeRequest, signal?: AbortS
 
 export const getSubagentOptions = (
   profileId: string,
-  query: { model?: string; unrestricted?: boolean; with_disabled?: boolean } = {},
+  query: { model?: string; harness?: string; unrestricted?: boolean; with_disabled?: boolean } = {},
   signal?: AbortSignal,
 ) =>
-  apiFetch<SubagentOptions>(`/api/v1/profiles/${seg(profileId)}/subagent-options`, {
+  apiFetch<SubagentOptions>(profileId ? `/api/v1/profiles/${seg(profileId)}/subagent-options` : '/api/v1/subagent-options', {
     query,
     signal,
   });

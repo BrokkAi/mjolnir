@@ -362,6 +362,8 @@ remembered sub-agent choice, or what a new-session form preselects next. Only
 interactive launches (the dashboard, `mj go`, `mj simple`, and the web or phone
 form) remember choices. `mj acp`, sub-agents and archive restores do not.
 
+The optional `harness` field restricts model-based selection to that harness; it requires `model` and conflicts with `profile_id`. Sub-agent and reviewer choices may also include `harness` alongside `model` and `effort`.
+
 When `model` is supplied without `profile_id`, Mjolnir checks every enabled,
 usable profile and chooses the one offering the exact model and, when named,
 the exact effort. It ranks by quota headroom paced against each window's reset,
@@ -1557,7 +1559,8 @@ All paths below are relative to `/api/v1`. These routes accept the API authentic
 | `PUT /sessions/{id}/terminal-draft` | Terminal authentication required. JSON fields `client_id`, `owner_pid`, `revision`, and `draft`; returns 204. |
 | `POST /sessions/{id}/read-receipt` | Terminal authentication required. JSON fields `client_id`, `workspace_id`, and `through`; returns `{"ordinal":N}`. See [notifications](/notifications/). |
 | `GET /profiles/login-errors` | Returns profile login errors. |
-| `GET /profiles/{id}/subagent-options` | Optional `model` query; returns sub-agent model and effort options for a profile. |
+| `GET /profiles/{id}/subagent-options` | Optional `model` and `harness` queries; returns sub-agent model and effort options for a profile. |
+| `GET /subagent-options` | Aggregate sub-agent options across profiles; optional `model` and `harness` queries. Model options include `harness` and `harness_name`. |
 | `GET /wiki/search` | Optional `q` and `limit`; returns a history index search page. |
 | `POST /wiki/sync` | Requests index synchronization and returns sync status. |
 | `GET /wiki/sync/watch` | Required `epoch` and `after` query parameters; waits for and returns sync status. |

@@ -2402,6 +2402,11 @@
         "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
+    "Default": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Default candidate": {
       "in": [
         "web/src/features/targets/TargetsView.tsx"
@@ -2949,6 +2954,11 @@
     "Give the daemon a name and an address.": {
       "in": [
         "desktop/electron/main.ts"
+      ]
+    },
+    "Global default": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Go AFK": {
@@ -4576,7 +4586,6 @@
     },
     "Profile default": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
