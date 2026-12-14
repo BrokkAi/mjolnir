@@ -1640,6 +1640,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    " [lower bound]": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     " values · ↑/↓ select · Tab/Enter accept ": {
       "in": [
         "internal/tui/review_settings.go",
@@ -2290,6 +2295,11 @@
       ]
     },
     "%s  %s  (choices: %s)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "%s  %s%s  %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -3553,6 +3563,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "--after-seq and --limit require --session": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "--auto-replace requires --spot and --runtime podman": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -3670,6 +3685,11 @@
       ]
     },
     "--workspace NAME (this instance has none yet. Create one with `mj workspaces create NAME`)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "--workspace cannot be combined with --session or --parent": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -4574,6 +4594,11 @@
     "Assistant: ": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Assumptions: API list rates %s; subscription API equivalents %d (%s); alias repriced %d; requested-model fallback %d; unknown billing %d": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "At least one profile, bundle, and target are configured.": {
@@ -6784,6 +6809,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Coverage: %d/%d turns priced; %d missing usage, %d missing cost, %d unfinished": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Create": {
       "in": [
         "internal/client/settings_view.go",
@@ -8380,6 +8410,21 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Filter by profile": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Filter by project": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Filter by provider": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Filter: ": {
       "in": [
         "internal/tui/surface_controls.go"
@@ -9277,6 +9322,16 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Include turns completed on or after this time": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Include turns completed on or before this time": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Increase height to at least %d row (currently %d).": {
       "in": [
         "internal/tui/render.go"
@@ -9641,6 +9696,11 @@
     "Kimi Code subscription": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Known turn spend: %s USD (%s provider, %s estimated)%s": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "LAST ACTIVE": {
@@ -15224,6 +15284,16 @@
         "internal/core/state.go"
       ]
     },
+    "Sessions with unknown cost: %d": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Sessions: %d (%d destroyed or archived)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Set (hidden)": {
       "in": [
         "internal/client/settings_view.go"
@@ -15426,6 +15496,16 @@
         "internal/cli/ui_command.go"
       ]
     },
+    "Show active sessions only": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Show all sessions": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Show counts in the terminal title": {
       "in": [
         "internal/client/settings_schema.go"
@@ -15514,6 +15594,11 @@
     "Show the selected session's conversation and type in it.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Show this many sessions; 0 shows all": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Showing the first matches. Search or browse further to narrow the list.": {
@@ -20496,6 +20581,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "duplicate usage parameter %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
     "edit last queued": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -20509,6 +20599,11 @@
     "elicitation answer is too large": {
       "in": [
         "internal/server/server_validation.go"
+      ]
+    },
+    "empty usage parameter %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
       ]
     },
     "enable terminal raw mode: %w": {
@@ -21047,6 +21142,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "invalid active_only": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
     "invalid background task id": {
       "in": [
         "internal/server/server_api_sessions.go"
@@ -21077,6 +21177,11 @@
         "internal/cli/daemon_container.go"
       ]
     },
+    "invalid details": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
     "invalid digit found in string": {
       "in": [
         "internal/cli/clapstyle.go"
@@ -21102,6 +21207,16 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "invalid since": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "invalid top": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
     "invalid type for `%s`: expected a string": {
       "in": [
         "internal/core/codex_provider.go"
@@ -21115,6 +21230,11 @@
     "invalid type for `model_providers`: expected a table": {
       "in": [
         "internal/core/codex_provider.go"
+      ]
+    },
+    "invalid until": {
+      "in": [
+        "internal/server/server_api_turns.go"
       ]
     },
     "invalid value '%s' for '%s'": {
@@ -22735,6 +22855,11 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "project path identifies multiple bundles; choose a host checkout path": {
+      "in": [
+        "internal/store/database_usage_rollup.go"
+      ]
+    },
     "project validation failed; check that the directory exists and is accessible, and that Git can inspect it if it is a Git project": {
       "in": [
         "internal/server/server_handlers.go"
@@ -23846,6 +23971,11 @@
     "signed out": {
       "in": [
         "internal/core/credentials.go"
+      ]
+    },
+    "since is after until": {
+      "in": [
+        "internal/server/server_api_turns.go"
       ]
     },
     "sizing failed": {
@@ -25330,6 +25460,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "unknown usage parameter %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
     "unknown variant `%s`, expected %s": {
       "in": [
         "internal/core/config.go"
@@ -25460,11 +25595,6 @@
     "usage request timed out": {
       "in": [
         "internal/cli/dashboard_usage_report.go"
-      ]
-    },
-    "usage requires --session or --parent": {
-      "in": [
-        "internal/cli/api_commands.go"
       ]
     },
     "usage tree %s: %d sessions": {

@@ -91,9 +91,9 @@ func TestGoldenUsageErrorsNameTheGlobalsInTheCommandsOwnMatcher(t *testing.T) {
 		name, environment string
 		args              []string
 	}{
-		{"global-before-command", "", []string{"--instance", "go-e2e", "usage"}},
-		{"global-after-command", "", []string{"usage", "--instance", "go-e2e", "--json"}},
-		{"global-from-environment", "go-e2e", []string{"usage"}},
+		{"global-before-command", "", []string{"--instance", "go-e2e", "usage", "--session", "a", "--parent", "b"}},
+		{"global-after-command", "", []string{"usage", "--instance", "go-e2e", "--session", "a", "--parent", "b"}},
+		{"global-from-environment", "go-e2e", []string{"usage", "--session", "a", "--parent", "b"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assertParseErrorGolden(t, test.name, test.environment, test.args)
@@ -109,11 +109,13 @@ func TestGoldenRepeatedArgumentsAreRefusedPerCommandLevel(t *testing.T) {
 	}{
 		{"repeated-flag", []string{"--instance", "go-port-golden", "sessions", "--json", "--json"}},
 		{"global-repeated-at-one-level", []string{"--instance", "go-port-golden", "usage", "--no-splash", "--no-splash"}},
-		{"global-at-two-levels", []string{"--instance", "go-port-golden", "usage", "--instance", "go-port-golden"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assertParseErrorGolden(t, test.name, "", test.args)
 		})
+	}
+	if _, err := parseCommandLine([]string{"--instance", "go-port-golden", "usage", "--instance", "go-port-golden"}); err != nil {
+		t.Fatalf("global option at both levels: %v", err)
 	}
 }
 

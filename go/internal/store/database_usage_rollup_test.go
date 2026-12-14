@@ -1,0 +1,264 @@
+package store
+
+import (
+	"errors"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func TestUsageRollupRetainsDestroyedTree(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.sqlite")
+	for _, id := range []string{"root", "child", "grandchild"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+	}
+	conn, err := open(path)
+	usageMust(t, err)
+	_, err = conn.Exec(`INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('child','root','one'),('grandchild','child','two')`)
+	usageMust(t, err)
+	usageMust(t, conn.Close())
+	turn := usageCompleted(t, "one", 2, 20)
+	usageApplyEvents(t, path, "grandchild", []core.MaterializedSessionMutation{{Configuration: usageConfiguration(t, map[string]string{"model": "gpt-5.6-sol"}), ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
+	for _, id := range []string{"grandchild", "child", "root"} {
+		usageMust(t, deleteSessionFrom(path, id))
+	}
+	tree, err := loadUsageTreeFrom(path, "root")
+	usageMust(t, err)
+	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{}, UsagePricingContext{}, nil, nil, nil)
+	usageMust(t, err)
+	if report.SessionCount != 1 || report.DestroyedSessionCount != 1 || len(report.Sessions) != 1 || report.Sessions[0].SubagentCount != 2 {
+		t.Fatalf("report: %+v", report)
+	}
+	if !reflect.DeepEqual(report.Totals, tree.Summary.Totals) || !reflect.DeepEqual(report.Coverage, tree.Summary.Coverage) || report.TurnCostUsdTicks != tree.Summary.TurnCostUsdTicks {
+		t.Fatalf("rollup %+v vs tree %+v", report, tree.Summary)
+	}
+	project := "project"
+	filtered, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Project: &project}, UsagePricingContext{}, nil, func(id, dir, bundle string) bool { return id == "root" && dir == "" && bundle == "project" }, nil)
+	usageMust(t, err)
+	if filtered.SessionCount != 1 || filtered.UnresolvedProjectRoots != 0 {
+		t.Fatalf("bundle-resolved destroyed root: %+v", filtered)
+	}
+}
+
+func TestUsageRollupRanksKnownLowerBoundsAndZero(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ranking.sqlite")
+	for _, id := range []string{"ten", "five", "zero", "unknown"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+	}
+	for _, tc := range []struct {
+		id    string
+		ticks *uint64
+	}{{"ten", new(uint64)}, {"five", new(uint64)}, {"zero", new(uint64)}, {"unknown", nil}} {
+		if tc.id == "ten" {
+			*tc.ticks = 10 * core.UsdTicksPerDollar
+		}
+		if tc.id == "five" {
+			*tc.ticks = 5 * core.UsdTicksPerDollar
+		}
+		turn := usageCompleted(t, "one", 2, 20)
+		if tc.ticks != nil {
+			cost := core.ProviderTurnCostFromUsdTicks(*tc.ticks, false)
+			turn.Usage.ProviderDetails = &core.ProviderTurnUsage{Cost: &cost}
+		}
+		events := []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}}
+		if tc.id == "ten" {
+			unknownTurn := usageCompleted(t, "two", 4, 20)
+			events = append(events, core.MaterializedSessionMutation{ActiveTurn: usageActiveTurn("two", 3)}, core.MaterializedSessionMutation{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &unknownTurn})
+		}
+		usageApplyEvents(t, path, tc.id, events)
+	}
+	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Top: 2}, UsagePricingContext{}, nil, nil, nil)
+	usageMust(t, err)
+	if len(report.Sessions) != 2 || report.Sessions[0].SessionID != "ten" || !report.Sessions[0].IsLowerBound || report.Sessions[1].SessionID != "five" || report.UnknownCostSessions != 1 {
+		t.Fatalf("report: %+v", report)
+	}
+	all, err := loadUsageRollupFrom(path, core.UsageRollupQuery{}, UsagePricingContext{}, nil, nil, nil)
+	usageMust(t, err)
+	if !all.Sessions[2].HasKnownCost || all.Sessions[2].SessionID != "zero" || all.Sessions[3].HasKnownCost {
+		t.Fatalf("ordering: %+v", all.Sessions)
+	}
+}
+
+func TestUsageRollupTimeIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.sqlite")
+	record := session("root", "project")
+	usageMust(t, SaveSessionTo(path, &record))
+	conn, err := openReader(path)
+	usageMust(t, err)
+	defer conn.Close()
+	rows, err := conn.Query("EXPLAIN QUERY PLAN "+reportTurnsSQL, int64(100), int64(200))
+	usageMust(t, err)
+	defer rows.Close()
+	var plan string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		usageMust(t, rows.Scan(&id, &parent, &unused, &detail))
+		plan += detail + "\n"
+	}
+	usageMust(t, rows.Err())
+	if !strings.Contains(plan, "session_turn_usage_completed_time") {
+		t.Fatalf("completed-at index missing: %s", plan)
+	}
+}
+
+func TestUsageRollupFiltersDescendantTurnProfiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles.sqlite")
+	for _, id := range []string{"root", "child"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+	}
+	conn, err := open(path)
+	usageMust(t, err)
+	_, err = conn.Exec(`INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('child','root','task')`)
+	usageMust(t, err)
+	usageMust(t, conn.Close())
+	for _, id := range []string{"root", "child"} {
+		turn := usageCompleted(t, "one", 2, 20)
+		usageApplyEvents(t, path, id, []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
+	}
+	conn, err = open(path)
+	usageMust(t, err)
+	_, err = conn.Exec(`UPDATE session_turn_selections SET profile=CASE session_id WHEN 'root' THEN 'api' ELSE 'subscription' END`)
+	usageMust(t, err)
+	usageMust(t, conn.Close())
+	profile, provider := "subscription", "Anthropic"
+	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Profile: &profile, Provider: &provider}, UsagePricingContext{}, map[string]string{"api": "OpenAI", "subscription": "Anthropic"}, nil, nil)
+	usageMust(t, err)
+	if report.SessionCount != 1 || report.Coverage.RecordedTurns != 1 || report.Totals["input_tokens"].Tokens != 20 {
+		t.Fatalf("report: %+v", report)
+	}
+}
+
+func TestUsageRollupDoesNotMergeBundlesAtSameContainerPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "projects.sqlite")
+	for _, id := range []string{"alpha", "beta"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+		turn := usageCompleted(t, "one", 2, 20)
+		usageApplyEvents(t, path, id, []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
+	}
+	conn, err := open(path)
+	usageMust(t, err)
+	_, err = conn.Exec(`UPDATE sessions SET project_directory=CAST('/workspace/repo' AS BLOB)`)
+	usageMust(t, err)
+	_, err = conn.Exec(`UPDATE session_contexts SET bundle_id=session_id`)
+	usageMust(t, err)
+	usageMust(t, conn.Close())
+	host := "/host/alpha"
+	matcher := func(_ string, _ string, bundle string) bool { return bundle == "alpha" }
+	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Project: &host}, UsagePricingContext{}, nil, matcher, nil)
+	usageMust(t, err)
+	if len(report.Sessions) != 1 || report.Sessions[0].SessionID != "alpha" {
+		t.Fatalf("report: %+v", report)
+	}
+	container := "/workspace/repo"
+	_, err = loadUsageRollupFrom(path, core.UsageRollupQuery{Project: &container}, UsagePricingContext{}, nil, func(_, _, _ string) bool { return true }, nil)
+	if !errors.Is(err, ErrAmbiguousProjectPath) {
+		t.Fatalf("ambiguous container path: %v", err)
+	}
+}
+
+func TestUsageValuationPropagatesToPageAndTree(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "valuation.sqlite")
+	for _, id := range []string{"root", "child"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+	}
+	conn, err := open(path)
+	usageMust(t, err)
+	_, err = conn.Exec(`INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('child','root','task')`)
+	usageMust(t, err)
+	usageMust(t, conn.Close())
+	for _, id := range []string{"root", "child"} {
+		turn := usageCompleted(t, "one", 2, 20)
+		cost := core.ProviderTurnCostFromUsdTicks(7, false)
+		turn.Usage.ProviderDetails = &core.ProviderTurnUsage{Cost: &cost}
+		usageApplyEvents(t, path, id, []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
+	}
+	page, err := loadSessionUsageFrom(path, "root", 0, 20)
+	usageMust(t, err)
+	tree, err := loadUsageTreeFrom(path, "root")
+	usageMust(t, err)
+	if page.Valuation == nil || page.Valuation.CostSources.ProviderUsdTicks != 7 || tree.Summary.Valuation == nil || tree.Summary.Valuation.CostSources.ProviderUsdTicks != 14 || tree.Summary.Valuation.CostSources.ProviderTurns != 2 {
+		t.Fatalf("page=%+v tree=%+v", page.Valuation, tree.Summary.Valuation)
+	}
+}
+
+func TestUsageRollupTimeBoundsUseExactInstants(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "time.sqlite")
+	record := session("root", "project")
+	usageMust(t, SaveSessionTo(path, &record))
+	turn := usageCompleted(t, "one", 2, 20)
+	usageApplyEvents(t, path, "root", []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
+	after := time.UnixMilli(100).Add(time.Microsecond)
+	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{SinceTime: &after}, UsagePricingContext{}, nil, nil, nil)
+	usageMust(t, err)
+	if report.SessionCount != 0 {
+		t.Fatalf("included turn before bound: %+v", report)
+	}
+	before := time.UnixMilli(100).Add(-time.Microsecond)
+	report, err = loadUsageRollupFrom(path, core.UsageRollupQuery{UntilTime: &before}, UsagePricingContext{}, nil, nil, nil)
+	usageMust(t, err)
+	if report.SessionCount != 0 {
+		t.Fatalf("included turn after bound: %+v", report)
+	}
+}
+
+func TestUsageRollupDoesNotSplitProviderCostAcrossModels(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "models.sqlite")
+	record := session("root", "project")
+	usageMust(t, SaveSessionTo(path, &record))
+	turn := usageCompleted(t, "one", 2, 20)
+	cost := core.ProviderTurnCostFromUsdTicks(123, false)
+	turn.Usage.ProviderDetails = &core.ProviderTurnUsage{Cost: &cost, ModelUsage: map[string]core.TokenUsage{
+		"gpt-5.6-sol": {Scope: core.UsageScopeTurn, InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+		"gpt-6-sol":   {Scope: core.UsageScopeTurn, InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+	}}
+	usageApplyEvents(t, path, "root", []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
+	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{}, UsagePricingContext{}, nil, nil, nil)
+	usageMust(t, err)
+	found := false
+	for _, model := range report.ByModel {
+		if model.UnsplitProvider {
+			found = true
+			if model.ProviderUsdTicks != 123 {
+				t.Fatalf("unsplit: %+v", model)
+			}
+		} else if model.ProviderUsdTicks != 0 {
+			t.Fatalf("split provider cost: %+v", model)
+		}
+	}
+	if !found {
+		t.Fatalf("missing unsplit bucket: %+v", report.ByModel)
+	}
+}
+
+func TestUsageRollupFiltersDeletedWorkspaceByID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "workspace.sqlite")
+	record := session("root", "project")
+	usageMust(t, SaveSessionTo(path, &record))
+	turn := usageCompleted(t, "one", 2, 20)
+	usageApplyEvents(t, path, "root", []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
+	conn, err := open(path)
+	usageMust(t, err)
+	_, err = conn.Exec(`INSERT INTO workspaces(workspace_id,name,name_key,created_at,last_opened_at) VALUES ('deleted','Deleted','deleted','now','now')`)
+	usageMust(t, err)
+	_, err = conn.Exec(`UPDATE session_contexts SET workspace_id='deleted' WHERE session_id='root'`)
+	usageMust(t, err)
+	_, err = conn.Exec(`DELETE FROM workspaces WHERE workspace_id='deleted'`)
+	usageMust(t, err)
+	usageMust(t, conn.Close())
+	workspace := "deleted"
+	report, err := loadUsageRollupFrom(path, core.UsageRollupQuery{Workspace: &workspace}, UsagePricingContext{}, nil, nil, nil)
+	usageMust(t, err)
+	if len(report.Sessions) != 1 || report.Sessions[0].WorkspaceName != nil || *report.Sessions[0].WorkspaceID != "deleted" {
+		t.Fatalf("report: %+v", report)
+	}
+}

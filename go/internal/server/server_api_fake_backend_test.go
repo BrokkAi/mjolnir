@@ -401,9 +401,11 @@ type FakeBackend struct {
 	// profileDiscoveryFailure: when set, profile discovery fails with this error.
 	profileDiscoveryFailure func() error
 	// recordGate: when set, a history write announces itself and waits.
-	recordGate   *recordGate
-	usageQueries recorder[core.SessionUsageQuery]
-	usageResult  core.SessionUsageReport
+	recordGate    *recordGate
+	usageQueries  recorder[core.SessionUsageQuery]
+	rollupQueries recorder[core.UsageRollupQuery]
+	rollupError   error
+	usageResult   core.SessionUsageReport
 	// workspaces is nil for Rust's default (one workspace, "existing").
 	workspaces *fakeWorkspaces
 	// turnStates are the successive answers to turn_state, newest last; the
@@ -657,6 +659,14 @@ func (b *FakeBackend) ProfileLoginErrors() (map[string]string, error) {
 		return map[string]string{}, nil
 	}
 	return b.loginErrors, nil
+}
+
+func (b *FakeBackend) UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error) {
+	b.rollupQueries.Add(query)
+	if b.rollupError != nil {
+		return nil, b.rollupError
+	}
+	return &core.UsageRollupReport{Query: query}, nil
 }
 
 func (b *FakeBackend) UsageReport(ctx context.Context, query core.SessionUsageQuery) (core.SessionUsageReport, error) {

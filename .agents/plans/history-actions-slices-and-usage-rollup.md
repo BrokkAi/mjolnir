@@ -23,7 +23,7 @@ You will be able to see it working end-to-end in an isolated daemon (`--instance
 - [x] (2026-12-14 13:00Z) Authored initial ExecPlan `.agents/plans/history-actions-slices-and-usage-rollup.md` (`b06c7f2da`).
 - [x] (2026-12-14 13:12Z) Completed oracle design review (`d33eda41`, `gpt-6.3-astra xhigh`), verified findings against source (`index_sync.go`, `redact.go`, `clapstyle.go`, `daemon_process_run.go`, `wiretypes/quota.go`), and revised the ExecPlan to address all blockers and simplify milestone ordering (5 milestones).
 - [x] (2026-12-14 20:51Z) Milestone 1: Forever-kept compact tool-action metadata (`core`, `transcript`, `sessionruntime`, `store`, `brokksessionwiki`, `sessionwiki`) with shared redaction/MCP allowlist, frozen duration across replays/hydrations, Mjolnir-namespaced durable `mj_tool_actions` + witness, incremental sync safety, and pre-destroy final capture.
-- [ ] Milestone 2: Unified valuation (`ValuationMetadata`, tri-state billing via `wiretypes.ProfileQuotaBillingFor`), `store.LoadUsageRollup`, `GET /api/v1/usage/rollup`, and `mj usage` rollup mode + updated text/JSON valuation framing.
+- [x] (2026-12-14 21:33Z) Milestone 2: Unified valuation (`ValuationMetadata`, tri-state billing via `wiretypes.ProfileQuotaBillingFor`), `store.LoadUsageRollup`, `GET /api/v1/usage/rollup`, and `mj usage` rollup mode + updated text/JSON valuation framing.
 - [ ] Milestone 3: Shared history engine (`read_session` Python slices + `aggregate`, `search_history` listing/filters, `query_actions` with encoded `action_id`, sub-agent merging, and redacted `.mjtd` drill-down) + Relay Protocol 120 + 3-tool `mj-memory` MCP + goldens (landed atomically).
 - [ ] Milestone 4: Daemon `/api/v1/history/*` HTTP routes (`SubagentBackend`), `mj history` CLI command group (`search`, `read`, `summary`, `actions`, `action`) with `allowHyphenValues` signed slice flags, help goldens, and `l10n` catalogs.
 - [ ] Milestone 5: Isolated-daemon E2E validation, real mixed-fixture archive/index size measurement, `EXPLAIN QUERY PLAN` check, standalone `sessionwiki 0.34.30` coexistence verification, and `docs/` updates.
@@ -521,6 +521,65 @@ In `go/internal/core/usage_pricing.go` and `go/internal/store/database_usage_rol
         Exclusions      []string                  `json:"exclusions"`
         CostSources     UsageCostSources          `json:"cost_sources"`
         Assumptions     UsageValuationAssumptions `json:"assumptions"`
+    }
+
+    type UsageRollupQuery struct {
+        Project    *string    `json:"project,omitempty"`
+        Workspace  *string    `json:"workspace,omitempty"`
+        Provider   *string    `json:"provider,omitempty"`
+        Profile    *string    `json:"profile,omitempty"`
+        Since      *string    `json:"since,omitempty"`
+        Until      *string    `json:"until,omitempty"`
+        SinceTime  *time.Time `json:"-"`
+        UntilTime  *time.Time `json:"-"`
+        Top        int        `json:"top"`
+        ActiveOnly bool       `json:"active_only,omitempty"`
+        Details    bool       `json:"details,omitempty"`
+    }
+
+    type UsageRollupSession struct {
+        SessionID                 string                       `json:"session_id"`
+        Title                     string                       `json:"title"`
+        State                     *SessionState                `json:"state,omitempty"`
+        OperationalSessionPresent bool                         `json:"operational_session_present"`
+        Project                   *string                      `json:"project,omitempty"`
+        WorkspaceID               *string                      `json:"workspace_id,omitempty"`
+        WorkspaceName             *string                      `json:"workspace_name,omitempty"`
+        SubagentCount             uint64                       `json:"subagent_count"`
+        Totals                    map[string]UsageCounterTotal `json:"totals"`
+        Coverage                  UsageCoverage                `json:"coverage"`
+        TurnCostUsdTicks          uint64                       `json:"turn_cost_usd_ticks"`
+        HasKnownCost              bool                         `json:"has_known_cost"`
+        IsLowerBound              bool                         `json:"is_lower_bound"`
+        Valuation                 ValuationMetadata            `json:"valuation"`
+    }
+
+    type UsageRollupModel struct {
+        Model             *string                      `json:"model"`
+        Effort            *string                      `json:"effort,omitempty"`
+        UnsplitProvider   bool                         `json:"unsplit_provider,omitempty"`
+        Totals            map[string]UsageCounterTotal `json:"totals"`
+        ProviderUsdTicks  uint64                       `json:"provider_usd_ticks,omitempty"`
+        EstimatedUsdTicks uint64                       `json:"estimated_usd_ticks,omitempty"`
+        TurnCostUsdTicks  uint64                       `json:"turn_cost_usd_ticks"`
+        PricedTurns       uint64                       `json:"priced_turns"`
+    }
+
+    type UsageRollupReport struct {
+        Query                  UsageRollupQuery             `json:"query"`
+        SessionCount           uint64                       `json:"session_count"`
+        DestroyedSessionCount  uint64                       `json:"destroyed_session_count"`
+        UnknownCostSessions    uint64                       `json:"unknown_cost_sessions"`
+        UnresolvedProjectRoots uint64                       `json:"unresolved_project_roots,omitempty"`
+        WikiUnavailable        bool                         `json:"wiki_unavailable,omitempty"`
+        Totals                 map[string]UsageCounterTotal `json:"totals"`
+        Coverage               UsageCoverage                `json:"coverage"`
+        TurnCostUsdTicks       uint64                       `json:"turn_cost_usd_ticks"`
+        HasKnownCost           bool                         `json:"has_known_cost"`
+        IsLowerBound           bool                         `json:"is_lower_bound"`
+        Valuation              ValuationMetadata            `json:"valuation"`
+        Sessions               []UsageRollupSession         `json:"sessions"`
+        ByModel                []UsageRollupModel           `json:"by_model"`
     }
 
     type UsagePricingContext struct {

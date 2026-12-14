@@ -298,3 +298,18 @@ func (c *HttpDaemonClient) WikiRestore(ctx context.Context, request WikiRestoreR
 	}
 	return *restored.Registered, nil
 }
+
+// UsageRollup returns the filtered usage of retained session trees.
+func (c *HttpDaemonClient) UsageRollup(ctx context.Context, query core.UsageRollupQuery) (core.UsageRollupReport, error) {
+	params := make([][2]string, 0, 9)
+	for _, value := range []struct {
+		key   string
+		value *string
+	}{{"project", query.Project}, {"workspace", query.Workspace}, {"provider", query.Provider}, {"profile", query.Profile}, {"since", query.Since}, {"until", query.Until}} {
+		if value.value != nil {
+			params = append(params, [2]string{value.key, *value.value})
+		}
+	}
+	params = append(params, [2]string{"top", strconv.Itoa(query.Top)}, [2]string{"active_only", strconv.FormatBool(query.ActiveOnly)}, [2]string{"details", strconv.FormatBool(query.Details)})
+	return HttpGetJSONQuery[core.UsageRollupReport](ctx, c, "/api/v1/usage/rollup", params)
+}

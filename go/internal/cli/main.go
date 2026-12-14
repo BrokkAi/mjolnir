@@ -1411,7 +1411,7 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 	case commandEvents:
 		return events(ctx, parsed.args, parsed.args.workspace.or(requestedWorkspace))
 	case commandUsage:
-		return usage(ctx, parsed.args)
+		return usage(ctx, parsed.args, requestedWorkspace)
 	case commandTranscript:
 		return transcript(ctx, parsed.args)
 	case commandDiff:

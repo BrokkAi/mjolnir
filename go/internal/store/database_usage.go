@@ -264,13 +264,21 @@ func LoadSessionUsage(sessionID string, afterSeq uint64, limit int) (*core.Usage
 	return loadSessionUsageFrom(DatabasePath(), sessionID, afterSeq, limit)
 }
 
+func LoadSessionUsageWithPricing(sessionID string, afterSeq uint64, limit int, pricing UsagePricingContext) (*core.UsagePage, error) {
+	return loadSessionUsageFrom(DatabasePath(), sessionID, afterSeq, limit, pricing)
+}
+
 func contextExists(connection Queryer, session string) (bool, error) {
 	var exists bool
 	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_contexts WHERE session_id=?1)", session).Scan(&exists)
 	return exists, err
 }
 
-func loadSessionUsageFrom(path, sessionID string, afterSeq uint64, limit int) (*core.UsagePage, error) {
+func loadSessionUsageFrom(path, sessionID string, afterSeq uint64, limit int, contexts ...UsagePricingContext) (*core.UsagePage, error) {
+	var pricing UsagePricingContext
+	if len(contexts) > 0 {
+		pricing = contexts[0]
+	}
 	connection, err := openReader(path)
 	if err != nil {
 		return nil, err
@@ -311,7 +319,7 @@ func loadSessionUsageFrom(path, sessionID string, afterSeq uint64, limit int) (*
 		}
 		turnSelections[turn.CommandID] = selection
 	}
-	summary, err := sessionSummary(tx, sessionID)
+	summary, err := sessionSummary(tx, sessionID, pricing)
 	if err != nil {
 		return nil, err
 	}
@@ -321,6 +329,7 @@ func loadSessionUsageFrom(path, sessionID string, afterSeq uint64, limit int) (*
 	}
 	return &core.UsagePage{
 		SessionID:           sessionID,
+		Valuation:           summary.Valuation,
 		NextAfterSeq:        nextAfterSeq,
 		LatestSeq:           latestSeq,
 		Turns:               turns,
@@ -593,16 +602,22 @@ func attributedTurnCostTicks(usage *core.TokenUsage, selected core.UsageSelectio
 	return &sum, nil
 }
 
-func sessionSummary(connection Queryer, session string) (core.UsageSummary, error) {
-	summary := core.UsageSummary{Totals: map[string]core.UsageCounterTotal{}}
+func sessionSummary(connection Queryer, session string, contexts ...UsagePricingContext) (core.UsageSummary, error) {
+	var pricing UsagePricingContext
+	if len(contexts) > 0 {
+		pricing = contexts[0]
+	}
+	summary := core.UsageSummary{Totals: map[string]core.UsageCounterTotal{}, Valuation: newValuation()}
+	acc := usageValuationAcc{metadata: summary.Valuation, pricing: pricing}
 	var groups usageGroups
 	type usageRow struct {
 		body      string
+		profile   *string
 		selection core.UsageSelection
 	}
 	var turnRows []usageRow
 	err := func() error {
-		rows, err := connection.Query(`SELECT u.body, s.model, s.effort FROM session_turn_usage u
+		rows, err := connection.Query(`SELECT u.body, s.model, s.effort, s.profile FROM session_turn_usage u
         LEFT JOIN session_turn_selections s USING(session_id, command_id) WHERE u.session_id=?1 ORDER BY u.completed_ordinal`, session)
 		if err != nil {
 			return err
@@ -610,7 +625,7 @@ func sessionSummary(connection Queryer, session string) (core.UsageSummary, erro
 		defer rows.Close()
 		for rows.Next() {
 			var row usageRow
-			if err := rows.Scan(&row.body, &row.selection.Model, &row.selection.Effort); err != nil {
+			if err := rows.Scan(&row.body, &row.selection.Model, &row.selection.Effort, &row.profile); err != nil {
 				return err
 			}
 			turnRows = append(turnRows, row)
@@ -633,34 +648,22 @@ func sessionSummary(connection Queryer, session string) (core.UsageSummary, erro
 			if err := addCounters(summary.Totals, counters(usage)); err != nil {
 				return core.UsageSummary{}, err
 			}
-			var providerCost *core.ProviderTurnCost
-			if usage.ProviderDetails != nil && usage.ProviderDetails.Cost != nil && !usage.ProviderDetails.Cost.IsPartial {
-				providerCost = usage.ProviderDetails.Cost
+			cost, source, err := acc.add(usage, row.selection, row.profile)
+			if err != nil {
+				return core.UsageSummary{}, err
 			}
-			var estimated *uint64
-			if providerCost == nil {
-				if estimated, err = attributedTurnCostTicks(usage, row.selection); err != nil {
-					return core.UsageSummary{}, err
-				}
-			}
-			var cost *uint64
-			switch {
-			case providerCost != nil:
+			switch source {
+			case 1:
 				summary.Coverage.ProviderCostTurns++
-				ticks := providerCost.UsdTicks
-				cost = &ticks
-			case estimated != nil:
+			case 2:
 				summary.Coverage.EstimatedCostTurns++
-				cost = estimated
 			default:
 				summary.Coverage.MissingCostTurns++
 			}
-			if cost != nil {
-				if summary.TurnCostUsdTicks > math.MaxUint64-*cost {
-					return core.UsageSummary{}, errors.New("turn cost overflow")
-				}
-				summary.TurnCostUsdTicks += *cost
+			if summary.TurnCostUsdTicks > math.MaxUint64-cost {
+				return core.UsageSummary{}, errors.New("turn cost overflow")
 			}
+			summary.TurnCostUsdTicks += cost
 			if err := attribute(usage, row.selection, &groups); err != nil {
 				return core.UsageSummary{}, err
 			}
@@ -753,7 +756,15 @@ func LoadUsageTree(parent string) (*core.UsageTree, error) {
 	return loadUsageTreeFrom(DatabasePath(), parent)
 }
 
-func loadUsageTreeFrom(path, parent string) (*core.UsageTree, error) {
+func LoadUsageTreeWithPricing(parent string, pricing UsagePricingContext) (*core.UsageTree, error) {
+	return loadUsageTreeFrom(DatabasePath(), parent, pricing)
+}
+
+func loadUsageTreeFrom(path, parent string, contexts ...UsagePricingContext) (*core.UsageTree, error) {
+	var pricing UsagePricingContext
+	if len(contexts) > 0 {
+		pricing = contexts[0]
+	}
 	connection, err := openReader(path)
 	if err != nil {
 		return nil, err
@@ -800,7 +811,7 @@ func loadUsageTreeFrom(path, parent string) (*core.UsageTree, error) {
 	var groups usageGroups
 	sessions := make([]core.UsageTreeSession, 0, len(identities))
 	for _, member := range identities {
-		memberSummary, err := sessionSummary(tx, member.sessionID)
+		memberSummary, err := sessionSummary(tx, member.sessionID, pricing)
 		if err != nil {
 			return nil, err
 		}
@@ -872,6 +883,30 @@ func mergeSummary(target, source *core.UsageSummary) error {
 			return errors.New("usage coverage overflow")
 		}
 		*pair.target += pair.value
+	}
+	if source.Valuation != nil {
+		if target.Valuation == nil {
+			target.Valuation = newValuation()
+		}
+		a, b := &target.Valuation.CostSources, &source.Valuation.CostSources
+		x, y := &target.Valuation.Assumptions, &source.Valuation.Assumptions
+		for _, pair := range []struct {
+			dst   *uint64
+			value uint64
+		}{
+			{&a.ProviderUsdTicks, b.ProviderUsdTicks}, {&a.EstimatedUsdTicks, b.EstimatedUsdTicks},
+			{&a.ProviderTurns, b.ProviderTurns}, {&a.EstimatedTurns, b.EstimatedTurns}, {&a.MissingCostTurns, b.MissingCostTurns},
+			{&x.SubscriptionAPIEquivalentTurns, y.SubscriptionAPIEquivalentTurns}, {&x.BillingUnknownTurns, y.BillingUnknownTurns},
+			{&x.CatalogAliasRepricedTurns, y.CatalogAliasRepricedTurns}, {&x.RequestedModelFallbackTurns, y.RequestedModelFallbackTurns},
+		} {
+			if *pair.dst > math.MaxUint64-pair.value {
+				return errors.New("usage valuation overflow")
+			}
+			*pair.dst += pair.value
+		}
+		x.SubscriptionProfiles = append(x.SubscriptionProfiles, y.SubscriptionProfiles...)
+		slices.Sort(x.SubscriptionProfiles)
+		x.SubscriptionProfiles = slices.Compact(x.SubscriptionProfiles)
 	}
 	return nil
 }

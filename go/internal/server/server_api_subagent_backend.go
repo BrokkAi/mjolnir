@@ -59,6 +59,7 @@ func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 // The daemon's implementation lives in `server_runtime::api`; route tests
 // supply a fake.
 type SubagentBackend interface {
+	UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error)
 	LiveCheckpointPublishedAt(ctx context.Context, sessionID string) (*string, error)
 	// DashboardBackend is nil when the backend has none.
 	DashboardBackend() DashboardBackend
@@ -551,6 +552,10 @@ func (SubagentBackendDefaults) UsageTree(ctx context.Context, parent string) (*c
 
 func (SubagentBackendDefaults) GuardianStats(ctx context.Context) (core.GuardianStatsResponse, error) {
 	return core.GuardianStatsResponse{}, nil
+}
+
+func (SubagentBackendDefaults) UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error) {
+	return store.LoadUsageRollup(query, store.UsagePricingContext{}, nil, nil, nil)
 }
 
 func (SubagentBackendDefaults) UsageReport(ctx context.Context, query core.SessionUsageQuery) (core.SessionUsageReport, error) {

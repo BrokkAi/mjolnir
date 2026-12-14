@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -27,6 +29,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -4927,6 +4930,154 @@ func (a *ApiBackend) GuardianStats(ctx context.Context) (core.GuardianStatsRespo
 		}
 		return core.GuardianStatsResponse{Stats: stats}, nil
 	})
+}
+
+// usagePricingSnapshot captures live billing and catalog inputs before store I/O.
+func (a *ApiBackend) usagePricingSnapshot() (store.UsagePricingContext, core.Config, error) {
+	config, err := a.profileCatalog().Live()
+	if err != nil {
+		return store.UsagePricingContext{}, core.Config{}, err
+	}
+	catalogs := core.ModelCatalogs(profilecatalog.AdvertisedModels())
+	pricing := store.UsagePricingContext{Catalogs: &catalogs, ProfileBilling: make(map[string]wiretypes.QuotaBilling, len(config.Profiles))}
+	reports := a.quotaReports.Lock()
+	for id, profile := range config.Profiles {
+		var report *wiretypes.ProfileQuota
+		if publication, ok := (*reports)[id]; ok {
+			report = publication.EffectiveReport(id)
+		}
+		pricing.ProfileBilling[id] = wiretypes.ProfileQuotaBillingFor(profile.Kind, report)
+	}
+	a.quotaReports.Unlock()
+	return pricing, config, nil
+}
+
+func (a *ApiBackend) Usage(ctx context.Context, sessionID string, afterSeq uint64, limit int) (*core.UsagePage, error) {
+	pricing, _, err := a.usagePricingSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	return joinBlocking(ctx, func() (*core.UsagePage, error) {
+		return store.LoadSessionUsageWithPricing(sessionID, afterSeq, limit, pricing)
+	})
+}
+
+func (a *ApiBackend) UsageTree(ctx context.Context, parent string) (*core.UsageTree, error) {
+	pricing, _, err := a.usagePricingSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	return joinBlocking(ctx, func() (*core.UsageTree, error) { return store.LoadUsageTreeWithPricing(parent, pricing) })
+}
+
+func (a *ApiBackend) UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error) {
+	pricing, config, err := a.usagePricingSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	providers := map[string]string{}
+	for id, profile := range config.Profiles {
+		providers[id] = profile.QuotaProvider().DisplayName()
+	}
+	return joinBlocking(ctx, func() (*core.UsageRollupReport, error) {
+		var wiki map[string]store.WikiRootMeta
+		unavailable := false
+		connection, err := brokksessionwiki.OpenReadonly()
+		if err != nil {
+			unavailable = true
+		} else {
+			wiki, err = loadUsageWikiMeta(connection, core.CurrentDataLayout().Root())
+			if err != nil {
+				unavailable = true
+			}
+			connection.Close()
+		}
+		var matcher func(string, string, string) bool
+		if query.Project != nil {
+			catalog, err := store.ReadProjectCatalog()
+			if err != nil {
+				return nil, err
+			}
+			matcher = usageProjectMatcher(*query.Project, catalog, config.Bundles)
+		}
+		report, err := store.LoadUsageRollup(query, pricing, providers, matcher, wiki)
+		if err != nil {
+			return nil, err
+		}
+		report.WikiUnavailable = unavailable
+		return report, nil
+	})
+}
+
+// loadUsageWikiMeta reads Mjolnir roots in one pass, preferring this instance.
+func loadUsageWikiMeta(connection store.Queryer, dataDir string) (map[string]store.WikiRootMeta, error) {
+	rows, err := connection.Query(`SELECT session_id,path,COALESCE(title,''),COALESCE(project,'') FROM files WHERE tool='mjolnir' AND session_id IS NOT NULL AND kind='main' ORDER BY path`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	metadata := map[string]store.WikiRootMeta{}
+	owned := map[string]bool{}
+	for rows.Next() {
+		var id, path, title, project string
+		if err := rows.Scan(&id, &path, &title, &project); err != nil {
+			return nil, err
+		}
+		rel, err := filepath.Rel(dataDir, path)
+		isOwned := err == nil && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+		if _, exists := metadata[id]; !exists || (isOwned && !owned[id]) {
+			metadata[id] = store.WikiRootMeta{Title: title, Project: project}
+			owned[id] = isOwned
+		}
+	}
+	return metadata, rows.Err()
+}
+
+func usageProjectMatcher(project string, catalog core.ProjectCatalogView, bundles map[string]core.ProjectBundle) func(string, string, string) bool {
+	wanted := core.NormalizeProjectPath(project)
+	bare := !strings.Contains(wanted, "/")
+	matchesPath := func(path string) bool {
+		normalized := core.NormalizeProjectPath(path)
+		return normalized != "" && (normalized == wanted || (bare && core.ProjectBasename(normalized) == wanted))
+	}
+	bundleMatches := map[string]bool{}
+	var identities []core.RepositoryIdentity
+	for _, location := range catalog.Locations {
+		if matchesPath(location.Directory) || matchesPath(location.CheckoutRoot) || matchesPath(location.RepositoryRoot) {
+			identities = append(identities, location.Identity)
+		}
+	}
+	for _, project := range catalog.Projects {
+		for _, identity := range project.Project.Identities {
+			for _, wantedIdentity := range identities {
+				if reflect.DeepEqual(identity, wantedIdentity) {
+					bundleMatches[project.BundleID] = true
+				}
+			}
+		}
+		for _, repo := range project.Project.Bundle.Repositories {
+			if repo.Local != nil && matchesPath(*repo.Local) {
+				bundleMatches[project.BundleID] = true
+			}
+		}
+	}
+	for id, bundle := range bundles {
+		for _, repo := range bundle.Repositories {
+			if repo.Local != nil && matchesPath(*repo.Local) {
+				bundleMatches[id] = true
+			}
+		}
+	}
+	return func(_ string, dir, bundle string) bool {
+		if bundleMatches[bundle] {
+			return true
+		}
+		if dir == "" || (strings.HasPrefix(wanted, "/workspace/") && len(bundleMatches) > 0) {
+			return false
+		}
+		normalized := core.NormalizeProjectPath(dir)
+		return normalized == wanted || strings.HasPrefix(normalized, wanted+"/.mj/clones/") || (bare && core.ProjectBasename(normalized) == wanted)
+	}
 }
 
 // Rust: `SubagentBackend::usage_report`.

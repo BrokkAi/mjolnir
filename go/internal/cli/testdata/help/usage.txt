@@ -9,5 +9,14 @@ Options:
       --parent <PARENT>        Read this session and every descendant, including cleaned-up children
       --after-seq <AFTER_SEQ>  Return entries after this sequence number (one session only)
       --limit <LIMIT>          Most entries to return in one page (one session only)
+      --project <PROJECT>      Filter by project
+      --provider <PROVIDER>    Filter by provider
+      --profile <PROFILE>      Filter by profile
+      --since <SINCE>          Include turns completed on or after this time
+      --until <UNTIL>          Include turns completed on or before this time
+      --top <TOP>              Show this many sessions; 0 shows all
+      --active-only            Show active sessions only
+      --details                Show all sessions
+      --workspace <NAME>       Workspace to work in, by name. `mj new` and `mj acp` require it. `mj sessions` and `mj events` show only that workspace when it is given, and every workspace when it is not. `mj import`, and `mj resume --history` when it imports another tool's session, put the session in it, and need it when the instance has more than one workspace
       --json                   Print the response as JSON instead of text
   -h, --help                   Print help

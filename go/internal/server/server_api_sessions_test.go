@@ -5,6 +5,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -980,5 +982,30 @@ func TestASessionNobodyHasNamedIsPublishedByItsCreationTitleNotItsId(t *testing.
 	snapshot = ViewerSnapshotFromConfigState(&config, &state, 1)
 	if got := firstSession(&snapshot).Title; got != title {
 		t.Fatalf("title = %q, want %q", got, title)
+	}
+}
+
+func TestUsageRollupRejectsInvalidParameters(t *testing.T) {
+	backend := &FakeBackend{}
+	app, _ := apiApp(t, backend, nil)
+	if response := getWith(app, "/api/v1/usage/rollup?since=2026-12-10&until=2026-12-11&top=0&details=true", apiBearer); response.Code != http.StatusOK {
+		t.Fatalf("valid query: %d: %s", response.Code, response.Body.String())
+	}
+	queries := backend.rollupQueries.All()
+	if len(queries) != 1 || queries[0].Top != 0 || !queries[0].Details || queries[0].SinceTime == nil || queries[0].UntilTime == nil {
+		t.Fatalf("query: %+v", queries)
+	}
+	if response := getWith(app, "/api/v1/usage/rollup", nil); response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated: %d", response.Code)
+	}
+	backend.rollupError = fmt.Errorf("%w: choose a host path", store.ErrAmbiguousProjectPath)
+	if response := getWith(app, "/api/v1/usage/rollup?project=ambiguous", apiBearer); response.Code != http.StatusBadRequest {
+		t.Fatalf("ambiguous project: %d: %s", response.Code, response.Body.String())
+	}
+	backend.rollupError = nil
+	for _, query := range []string{"top=-1", "top=abc", "since=bad", "until=bad", "since=2026-12-20&until=2026-12-10", "details=maybe", "active_only=maybe", "top=1&top=2", "other=1"} {
+		if response := getWith(app, "/api/v1/usage/rollup?"+query, apiBearer); response.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d: %s", query, response.Code, response.Body.String())
+		}
 	}
 }
