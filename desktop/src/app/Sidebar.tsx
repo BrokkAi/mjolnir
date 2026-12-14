@@ -216,15 +216,15 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched, decisionCo
           <div className={`truncate text-[12px] ${urgent ? 'text-fg/80' : 'text-muted'}`}>{snippet(row)}</div>
           <div className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px] text-muted">
             {child ? (
-              <span>{isReviewer ? t('reviewer') : t('sub-agent')}</span>
+              <span className="min-w-0 truncate">{isReviewer ? t('reviewer') : t('sub-agent')}</span>
             ) : (
               <>
-                {groupBy !== 'project' && <span className="truncate">{projectOf(row)}</span>}
-                {groupBy === 'attention' && <span>·</span>}
+                {groupBy !== 'project' && <span className="min-w-0 truncate">{projectOf(row)}</span>}
+                {groupBy === 'attention' && <span className="shrink-0">·</span>}
                 {groupBy !== 'target' && (
-                  <span className="inline-flex items-center gap-1">
+                  <span className="inline-flex min-w-0 items-center gap-1">
                     <TargetIcon kind={targetKind(meta, row.target_id)} size={11} />
-                    {row.target_id}
+                    <span className="truncate">{row.target_id}</span>
                   </span>
                 )}
               </>
