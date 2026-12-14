@@ -95,6 +95,8 @@ interface SessionState {
   attentionRowIds: ReadonlySet<string>;
   elicitationRowIds: ReadonlySet<string>;
   dismissedLaunchFailureIds: Record<string, true>;
+  /** Daemon incarnation for the displayed snapshot; survives `reset_required` until replaced. */
+  snapshotIncarnation: string | null;
   attentionCount: number;
   interned: InternedTable;
   cursor: RuntimeCursor | null;
@@ -366,49 +368,6 @@ export function pruneElicitationSubmissionsForSessions(
   }
 }
 
-const DISMISSED_LAUNCH_FAILURES_KEY = 'mj.web.dismissed_launch_failures';
-
-function readDismissedMap(): Record<string, string[]> {
-  try {
-    const raw = localStorage.getItem(DISMISSED_LAUNCH_FAILURES_KEY);
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, string[]> = {};
-    for (const [incarnation, ids] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!incarnation || !Array.isArray(ids)) continue;
-      const valid = ids.filter((id): id is string => typeof id === 'string' && id.length > 0);
-      if (valid.length > 0) out[incarnation] = valid;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function readDismissedFailures(incarnation: string | undefined): Record<string, true> {
-  if (!incarnation) return {};
-  const ids = readDismissedMap()[incarnation];
-  if (!ids?.length) return {};
-  const out: Record<string, true> = {};
-  for (const id of ids) out[id] = true;
-  return out;
-}
-
-function writeDismissedFailures(incarnation: string | undefined, dismissed: Record<string, true>): void {
-  if (!incarnation) return;
-  try {
-    const map = readDismissedMap();
-    const keys = Object.keys(dismissed);
-    if (keys.length === 0) delete map[incarnation];
-    else map[incarnation] = keys;
-    if (Object.keys(map).length === 0) localStorage.removeItem(DISMISSED_LAUNCH_FAILURES_KEY);
-    else localStorage.setItem(DISMISSED_LAUNCH_FAILURES_KEY, JSON.stringify(map));
-  } catch {
-    // Storage can be unavailable in private browsing.
-  }
-}
-
 export const useSessionStore = create<SessionState>((set, get) => ({
   auth: 'checking',
   streamStatus: 'idle',
@@ -419,7 +378,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   decisionCardsCursor: null,
   sessionsById: {},
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
-  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, attentionCount: 0,
+  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0,
   interned: {},
   cursor: null,
   conversationVersions: {},
@@ -478,7 +437,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return;
     }
     useUiStore.getState().setPendingDecisionId(null);
-    writeDismissedFailures(get().cursor?.incarnation, {});
     get().handleSignedOut();
   },
 
@@ -507,7 +465,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCardsCursor: null,
       sessionsById: {},
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
-  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, attentionCount: 0,
+  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0,
       interned: {},
       cursor: null,
       conversationVersions: {},
@@ -537,12 +495,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         else if (detail.row && state.meta !== null) detail.stale = true;
         putDetail(details, id, detail, Boolean(rows[id]));
       }
-      const incarnation = cursor?.incarnation;
-      const baseDismissed =
-        incarnation && incarnation === state.cursor?.incarnation
-          ? state.dismissedLaunchFailureIds
-          : readDismissedFailures(incarnation);
-      const dismissedLaunchFailureIds = pruneDismissedFailures(baseDismissed, meta.launch_failures, incarnation);
+      const incarnation = cursor?.incarnation || null;
+      const sameIncarnation = incarnation !== null && incarnation === state.snapshotIncarnation;
+      const dismissedLaunchFailureIds = sameIncarnation
+        ? pruneDismissedFailures(state.dismissedLaunchFailureIds, meta.launch_failures)
+        : {};
       return {
       ...catalog,
       catalogResetEpoch: state.catalogResetEpoch + (state.meta !== null ? 1 : 0),
@@ -552,6 +509,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       sessionsById: rows,
       sessionRemovalEpoch: state.sessionRemovalEpoch + (Object.keys(state.sessionsById).some(id => !rows[id]) ? 1 : 0),
       dismissedLaunchFailureIds,
+      snapshotIncarnation: incarnation,
       ...derived(state, rows, Object.keys(rows), snapshot.decision_cards ?? state.decisionCards, visibleLaunchFailures(meta.launch_failures, dismissedLaunchFailureIds), true),
       details,
       onDemandOrder: state.onDemandOrder.filter(id => Boolean(details[id]?.row)),
@@ -737,7 +695,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         frame.metadata.launch_failures !== undefined;
       const nextFailures = frame.metadata.launch_failures ?? current.meta?.launch_failures;
       const dismissedLaunchFailureIds = frame.metadata.launch_failures !== undefined
-        ? pruneDismissedFailures(current.dismissedLaunchFailureIds, nextFailures, frame.cursor.incarnation)
+        ? pruneDismissedFailures(current.dismissedLaunchFailureIds, nextFailures)
         : current.dismissedLaunchFailureIds;
       return {
         sessionsById, details, onDemandOrder, sessionRemovalEpoch, dismissedLaunchFailureIds,
@@ -865,13 +823,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   dismissLaunchFailure: id =>
     set(state => {
       if (state.dismissedLaunchFailureIds[id]) return state;
-      const incarnation = state.cursor?.incarnation;
       const dismissedLaunchFailureIds: Record<string, true> = {
-        ...readDismissedFailures(incarnation),
         ...state.dismissedLaunchFailureIds,
         [id]: true,
       };
-      writeDismissedFailures(incarnation, dismissedLaunchFailureIds);
       return {
         dismissedLaunchFailureIds,
         ...derived(state, state.sessionsById, [], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, dismissedLaunchFailureIds)),
@@ -970,24 +925,14 @@ function derived(state: SessionState, rows: Record<string, SessionRow>, ids: str
 function pruneDismissedFailures(
   dismissed: Record<string, true>,
   failures: SnapshotMetadata['launch_failures'] | undefined,
-  incarnation: string | undefined,
 ): Record<string, true> {
-  const persisted = readDismissedFailures(incarnation);
-  const merged: Record<string, true> = { ...persisted, ...dismissed };
-  const keys = Object.keys(merged);
+  const keys = Object.keys(dismissed);
   if (keys.length === 0) return dismissed;
   const active = new Set((failures ?? []).map(failure => failure.id));
+  if (keys.every(id => active.has(id))) return dismissed;
   const next: Record<string, true> = {};
   for (const id of keys) {
     if (active.has(id)) next[id] = true;
-  }
-  const nextKeys = Object.keys(next);
-  const persistedKeys = Object.keys(persisted);
-  if (nextKeys.length !== persistedKeys.length || nextKeys.some(id => !persisted[id])) {
-    writeDismissedFailures(incarnation, next);
-  }
-  if (nextKeys.length === Object.keys(dismissed).length && nextKeys.every(id => dismissed[id])) {
-    return dismissed;
   }
   return next;
 }

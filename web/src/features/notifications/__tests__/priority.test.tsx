@@ -116,7 +116,6 @@ const originalDispatch = useSessionStore.getState().dispatchAction;
 beforeAll(loadScreens, 60_000);
 
 beforeEach(() => {
-  localStorage.removeItem('mj.web.dismissed_launch_failures');
   useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, pendingDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
 });
 afterEach(() => {
@@ -1483,51 +1482,100 @@ describe('Decisions tab', () => {
     expect(useUiStore.getState().pendingDecisionId).toBe('d3');
   });
 
-  it('scopes persisted launch-failure dismissals to each daemon incarnation', () => {
-    const snapshot = (incarnation: string) => ({
-      ...metadata({ launch_failures: [{ id: 'lf-1', workspace_id: 'w1', error: 'Clone failed.' }] }),
+  it('keeps in-memory launch-failure dismissals across same-daemon resets and clears on incarnation change or sign-out', () => {
+    const failure = { id: 'lf-1', workspace_id: 'w1', error: 'Clone failed.' };
+    const snapshot = (incarnation: string, sequence: number, launchFailures?: typeof failure[]) => ({
+      ...metadata(launchFailures ? { launch_failures: launchFailures } : {}),
       sessions: [],
       interned: {},
-      cursor: { incarnation, sequence: 1 },
+      cursor: { incarnation, sequence },
     });
+
     useSessionStore.getState().handleSignedOut();
-    useSessionStore.getState().applySnapshot(snapshot('daemon-a'));
+    useSessionStore.getState().applySnapshot(snapshot('daemon-a', 1, [failure]));
     expect(useSessionStore.getState().attentionCount).toBe(1);
 
+    // Dismissing for the first time during reset_required (when cursor is null)
+    // survives the replacement snapshot for the same daemon incarnation.
+    useSessionStore.getState().applyFrame({ kind: 'reset_required' });
+    expect(useSessionStore.getState().cursor).toBeNull();
     useSessionStore.getState().dismissLaunchFailure('lf-1');
     expect(useSessionStore.getState().attentionCount).toBe(0);
+    useSessionStore.getState().applySnapshot(snapshot('daemon-a', 2, [failure]));
+    expect(useSessionStore.getState().attentionCount).toBe(0);
 
-    // Switching to another daemon with the same failure ID must not hide its failure.
-    useSessionStore.getState().applySnapshot(snapshot('daemon-b'));
+    // A replacement snapshot from a different daemon incarnation clears dismissals
+    // even if the new daemon reuses the same failure ID.
+    useSessionStore.getState().applyFrame({ kind: 'reset_required' });
+    useSessionStore.getState().applySnapshot(snapshot('daemon-b', 1, [failure]));
     expect(useSessionStore.getState().attentionCount).toBe(1);
 
-    // Returning to daemon-a preserves its dismissal across reconnects/reloads.
-    useSessionStore.getState().applySnapshot(snapshot('daemon-a'));
+    // Returning to daemon-a starts fresh (dismissals are in-memory per connection).
+    useSessionStore.getState().applySnapshot(snapshot('daemon-a', 3, [failure]));
+    expect(useSessionStore.getState().attentionCount).toBe(1);
+
+    // Sign-out clears in-memory dismissals for the same incarnation too.
+    useSessionStore.getState().dismissLaunchFailure('lf-1');
     expect(useSessionStore.getState().attentionCount).toBe(0);
+    useSessionStore.getState().handleSignedOut();
+    useSessionStore.getState().applySnapshot(snapshot('daemon-a', 4, [failure]));
+    expect(useSessionStore.getState().attentionCount).toBe(1);
   });
 
-  it('merges launch-failure dismissals written by another tab for the same incarnation', () => {
-    const failures = [
-      { id: 'lf-1', workspace_id: 'w1', error: 'First failure.' },
-      { id: 'lf-2', workspace_id: 'w1', error: 'Second failure.' },
-    ];
+  it('preserves launch-failure dismissals on unrelated deltas and prunes them when cleared by the daemon', () => {
+    const failure = { id: 'lf-1', workspace_id: 'w1', error: 'Clone failed.' };
     useSessionStore.getState().handleSignedOut();
     useSessionStore.getState().applySnapshot({
-      ...metadata({ launch_failures: failures }),
+      ...metadata({ launch_failures: [failure] }),
       sessions: [],
       interned: {},
       cursor: { incarnation: 'daemon-a', sequence: 1 },
     });
-    expect(useSessionStore.getState().attentionCount).toBe(2);
-
-    // Another tab dismisses lf-1 in localStorage while this tab still holds an empty in-memory set.
-    localStorage.setItem('mj.web.dismissed_launch_failures', JSON.stringify({ 'daemon-a': ['lf-1'] }));
-    useSessionStore.getState().dismissLaunchFailure('lf-2');
-
-    // Both dismissals survive in localStorage and state, and reloading keeps both hidden.
-    const stored = JSON.parse(localStorage.getItem('mj.web.dismissed_launch_failures') ?? '{}') as Record<string, string[]>;
-    expect(new Set(stored['daemon-a'])).toEqual(new Set(['lf-1', 'lf-2']));
+    useSessionStore.getState().dismissLaunchFailure('lf-1');
     expect(useSessionStore.getState().attentionCount).toBe(0);
+
+    // Delta omitting launch_failures leaves the dismissal intact.
+    useSessionStore.getState().applyFrame({
+      kind: 'delta',
+      from: { incarnation: 'daemon-a', sequence: 1 },
+      cursor: { incarnation: 'daemon-a', sequence: 2 },
+      metadata: { revision: 2, server_time_ms: NOW, generated_at: '2026-04-17T12:00:01Z' },
+      sessions: [],
+      detail_changed: [],
+      interned: {},
+    });
+    expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({ 'lf-1': true });
+    expect(useSessionStore.getState().attentionCount).toBe(0);
+
+    // Delta explicitly reporting an empty failure list prunes the dismissed ID.
+    useSessionStore.getState().applyFrame({
+      kind: 'delta',
+      from: { incarnation: 'daemon-a', sequence: 2 },
+      cursor: { incarnation: 'daemon-a', sequence: 3 },
+      metadata: { revision: 3, server_time_ms: NOW, generated_at: '2026-04-17T12:00:02Z', launch_failures: [] },
+      sessions: [],
+      detail_changed: [],
+      interned: {},
+    });
+    expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({});
+    expect(useSessionStore.getState().attentionCount).toBe(0);
+
+    // A full snapshot omitting launch_failures also prunes dismissed IDs.
+    useSessionStore.getState().applySnapshot({
+      ...metadata({ launch_failures: [failure] }),
+      sessions: [],
+      interned: {},
+      cursor: { incarnation: 'daemon-a', sequence: 4 },
+    });
+    useSessionStore.getState().dismissLaunchFailure('lf-1');
+    expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({ 'lf-1': true });
+    useSessionStore.getState().applySnapshot({
+      ...metadata({}),
+      sessions: [],
+      interned: {},
+      cursor: { incarnation: 'daemon-a', sequence: 5 },
+    });
+    expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({});
   });
 
   it('does not swallow Alt+brackets when there is only one decision', () => {
