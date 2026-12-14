@@ -38,6 +38,8 @@ func TestRecoveryDestroyCancelledBeforeAdmissionDoesNotStart(t *testing.T) {
 	backend := &cancelledRecoveryBackend{profileBackend: &profileBackend{}, destroyed: make(chan struct{})}
 	fixture := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: backend}, nil, absentPreferencesPath(t), nil)
 	fixture.options.SetLoopbackToken("terminal-token")
+	// A draining gate would refuse admission; cancellation must win first.
+	fixture.options.upgradeGate.BeginDraining()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/recovery/destroy", strings.NewReader(`{"session_id":"orphan01","target_id":"local","confirmation":"orphan01","all_instances":false}`)).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer terminal-token")
 	req.Header.Set("Content-Type", "application/json")
