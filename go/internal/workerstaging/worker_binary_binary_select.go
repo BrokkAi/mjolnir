@@ -76,7 +76,7 @@ func workerDownloadContext(parent context.Context, executor core.CommandExecutor
 			if executorCancelled {
 				*err = errors.Join(core.OperationCancelled("operation cancelled"), *err)
 			} else {
-				*err = fmt.Errorf("worker staging timed out: %w", context.DeadlineExceeded)
+				*err = errors.Join(fmt.Errorf("worker staging timed out: %w", context.DeadlineExceeded), *err)
 			}
 		}
 	}
