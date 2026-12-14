@@ -29,6 +29,8 @@ import (
 
 const archiveHandoffRefusal = "archive_handoff_yield"
 
+var resumeProvisioningTestHook atomic.Pointer[func(context.Context)]
+
 //nolint:unused // The replacement reconciler calls this API in the next slice.
 type ec2HostResumeOutcome string
 
@@ -463,20 +465,20 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 		return r.startFailedLaunchRetry(ctx, record, string(encoded), control, *hosts)
 	}
 	// Check the destination before lifecycle admission or target probes.
-	if _, err := blocking(ctx, func() (struct{}, error) {
+	checked, err := blocking(ctx, func() (controller.Controller, error) {
 		if replacement != nil {
-			return struct{}{}, nil
+			return controller.Controller{}, nil
 		}
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return struct{}{}, err
+			return controller.Controller{}, err
 		}
 		target := request.TargetTemplateID
 		if replacement == nil && !sameWindowsResumeDestination(preparedDestination, &loaded, request.SessionID, target) {
-			return struct{}{}, errWindowsCreateDestinationChanged
+			return controller.Controller{}, errWindowsCreateDestinationChanged
 		}
 		if err := loaded.EnsureSupportedOnWindowsTarget(request.SessionID, &target, "resume"); err != nil {
-			return struct{}{}, err
+			return controller.Controller{}, err
 		}
 		effectiveTarget := target
 		if effectiveTarget == "" {
@@ -487,12 +489,13 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 		if effectiveTarget != "" {
 			releaseGuard, err := r.acquireEc2AdmissionGuard(&loaded.Config, effectiveTarget)
 			if err != nil {
-				return struct{}{}, err
+				return controller.Controller{}, err
 			}
 			releaseGuard()
 		}
-		return struct{}{}, nil
-	}); err != nil {
+		return loaded, nil
+	})
+	if err != nil {
 		return startedLifecycle{}, err
 	}
 	sessionID := request.SessionID
@@ -525,14 +528,10 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			defer hold.release()
 			defer releaseBorrowerHold()
 			if replacement == nil {
-				loaded, err := blocking(ctx, controller.ControllerLoad)
-				if err != nil {
-					return nil, err
-				}
-				if !sameWindowsResumeDestination(preparedDestination, &loaded, sessionID, request.TargetTemplateID) {
+				if !sameWindowsResumeDestination(preparedDestination, &checked, sessionID, request.TargetTemplateID) {
 					return nil, core.RefusalPreconditionf("Session target changed during classification; run the command again")
 				}
-				if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
+				if err := checked.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
 					return nil, err
 				}
 			}
@@ -681,22 +680,13 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
-			type loadedController struct {
-				controller controller.Controller
-				err        error
-			}
-			load, err := core.SpawnBlocking(func() loadedController {
-				loaded, err := controller.ControllerLoad()
-				return loadedController{controller: loaded, err: err}
-			}).Join(ctx)
-			if err != nil {
-				return nil, fmt.Errorf("load controller for daemon resume task: %w", err)
-			}
-			if load.err != nil {
-				return nil, load.err
-			}
-			loaded := load.controller
+			loaded := checked
 			if replacement != nil {
+				var err error
+				loaded, err = blocking(ctx, controller.ControllerLoad)
+				if err != nil {
+					return nil, err
+				}
 				eligible, err := replacementResumeEligible(&loaded, sessionID, targetTemplateID, replacement)
 				if err != nil {
 					return nil, err
@@ -719,6 +709,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			// The replacement request retains the session's workspace, so no rebind is needed.
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			runSuspendTestHook(ctx, &resumeProvisioningTestHook)
 			if _, err := loaded.ResumeSessionWithConfirmedLoss(
 				ctx,
 				sessionID,

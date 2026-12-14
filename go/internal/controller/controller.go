@@ -947,15 +947,13 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 	}
 	if operation == "resume" && sourceWindows && session != nil && target != nil {
 		same := destination != nil && *destination == session.TargetTemplateID
+		connectionChanged := false
 		if session.TargetRuntime != nil {
 			switch connection := session.TargetRuntime.Connection.(type) {
 			case core.TargetConnectionSsh:
 				if ssh := target.SSHConnection(); ssh != nil {
-					recorded := core.SshTargetFromSshConnection(&connection.SSH)
-					requested := core.SshTargetFromSshConnection(ssh)
-					a := core.ManagedWorktreeTargetSsh{Destination: recorded.Destination, SSHArgs: recorded.SSHArgs}
-					b := core.ManagedWorktreeTargetSsh{Destination: requested.Destination, SSHArgs: requested.SSHArgs}
-					same = a.SameLocation(b)
+					same = core.SameSshConnection(connection.SSH, *ssh)
+					connectionChanged = !same
 				} else {
 					same = false
 				}
@@ -964,6 +962,9 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 			default:
 				same = false
 			}
+		}
+		if connectionChanged {
+			return windowsTargetUnsupported{core.RefusalPreconditionf("The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session")}
 		}
 		if !same {
 			return windowsTargetUnsupported{core.RefusalPreconditionf("Resuming a Windows session on another target is not yet supported; resume on its original target")}

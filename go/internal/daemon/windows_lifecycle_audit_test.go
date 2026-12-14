@@ -82,7 +82,7 @@ probe_record() {
   printf '\n__mj_probe_end__\n__mj_probe_status__ %s %d\n' "$name" "$status"
 }
 for last; do :; done
-printf '%s\n' "$last" >> "$MJ_TEST_WINDOWS_AUDIT_LOG"
+printf '%s\n' "$*" >> "$MJ_TEST_WINDOWS_AUDIT_LOG"
 case "$last" in
   *PROCESSOR_ARCHITECTURE*) printf 'MJOLNIR-SSH-SESSION-STARTED\n'; printf 'AMD64\n'; exit 0;;
   'echo MJOLNIR-SSH-SESSION-STARTED& '*hel.exe\"*|'echo MJOLNIR-SSH-SESSION-STARTED& '*tar.exe\"*|'echo MJOLNIR-SSH-SESSION-STARTED& '*where.exe\"*|'echo MJOLNIR-SSH-SESSION-STARTED& "git" '*|'echo MJOLNIR-SSH-SESSION-STARTED& "hostname"') ;;
@@ -163,14 +163,24 @@ esac
 }
 
 func TestWindowsSuspendRestartResumeLifecycleAudit(t *testing.T) {
+	windowsLifecycleAudit(t, false)
+}
+
+func TestWindowsResumeProvisioningUsesCheckedConnectionSettings(t *testing.T) {
+	windowsLifecycleAudit(t, true)
+}
+
+func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning bool) {
 	const child = "MJ_TEST_WINDOWS_LIFECYCLE_AUDIT"
 	if os.Getenv(child) == "" {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
 			Env(child, "1").
+			Env("MJ_TEST_WINDOWS_AUDIT_CHANGE_SETTINGS", strconv.FormatBool(changeDuringProvisioning)).
 			Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)).
 			IsolatedStore(t.TempDir()))
 		return
 	}
+	changeDuringProvisioning = os.Getenv("MJ_TEST_WINDOWS_AUDIT_CHANGE_SETTINGS") == "1"
 	installIsolatedWriter(t)
 	log := installWindowsLifecycleAuditSSH(t)
 	defer func() {
@@ -374,12 +384,30 @@ func TestWindowsSuspendRestartResumeLifecycleAudit(t *testing.T) {
 	state = testRuntimeStateLoadingTheStore(t)
 	resumeContext, cancelResume := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancelResume()
-	liveMust(t, state.ResumeSession(resumeContext, client.ResumeSessionRequest{
+	request := client.ResumeSessionRequest{
 		SessionID:        session.ID,
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: session.TargetTemplateID,
-	}))
+	}
+	if !changeDuringProvisioning {
+		liveMust(t, state.ResumeSession(resumeContext, request))
+	} else {
+		reached, proceed, remove := hookPair(&resumeProvisioningTestHook)
+		defer remove()
+		done := make(chan error, 1)
+		go func() { done <- state.ResumeSession(resumeContext, request) }()
+		waitHook(t, reached, "resume provisioning")
+		_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+			changed := win
+			changed.SSH.ExtraArgs = []string{"-o", "HostName=other.example"}
+			config.Targets["winbox"] = changed
+			return struct{}{}, nil
+		})
+		liveMust(t, err)
+		proceed <- struct{}{}
+		liveMust(t, <-done)
+	}
 	resumed := resumeDurableRecord(t, session.ID)
 	if resumed.State != core.SessionStateRunning {
 		t.Fatalf("state after resume = %v", resumed.State)
@@ -397,5 +425,8 @@ func TestWindowsSuspendRestartResumeLifecycleAudit(t *testing.T) {
 		if !strings.Contains(string(commands), step) {
 			t.Errorf("lifecycle did not exercise %s:\n%s", step, commands)
 		}
+	}
+	if changeDuringProvisioning && strings.Contains(string(commands), "other.example") {
+		t.Fatalf("provisioning used unchecked connection settings:\n%s", commands)
 	}
 }

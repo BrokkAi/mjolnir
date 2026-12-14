@@ -77,6 +77,14 @@ func TestWindowsSuspendResumeAndMovePlacementPolicy(t *testing.T) {
 		t.Fatal("repointed Windows placement was accepted")
 	}
 	controller.Config.Targets["winbox"] = original
+	redirected := original
+	redirected.SSH.ExtraArgs = []string{"-o", "HostName=other.example"}
+	controller.Config.Targets["winbox"] = redirected
+	if err := controller.EnsureSupportedOnWindowsTarget(windowsID, &winbox, "resume"); err == nil || !strings.Contains(err.Error(), "connection settings changed") {
+		t.Fatalf("HostName redirect was accepted: %v", err)
+	}
+	controller.Config.Targets["winbox"] = original
+	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(windowsID, &winbox, "resume"))
 	refused(controller.EnsureSupportedOnWindowsTarget(windowsID, nil, "move"), "move")
 	refused(controller.EnsureSupportedOnWindowsTarget(posixID, &winbox, "move"), "move")
 	podman := "podman"
