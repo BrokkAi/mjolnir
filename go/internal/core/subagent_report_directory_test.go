@@ -92,7 +92,7 @@ func TestSubagentReportRootAnchoredAcrossPathReplacement(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, original); err != nil {
+	if err := InstallDirectoryLink(outside, original); err != nil {
 		t.Fatal(err)
 	}
 	empty, err := removeOpenSubagentReports(handle, []string{"aa"})
@@ -149,7 +149,7 @@ func TestReportWalkRejectsReplacedDirectoryIdentity(t *testing.T) {
 			if err := os.Remove(dir); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(other, dir); err != nil {
+			if err := InstallDirectoryLink(other, dir); err != nil {
 				t.Fatal(err)
 			}
 			opened, err = openCheckedReportDirectory(parent, name, info)
@@ -234,7 +234,7 @@ func TestReportRemovalAcceptsRecordedAnchorAlias(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "aa"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(project, alias); err != nil {
+	if err := InstallDirectoryLink(project, alias); err != nil {
 		t.Fatal(err)
 	}
 	if err := RemoveSubagentReports(root, filepath.Join(alias, ".mj", "agents"), []string{"aa"}); err != nil {

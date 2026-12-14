@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -303,17 +304,19 @@ func TestMalformedPercentEscapesDoNotPanic(t *testing.T) {
 }
 
 func TestSymlinkedTranscriptsCannotEscapeTheConversation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks need privileges on Windows")
-	}
 	h := t.TempDir()
 	p := agyTranscript(t, h, "antigravity-cli", "s", "transcript.jsonl", agyLive(t))
-	outside := filepath.Join(h, "outside.jsonl")
-	cdaWriteFile(t, outside, agyLive(t))
-	if err := os.Remove(p); err != nil {
+	// An ordinary Windows account can link only a directory, so there the
+	// directory that holds the transcript leads outside.
+	linked, plant := p, func(target, link string) error { return os.Symlink(target, link) }
+	if runtime.GOOS == "windows" {
+		linked, plant = filepath.Dir(p), core.InstallDirectoryLink
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.Rename(linked, outside); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, p); err != nil {
+	if err := plant(outside, linked); err != nil {
 		t.Fatal(err)
 	}
 	a := AntigravityCLIInHome(h)

@@ -175,7 +175,7 @@ func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
 		t.Fatalf("git init: %v: %s", err, output)
 	}
 	store.TestGit(source, []string{"push", decoy, "HEAD:refs/heads/master"})
-	requireNoError(t, os.Symlink(elsewhere, filepath.Join(outer, "session")))
+	requireNoError(t, core.InstallDirectoryLink(elsewhere, filepath.Join(outer, "session")))
 	// On Windows this is `file://C:\…`: Git reads a drive where a URL has
 	// its host as the start of the path.
 	url := "file://" + outer + "/session/../origin.git"
