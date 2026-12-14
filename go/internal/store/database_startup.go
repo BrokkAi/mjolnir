@@ -688,6 +688,22 @@ func dismissFailedStartupGroupsWith(conn Queryer, sessionID string) error {
 	return nil
 }
 
+// SQLite otherwise scans the full table twice, including large prompt
+// payloads. The index contains every filter column except step_json,
+// which only the first delete's candidates need.
+const pruneLegacyStartupStepsSQL = `DELETE FROM startup_steps INDEXED BY startup_steps_session_sequence
+WHERE (phase='dismissed' OR (group_id IS NULL AND phase IN ('done','failed')))
+  AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'
+  AND NOT (group_id IS NULL AND phase='failed' AND json_type(step_json, '$.SessionMessage') IS 'object')`
+
+const pruneSupersededStartupStepsSQL = `DELETE FROM startup_steps AS old INDEXED BY startup_steps_session_sequence
+WHERE old.group_id IS NOT NULL AND old.phase IN ('done','failed')
+  AND old.group_id <> (
+      SELECT latest.group_id FROM startup_steps AS latest
+       WHERE latest.session_id = old.session_id
+         AND latest.group_id IS NOT NULL
+       ORDER BY latest.sequence DESC LIMIT 1)`
+
 // PruneSettledStartupDeliveries removes rows that nothing will read again:
 // dismissed groups, settled legacy steps outside any group, and settled
 // groups that a newer group for the same session has superseded (the API
@@ -695,20 +711,11 @@ func dismissFailedStartupGroupsWith(conn Queryer, sessionID string) error {
 // failed peer message receipts for retries across daemon restarts.
 func PruneSettledStartupDeliveries() (int, error) {
 	return submitDatabaseWrite("prune settled startup deliveries", func(connection *Connection) (int, error) {
-		removed, err := startupRowsAffected(connection.Exec(`DELETE FROM startup_steps WHERE (phase='dismissed'
-               OR (group_id IS NULL AND phase IN ('done','failed')))
-               AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'
-               AND NOT (group_id IS NULL AND phase='failed' AND json_type(step_json, '$.SessionMessage') IS 'object')`))
+		removed, err := startupRowsAffected(connection.Exec(pruneLegacyStartupStepsSQL))
 		if err != nil {
 			return 0, err
 		}
-		superseded, err := startupRowsAffected(connection.Exec(`DELETE FROM startup_steps AS old
-              WHERE old.group_id IS NOT NULL AND old.phase IN ('done','failed')
-                AND old.group_id <> (
-                    SELECT latest.group_id FROM startup_steps AS latest
-                     WHERE latest.session_id = old.session_id
-                       AND latest.group_id IS NOT NULL
-                     ORDER BY latest.sequence DESC LIMIT 1)`))
+		superseded, err := startupRowsAffected(connection.Exec(pruneSupersededStartupStepsSQL))
 		if err != nil {
 			return 0, err
 		}

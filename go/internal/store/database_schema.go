@@ -6166,6 +6166,28 @@ PRAGMA user_version=%[1]d;`, acceptedCommandsRevision))
 		}
 	}
 
+	// Compatible: the replacement index changes no data or reader contract.
+	if version < startupStepsMetadataIndexRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`DROP INDEX startup_steps_session_sequence;
+CREATE INDEX startup_steps_session_sequence
+                ON startup_steps(session_id, sequence, group_id, phase);
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, startupStepsMetadataIndexRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
