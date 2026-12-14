@@ -24,11 +24,14 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 	if err := SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
+	// The historical rows below are all within this projected frontier.
 	db, err := open(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	mailboxTestExec(t, db, `UPDATE materialized_sessions SET applied_event_ordinal=100 WHERE session_id='session'`)
+
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','historical',30,'{"accepted_ordinal":17}')`)
 	mailboxTestExec(t, db, `INSERT INTO materialized_queued_prompts(session_id,ordinal,command_id,content_json,queued_at_ms) VALUES ('session',0,'mixed','[]',1), ('session',1,'queued-legacy','[]',1)`)
 	mailboxTestExec(t, db, `INSERT INTO materialized_queued_prompts(session_id,ordinal,command_id,content_json,queued_at_ms,kind_json) VALUES ('session',2,'config','[]',1,'{"set_config":{"key":"model","value":"x"}}')`)
@@ -232,11 +235,16 @@ func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := core.MaterializedSessionMutation{AcceptedCommands: []core.MaterializedAcceptedCommand{{CommandID: "kept", AcceptedOrdinal: 1, CommandDigest: localDigest}, {CommandID: "prompt", AcceptedOrdinal: 1, CommandDigest: promptDigest}}}
+	config := core.RelayCommandSetConfig{Key: "model", Value: "x"}
+	configDigest, err := core.RelayCommandIdentityDigest(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := core.MaterializedSessionMutation{AcceptedCommands: []core.MaterializedAcceptedCommand{{CommandID: "kept", AcceptedOrdinal: 1, CommandDigest: localDigest}, {CommandID: "prompt", AcceptedOrdinal: 1, CommandDigest: promptDigest}, {CommandID: "prompt-kept", AcceptedOrdinal: 1, CommandDigest: promptDigest}, {CommandID: "config-kept", AcceptedOrdinal: 1, CommandDigest: configDigest}, {CommandID: "config-completed-late", AcceptedOrdinal: 1, CommandDigest: configDigest}}}
 	if _, err := applyProjectionEventTest(DatabasePath(), "rollback", 1, core.RelayEventGenesisDigest, EventDigest(1), &first); err != nil {
 		t.Fatal(err)
 	}
-	second := core.MaterializedSessionMutation{AcceptedCommands: []core.MaterializedAcceptedCommand{{CommandID: "dropped", AcceptedOrdinal: 2, CommandDigest: localDigest}, {CommandID: "prompt", AcceptedOrdinal: 2, CommandDigest: promptDigest}}, CompletedCommands: []core.MaterializedCompletedCommand{{CommandID: "kept", TerminalOrdinal: 2}, {CommandID: "prompt", TerminalOrdinal: 1}}}
+	second := core.MaterializedSessionMutation{AcceptedCommands: []core.MaterializedAcceptedCommand{{CommandID: "dropped", AcceptedOrdinal: 2, CommandDigest: localDigest}, {CommandID: "prompt", AcceptedOrdinal: 2, CommandDigest: promptDigest}, {CommandID: "prompt-late", AcceptedOrdinal: 2, CommandDigest: promptDigest}, {CommandID: "config-late", AcceptedOrdinal: 2, CommandDigest: configDigest}}, CompletedCommands: []core.MaterializedCompletedCommand{{CommandID: "kept", TerminalOrdinal: 2}, {CommandID: "prompt", TerminalOrdinal: 1}, {CommandID: "config-kept", TerminalOrdinal: 1}, {CommandID: "config-completed-late", TerminalOrdinal: 2}, {CommandID: "config-late", TerminalOrdinal: 2}}}
 	if _, err := applyProjectionEventTest(DatabasePath(), "rollback", 2, EventDigest(1), EventDigest(2), &second); err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +260,8 @@ func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('rollback','prompt-kept',1,'{"accepted_ordinal":1}'), ('rollback','prompt-legacy-kept',1,'{"accepted_ordinal":1}'), ('rollback','prompt-late',2,'{"accepted_ordinal":2}'), ('rollback','prompt-ordinal-late',1,'{"accepted_ordinal":2}')`)
+	mailboxTestExec(t, db, `INSERT INTO api_config_results(session_id,command_id,error) VALUES ('rollback','config-kept',NULL), ('rollback','config-late',NULL), ('rollback','config-completed-late','error'), ('rollback','config-legacy',NULL)`)
 	var terminal *uint64
 	if err := db.QueryRow(`SELECT terminal_ordinal FROM materialized_accepted_commands WHERE session_id='rollback' AND command_id='prompt'`).Scan(&terminal); err != nil || terminal != nil {
 		t.Fatalf("replayed terminal = %v, %v", terminal, err)
@@ -261,10 +271,67 @@ func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := SaveMaterializedSession(cut); err != nil {
+		t.Fatal(err)
+	}
+	unchanged, err := open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyCount int
+	if err := unchanged.QueryRow(`SELECT count(*) FROM api_config_results WHERE session_id='rollback' AND command_id='config-legacy'`).Scan(&legacyCount); err != nil || legacyCount != 1 {
+		t.Fatalf("pre-ledger result on same-frontier save: %d %v", legacyCount, err)
+	}
+	unchanged.Close()
 	cut.AppliedEventOrdinal = 1
 	cut.AppliedEventDigest = EventDigest(1)
 	if err := SaveRestoredMaterializedSession(cut, false, nil); err != nil {
 		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id      string
+		want    CommandSubmissionState
+		ordinal uint64
+		found   bool
+	}{
+		{"prompt-kept", CommandSubmissionStateAccepted{Value: 1}, 1, true}, {"prompt-legacy-kept", CommandSubmissionStateAccepted{Value: 1}, 1, true}, {"prompt-late", CommandSubmissionStatePending{}, 0, false},
+	} {
+		snapshot, err := ActorSubmissionCheckForCommand("rollback", nil, tc.id, prompt)
+		if err != nil || snapshot.Command != tc.want {
+			t.Errorf("%s: %#v %v", tc.id, snapshot.Command, err)
+		}
+		ordinal, found, err := LoadPromptAcceptance("rollback", tc.id)
+		if err != nil || ordinal != tc.ordinal || found != tc.found {
+			t.Errorf("%s load: %d %v %v", tc.id, ordinal, found, err)
+		}
+	}
+	// A historical row whose acceptance itself lies after the cut cannot supply an ordinal.
+	if _, found, err := LoadPromptAcceptance("rollback", "prompt-ordinal-late"); found || err == nil {
+		t.Errorf("future acceptance with earlier completion: found %v, err %v", found, err)
+	}
+	checkDB, err := open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkDB.Close()
+	var count int
+	if err := checkDB.QueryRow(`SELECT count(*) FROM session_turn_usage WHERE session_id='rollback' AND command_id='prompt-late'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("usage retained: %d %v", count, err)
+	}
+	for _, tc := range []struct {
+		id       string
+		want     CommandSubmissionState
+		retained int
+	}{
+		{"config-kept", CommandSubmissionStateAccepted{Value: 1}, 1}, {"config-late", CommandSubmissionStatePending{}, 0}, {"config-completed-late", CommandSubmissionStateAccepted{Value: 1}, 0}, {"config-legacy", CommandSubmissionStatePending{}, 0},
+	} {
+		snapshot, err := ActorSubmissionCheckForCommand("rollback", nil, tc.id, config)
+		if err != nil || snapshot.Command != tc.want {
+			t.Errorf("%s: %#v %v", tc.id, snapshot.Command, err)
+		}
+		if err := checkDB.QueryRow(`SELECT count(*) FROM api_config_results WHERE session_id='rollback' AND command_id=?1`, tc.id).Scan(&count); err != nil || count != tc.retained {
+			t.Errorf("%s result count = %d %v", tc.id, count, err)
+		}
 	}
 	for _, id := range []string{"kept", "dropped"} {
 		snapshot, err := ActorSubmissionCheckForCommand("rollback", nil, id, local)

@@ -751,7 +751,7 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES (?1,'completed',60,'{"accepted_ordinal":37}')`, core.LeasedRelaySession); err != nil {
+	if _, err := db.Exec(`INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES (?1,'completed',1,'{"accepted_ordinal":1}')`, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES (?1,'user:legacy',61,1,1,'{"kind":"user","content":[{"type":"text","text":"duplicate"}]}')`, core.LeasedRelaySession); err != nil {
@@ -784,6 +784,9 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, "12345678-1234-4234-8234-123456789abc", smPrompt("new queued prompt"), &repairWaiting); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := connection.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
 	before := latest()
 	func() {
 		relay.mu.Lock()
@@ -793,7 +796,7 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 		}
 	}()
 	ordinal, err := SubmitActorCommand(ctx, gate, &target, &connection, "completed", smPrompt("duplicate"), &repairWaiting)
-	if err != nil || ordinal != 37 {
+	if err != nil || ordinal != 1 {
 		t.Fatalf("completed: ordinal %d, error %v", ordinal, err)
 	}
 	for _, row := range []struct {

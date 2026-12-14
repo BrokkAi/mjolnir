@@ -775,10 +775,14 @@ func loadLegacyPromptAcceptanceStateWith(connection Queryer, sessionID, commandI
 			return CommandSubmissionStateAccepted{Value: *turn.AcceptedOrdinal}, nil
 		}
 	}
+	frontier := int64(math.MaxInt64)
+	if fields != nil && fields.appliedEventOrdinal <= math.MaxInt64 {
+		frontier = int64(fields.appliedEventOrdinal)
+	}
 	var ordinal uint64
 	err = connection.QueryRow(`SELECT accepted_ordinal FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2 AND accepted_ordinal IS NOT NULL
-		UNION ALL SELECT json_extract(body, '$.accepted_ordinal') FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND json_extract(body, '$.accepted_ordinal') IS NOT NULL
-		UNION ALL SELECT position FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?3 LIMIT 1`, sessionID, commandID, core.ClearContextQueuedItemPrefix+commandID).Scan(&ordinal)
+		UNION ALL SELECT json_extract(body, '$.accepted_ordinal') FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND completed_ordinal <= ?4 AND json_extract(body, '$.accepted_ordinal') IS NOT NULL AND json_extract(body, '$.accepted_ordinal') <= ?4
+		UNION ALL SELECT position FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?3 LIMIT 1`, sessionID, commandID, core.ClearContextQueuedItemPrefix+commandID, frontier).Scan(&ordinal)
 	if err == nil {
 		return CommandSubmissionStateAccepted{Value: ordinal}, nil
 	}
@@ -787,8 +791,8 @@ func loadLegacyPromptAcceptanceStateWith(connection Queryer, sessionID, commandI
 	}
 	var delivered bool
 	err = connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2
-		UNION ALL SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2
-		UNION ALL SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id IN (?3, ?4, ?5))`, sessionID, commandID, "user:"+commandID, core.HarnessTurnItemPrefix+commandID, core.ContextBoundaryPrefix+commandID).Scan(&delivered)
+		UNION ALL SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND completed_ordinal <= ?6
+		UNION ALL SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id IN (?3, ?4, ?5))`, sessionID, commandID, "user:"+commandID, core.HarnessTurnItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, frontier).Scan(&delivered)
 	if err != nil {
 		return nil, err
 	}

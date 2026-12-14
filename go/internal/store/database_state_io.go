@@ -795,6 +795,11 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 	if err != nil {
 		return err
 	}
+	var previousApplied uint64
+	hadPrevious, err := valuesOptional(tx.QueryRow("SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id = ?1", materialized.SessionID).Scan(&previousApplied))
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT INTO materialized_sessions(
              session_id, applied_event_ordinal, applied_event_digest, execution_state,
              running_started_at_ms, session_title, configuration_json, last_activity_at_ms,
@@ -899,6 +904,16 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 			if err := upsertTranscriptItem(tx, sessionID, item); err != nil {
 				return err
 			}
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM api_config_results WHERE session_id = ?1 AND command_id IN (
+ SELECT command_id FROM materialized_accepted_commands WHERE session_id = ?1 AND (accepted_ordinal > ?2 OR terminal_ordinal > ?2))`, sessionID, materialized.AppliedEventOrdinal); err != nil {
+		return err
+	}
+	if hadPrevious && materialized.AppliedEventOrdinal < previousApplied {
+		if _, err := tx.Exec(`DELETE FROM api_config_results WHERE session_id = ?1 AND command_id NOT IN (
+ SELECT command_id FROM materialized_accepted_commands WHERE session_id = ?1)`, sessionID); err != nil {
+			return err
 		}
 	}
 	if _, err := tx.Exec("DELETE FROM materialized_accepted_commands WHERE session_id = ?1 AND accepted_ordinal > ?2", sessionID, materialized.AppliedEventOrdinal); err != nil {
