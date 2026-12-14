@@ -92,24 +92,25 @@ func keepS3SameRoot(root *os.File, dir string) bool {
 var keepS3MaxScanResponseBytes = core.KeepS3MaxFramePayloadBytes
 var errKeepS3ScanPageFull = errors.New("keep scan page full")
 
-func keepS3Scan(ctx context.Context, dir string, known []core.KeepS3KnownFile) ([]core.KeepS3ScannedFile, error) {
-	files, _, err := keepS3ScanPage(ctx, dir, known, "", core.MaxFrameBytes)
-	return files, err
+func keepS3Scan(ctx context.Context, dir string, known []core.KeepS3KnownFile) ([]core.KeepS3ScannedFile, uint64, error) {
+	files, _, skipped, err := keepS3ScanPage(ctx, dir, known, "", core.MaxFrameBytes)
+	return files, skipped, err
 }
 
-func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFile, after string, limit int) ([]core.KeepS3ScannedFile, bool, error) {
+func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFile, after string, limit int) ([]core.KeepS3ScannedFile, bool, uint64, error) {
+	var skipped, pendingSkipped uint64
 	files := []core.KeepS3ScannedFile{}
-	empty, err := json.Marshal(core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: true})
+	empty, err := json.Marshal(core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: true, SkippedSymlinks: math.MaxUint64})
 	if err != nil {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	frameBytes := len(empty)
 	root, err := keepS3OpenDirectory(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return files, false, nil
+		return files, false, 0, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	defer func() { _ = root.Close() }()
 	cache := make(map[string]core.KeepS3KnownFile, len(known))
@@ -162,12 +163,17 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				return errors.New("invalid keep file path")
 			}
 			if entry.Type()&os.ModeSymlink != 0 {
-				return errors.New("symlink in keep directory")
+				pendingSkipped++
+				continue
 			}
 			if entry.Type()&os.ModeType != 0 && !entry.IsDir() {
 				continue
 			}
 			f, err := keepS3Open(root, name)
+			if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
+				pendingSkipped++
+				continue
+			}
 			if err != nil {
 				return fmt.Errorf("open keep entry: %w", err)
 			}
@@ -179,6 +185,10 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 			if info.IsDir() {
 				_ = f.Close()
 				if err := walk(name); err != nil {
+					if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
+						pendingSkipped++
+						continue
+					}
 					return err
 				}
 				continue
@@ -212,6 +222,10 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				current, err := keepS3Open(root, name)
 				if err != nil {
 					_ = f.Close()
+					if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
+						pendingSkipped++
+						continue
+					}
 					return err
 				}
 				currentInfo, err := current.Stat()
@@ -243,18 +257,23 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 			}
 			frameBytes += additional
 			files = append(files, item)
+			skipped += pendingSkipped
+			pendingSkipped = 0
 		}
 		return nil
 	}
 	err = walk("")
 	truncated := errors.Is(err, errKeepS3ScanPageFull)
 	if err != nil && !truncated {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	if !keepS3SameRoot(root, dir) {
-		return nil, false, errors.New("keep directory changed during scan")
+		return nil, false, 0, errors.New("keep directory changed during scan")
 	}
-	return files, truncated, nil
+	if !truncated {
+		skipped += pendingSkipped
+	}
+	return files, truncated, skipped, nil
 }
 
 type keepS3ContextReader struct {
@@ -567,8 +586,8 @@ func keepS3Response(ctx context.Context, relay *RelayCell, envelope core.RelayRe
 		}
 		switch request := envelope.Request.(type) {
 		case core.RelayRequestKeepS3Scan:
-			files, truncated, err := keepS3ScanPage(operation, dir, request.Known, request.After, keepS3MaxScanResponseBytes)
-			return result{payload: core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: truncated}, err: err}
+			files, truncated, skipped, err := keepS3ScanPage(operation, dir, request.Known, request.After, keepS3MaxScanResponseBytes)
+			return result{payload: core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: truncated, SkippedSymlinks: skipped}, err: err}
 		case core.RelayRequestKeepS3Upload:
 			uploads, err := keepS3Upload(operation, dir, request.Uploads)
 			return result{payload: core.RelayResponsePayloadKeepS3Uploaded{Uploads: uploads}, err: err}

@@ -194,24 +194,29 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 			return errors.New("keep S3 scan did not advance")
 		}
 		scanned.Files = append(scanned.Files, page.Files...)
+		scanned.SkippedSymlinks += page.SkippedSymlinks
 		if !page.Truncated {
 			break
 		}
 		after = cursor
 	}
 
+	if scanned.SkippedSymlinks > 0 {
+		slog.Warn("skipped symlinks inside EC2 keep directory during S3 sync", "session_id", sessionID, "count", scanned.SkippedSymlinks)
+	}
 	if len(scanned.Files) == 0 {
 		if saved == nil {
 			return nil
 		}
-		if err := store.DeleteSessionKeepS3(sessionID); err != nil {
-			return err
+		if len(saved.Manifest.Files) > 0 {
+			saved.Manifest.Files = []store.KeepS3ManifestFile{}
+			if err := store.SaveSessionKeepS3(saved); err != nil {
+				return err
+			}
 		}
-		if err := deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(nil)); err != nil {
-			slog.Warn("could not delete EC2 keep S3 destination", "session_id", sessionID, "bucket", saved.Bucket, "prefix", saved.Prefix, "error", err)
-		}
-		return nil
+		return c.DeleteSessionKeepFromS3(ctx, sessionID, nil)
 	}
+
 	previous := map[string]store.KeepS3ManifestFile{}
 	previousBlobs := map[string]string{}
 	if matchingSaved {
@@ -220,18 +225,30 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 			previousBlobs[file.SHA256] = file.ETag
 		}
 	}
+	candidatesByHash := map[string][]core.KeepS3ScannedFile{}
 	var toUpload []core.KeepS3ScannedFile
-	plannedHashes := map[string]bool{}
+	byPath := map[string]core.KeepS3ScannedFile{}
 	for _, file := range scanned.Files {
-		if _, found := previousBlobs[file.SHA256]; !found && !plannedHashes[file.SHA256] {
-			plannedHashes[file.SHA256] = true
+		byPath[file.Path] = file
+		if _, found := previousBlobs[file.SHA256]; found {
+			continue
+		}
+		candidates := candidatesByHash[file.SHA256]
+		if len(candidates) == 0 {
 			toUpload = append(toUpload, file)
 		}
+		candidatesByHash[file.SHA256] = append(candidates, file)
 	}
+
 	makeFile := func(file core.KeepS3ScannedFile, etag string) store.KeepS3ManifestFile {
 		return store.KeepS3ManifestFile{Path: file.Path, Size: file.Size, MtimeNs: file.MtimeNs, CtimeNs: file.CtimeNs, Inode: file.Inode, Executable: file.Executable, SHA256: file.SHA256, ETag: etag}
 	}
 	if matchingSaved && len(toUpload) == 0 {
+		if len(saved.Manifest.PendingCleanup) > 0 {
+			if err := drainKeepS3Pending(ctx, saved, ec2KeepS3Executor(nil)); err != nil {
+				slog.Warn("could not delete pending EC2 keep S3 destinations", "session_id", sessionID, "error", err)
+			}
+		}
 		files := make([]store.KeepS3ManifestFile, 0, len(scanned.Files))
 		for _, file := range scanned.Files {
 			files = append(files, makeFile(file, previousBlobs[file.SHA256]))
@@ -239,7 +256,9 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		if slices.Equal(files, saved.Manifest.Files) {
 			return nil
 		}
-		if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion, Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket, Manifest: store.KeepS3Manifest{Files: files}, UpdatedAtMs: ec2KeepS3Now().UnixMilli()}); err != nil {
+		saved.Manifest.Files = files
+		saved.UpdatedAtMs = ec2KeepS3Now().UnixMilli()
+		if err := store.SaveSessionKeepS3(saved); err != nil {
 			return err
 		}
 		referenced := map[string]bool{}
@@ -309,20 +328,62 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		}
 	}
 
-	manifest := map[string]store.KeepS3ManifestFile{}
-	uploadedBlobs, uploadChanged, err := uploadKeepS3Batches(ctx, client, creds, policy.Bucket, prefix, toUpload)
-	if err != nil {
-		return err
+	newDestination := store.KeepS3Destination{Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion, Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket}
+	if saved == nil {
+		placeholder := &store.SessionKeepS3Record{SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion, Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{}}, UpdatedAtMs: ec2KeepS3Now().UnixMilli()}
+		if err := store.SaveSessionKeepS3(placeholder); err != nil {
+			return err
+		}
+	} else if !matchingSaved {
+		keepS3AddPending(saved, newDestination)
+		if err := store.SaveSessionKeepS3(saved); err != nil {
+			return err
+		}
 	}
+	manifest := map[string]store.KeepS3ManifestFile{}
+	uploadedBlobs := map[string]string{}
+	changedPaths := map[string]bool{}
+	for len(toUpload) > 0 {
+		uploaded, changed, err := uploadKeepS3Batches(ctx, client, creds, policy.Bucket, prefix, toUpload)
+		if err != nil {
+			return err
+		}
+		for hash, etag := range uploaded {
+			uploadedBlobs[hash] = etag
+		}
+		var next []core.KeepS3ScannedFile
+		for _, p := range changed {
+			changedPaths[p] = true
+			hash := byPath[p].SHA256
+			candidates := candidatesByHash[hash]
+			if len(candidates) > 0 {
+				candidates = candidates[1:]
+				candidatesByHash[hash] = candidates
+			}
+			if len(candidates) > 0 {
+				if _, ok := uploadedBlobs[hash]; !ok {
+					next = append(next, candidates[0])
+				}
+			}
+		}
+		toUpload = next
+	}
+
 	s3, err = creds.client(ctx)
 	if err != nil {
 		return err
 	}
 
-	if saved != nil && !matchingSaved && uploadChanged {
+	if saved != nil && !matchingSaved && len(changedPaths) > 0 {
 		return nil
 	}
 	for _, file := range scanned.Files {
+		if changedPaths[file.Path] {
+			if old, ok := previous[file.Path]; ok {
+				manifest[file.Path] = old
+			}
+			continue
+		}
 		if etag, ok := uploadedBlobs[file.SHA256]; ok {
 			manifest[file.Path] = makeFile(file, etag)
 		} else if etag, ok := previousBlobs[file.SHA256]; ok {
@@ -337,17 +398,24 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		files = append(files, file)
 	}
 	slices.SortFunc(files, func(a, b store.KeepS3ManifestFile) int { return strings.Compare(a.Path, b.Path) })
-	if len(files) == 0 {
-		if err := store.DeleteSessionKeepS3(sessionID); err != nil {
-			return err
+	newRecord := &store.SessionKeepS3Record{SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion, Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket, Manifest: store.KeepS3Manifest{Files: files}, UpdatedAtMs: ec2KeepS3Now().UnixMilli()}
+	if saved != nil {
+		for _, dest := range saved.Manifest.PendingCleanup {
+			keepS3AddPending(newRecord, dest)
 		}
-	} else if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{
-		SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion,
-		Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket,
-		Manifest: store.KeepS3Manifest{Files: files}, UpdatedAtMs: ec2KeepS3Now().UnixMilli(),
-	}); err != nil {
+		if !matchingSaved {
+			keepS3AddPending(newRecord, keepS3RecordDestination(saved))
+		}
+	}
+	if err := store.SaveSessionKeepS3(newRecord); err != nil {
 		return err
 	}
+	if len(newRecord.Manifest.PendingCleanup) > 0 {
+		if err := drainKeepS3Pending(ctx, newRecord, executor); err != nil {
+			slog.Warn("could not delete pending EC2 keep S3 destinations", "session_id", sessionID, "error", err)
+		}
+	}
+
 	if matchingSaved {
 		referenced := map[string]bool{}
 		for _, file := range files {
@@ -365,11 +433,7 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 			}
 		}
 	}
-	if saved != nil && !matchingSaved {
-		if err := deleteKeepS3Record(ctx, saved, executor); err != nil {
-			slog.Warn("could not delete the previous EC2 keep S3 destination", "session_id", sessionID, "error", err)
-		}
-	}
+
 	return nil
 }
 
@@ -420,14 +484,14 @@ func keepS3UploadCall(ctx context.Context, relay keepS3RelayClient, items []core
 	return result, nil
 }
 
-func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *keepS3CredSession, bucket, prefix string, files []core.KeepS3ScannedFile) (map[string]string, bool, error) {
+func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *keepS3CredSession, bucket, prefix string, files []core.KeepS3ScannedFile) (map[string]string, []string, error) {
 	uploaded := map[string]string{}
-	changed := false
+	var changed []string
 	for i := 0; i < len(files); {
 		file := files[i]
 		s3, err := creds.client(ctx)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		if file.Size <= ec2KeepS3Hooks.multipartThreshold {
 			var items []core.KeepS3UploadItem
@@ -440,17 +504,17 @@ func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *ke
 				}
 				url, err := s3.PresignPutObject(bucket, keepS3BlobKey(prefix, f.SHA256), ec2KeepS3PresignTTL)
 				if err != nil {
-					return nil, false, err
+					return nil, nil, err
 				}
 				item := core.KeepS3UploadItem{Path: f.Path, Size: f.Size, SHA256: f.SHA256, URL: url}
 				candidate := append(append([]core.KeepS3UploadItem(nil), items...), item)
 				frame, err := json.Marshal(core.RelayRequestKeepS3Upload{Uploads: candidate})
 				if err != nil {
-					return nil, false, err
+					return nil, nil, err
 				}
 				if len(frame) > ec2KeepS3Hooks.maxFrameBytes {
 					if len(items) == 0 {
-						return nil, false, errors.New("keep S3 upload item exceeds relay budget")
+						return nil, nil, errors.New("keep S3 upload item exceeds relay budget")
 					}
 					break
 				}
@@ -460,12 +524,12 @@ func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *ke
 			}
 			response, err := keepS3UploadCall(ctx, relay, items)
 			if err != nil {
-				return nil, false, err
+				return nil, nil, err
 			}
 			for _, f := range files[start:i] {
 				item := response[f.Path]
 				if item.Changed {
-					changed = true
+					changed = append(changed, f.Path)
 				} else {
 					uploaded[f.SHA256] = item.ETag
 				}
@@ -475,7 +539,7 @@ func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *ke
 		key := keepS3BlobKey(prefix, file.SHA256)
 		id, err := s3.CreateMultipartUpload(ctx, bucket, key)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		active := &ec2KeepS3ActiveUpload{key: key, id: id}
 		err = func() error {
@@ -542,7 +606,7 @@ func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *ke
 				}
 				entry := result[file.Path]
 				if entry.Changed {
-					changed = true
+					changed = append(changed, file.Path)
 					return nil
 				}
 				if len(entry.Parts) != len(item.Parts) {
@@ -571,7 +635,7 @@ func uploadKeepS3Batches(ctx context.Context, relay keepS3RelayClient, creds *ke
 			return nil
 		}()
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		i++
 	}
@@ -745,46 +809,136 @@ func (c *Controller) RestoreSessionKeepFromS3(ctx context.Context, sessionID str
 	return nil
 }
 
+func keepS3RecordDestination(record *store.SessionKeepS3Record) store.KeepS3Destination {
+	return store.KeepS3Destination{Bucket: record.Bucket, Prefix: record.Prefix, Region: record.Region, Account: record.Account, AwsProfile: record.AwsProfile, IsDefaultBucket: record.IsDefaultBucket}
+}
+
+func keepS3AddPending(record *store.SessionKeepS3Record, dest store.KeepS3Destination) {
+	if record.Bucket == dest.Bucket && record.Prefix == dest.Prefix {
+		return
+	}
+	for i, existing := range record.Manifest.PendingCleanup {
+		if existing.Bucket == dest.Bucket && existing.Prefix == dest.Prefix {
+			record.Manifest.PendingCleanup[i] = dest
+			return
+		}
+	}
+	record.Manifest.PendingCleanup = append(record.Manifest.PendingCleanup, dest)
+}
+
+// Persist successful removals so failed cleanup is retried without losing its destination.
+func drainKeepS3Pending(ctx context.Context, saved *store.SessionKeepS3Record, executor core.CommandExecutor) error {
+	var remaining []store.KeepS3Destination
+	var errs []error
+	for _, dest := range saved.Manifest.PendingCleanup {
+		if err := deleteKeepS3Destination(ctx, dest, executor); err != nil {
+			remaining = append(remaining, dest)
+			errs = append(errs, fmt.Errorf("delete EC2 keep S3 prefix s3://%s/%s: %w", dest.Bucket, dest.Prefix, err))
+		}
+	}
+	if len(remaining) != len(saved.Manifest.PendingCleanup) {
+		saved.Manifest.PendingCleanup = remaining
+		if err := store.SaveSessionKeepS3(saved); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (c *Controller) DeleteSessionKeepFromS3(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
 	saved, err := store.LoadSessionKeepS3(sessionID)
 	if err != nil || saved == nil {
 		return err
 	}
-	if err := deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(executor)); err != nil {
+	executor = ec2KeepS3Executor(executor)
+	if err := drainKeepS3Pending(ctx, saved, executor); err != nil {
+		return err
+	}
+	if err := deleteKeepS3Destination(ctx, keepS3RecordDestination(saved), executor); err != nil {
 		return fmt.Errorf("delete EC2 keep S3 prefix s3://%s/%s: %w", saved.Bucket, saved.Prefix, err)
 	}
 	return store.DeleteSessionKeepS3(sessionID)
 }
 
 func deleteKeepS3Record(ctx context.Context, saved *store.SessionKeepS3Record, executor core.CommandExecutor) error {
-	credentials, err := ec2KeepS3Hooks.exportCredentials(ctx, saved.AwsProfile, executor)
+	return deleteKeepS3Destination(ctx, keepS3RecordDestination(saved), executor)
+}
+
+func deleteKeepS3Destination(ctx context.Context, dest store.KeepS3Destination, executor core.CommandExecutor) error {
+	credentials, err := ec2KeepS3Hooks.exportCredentials(ctx, dest.AwsProfile, executor)
 	if err != nil {
 		return err
 	}
-	expectedOwner := ""
-	if saved.IsDefaultBucket {
-		expectedOwner = saved.Account
+	owner := ""
+	if dest.IsDefaultBucket {
+		owner = dest.Account
 	}
-	s3 := ec2KeepS3Client(saved.Region, credentials, expectedOwner)
-	uploads, err := s3.ListMultipartUploads(ctx, saved.Bucket, saved.Prefix)
-	if err != nil && !isMissingKeepS3Bucket(err) {
+	s3 := ec2KeepS3Client(dest.Region, credentials, owner)
+	uploads, err := s3.ListMultipartUploads(ctx, dest.Bucket, dest.Prefix)
+	if isMissingKeepS3Bucket(err) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	for _, upload := range uploads {
-		if err := s3.AbortMultipartUpload(ctx, saved.Bucket, upload.Key, upload.UploadID); err != nil && !isMissingKeepS3Bucket(err) {
+		if err := s3.AbortMultipartUpload(ctx, dest.Bucket, upload.Key, upload.UploadID); err != nil && !isMissingKeepS3Bucket(err) {
 			return err
 		}
 	}
-	keys, err := s3.ListObjectsV2(ctx, saved.Bucket, saved.Prefix)
-	if err != nil && !isMissingKeepS3Bucket(err) {
+	versioning, err := s3.GetBucketVersioning(ctx, dest.Bucket)
+	if isMissingKeepS3Bucket(err) {
+		return nil
+	}
+	if err == nil && (versioning == "Enabled" || versioning == "Suspended") || isAccessDeniedKeepS3(err) {
+		denied := isAccessDeniedKeepS3(err)
+		versions, listErr := s3.ListObjectVersions(ctx, dest.Bucket, dest.Prefix)
+		if isMissingKeepS3Bucket(listErr) {
+			return nil
+		}
+		if listErr == nil {
+			if denied {
+				unversioned := true
+				for _, v := range versions {
+					if v.IsDeleteMarker || (v.VersionID != "" && v.VersionID != "null") {
+						unversioned = false
+						break
+					}
+				}
+				if unversioned {
+					for i := range versions {
+						versions[i].VersionID = ""
+					}
+				}
+			}
+			if err := s3.DeleteObjectVersions(ctx, dest.Bucket, versions); err != nil && !isMissingKeepS3Bucket(err) {
+				return err
+			}
+			return nil
+		}
+		if !denied || !isAccessDeniedKeepS3(listErr) {
+			return listErr
+		}
+		slog.Warn("could not inspect EC2 keep S3 bucket versioning", "bucket", dest.Bucket, "prefix", dest.Prefix)
+	} else if err != nil {
 		return err
 	}
-	if len(keys) > 0 {
-		if err := s3.DeleteObjects(ctx, saved.Bucket, keys); err != nil && !isMissingKeepS3Bucket(err) {
-			return err
-		}
+	keys, err := s3.ListObjectsV2(ctx, dest.Bucket, dest.Prefix)
+	if isMissingKeepS3Bucket(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := s3.DeleteObjects(ctx, dest.Bucket, keys); err != nil && !isMissingKeepS3Bucket(err) {
+		return err
 	}
 	return nil
+}
+
+func isAccessDeniedKeepS3(err error) bool {
+	var s3Err *core.S3Error
+	return errors.As(err, &s3Err) && (s3Err.Status == http.StatusForbidden || s3Err.Code == "AccessDenied")
 }
 
 func isMissingKeepS3Bucket(err error) bool {
@@ -801,7 +955,9 @@ func (c *Controller) deleteSessionKeepS3BestEffort(ctx context.Context, sessionI
 	if saved == nil {
 		return
 	}
-	if err := deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(executor)); err != nil {
+	cleanupErr := drainKeepS3Pending(ctx, saved, ec2KeepS3Executor(executor))
+	cleanupErr = errors.Join(cleanupErr, deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(executor)))
+	if err := cleanupErr; err != nil {
 		slog.Warn("could not delete EC2 keep S3 prefix", "session_id", sessionID, "operation", operation, "prefix", fmt.Sprintf("s3://%s/%s", saved.Bucket, saved.Prefix), "error", err)
 	}
 	if err := store.DeleteSessionKeepS3(sessionID); err != nil {
@@ -824,7 +980,8 @@ func (c *Controller) CleanupSessionKeepS3AfterMove(ctx context.Context, sessionI
 			return nil
 		}
 	}
-	deleteErr := deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(executor))
+	deleteErr := drainKeepS3Pending(ctx, saved, ec2KeepS3Executor(executor))
+	deleteErr = errors.Join(deleteErr, deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(executor)))
 	if deleteErr != nil {
 		deleteErr = fmt.Errorf("delete EC2 keep S3 prefix s3://%s/%s: %w", saved.Bucket, saved.Prefix, deleteErr)
 	}

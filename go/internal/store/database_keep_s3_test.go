@@ -48,6 +48,7 @@ func TestSessionKeepS3Persistence(t *testing.T) {
 	record.AwsProfile = &profile
 	record.IsDefaultBucket = true
 	record.UpdatedAtMs = 2
+	record.Manifest.PendingCleanup = []KeepS3Destination{{Bucket: "previous", Prefix: "prefix/", Region: "region", AwsProfile: &profile}}
 	record.Manifest.Files = []KeepS3ManifestFile{{Path: "a", Size: 42, MtimeNs: 7, Inode: 9, SHA256: "sha", ETag: "etag"}}
 	schemaTestMust(t, SaveSessionKeepS3(&record))
 	got, err = LoadSessionKeepS3(owner.ID)

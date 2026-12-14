@@ -24,14 +24,14 @@ import (
 
 func TestKeepS3Scan(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "keep")
-	files, err := keepS3Scan(context.Background(), dir, nil)
+	files, _, err := keepS3Scan(context.Background(), dir, nil)
 	if err != nil || len(files) != 0 {
 		t.Fatalf("missing: %v %v", files, err)
 	}
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	files, err = keepS3Scan(context.Background(), dir, nil)
+	files, _, err = keepS3Scan(context.Background(), dir, nil)
 	if err != nil || len(files) != 0 {
 		t.Fatalf("empty: %v %v", files, err)
 	}
@@ -39,13 +39,13 @@ func TestKeepS3Scan(t *testing.T) {
 	if err := os.WriteFile(file, []byte("one"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	files, err = keepS3Scan(context.Background(), dir, nil)
+	files, _, err = keepS3Scan(context.Background(), dir, nil)
 	if err != nil || len(files) != 1 {
 		t.Fatalf("scan: %v %v", files, err)
 	}
 	known := []core.KeepS3KnownFile{files[0]}
 	known[0].SHA256 = "cached"
-	files, err = keepS3Scan(context.Background(), dir, known)
+	files, _, err = keepS3Scan(context.Background(), dir, known)
 	if err != nil || files[0].SHA256 != "cached" {
 		t.Fatalf("cache: %v %v", files, err)
 	}
@@ -53,22 +53,23 @@ func TestKeepS3Scan(t *testing.T) {
 	if err := os.Chtimes(file, later, later); err != nil {
 		t.Fatal(err)
 	}
-	files, err = keepS3Scan(context.Background(), dir, known)
+	files, _, err = keepS3Scan(context.Background(), dir, known)
 	if err != nil || files[0].SHA256 == "cached" {
 		t.Fatalf("rehash: %v %v", files, err)
 	}
 	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	files, err = keepS3Scan(context.Background(), dir, nil)
+	files, _, err = keepS3Scan(context.Background(), dir, nil)
 	if err != nil || len(files) != 1 {
 		t.Fatalf("fifo: %v %v", files, err)
 	}
 	if err := os.Symlink(file, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keepS3Scan(context.Background(), dir, nil); err == nil {
-		t.Fatal("accepted symlink")
+	files, skipped, err := keepS3Scan(context.Background(), dir, nil)
+	if err != nil || skipped != 1 || len(files) != 1 {
+		t.Fatalf("symlink scan: %v %d %v", files, skipped, err)
 	}
 }
 
@@ -243,7 +244,7 @@ func TestKeepS3Symlinks(t *testing.T) {
 			if _, err := core.ResolveSessionKeepDir(cwd, "session"); err == nil {
 				t.Fatal("accepted symlink")
 			}
-			if _, err := keepS3Scan(context.Background(), filepath.Join(cwd, ".mj", "keep", "session"), nil); err == nil {
+			if _, _, err := keepS3Scan(context.Background(), filepath.Join(cwd, ".mj", "keep", "session"), nil); err == nil {
 				t.Fatal("scan followed keep path symlink")
 			}
 		})
@@ -262,8 +263,12 @@ func TestKeepS3Symlinks(t *testing.T) {
 			if err := os.Symlink(target, filepath.Join(dir, "link")); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := keepS3Scan(context.Background(), dir, nil); err == nil {
-				t.Fatal("scan accepted symlink")
+			if err := os.WriteFile(filepath.Join(dir, "regular"), []byte("ok"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			files, skipped, err := keepS3Scan(context.Background(), dir, nil)
+			if err != nil || skipped != 1 || len(files) != 1 || files[0].Path != "regular" {
+				t.Fatalf("scan: %v %d %v", files, skipped, err)
 			}
 			if _, err := keepS3Upload(context.Background(), dir, []core.KeepS3UploadItem{{Path: "link", URL: "http://keep.test"}}); err == nil {
 				t.Fatal("upload accepted symlink")
@@ -346,7 +351,7 @@ func TestKeepS3ScanChangedContentWithRestoredMtime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := keepS3Scan(context.Background(), dir, nil)
+	first, _, err := keepS3Scan(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +370,7 @@ func TestKeepS3ScanChangedContentWithRestoredMtime(t *testing.T) {
 	if err := os.Chtimes(name, original.ModTime(), original.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	second, err := keepS3Scan(context.Background(), dir, first)
+	second, _, err := keepS3Scan(context.Background(), dir, first)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +381,7 @@ func TestKeepS3ScanChangedContentWithRestoredMtime(t *testing.T) {
 	if err := os.Chmod(name, 0700); err != nil {
 		t.Fatal(err)
 	}
-	third, err := keepS3Scan(context.Background(), dir, second)
+	third, _, err := keepS3Scan(context.Background(), dir, second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +403,7 @@ func TestKeepS3ScanPageOrder(t *testing.T) {
 	var names []string
 	after := ""
 	for {
-		files, truncated, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
+		files, truncated, _, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -422,7 +427,7 @@ func TestKeepS3MultipartWindows(t *testing.T) {
 	if err := os.WriteFile(name, []byte("abcdef"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	files, err := keepS3Scan(t.Context(), dir, nil)
+	files, _, err := keepS3Scan(t.Context(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

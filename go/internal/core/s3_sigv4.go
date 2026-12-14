@@ -459,13 +459,97 @@ func (c *S3Client) ListMultipartUploads(ctx context.Context, bucket, prefix stri
 		keyMarker, idMarker = v.NextKey, v.NextID
 	}
 }
+
+type S3ObjectVersion struct {
+	Key            string
+	VersionID      string
+	IsDeleteMarker bool
+}
+
+func (c *S3Client) GetBucketVersioning(ctx context.Context, bucket string) (string, error) {
+	data, err := c.request(ctx, http.MethodGet, bucket, "", url.Values{"versioning": {""}}, nil, false)
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		XMLName xml.Name `xml:"VersioningConfiguration"`
+		Status  string   `xml:"Status"`
+	}
+	if xml.Unmarshal(data, &result) != nil || (result.Status != "" && result.Status != "Enabled" && result.Status != "Suspended") {
+		return "", errors.New("invalid S3 versioning response")
+	}
+	return result.Status, nil
+}
+
+func (c *S3Client) ListObjectVersions(ctx context.Context, bucket, prefix string) ([]S3ObjectVersion, error) {
+	var result []S3ObjectVersion
+	key, id := "", ""
+	seen := map[struct{ key, id string }]bool{}
+	for {
+		query := url.Values{"versions": {""}, "prefix": {prefix}}
+		if key != "" {
+			query.Set("key-marker", key)
+		}
+		if id != "" {
+			query.Set("version-id-marker", id)
+		}
+		data, err := c.request(ctx, http.MethodGet, bucket, "", query, nil, false)
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			XMLName  xml.Name `xml:"ListVersionsResult"`
+			Versions []struct {
+				Key string `xml:"Key"`
+				ID  string `xml:"VersionId"`
+			} `xml:"Version"`
+			Markers []struct {
+				Key string `xml:"Key"`
+				ID  string `xml:"VersionId"`
+			} `xml:"DeleteMarker"`
+			Truncated bool   `xml:"IsTruncated"`
+			NextKey   string `xml:"NextKeyMarker"`
+			NextID    string `xml:"NextVersionIdMarker"`
+		}
+		if xml.Unmarshal(data, &page) != nil {
+			return nil, errors.New("invalid S3 version list response")
+		}
+		for _, v := range page.Versions {
+			result = append(result, S3ObjectVersion{Key: v.Key, VersionID: v.ID})
+		}
+		for _, v := range page.Markers {
+			result = append(result, S3ObjectVersion{Key: v.Key, VersionID: v.ID, IsDeleteMarker: true})
+		}
+		if !page.Truncated {
+			return result, nil
+		}
+		next := struct{ key, id string }{page.NextKey, page.NextID}
+		if next.key == "" || next.key < key || (next.key == key && next.id == id) || seen[next] {
+			return nil, errors.New("invalid S3 version list marker")
+		}
+		seen[next] = true
+		key, id = next.key, next.id
+	}
+}
+
 func (c *S3Client) DeleteObjects(ctx context.Context, bucket string, keys []string) error {
-	for len(keys) > 0 {
-		n := min(1000, len(keys))
+	versions := make([]S3ObjectVersion, 0, len(keys))
+	for _, key := range keys {
+		versions = append(versions, S3ObjectVersion{Key: key})
+	}
+	return c.DeleteObjectVersions(ctx, bucket, versions)
+}
+func (c *S3Client) DeleteObjectVersions(ctx context.Context, bucket string, versions []S3ObjectVersion) error {
+	for len(versions) > 0 {
+		n := min(1000, len(versions))
 		var b strings.Builder
 		b.WriteString("<Delete><Quiet>true</Quiet>")
-		for _, key := range keys[:n] {
-			b.WriteString("<Object><Key>" + s3xml(key) + "</Key></Object>")
+		for _, item := range versions[:n] {
+			b.WriteString("<Object><Key>" + s3xml(item.Key) + "</Key>")
+			if item.VersionID != "" {
+				b.WriteString("<VersionId>" + s3xml(item.VersionID) + "</VersionId>")
+			}
+			b.WriteString("</Object>")
 		}
 		b.WriteString("</Delete>")
 		data, e := c.request(ctx, http.MethodPost, bucket, "", url.Values{"delete": {""}}, []byte(b.String()), true)
@@ -483,7 +567,7 @@ func (c *S3Client) DeleteObjects(ctx context.Context, bucket string, keys []stri
 		if len(v.Errors) > 0 {
 			return errors.New("S3 failed to delete one or more objects")
 		}
-		keys = keys[n:]
+		versions = versions[n:]
 	}
 	return nil
 }

@@ -302,3 +302,48 @@ func TestS3ResolveBucketRegion(t *testing.T) {
 		})
 	}
 }
+
+func TestS3SigV4Versions(t *testing.T) {
+	var deleted string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Has("versioning"):
+			_, _ = io.WriteString(w, `<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>`)
+		case r.URL.Query().Has("versions"):
+			if r.URL.Query().Get("key-marker") == "" {
+				_, _ = io.WriteString(w, `<ListVersionsResult><IsTruncated>true</IsTruncated><NextKeyMarker>a</NextKeyMarker><NextVersionIdMarker>v1</NextVersionIdMarker><Version><Key>a</Key><VersionId>v1</VersionId></Version></ListVersionsResult>`)
+			} else {
+				if r.URL.Query().Get("version-id-marker") != "v1" {
+					t.Error("missing version marker")
+				}
+				_, _ = io.WriteString(w, `<ListVersionsResult><DeleteMarker><Key>a</Key><VersionId>v2</VersionId></DeleteMarker></ListVersionsResult>`)
+			}
+		case r.URL.Query().Has("delete"):
+			body, _ := io.ReadAll(r.Body)
+			sum := md5.Sum(body)
+			if r.Header.Get("Content-Md5") != base64.StdEncoding.EncodeToString(sum[:]) {
+				t.Error("missing content MD5")
+			}
+			deleted = string(body)
+			_, _ = io.WriteString(w, `<DeleteResult/>`)
+		default:
+			t.Error("unexpected request")
+		}
+	}))
+	defer srv.Close()
+	c := S3Client{Region: "us-east-1", Endpoint: srv.URL, Credentials: S3Credentials{AccessKeyID: "key", SecretAccessKey: "secret"}}
+	status, err := c.GetBucketVersioning(t.Context(), "bucket")
+	if err != nil || status != "Enabled" {
+		t.Fatalf("%s %v", status, err)
+	}
+	versions, err := c.ListObjectVersions(t.Context(), "bucket", "a")
+	if err != nil || len(versions) != 2 || !versions[1].IsDeleteMarker {
+		t.Fatalf("%+v %v", versions, err)
+	}
+	if err := c.DeleteObjectVersions(t.Context(), "bucket", versions); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(deleted, "<VersionId>v1</VersionId>") || !strings.Contains(deleted, "<VersionId>v2</VersionId>") {
+		t.Fatal(deleted)
+	}
+}

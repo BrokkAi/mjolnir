@@ -17,8 +17,18 @@ type KeepS3ManifestFile struct {
 	ETag       string `json:"etag,omitempty"`
 }
 
+type KeepS3Destination struct {
+	Bucket          string  `json:"bucket"`
+	Prefix          string  `json:"prefix"`
+	Region          string  `json:"region"`
+	Account         string  `json:"account,omitempty"`
+	AwsProfile      *string `json:"aws_profile,omitempty"`
+	IsDefaultBucket bool    `json:"is_default_bucket,omitempty"`
+}
+
 type KeepS3Manifest struct {
-	Files []KeepS3ManifestFile `json:"files"`
+	PendingCleanup []KeepS3Destination  `json:"pending_cleanup,omitempty"`
+	Files          []KeepS3ManifestFile `json:"files"`
 }
 
 type SessionKeepS3Record struct {

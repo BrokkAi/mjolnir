@@ -46,6 +46,8 @@ type fakeKeepS3Upload struct {
 }
 
 type fakeKeepS3Bucket struct {
+	versioned         bool
+	versions          []core.S3ObjectVersion
 	publicAccessBlock string
 	encryption        string
 	lifecycle         string
@@ -64,6 +66,8 @@ type fakeKeepS3Server struct {
 	head404         bool
 	createResult    string
 	list500         bool
+	versionDenied   bool
+	versionsDenied  bool
 	download500     map[string]bool
 	corruptDownload map[string]bool
 	nextUpload      int
@@ -360,6 +364,32 @@ func (f *fakeKeepS3Server) serveBucket(w http.ResponseWriter, r *http.Request, n
 		bucket.lifecycle = string(body)
 	case r.Method == http.MethodPut && query.Has("tagging"):
 		bucket.tagging = string(body)
+	case r.Method == http.MethodGet && query.Has("versioning"):
+		if f.versionDenied {
+			fakeKeepS3Error(w, http.StatusForbidden, "AccessDenied")
+			return
+		}
+		if bucket.versioned {
+			_, _ = io.WriteString(w, "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+		} else {
+			_, _ = io.WriteString(w, "<VersioningConfiguration/>")
+		}
+	case r.Method == http.MethodGet && query.Has("versions"):
+		if f.versionsDenied {
+			fakeKeepS3Error(w, http.StatusForbidden, "AccessDenied")
+			return
+		}
+		_, _ = io.WriteString(w, "<ListVersionsResult>")
+		for _, v := range bucket.versions {
+			if strings.HasPrefix(v.Key, query.Get("prefix")) {
+				tag := "Version"
+				if v.IsDeleteMarker {
+					tag = "DeleteMarker"
+				}
+				_, _ = fmt.Fprintf(w, "<%s><Key>%s</Key><VersionId>%s</VersionId></%s>", tag, v.Key, v.VersionID, tag)
+			}
+		}
+		_, _ = io.WriteString(w, "</ListVersionsResult>")
 	case r.Method == http.MethodGet && query.Has("uploads"):
 		if f.list500 {
 			fakeKeepS3Error(w, http.StatusInternalServerError, "InternalError")
@@ -375,7 +405,8 @@ func (f *fakeKeepS3Server) serveBucket(w http.ResponseWriter, r *http.Request, n
 	case r.Method == http.MethodPost && query.Has("delete"):
 		var deletion struct {
 			Objects []struct {
-				Key string `xml:"Key"`
+				Key       string `xml:"Key"`
+				VersionID string `xml:"VersionId"`
 			} `xml:"Object"`
 		}
 		if xml.Unmarshal(body, &deletion) != nil {
@@ -383,6 +414,9 @@ func (f *fakeKeepS3Server) serveBucket(w http.ResponseWriter, r *http.Request, n
 			return
 		}
 		for _, object := range deletion.Objects {
+			if object.VersionID != "" {
+				bucket.versions = slices.DeleteFunc(bucket.versions, func(v core.S3ObjectVersion) bool { return v.Key == object.Key && v.VersionID == object.VersionID })
+			}
 			delete(bucket.objects, object.Key)
 			delete(bucket.etags, object.Key)
 		}
@@ -1438,5 +1472,219 @@ func TestEc2KeepS3BatchesRenewCredentialsAndURLs(t *testing.T) {
 		if err != nil || !bytes.Equal(data, want) {
 			t.Fatalf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestEc2KeepS3FirstFailedSyncTracksCleanup(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["a"] = []byte("first")
+	f.relay.data["b"] = []byte("second")
+	f.relay.failPath = "b"
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected failed upload")
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 0 {
+		t.Fatalf("placeholder %+v %v", saved, err)
+	}
+	if len(f.fake.snapshotBucket(f.bucket).objects) != 1 {
+		t.Fatal("expected one partially uploaded blob")
+	}
+	calls := 0
+	oldRestore := ec2KeepS3Hooks.restoreViaWorker
+	ec2KeepS3Hooks.restoreViaWorker = func(*core.TargetsTargetLocator, string, []byte, core.CommandExecutor) error {
+		calls++
+		return errors.New("unexpected restore")
+	}
+	if err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, filepath.Join(t.TempDir(), "keep"), nil); err != nil || calls != 0 {
+		t.Fatalf("placeholder restore: %v, calls=%d", err, calls)
+	}
+	ec2KeepS3Hooks.restoreViaWorker = oldRestore
+
+	if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved != nil || len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+		t.Fatalf("cleanup %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3FailedDestinationChangeTracksBoth(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["a"] = []byte("old a")
+	f.relay.data["b"] = []byte("old b")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.createBucket("other")
+	location := "s3://other/prefix/"
+	f.template.ContainerTemplate.KeepBucket = &location
+	f.controller.Config.Targets["spot"] = f.template
+	f.relay.data["a"] = []byte("new a")
+	f.relay.data["b"] = []byte("new b")
+	f.relay.failPath = "b"
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected failed upload")
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || saved.Bucket != f.bucket || len(saved.Manifest.PendingCleanup) != 1 {
+		t.Fatalf("saved %+v %v", saved, err)
+	}
+	dest := filepath.Join(t.TempDir(), "keep")
+	ec2KeepS3Hooks.restoreViaWorker = func(_ *core.TargetsTargetLocator, _ string, body []byte, _ core.CommandExecutor) error {
+		var spec checkpoint.KeepS3RestoreSpec
+		if err := json.Unmarshal(body, &spec); err != nil {
+			return err
+		}
+		return checkpoint.RestoreKeepS3(t.Context(), &spec, f.fake.server.Client())
+	}
+	if err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, dest, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "a")); err != nil || string(b) != "old a" {
+		t.Fatalf("restore %s %v", b, err)
+	}
+	if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.fake.snapshotBucket(f.bucket).objects) != 0 || len(f.fake.snapshotBucket("other").objects) != 0 {
+		t.Fatal("partial destination remains")
+	}
+}
+
+func TestEc2KeepS3EmptyRetryKeepsCleanupRecord(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["a"] = []byte("data")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	delete(f.relay.data, "a")
+	f.fake.list500 = true
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected cleanup failure")
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 0 {
+		t.Fatalf("saved %+v %v", saved, err)
+	}
+	f.fake.list500 = false
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved != nil || len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+		t.Fatalf("cleanup %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3DuplicateRetriesUnchangedPath(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["a.txt"] = []byte("same")
+	f.relay.data["b.txt"] = []byte("same")
+	f.relay.changed["a.txt"] = true
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].Path != "b.txt" || f.relay.uploadCalls != 2 {
+		t.Fatalf("saved %+v calls %d err %v", saved, f.relay.uploadCalls, err)
+	}
+}
+
+func TestEc2KeepS3DeletesVersionsAndDeleteMarkers(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.fake.createBucket(f.bucket)
+	bucket := f.fake.buckets[f.bucket]
+	bucket.versioned = true
+	bucket.versions = []core.S3ObjectVersion{{Key: f.session.ID + "/x", VersionID: "v1"}, {Key: f.session.ID + "/x", VersionID: "v2"}, {Key: f.session.ID + "/x", VersionID: "v3", IsDeleteMarker: true}, {Key: "unrelated/x", VersionID: "outside"}}
+	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(bucket.versions) != 1 || bucket.versions[0].VersionID != "outside" {
+		t.Fatalf("versions remain: %+v", bucket.versions)
+	}
+}
+
+func TestEc2KeepS3VersioningPermissionPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name                                               string
+		versioned, denyVersioning, denyVersions, wantError bool
+	}{
+		{"fallback", false, true, true, false}, {"known versioned", true, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			f.fake.createBucket(f.bucket)
+			f.fake.buckets[f.bucket].versioned = tc.versioned
+			f.fake.versionDenied = tc.denyVersioning
+			f.fake.versionsDenied = tc.denyVersions
+			f.fake.putObject(f.bucket, f.session.ID+"/x", []byte("data"))
+			if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true}); err != nil {
+				t.Fatal(err)
+			}
+			err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("delete: %v", err)
+			}
+			record, err := store.LoadSessionKeepS3(f.session.ID)
+			if err != nil || ((record != nil) != tc.wantError) {
+				t.Fatalf("record %+v %v", record, err)
+			}
+		})
+	}
+}
+
+func TestEc2KeepS3PendingCleanupRetriedAfterPromotion(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["a"] = []byte("old")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.createBucket("other")
+	location := "s3://other/prefix/"
+	f.template.ContainerTemplate.KeepBucket = &location
+	f.controller.Config.Targets["spot"] = f.template
+	f.relay.data["a"] = []byte("new")
+	f.relay.afterUpload = func() { f.fake.list500 = true }
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || saved.Bucket != "other" || len(saved.Manifest.PendingCleanup) != 1 || saved.Manifest.PendingCleanup[0].Bucket != f.bucket {
+		t.Fatalf("pending %+v %v", saved, err)
+	}
+	f.fake.list500 = false
+	f.relay.afterUpload = nil
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.PendingCleanup) != 0 || len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+		t.Fatalf("after retry %+v %v", saved, err)
 	}
 }
