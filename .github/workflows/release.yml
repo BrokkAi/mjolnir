@@ -1,9 +1,9 @@
 name: GitHub Release
 
 # Releases Mjolnir, which is the Go build under go/. A run checks the tagged
-# commit, packages it on a Linux, a macOS and a Windows runner, moves an
-# install of the last Rust release to the new Linux archive, and only then
-# publishes. RELEASING.md describes each mode.
+# commit, packages it on a Linux, a macOS and a Windows runner, upgrades a
+# 3.1.0 install to the new Linux archive, and only then publishes.
+# RELEASING.md describes each mode.
 
 on:
   push:
@@ -26,8 +26,8 @@ on:
         description: >-
           Non-publishing preflight for this proposed tag on preflight_commit.
           Runs CI, builds every archive, the npm tarballs and both image
-          architectures, moves a Rust install to the result, then uploads only
-          short-lived Actions artifacts.
+          architectures, upgrades a 3.1.0 install to the result, then uploads
+          only short-lived Actions artifacts.
         type: string
         default: ''
       preflight_commit:
@@ -494,8 +494,8 @@ jobs:
   # The Rust side is pinned: v3.1.0 is the last release that carries a Rust
   # build, every later release is this workflow's Go build, and the installs
   # this gate speaks for run that release or an older one.
-  switch-from-rust:
-    name: Move a Rust install to this release
+  upgrade-from-3-1-0:
+    name: Upgrade from 3.1.0
     needs: [verify-version, import, build-linux]
     # Runs whenever this run has the archives; a reused archive counts as built.
     if: >-
@@ -514,7 +514,7 @@ jobs:
         with:
           name: archive-x86_64-unknown-linux-gnu
           path: switch
-      - name: Download the last Rust release's x86_64 Linux archive
+      - name: Download the 3.1.0 x86_64 Linux archive
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -527,7 +527,7 @@ jobs:
       # rest of the check, which takes under a minute locally. The Rust
       # archive is unpacked in its own directory: a preflight of the tag
       # v3.1.0 would otherwise unpack both builds into one.
-      - name: Hand one store from the Rust release to this release, one way
+      - name: Upgrade a 3.1.0 install to this release
         id: switch
         timeout-minutes: 35
         working-directory: switch
@@ -541,11 +541,11 @@ jobs:
           shasum -a 256 -c "$new.tar.gz.sha256"
           tar xzf "$new.tar.gz"
           python3 ../tests/e2e/implementation_switch.py --rust "rust/$rust" --go "$new"
-      - name: Keep the switch check's artifacts
+      - name: Keep the upgrade check's artifacts
         if: failure() && steps.switch.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
-          name: switch-from-rust
+          name: upgrade-from-3-1-0
           path: ${{ runner.temp }}/switch-artifacts
           if-no-files-found: ignore
 
@@ -641,7 +641,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [ci, ci-macos, ci-windows, checks, verify-version, import, build-linux, build-macos, build-windows, switch-from-rust, package-npm, desktop-installers, publish-daemon-image]
+    needs: [ci, ci-macos, ci-windows, checks, verify-version, import, build-linux, build-macos, build-windows, upgrade-from-3-1-0, package-npm, desktop-installers, publish-daemon-image]
     # A normal release needs CI, its image, every archive and the gate. A
     # backfill skips CI and every part that already exists, but each archive
     # it planned must have been built, and the gate must have passed whenever
@@ -652,7 +652,7 @@ jobs:
       (needs.build-linux.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.build), 'linux')) &&
       (needs.build-macos.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.build), 'macos')) &&
       (needs.build-windows.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.build), 'windows')) &&
-      (needs.switch-from-rust.result == 'success' || needs.verify-version.outputs.gate != 'true') &&
+      (needs.upgrade-from-3-1-0.result == 'success' || needs.verify-version.outputs.gate != 'true') &&
       (inputs.preflight_tag == '' || needs.package-npm.result == 'success')
     runs-on: ubuntu-latest
     permissions:
