@@ -251,7 +251,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰────────────                                                                                                │
 ╭ Sessions ──                                                                                                │
 │ Create   Op  ╭ × Workspaces · Delete ──────────────────────────────────────────────────────╮               │
-│              │Deleting workspace… Esc closes this dialog; deletion continues.              │               │
+│              │Deleting workspace…                                                          │               │
 │  Priority —  │Delete "Beta"?                                             Cancel            │               │
 │              │                                                           Delete workspace  │               │
 │No sessions   │Suspend or close open sessions first.                                        │               │

@@ -560,29 +560,20 @@ func spawnWorkspaceRename(
 	)
 }
 
-func spawnWorkspaceClose(generation uint64, workspaceID string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnDashboardTask(func(ctx context.Context) {
-		closingWorkspaceID := workspaceID
-		// The close is its own task: aborting this one stops only the
-		// report, as dropping a Rust JoinHandle does not abort its task.
-		work := core.Spawn(func() taskAnswer[struct{}] {
-			closeCtx := context.Background()
-			value, err := actionHTTPRequest(closeCtx, ConnectOrStart, func(api *client.HttpDaemonClient) (struct{}, error) {
-				return unit(api.CloseWorkspace(closeCtx, workspaceID))
+func spawnWorkspaceClose(generation uint64, workspaceID string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) *dashboardTask {
+	return spawnWorkspaceManagementOperation(generation, l10n.T("Deleting workspace…"), updates, &tracker,
+		func(ctx context.Context) (workspaceManagementResult, error) {
+			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (workspaceManagementResult, error) {
+				if err := api.CloseWorkspace(ctx, workspaceID); err != nil {
+					return workspaceManagementResult{}, err
+				}
+				entries, err := loadWorkspaceManagementEntries(ctx, api)
+				if err != nil {
+					return workspaceManagementResult{}, err
+				}
+				return workspaceManagementResult{entries: &entries, deletedWorkspaceID: &workspaceID}, nil
 			})
-			return taskAnswer[struct{}]{value: value, err: err}
 		})
-		answer, joinErr := work.Join(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		_, err := blockingResult("closing workspace", answer.value, answer.err, joinErr)
-		report[dashboardIoUpdate]("closing workspace", updates, dashboardIoUpdateWorkspaceClosed{
-			generation:  generation,
-			workspaceID: closingWorkspaceID,
-			err:         err,
-		})
-	})
 }
 
 func spawnWorkspaceDraftRecovery(

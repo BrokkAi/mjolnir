@@ -1727,7 +1727,7 @@
     "Delete workspace": "Eliminar el espacio de trabajo",
     "Delete workspace…": "Eliminar el espacio de trabajo…",
     "Delete…": "Eliminar…",
-    "Deleting workspace… Esc closes this dialog; deletion continues.": "Eliminando el espacio de trabajo… Esc cierra este diálogo; la eliminación continúa.",
+    "Deleting workspace…": "Eliminando el espacio de trabajo…",
     "Delivery may already have occurred. Retrying can deliver the prompt twice.": "Puede que la entrega ya se haya producido. Reintentar puede entregar el prompt dos veces.",
     "Delivery unconfirmed": "Entrega sin confirmar",
     "Delivery unconfirmed · Esc reviews queued input": "Entrega sin confirmar · Esc revisar la entrada en cola",

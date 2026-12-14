@@ -7146,8 +7146,9 @@
         "internal/tui/workspaces.go"
       ]
     },
-    "Deleting workspace… Esc closes this dialog; deletion continues.": {
+    "Deleting workspace…": {
       "in": [
+        "internal/cli/dashboard_io_spawn.go",
         "internal/tui/workspaces.go"
       ]
     },
