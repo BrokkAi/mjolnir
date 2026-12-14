@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/windows"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestMain(m *testing.M) {
@@ -77,32 +77,32 @@ func TestWindowsSelfRemoveRunningPin(t *testing.T) {
 	}
 }
 
-func TestWindowsSweepRemovesSymlinkNotTarget(t *testing.T) {
+func TestWindowsSweepRemovesLinkNotTarget(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, "root")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(base, "outside")
+	target := filepath.Join(base, "outside", "kept")
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "hel.prepared-stale.exe")
-	if err := os.Symlink(target, link); err != nil {
-		if errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
-			t.Skip("Windows account cannot create symlinks")
-		}
-		t.Fatalf("create symlink: %v", err)
+	if _, err := core.InstallObstructingLink(target, link); err != nil {
+		t.Fatal(err)
 	}
 	if err := sweepWindowsWorkerStagingsLocked(root, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("symlink remains: %v", err)
+		t.Fatalf("link remains: %v", err)
 	}
 	data, err := os.ReadFile(target)
 	if err != nil || string(data) != "keep" {
-		t.Fatalf("symlink target changed: %q, %v", data, err)
+		t.Fatalf("link target changed: %q, %v", data, err)
 	}
 }
 

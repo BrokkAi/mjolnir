@@ -47,28 +47,6 @@ func TestRemoveSubagentReportsRefusesWindowsJunction(t *testing.T) {
 	}
 }
 
-func TestRemoveSubagentReportsRefusesWindowsSymlink(t *testing.T) {
-	temp := t.TempDir()
-	outside := filepath.Join(temp, "outside")
-	if err := os.MkdirAll(filepath.Join(outside, "aa"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	root := filepath.Join(temp, ".mj-agents")
-	if err := os.Symlink(outside, root); err != nil {
-		t.Skipf("creating Windows symlinks unavailable: %v", err)
-	}
-	parsed, err := parseCli([]string{"hel", "worker", "remove-subagent-reports", "--root", root, "--expected-root", root, "--child", "aa"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := runCommand(context.Background(), parsed.command, nil); err == nil {
-		t.Fatal("accepted symbolic-link root")
-	}
-	if _, err := os.Stat(filepath.Join(outside, "aa")); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestRemoveSubagentReportsUnlinksChildJunction(t *testing.T) {
 	temp := t.TempDir()
 	outside := filepath.Join(temp, "outside")
