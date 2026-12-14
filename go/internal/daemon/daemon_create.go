@@ -526,7 +526,7 @@ func prepareChildReportHost(ctx context.Context, request sessiontypes.RegisterSu
 			return childReportPreparation{}, err
 		}
 		if location.locator != nil {
-			err = prepareWindowsBeforeAdmission(ctx, nil, nil, nil, false, func(_ context.Context, executor core.CancellableProcessExecutor) error {
+			err = prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(_ context.Context, executor core.CancellableProcessExecutor) error {
 				return workerstaging.PrepareWindowsCleanupWorker(executor, location.locator)
 			})
 		}

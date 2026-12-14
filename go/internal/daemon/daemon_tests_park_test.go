@@ -610,3 +610,45 @@ func TestConcurrentPOSIXWakesJoinOneLifecycle(t *testing.T) {
 		t.Fatalf("unpark lifecycle ran %d times", got)
 	}
 }
+
+func TestWakeAdmissionWaitDoesNotSpendCallbackDeadline(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("wake admission deadline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	parkedChild(t, t.TempDir(), parkTestChild, parkTestParent, workspace.ID)
+	state := testRuntimeStateLoadingTheStore(t)
+	foreground, refusal := state.sessionGate().TryEnterForeground(parkTestChild, "held for test", core.LifecycleOriginPerson)
+	if refusal != nil {
+		t.Fatalf("foreground = %v", refusal)
+	}
+	var released sync.Once
+	t.Cleanup(func() { released.Do(foreground.Release) })
+	watch, err := state.startOrJoinLifecycle(t.Context(), parkTestChild, lifecycleKindUnpark, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		executor := control.executor().WithDeadline(500 * time.Millisecond)
+		command := core.NewCommandSpec("sh", []string{"-c", "sleep 0.1"}).WithPurpose("wake deadline test")
+		_, err := executor.Execute(&command)
+		if err != nil {
+			return nil, err
+		}
+		return daemonLifecycleResultDone{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	time.Sleep(700 * time.Millisecond)
+	released.Do(foreground.Release)
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), watch); err != nil {
+		t.Fatalf("wake after admission wait: %v", err)
+	}
+}

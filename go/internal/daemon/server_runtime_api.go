@@ -1438,6 +1438,14 @@ type retryableDelegationError struct{ err error }
 func (e *retryableDelegationError) Error() string { return e.err.Error() }
 func (e *retryableDelegationError) Unwrap() error { return e.err }
 
+// Handoff refusals at replay-safe delegation boundaries leave the request queued.
+func retryDelegationAfterHandoff(err error) error {
+	if isUpgradeHandoffRefusal(err) {
+		return &retryableDelegationError{err}
+	}
+	return err
+}
+
 // executeSubagentToolPreparedOutcome is executeSubagentToolPrepared that also
 // returns the action's own error, so a durable caller can tell an answer
 // from an outcome that is not known yet.
@@ -1676,7 +1684,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 			closeErr = a.exports.CloseSubagent(ctx, childSessionID)
 		}
 		if closeErr != nil {
-			return nil, parentUnsealedMoveGuidance(ctx, childSessionID, closeErr)
+			return nil, retryDelegationAfterHandoff(parentUnsealedMoveGuidance(ctx, childSessionID, closeErr))
 		}
 		return jsonvalue.Object{
 			{Key: "child_session_id", Value: childSessionID},
@@ -6024,7 +6032,8 @@ func (a *ApiBackend) WikiRestore(ctx context.Context, request client.WikiRestore
 
 // Rust: `SubagentBackend::start_subagent`.
 func (a *ApiBackend) StartSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
-	return a.exports.SpawnSubagent(ctx, request)
+	record, err := a.exports.SpawnSubagent(ctx, request)
+	return record, retryDelegationAfterHandoff(err)
 }
 
 // Rust: `SubagentBackend::cancel_start`.

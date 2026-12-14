@@ -2522,15 +2522,6 @@ func CancellableProcessExecutorWithTimeout(timeout time.Duration) CancellablePro
 	return CancellableProcessExecutor{cancelled: new(atomic.Bool), deadline: newProcessDeadline(timeout)}
 }
 
-// NewProcessDeadline starts a budget shared by preparation and execution.
-func NewProcessDeadline(timeout time.Duration) *ProcessDeadline { return newProcessDeadline(timeout) }
-
-// WithProcessDeadline shares an existing operation budget.
-func (e CancellableProcessExecutor) WithProcessDeadline(deadline *ProcessDeadline) CancellableProcessExecutor {
-	e.deadline = deadline
-	return e
-}
-
 // WithDeadline bounds an existing flag-based executor with a deadline, so a
 // wedged child becomes a reported failure instead of running forever.
 func (e CancellableProcessExecutor) WithDeadline(timeout time.Duration) CancellableProcessExecutor {

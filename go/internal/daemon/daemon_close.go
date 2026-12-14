@@ -1479,7 +1479,7 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 		return err
 	}
 	for i := range hosts {
-		err = prepareWindowsBeforeAdmission(ctx, nil, nil, nil, true, func(_ context.Context, executor core.CancellableProcessExecutor) error {
+		err = prepareWindowsBeforeAdmission(ctx, nil, nil, 0, true, func(_ context.Context, executor core.CancellableProcessExecutor) error {
 			return workerstaging.PrepareWindowsCleanupWorker(executor, &hosts[i])
 		})
 		if err != nil {

@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"reflect"
 	"sync/atomic"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -148,8 +148,12 @@ func loadPreparedCreateController(ctx context.Context, sessionID string, hosts w
 	return &loaded, nil
 }
 
+func windowsPreparationHandoffRefusal() error {
+	return core.RefusalPreconditionf("daemon upgrade is in progress; retry after the upgrade").WithCode(core.HandoffRefusalCode)
+}
+
 // prepareWindowsBeforeAdmission owns restartable target work until its subprocesses exit.
-func prepareWindowsBeforeAdmission(ctx context.Context, shutdown context.Context, cancelled *atomic.Bool, deadline *core.ProcessDeadline, bestEffort bool, step func(context.Context, core.CancellableProcessExecutor) error) error {
+func prepareWindowsBeforeAdmission(ctx context.Context, shutdown context.Context, cancelled *atomic.Bool, timeout time.Duration, bestEffort bool, step func(context.Context, core.CancellableProcessExecutor) error) error {
 	prepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if shutdown != nil {
@@ -160,7 +164,10 @@ func prepareWindowsBeforeAdmission(ctx context.Context, shutdown context.Context
 	if cancelled == nil {
 		cancelled = new(atomic.Bool)
 	}
-	executor := core.NewCancellableProcessExecutor(cancelled).WithCancellation(prepCtx).WithShutdownCancellation(shutdown).WithProcessDeadline(deadline)
+	executor := core.NewCancellableProcessExecutor(cancelled).WithCancellation(prepCtx).WithShutdownCancellation(shutdown)
+	if timeout > 0 {
+		executor = executor.WithDeadline(timeout)
+	}
 	result, joinErr := core.SpawnBlockingIn(prepCtx, func() error { return step(prepCtx, executor) }).Join(context.Background())
 	handoff := core.UpgradeIsDraining()
 	select {
@@ -169,7 +176,7 @@ func prepareWindowsBeforeAdmission(ctx context.Context, shutdown context.Context
 	default:
 	}
 	if handoff {
-		return core.RefusalPrecondition(l10n.T("daemon upgrade is in progress; retry after the upgrade")).WithCode(core.HandoffRefusalCode)
+		return windowsPreparationHandoffRefusal()
 	}
 	if joinErr != nil {
 		return joinErr

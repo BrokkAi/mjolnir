@@ -4278,7 +4278,6 @@
     "daemon upgrade handoff is underway": "el traspaso de actualización del daemon está en curso",
     "daemon upgrade handoff is waiting; the queued lifecycle request was not started": "hay un traspaso de actualización del daemon en espera; la solicitud de ciclo de vida en cola no se inició",
     "daemon upgrade is in progress; retry after the upgrade": "la actualización del daemon está en curso; vuelve a intentarlo después de la actualización",
-    "daemon upgrade is in progress; retry the wake after the upgrade": "la actualización del daemon está en curso; vuelve a intentar reactivar el subagente después de la actualización",
     "daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record (%s).": "daemon.json registra un daemon de contenedor (pid: 0) sin un registro de propietario daemon-container.json correspondiente (%s).",
     "daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record.": "daemon.json registra un daemon de contenedor (pid: 0) sin un registro de propietario daemon-container.json correspondiente.",
     "dashboard startup task failed: %w": "falló la tarea de inicio del tablero: %w",

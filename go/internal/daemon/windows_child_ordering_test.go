@@ -433,6 +433,10 @@ esac
 	case <-time.After(10 * time.Second):
 		t.Fatal("joined wake did not finish")
 	}
+	notices, err := store.LoadSessionNotices(child.ID)
+	if err != nil || len(notices) != 0 {
+		t.Fatalf("wake handoff notices = %v, %v", notices, err)
+	}
 }
 
 func TestWindowsChildStartRepreparesChangedMachineSSHOptions(t *testing.T) {
@@ -1350,7 +1354,7 @@ esac
 	state := testRuntimeStateLoadingTheStore(t)
 	control := NewLifecycleControl()
 	task := lifecycleTask{state: state, sessionID: child.ID, operationControl: control, cancelled: control.Cancelled}
-	prepared, err := task.prepareUnparkWorker(t.Context(), core.NewProcessDeadline(time.Second))
+	prepared, err := task.prepareUnparkWorker(t.Context(), time.Second)
 	prepared.Close()
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("wake preparation timeout = %v", err)

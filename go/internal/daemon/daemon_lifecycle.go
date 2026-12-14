@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -111,7 +112,7 @@ type lifecycleAdmissionOptions struct {
 // The work borrows its admission: the lifecycle releases it once the work
 // returns. It runs under the context the lifecycle gives it, which carries
 // the operation's worker permit, and not under the requester's.
-type lifecycleWork = func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission, *wakePreparation) (daemonLifecycleResult, error)
+type lifecycleWork = func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission, *controller.PreparedWindowsWake) (daemonLifecycleResult, error)
 
 func moveLifecycleRequest(kind lifecycleKind) core.LifecycleRequest {
 	switch kind {
@@ -137,7 +138,7 @@ func moveLifecycleRequest(kind lifecycleKind) core.LifecycleRequest {
 // Go has no generic closure types to erase: the work is already the boxed
 // type.
 func boxedLifecycleWork(work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) lifecycleWork {
-	return func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, _ *wakePreparation) (daemonLifecycleResult, error) {
+	return func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, _ *controller.PreparedWindowsWake) (daemonLifecycleResult, error) {
 		return work(ctx, state, id, control, admission)
 	}
 }
@@ -1080,10 +1081,7 @@ func (t *lifecycleTask) run() {
 	// publishes the result; the daemon's `blocking` helper is not used
 	// because it would add an admission hold of its own.
 	executor := newDaemonStageReportingExecutor(t.operationControl.executor(), state, sessionID)
-	var preparedWake *wakePreparation
-	if kind == lifecycleKindUnpark {
-		preparedWake = &wakePreparation{deadline: core.NewProcessDeadline(unparkTimeout)}
-	}
+	var preparedWake *controller.PreparedWindowsWake
 	defer func() { preparedWake.Close() }()
 	var admission *core.ForegroundAdmission
 	var foregroundErr error
@@ -1093,7 +1091,7 @@ func (t *lifecycleTask) run() {
 		if kind == lifecycleKindUnpark {
 			foregroundErr = executor.BeginResumableWork()
 			if foregroundErr == nil {
-				preparedWake.prepared, foregroundErr = t.prepareUnparkWorker(ctx, preparedWake.deadline)
+				preparedWake, foregroundErr = t.prepareUnparkWorker(ctx, unparkTimeout)
 			}
 		}
 		if foregroundErr == nil {
@@ -1161,7 +1159,7 @@ func (t *lifecycleTask) run() {
 	}) {
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 	}
-	handedOff := false
+	handedOff := kind == lifecycleKindUnpark && foregroundErr != nil && isUpgradeHandoffRefusal(foregroundErr)
 	switch kind {
 	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer, lifecycleKindCreate, lifecycleKindCleanup, lifecycleKindArchiveStopped:
 		handedOff = withOwner(state, func(owner *runtimeStateOwner) bool {
@@ -1454,10 +1452,10 @@ func (t *lifecycleTask) run() {
 // returns from Join before the callback has unwound.
 type wakeExecutionLease struct {
 	claimed  atomic.Bool
-	prepared *wakePreparation
+	prepared *controller.PreparedWindowsWake
 }
 
-func (l *wakeExecutionLease) claim() (*wakePreparation, bool) {
+func (l *wakeExecutionLease) claim() (*controller.PreparedWindowsWake, bool) {
 	if !l.claimed.CompareAndSwap(false, true) {
 		return nil, false
 	}
@@ -1471,7 +1469,7 @@ func (l *wakeExecutionLease) closeUnclaimed() {
 
 // execute runs the lifecycle's work under the session's foreground admission
 // and answers how it ended. The work runs off the async workers (see run).
-func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission, prepared *wakePreparation) lifecycleResult {
+func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWindowsWake) lifecycleResult {
 	var lease *wakeExecutionLease
 	if t.kind == lifecycleKindUnpark {
 		lease = &wakeExecutionLease{prepared: prepared}
@@ -1484,7 +1482,7 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 	executing := core.SpawnOffAsyncWorkers(func(ctx context.Context) lifecycleOutcome {
 		begun.Store(true)
 		defer sessionAdmission.Release()
-		var wake *wakePreparation
+		var wake *controller.PreparedWindowsWake
 		if lease != nil {
 			var claimed bool
 			wake, claimed = lease.claim()

@@ -70,7 +70,7 @@ func TestWakeExecutionLeaseKeepsClaimedCandidateUntilCallbackFinishes(t *testing
 	if !slices.Contains(executor.live, first) {
 		t.Fatalf("candidate not registered: %v", executor.live)
 	}
-	lease := &wakeExecutionLease{prepared: &wakePreparation{prepared: &controller.PreparedWindowsWake{Backend: locator, Candidate: candidate}}}
+	lease := &wakeExecutionLease{prepared: &controller.PreparedWindowsWake{Backend: locator, Candidate: candidate}}
 	claimed, ok := lease.claim()
 	if !ok {
 		t.Fatal("callback could not claim candidate")
@@ -88,7 +88,7 @@ func TestWakeExecutionLeaseKeepsClaimedCandidateUntilCallbackFinishes(t *testing
 		t.Fatalf("first staging survived: %v", executor.live)
 	}
 	secondName := second.Name()
-	abandoned := &wakeExecutionLease{prepared: &wakePreparation{prepared: &controller.PreparedWindowsWake{Backend: locator, Candidate: second}}}
+	abandoned := &wakeExecutionLease{prepared: &controller.PreparedWindowsWake{Backend: locator, Candidate: second}}
 	abandoned.closeUnclaimed()
 	if _, ok := abandoned.claim(); ok {
 		t.Fatal("abandoned callback claimed candidate")

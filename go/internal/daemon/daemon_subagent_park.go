@@ -19,7 +19,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -313,23 +312,8 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	return parked.value, nil
 }
 
-func wakePreparationHandoffRefusal() error {
-	return core.RefusalPrecondition(l10n.T("daemon upgrade is in progress; retry the wake after the upgrade")).WithCode(core.HandoffRefusalCode)
-}
-
-type wakePreparation struct {
-	prepared *controller.PreparedWindowsWake
-	deadline *core.ProcessDeadline
-}
-
-func (w *wakePreparation) Close() {
-	if w != nil {
-		w.prepared.Close()
-	}
-}
-
 // prepareUnparkWorker runs on the joinable lifecycle before foreground admission.
-func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, deadline *core.ProcessDeadline) (*controller.PreparedWindowsWake, error) {
+func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Duration) (*controller.PreparedWindowsWake, error) {
 	type placement struct {
 		windows bool
 		err     error
@@ -356,7 +340,7 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, deadline *core.
 	attempt, refusal := t.state.sessionGate().TryStart(t.sessionID, core.BackgroundWorkWorkerPreparation)
 	if refusal != nil {
 		if refusal.Cause == core.RefusalCauseDaemonDraining || core.UpgradeIsDraining() {
-			return nil, wakePreparationHandoffRefusal()
+			return nil, windowsPreparationHandoffRefusal()
 		}
 		return nil, fmt.Errorf("cannot prepare parked worker while session is busy: %v", refusal.Holders)
 	}
@@ -378,7 +362,7 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, deadline *core.
 	}
 	var prepared *controller.PreparedWindowsWake
 	// The deadline covers preparation commands, while transfers remain untimed (#1571), as in the wake callback.
-	err = prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, attempt.Cancellation(), deadline, false, func(ctx context.Context, executor core.CancellableProcessExecutor) error {
+	err = prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, attempt.Cancellation(), timeout, false, func(ctx context.Context, executor core.CancellableProcessExecutor) error {
 		var err error
 		prepared, err = loaded.PrepareWindowsWake(ctx, t.sessionID, executor)
 		return err
@@ -409,13 +393,13 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 		watch, err := r.startOrJoinLifecycleControlledWork(ctx, childSessionID, lifecycleKindUnpark, nil, nil, nil,
 			// A close cancels preparation or readiness observation, then
 			// settles the child through its ordinary lifecycle.
-			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, wake *wakePreparation) (daemonLifecycleResult, error) {
-				executor := newDaemonStageReportingExecutor(control.executor().WithProcessDeadline(wake.deadline), state, sessionID)
+			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWindowsWake) (daemonLifecycleResult, error) {
+				executor := newDaemonStageReportingExecutor(control.executor().WithDeadline(unparkTimeout), state, sessionID)
 				loaded, err := blocking(ctx, controller.ControllerLoad)
 				if err != nil {
 					return nil, err
 				}
-				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor, wake.prepared); err != nil {
+				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor, prepared); err != nil {
 					return nil, err
 				}
 				return daemonLifecycleResultDone{}, nil
