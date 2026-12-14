@@ -523,22 +523,24 @@ func (f *fakeKeepS3Server) snapshotBucket(name string) fakeKeepS3Bucket {
 }
 
 type fakeKeepS3Relay struct {
-	protocol     uint32
-	data         map[string][]byte
-	mtime        map[string]int64
-	changed      map[string]bool
-	executable   map[string]bool
-	scanCalls    int
-	uploadCalls  int
-	known        [][]core.KeepS3KnownFile
-	uploads      []core.RelayRequestKeepS3Upload
-	httpClient   *http.Client
-	unstable     map[string]bool
-	failPath     string
-	requestError error
-	afterUpload  func()
-	scanLimit    int
-	frameLimit   int
+	protocol       uint32
+	data           map[string][]byte
+	mtime          map[string]int64
+	changed        map[string]bool
+	executable     map[string]bool
+	scanCalls      int
+	uploadCalls    int
+	known          [][]core.KeepS3KnownFile
+	uploads        []core.RelayRequestKeepS3Upload
+	httpClient     *http.Client
+	unstable       map[string]bool
+	failPath       string
+	requestError   error
+	afterUpload    func()
+	beforeUpload   func()
+	skippedInvalid uint64
+	scanLimit      int
+	frameLimit     int
 }
 
 func (r *fakeKeepS3Relay) ProtocolVersion() uint32 { return r.protocol }
@@ -589,7 +591,7 @@ func (r *fakeKeepS3Relay) Call(_ context.Context, request core.RelayRequest) (co
 			}
 			files = append(files, file)
 		}
-		result := core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: truncated}
+		result := core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: truncated, SkippedInvalid: r.skippedInvalid}
 		if r.frameLimit > 0 {
 			encoded, _ := json.Marshal(result)
 			if len(encoded) > r.frameLimit {
@@ -599,6 +601,9 @@ func (r *fakeKeepS3Relay) Call(_ context.Context, request core.RelayRequest) (co
 		return result, nil
 	case core.RelayRequestKeepS3Upload:
 		r.uploadCalls++
+		if r.beforeUpload != nil {
+			r.beforeUpload()
+		}
 		if r.frameLimit > 0 {
 			encoded, _ := json.Marshal(request)
 			if len(encoded) > r.frameLimit {
@@ -1159,8 +1164,19 @@ func TestEc2KeepS3DeleteFailureRetainsDurableRecord(t *testing.T) {
 		t.Fatalf("failed cleanup removed durable row: %+v %v", saved, err)
 	}
 	f.controller.deleteSessionKeepS3BestEffort(t.Context(), f.session.ID, nil, "suspend")
-	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil {
-		t.Fatalf("suspend retained row: %+v %v", saved, err)
+	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved == nil || len(saved.Manifest.Files) != 0 {
+		t.Fatalf("suspend cleanup record: %+v %v", saved, err)
+	}
+	exports := f.credentialExports
+	if err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, filepath.Join(t.TempDir(), "keep"), nil); err != nil || f.credentialExports != exports {
+		t.Fatal("empty record restored S3")
+	}
+	f.fake.list500 = false
+	if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil || len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+		t.Fatalf("retry: %+v %v", saved, err)
 	}
 }
 
@@ -1202,8 +1218,19 @@ func TestEc2KeepS3MoveFailureClearsRecord(t *testing.T) {
 	if err := f.controller.CleanupSessionKeepS3AfterMove(t.Context(), f.session.ID, f.template, &f.locator, nil); err == nil || !strings.Contains(err.Error(), "s3://"+f.bucket+"/") {
 		t.Fatalf("cleanup error: %v", err)
 	}
-	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil {
-		t.Fatalf("row remains: %+v %v", saved, err)
+	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved == nil || len(saved.Manifest.Files) != 0 {
+		t.Fatalf("move cleanup record: %+v %v", saved, err)
+	}
+	exports := f.credentialExports
+	if err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, filepath.Join(t.TempDir(), "keep"), nil); err != nil || f.credentialExports != exports {
+		t.Fatal("empty record restored S3")
+	}
+	f.fake.list500 = false
+	if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil || len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+		t.Fatalf("retry: %+v %v", saved, err)
 	}
 }
 
@@ -1908,5 +1935,250 @@ func TestEc2KeepS3OnlyNewUnstableFileDoesNotCreateRecord(t *testing.T) {
 	saved, err := store.LoadSessionKeepS3(f.session.ID)
 	if err != nil || saved != nil || f.credentialExports != 0 || f.fake.callCount() != 0 {
 		t.Fatalf("saved=%+v error=%v credentials=%d calls=%d", saved, err, f.credentialExports, f.fake.callCount())
+	}
+}
+
+func TestEc2KeepS3ExistingDefaultBucketSettingsSurviveRestart(t *testing.T) {
+	for _, mode := range []string{"existing", "already owned"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			f.fake.createBucket(f.bucket)
+			ec2KeepS3DefaultBuckets.Lock()
+			ec2KeepS3DefaultBuckets.verified = map[ec2KeepS3BucketKey]struct{}{}
+			ec2KeepS3DefaultBuckets.Unlock()
+			bucket := f.fake.buckets[f.bucket]
+			bucket.encryption = "custom KMS"
+			bucket.lifecycle = "custom lifecycle"
+			bucket.tagging = "custom tags"
+			bucket.publicAccessBlock = "custom policy"
+			if mode == "already owned" {
+				f.fake.head404 = true
+				f.fake.createResult = "owned"
+			}
+			f.relay.data["a"] = []byte("data")
+			if err := f.sync(t); err != nil {
+				t.Fatal(err)
+			}
+			got := f.fake.snapshotBucket(f.bucket)
+			if got.encryption != "custom KMS" || got.lifecycle != "custom lifecycle" || got.tagging != "custom tags" || got.publicAccessBlock != "custom policy" || len(got.objects) != 1 {
+				t.Fatalf("bucket settings overwritten: %+v", got)
+			}
+		})
+	}
+}
+
+func TestEc2KeepS3CrashDuringUploadMarksPruneBeforePut(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprint(existing), func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			if existing {
+				f.relay.data["base"] = []byte("base")
+				if err := f.sync(t); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.relay.data["a"] = []byte("abandoned")
+			f.relay.data["b"] = []byte("b")
+			f.relay.failPath = "b"
+			f.relay.beforeUpload = func() {
+				saved, err := store.LoadSessionKeepS3(f.session.ID)
+				if err != nil || saved == nil || !saved.Manifest.PrunePending {
+					t.Fatalf("prune not recorded before PUT: %+v %v", saved, err)
+				}
+			}
+			if err := f.sync(t); err == nil {
+				t.Fatal("expected interrupted upload")
+			}
+			saved, err := store.LoadSessionKeepS3(f.session.ID)
+			if err != nil || saved == nil || !saved.Manifest.PrunePending {
+				t.Fatalf("record %+v %v", saved, err)
+			}
+			abandoned := testKeepS3Key(f.session.ID+"/", []byte("abandoned"))
+			if _, ok := f.fake.snapshotBucket(f.bucket).objects[abandoned]; !ok {
+				t.Fatal("first PUT missing")
+			}
+			f.relay.failPath = ""
+			f.relay.beforeUpload = nil
+			f.relay.data["a"] = []byte("replacement")
+			if err := f.sync(t); err != nil {
+				t.Fatal(err)
+			}
+			saved, err = store.LoadSessionKeepS3(f.session.ID)
+			if err != nil || saved.Manifest.PrunePending {
+				t.Fatalf("prune not cleared: %+v %v", saved, err)
+			}
+			if _, ok := f.fake.snapshotBucket(f.bucket).objects[abandoned]; ok {
+				t.Fatal("abandoned blob survived")
+			}
+		})
+	}
+}
+
+func TestEc2KeepS3RetriedMigrationPrunesAbandonedBlob(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["a"] = []byte("old")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.createBucket("other")
+	location := "s3://other/prefix"
+	f.template.ContainerTemplate.KeepBucket = &location
+	f.controller.Config.Targets["spot"] = f.template
+	f.relay.data["a"] = []byte("abandoned")
+	f.relay.data["b"] = []byte("b")
+	f.relay.failPath = "b"
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected interrupted upload")
+	}
+	prefix := "prefix/" + f.session.ID + "/"
+	key := testKeepS3Key(prefix, []byte("abandoned"))
+	if _, ok := f.fake.snapshotBucket("other").objects[key]; !ok {
+		t.Fatal("first PUT missing")
+	}
+	f.relay.failPath = ""
+	f.relay.data["a"] = []byte("replacement")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || saved.Bucket != "other" || saved.Manifest.PrunePending || len(saved.Manifest.PendingCleanup) != 0 {
+		t.Fatalf("saved %+v %v", saved, err)
+	}
+	if _, ok := f.fake.snapshotBucket("other").objects[key]; ok {
+		t.Fatal("abandoned destination blob survived")
+	}
+	if len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+		t.Fatal("old destination not drained")
+	}
+}
+
+func TestEc2KeepS3DisableRetiresSnapshot(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			f.relay.data["a"] = []byte("data")
+			if err := f.sync(t); err != nil {
+				t.Fatal(err)
+			}
+			enabled := false
+			f.template.ContainerTemplate.KeepS3 = &enabled
+			f.controller.Config.Targets["spot"] = f.template
+			f.fake.list500 = fail
+			f.relay.protocol = core.RelayKeepS3Protocol - 1
+			scans := f.relay.scanCalls
+			err := f.sync(t)
+			if (err != nil) != fail || f.relay.scanCalls != scans {
+				t.Fatalf("disable error=%v scans=%d", err, f.relay.scanCalls)
+			}
+			saved, err := store.LoadSessionKeepS3(f.session.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fail {
+				if saved == nil || len(saved.Manifest.Files) != 0 || !saved.Manifest.PrunePending {
+					t.Fatalf("cleanup record %+v", saved)
+				}
+				exports := f.credentialExports
+				if err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, filepath.Join(t.TempDir(), "keep"), nil); err != nil || f.credentialExports != exports {
+					t.Fatal("empty record restored S3")
+				}
+				f.fake.list500 = false
+				if err := f.sync(t); err != nil {
+					t.Fatal(err)
+				}
+			} else if saved != nil {
+				t.Fatalf("record remains %+v", saved)
+			}
+			saved, err = store.LoadSessionKeepS3(f.session.ID)
+			if err != nil || saved != nil || len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+				t.Fatalf("retirement %+v %v", saved, err)
+			}
+		})
+	}
+}
+
+func TestEc2KeepS3ReenableAfterFailedRetirementPrunesOldBlob(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["a"] = []byte("retired")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	oldKey := testKeepS3Key(f.session.ID+"/", []byte("retired"))
+	disabled := false
+	f.template.ContainerTemplate.KeepS3 = &disabled
+	f.controller.Config.Targets["spot"] = f.template
+	f.fake.list500 = true
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected retirement failure")
+	}
+	enabled := true
+	f.template.ContainerTemplate.KeepS3 = &enabled
+	f.controller.Config.Targets["spot"] = f.template
+	f.fake.list500 = false
+	delete(f.relay.data, "a")
+	f.relay.data["b"] = []byte("fresh")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.fake.snapshotBucket(f.bucket).objects[oldKey]; ok {
+		t.Fatal("retired blob survived re-enable on same destination")
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || saved.Manifest.PrunePending || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].Path != "b" {
+		t.Fatalf("saved %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3SkippedUnsupportedFilenameStillSyncs(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.skippedInvalid = 1
+	f.relay.data["good.txt"] = []byte("data")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].Path != "good.txt" {
+		t.Fatalf("saved %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3CleanAdditionAvoidsPruneListings(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["a"] = []byte("a")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.fake.callCount()
+	f.relay.data["b"] = []byte("b")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if delta := f.fake.callCount() - calls; delta != 1 {
+		t.Fatalf("clean addition made %d S3 calls, want only one PUT", delta)
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || saved.Manifest.PrunePending {
+		t.Fatalf("prune pending %+v %v", saved, err)
 	}
 }

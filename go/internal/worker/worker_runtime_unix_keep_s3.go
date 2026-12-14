@@ -93,25 +93,25 @@ var keepS3MaxScanResponseBytes = core.KeepS3MaxFramePayloadBytes
 var keepS3ScanBeforeHash func(string)
 var errKeepS3ScanPageFull = errors.New("keep scan page full")
 
-func keepS3Scan(ctx context.Context, dir string, known []core.KeepS3KnownFile) ([]core.KeepS3ScannedFile, uint64, error) {
-	files, _, skipped, err := keepS3ScanPage(ctx, dir, known, "", core.MaxFrameBytes)
-	return files, skipped, err
+func keepS3Scan(ctx context.Context, dir string, known []core.KeepS3KnownFile) ([]core.KeepS3ScannedFile, uint64, uint64, error) {
+	files, _, skipped, invalid, err := keepS3ScanPage(ctx, dir, known, "", core.MaxFrameBytes)
+	return files, skipped, invalid, err
 }
 
-func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFile, after string, limit int) ([]core.KeepS3ScannedFile, bool, uint64, error) {
-	var skipped, pendingSkipped uint64
+func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFile, after string, limit int) ([]core.KeepS3ScannedFile, bool, uint64, uint64, error) {
+	var skipped, pendingSkipped, invalid, pendingInvalid uint64
 	files := []core.KeepS3ScannedFile{}
-	empty, err := json.Marshal(core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: true, SkippedSymlinks: math.MaxUint64})
+	empty, err := json.Marshal(core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: true, SkippedSymlinks: math.MaxUint64, SkippedInvalid: math.MaxUint64})
 	if err != nil {
-		return nil, false, 0, err
+		return nil, false, 0, 0, err
 	}
 	frameBytes := len(empty)
 	root, err := keepS3OpenDirectory(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return files, false, 0, nil
+		return files, false, 0, 0, nil
 	}
 	if err != nil {
-		return nil, false, 0, err
+		return nil, false, 0, 0, err
 	}
 	defer func() { _ = root.Close() }()
 	cache := make(map[string]core.KeepS3KnownFile, len(known))
@@ -160,11 +160,12 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 			} else if name <= after {
 				continue
 			}
-			if !keepS3ValidPath(name) {
-				return errors.New("invalid keep file path")
-			}
 			if entry.Type()&os.ModeSymlink != 0 {
 				pendingSkipped++
+				continue
+			}
+			if !keepS3ValidPath(name) {
+				pendingInvalid++
 				continue
 			}
 			if entry.Type()&os.ModeType != 0 && !entry.IsDir() {
@@ -268,21 +269,24 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 			files = append(files, item)
 			skipped += pendingSkipped
 			pendingSkipped = 0
+			invalid += pendingInvalid
+			pendingInvalid = 0
 		}
 		return nil
 	}
 	err = walk("")
 	truncated := errors.Is(err, errKeepS3ScanPageFull)
 	if err != nil && !truncated {
-		return nil, false, 0, err
+		return nil, false, 0, 0, err
 	}
 	if !keepS3SameRoot(root, dir) {
-		return nil, false, 0, errors.New("keep directory changed during scan")
+		return nil, false, 0, 0, errors.New("keep directory changed during scan")
 	}
 	if !truncated {
 		skipped += pendingSkipped
+		invalid += pendingInvalid
 	}
-	return files, truncated, skipped, nil
+	return files, truncated, skipped, invalid, nil
 }
 
 type keepS3ContextReader struct {
@@ -595,8 +599,8 @@ func keepS3Response(ctx context.Context, relay *RelayCell, envelope core.RelayRe
 		}
 		switch request := envelope.Request.(type) {
 		case core.RelayRequestKeepS3Scan:
-			files, truncated, skipped, err := keepS3ScanPage(operation, dir, request.Known, request.After, keepS3MaxScanResponseBytes)
-			return result{payload: core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: truncated, SkippedSymlinks: skipped}, err: err}
+			files, truncated, skipped, invalid, err := keepS3ScanPage(operation, dir, request.Known, request.After, keepS3MaxScanResponseBytes)
+			return result{payload: core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: truncated, SkippedSymlinks: skipped, SkippedInvalid: invalid}, err: err}
 		case core.RelayRequestKeepS3Upload:
 			uploads, err := keepS3Upload(operation, dir, request.Uploads)
 			return result{payload: core.RelayResponsePayloadKeepS3Uploaded{Uploads: uploads}, err: err}

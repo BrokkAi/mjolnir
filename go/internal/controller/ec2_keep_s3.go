@@ -92,27 +92,28 @@ func ec2KeepS3Client(region string, credentials core.S3Credentials, expectedOwne
 	}
 }
 
-func (c *Controller) resolveSessionKeepS3Policy(sessionID string) (core.Ec2KeepS3Policy, error) {
+func (c *Controller) resolveSessionKeepS3Policy(sessionID string) (core.Ec2KeepS3Policy, bool, error) {
 	session, err := store.LoadSessionRecord(sessionID)
 	if err != nil {
-		return core.Ec2KeepS3Policy{}, err
+		return core.Ec2KeepS3Policy{}, false, err
 	}
 	if session == nil || session.Target == nil {
-		return core.Ec2KeepS3Policy{}, nil
+		return core.Ec2KeepS3Policy{}, false, nil
 	}
 	template, ok := c.Config.Targets[session.TargetTemplateID]
 	if !ok {
-		return core.Ec2KeepS3Policy{}, nil
+		return core.Ec2KeepS3Policy{}, false, nil
 	}
 	locator, err := targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
-		return core.Ec2KeepS3Policy{}, err
+		return core.Ec2KeepS3Policy{}, true, err
 	}
 	ec2Ref, found := ec2KeepS3Hooks.lookupEc2Host(&locator)
 	if !found {
-		return core.Ec2KeepS3Policy{}, nil
+		return core.Ec2KeepS3Policy{}, true, nil
 	}
-	return core.ResolveEc2KeepS3Policy(template, &ec2Ref)
+	policy, err := core.ResolveEc2KeepS3Policy(template, &ec2Ref)
+	return policy, true, err
 }
 
 type keepS3RelayClient interface {
@@ -125,9 +126,18 @@ func (c *Controller) SyncSessionKeepToS3(ctx context.Context, sessionID string, 
 }
 
 func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, client keepS3RelayClient) error {
-	policy, err := c.resolveSessionKeepS3Policy(sessionID)
-	if err != nil || !policy.Enabled || client.ProtocolVersion() < core.RelayKeepS3Protocol {
+	policy, resolved, err := c.resolveSessionKeepS3Policy(sessionID)
+	if err != nil {
 		return err
+	}
+	if !resolved {
+		return nil
+	}
+	if !policy.Enabled {
+		return c.retireSessionKeepS3(ctx, sessionID, nil)
+	}
+	if client.ProtocolVersion() < core.RelayKeepS3Protocol {
+		return nil
 	}
 	saved, err := store.LoadSessionKeepS3(sessionID)
 	if err != nil {
@@ -195,6 +205,7 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		}
 		scanned.Files = append(scanned.Files, page.Files...)
 		scanned.SkippedSymlinks += page.SkippedSymlinks
+		scanned.SkippedInvalid += page.SkippedInvalid
 		if !page.Truncated {
 			break
 		}
@@ -203,6 +214,9 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 
 	if scanned.SkippedSymlinks > 0 {
 		slog.Warn("skipped symlinks inside EC2 keep directory during S3 sync", "session_id", sessionID, "count", scanned.SkippedSymlinks)
+	}
+	if scanned.SkippedInvalid > 0 {
+		slog.Warn("skipped unsupported filenames inside EC2 keep directory during S3 sync", "session_id", sessionID, "count", scanned.SkippedInvalid)
 	}
 	stableFiles := make([]core.KeepS3ScannedFile, 0, len(scanned.Files))
 	unstablePaths := map[string]bool{}
@@ -217,16 +231,7 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		return errors.New("EC2 keep file changed during scan; retrying")
 	}
 	if len(scanned.Files) == 0 {
-		if saved == nil {
-			return nil
-		}
-		if len(saved.Manifest.Files) > 0 {
-			saved.Manifest.Files = []store.KeepS3ManifestFile{}
-			if err := store.SaveSessionKeepS3(saved); err != nil {
-				return err
-			}
-		}
-		return c.DeleteSessionKeepFromS3(ctx, sessionID, nil)
+		return c.retireSessionKeepS3(ctx, sessionID, nil)
 	}
 
 	previous := map[string]store.KeepS3ManifestFile{}
@@ -328,34 +333,37 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	}
 
 	newDestination := store.KeepS3Destination{Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion, Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket}
+	hadPriorPrune := false
 	if saved == nil {
-		placeholder := &store.SessionKeepS3Record{SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion, Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{}}, UpdatedAtMs: ec2KeepS3Now().UnixMilli()}
+		placeholder := &store.SessionKeepS3Record{SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion, Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{}, PrunePending: true}, UpdatedAtMs: ec2KeepS3Now().UnixMilli()}
 		if err := store.SaveSessionKeepS3(placeholder); err != nil {
 			return err
 		}
 		saved = placeholder
 		matchingSaved = true
-	} else if !matchingSaved {
+	} else if matchingSaved {
+		hadPriorPrune = saved.Manifest.PrunePending
+		if !hadPriorPrune {
+			saved.Manifest.PrunePending = true
+			if err := store.SaveSessionKeepS3(saved); err != nil {
+				return err
+			}
+		}
+	} else {
+		hadPriorPrune = keepS3HasPending(saved, newDestination)
 		keepS3AddPending(saved, newDestination)
 		if err := store.SaveSessionKeepS3(saved); err != nil {
 			return err
 		}
 	}
+
 	manifest := map[string]store.KeepS3ManifestFile{}
 	uploadedBlobs := map[string]string{}
 	changedPaths := map[string]bool{}
-	markAbandoned := func() {
-		if matchingSaved {
-			saved.Manifest.PrunePending = true
-			if err := store.SaveSessionKeepS3(saved); err != nil {
-				slog.Warn("could not record pending EC2 keep S3 prune", "session_id", sessionID, "error", err)
-			}
-		}
-	}
+
 	for len(toUpload) > 0 {
 		uploaded, changed, err := uploadKeepS3Batches(ctx, client, creds, policy.Bucket, prefix, toUpload)
 		if err != nil {
-			markAbandoned()
 			return err
 		}
 		for hash, etag := range uploaded {
@@ -409,9 +417,7 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	}
 	slices.SortFunc(files, func(a, b store.KeepS3ManifestFile) int { return strings.Compare(a.Path, b.Path) })
 	newRecord := &store.SessionKeepS3Record{SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion, Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket, Manifest: store.KeepS3Manifest{Files: files}, UpdatedAtMs: ec2KeepS3Now().UnixMilli()}
-	if matchingSaved {
-		newRecord.Manifest.PrunePending = saved.Manifest.PrunePending
-	}
+	newRecord.Manifest.PrunePending = hadPriorPrune || len(changedPaths) > 0
 	if saved != nil {
 		for _, dest := range saved.Manifest.PendingCleanup {
 			keepS3AddPending(newRecord, dest)
@@ -421,12 +427,9 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		}
 	}
 	if err := commitAndPruneKeepS3(ctx, newRecord, previousBlobs, matchingSaved, executor); err != nil {
-		var saveErr *keepS3ManifestSaveError
-		if len(uploadedBlobs) > 0 && errors.As(err, &saveErr) {
-			markAbandoned()
-		}
 		return err
 	}
+
 	if len(unstablePaths) > 0 || len(changedPaths) > 0 {
 		return errors.New("EC2 keep files changed during sync; stable files saved, retrying")
 	}
@@ -665,20 +668,29 @@ func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core
 	if cached {
 		return nil
 	}
-	if err := s3.HeadBucket(ctx, policy.Bucket); err != nil {
-		if !isMissingKeepS3Bucket(err) {
-			return err
-		}
-		if err := s3.CreateBucket(ctx, policy.Bucket); err != nil {
-			var s3Err *core.S3Error
-			if errors.As(err, &s3Err) && s3Err.Code == "BucketAlreadyExists" {
-				return errors.New("the default EC2 keep S3 bucket name belongs to another AWS account; set keep_bucket = \"s3://<your-bucket>\" on the target")
-			}
-			if !errors.As(err, &s3Err) || s3Err.Code != "BucketAlreadyOwnedByYou" {
-				return err
-			}
-		}
+	cache := func() {
+		ec2KeepS3DefaultBuckets.Lock()
+		ec2KeepS3DefaultBuckets.verified[key] = struct{}{}
+		ec2KeepS3DefaultBuckets.Unlock()
 	}
+	if err := s3.HeadBucket(ctx, policy.Bucket); err == nil {
+		cache()
+		return nil
+	} else if !isMissingKeepS3Bucket(err) {
+		return err
+	}
+	if err := s3.CreateBucket(ctx, policy.Bucket); err != nil {
+		var s3Err *core.S3Error
+		if errors.As(err, &s3Err) && s3Err.Code == "BucketAlreadyExists" {
+			return errors.New("the default EC2 keep S3 bucket name belongs to another AWS account; set keep_bucket = \"s3://<your-bucket>\" on the target")
+		}
+		if errors.As(err, &s3Err) && s3Err.Code == "BucketAlreadyOwnedByYou" {
+			cache()
+			return nil
+		}
+		return err
+	}
+
 	if err := s3.PutPublicAccessBlock(ctx, policy.Bucket); err != nil {
 		return err
 	}
@@ -691,9 +703,7 @@ func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core
 	if err := s3.PutBucketTagging(ctx, policy.Bucket, map[string]string{"mjolnir:managed": "true", "mjolnir:purpose": "keep"}); err != nil {
 		return err
 	}
-	ec2KeepS3DefaultBuckets.Lock()
-	ec2KeepS3DefaultBuckets.verified[key] = struct{}{}
-	ec2KeepS3DefaultBuckets.Unlock()
+	cache()
 	return nil
 }
 
@@ -810,6 +820,15 @@ func keepS3RecordDestination(record *store.SessionKeepS3Record) store.KeepS3Dest
 	return store.KeepS3Destination{Bucket: record.Bucket, Prefix: record.Prefix, Region: record.Region, Account: record.Account, AwsProfile: record.AwsProfile, IsDefaultBucket: record.IsDefaultBucket}
 }
 
+func keepS3HasPending(record *store.SessionKeepS3Record, dest store.KeepS3Destination) bool {
+	for _, existing := range record.Manifest.PendingCleanup {
+		if existing.Bucket == dest.Bucket && existing.Prefix == dest.Prefix {
+			return true
+		}
+	}
+	return false
+}
+
 func keepS3AddPending(record *store.SessionKeepS3Record, dest store.KeepS3Destination) {
 	if record.Bucket == dest.Bucket && record.Prefix == dest.Prefix {
 		return
@@ -855,10 +874,6 @@ func (c *Controller) DeleteSessionKeepFromS3(ctx context.Context, sessionID stri
 		return fmt.Errorf("delete EC2 keep S3 prefix s3://%s/%s: %w", saved.Bucket, saved.Prefix, err)
 	}
 	return store.DeleteSessionKeepS3(sessionID)
-}
-
-func deleteKeepS3Record(ctx context.Context, saved *store.SessionKeepS3Record, executor core.CommandExecutor) error {
-	return deleteKeepS3Destination(ctx, keepS3RecordDestination(saved), executor)
 }
 
 func keepS3OwnedBlobHash(prefix, key string) (string, bool) {
@@ -940,11 +955,6 @@ func pruneKeepS3Destination(ctx context.Context, dest store.KeepS3Destination, k
 	return err
 }
 
-type keepS3ManifestSaveError struct{ err error }
-
-func (e *keepS3ManifestSaveError) Error() string { return e.err.Error() }
-func (e *keepS3ManifestSaveError) Unwrap() error { return e.err }
-
 // Publish the manifest before pruning objects, and retain cleanup work on failure.
 func commitAndPruneKeepS3(ctx context.Context, record *store.SessionKeepS3Record, previousBlobs map[string]string, matchingSaved bool, executor core.CommandExecutor) error {
 	live := make(map[string]bool, len(record.Manifest.Files))
@@ -960,7 +970,7 @@ func commitAndPruneKeepS3(ctx context.Context, record *store.SessionKeepS3Record
 		}
 	}
 	if err := store.SaveSessionKeepS3(record); err != nil {
-		return &keepS3ManifestSaveError{err: err}
+		return err
 	}
 	return retryKeepS3Cleanup(ctx, record, live, executor)
 }
@@ -989,22 +999,25 @@ func isMissingKeepS3Bucket(err error) bool {
 	return errors.As(err, &s3Err) && (s3Err.Status == http.StatusNotFound || s3Err.Code == "NoSuchBucket" || s3Err.Code == "NotFound" || s3Err.Code == "NoSuchUpload")
 }
 
-func (c *Controller) deleteSessionKeepS3BestEffort(ctx context.Context, sessionID string, executor core.CommandExecutor, operation string) {
+func (c *Controller) retireSessionKeepS3(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
 	saved, err := store.LoadSessionKeepS3(sessionID)
-	if err != nil {
-		slog.Warn("could not load EC2 keep S3 record", "session_id", sessionID, "operation", operation, "error", err)
-		return
+	if err != nil || saved == nil {
+		return err
 	}
-	if saved == nil {
-		return
+	if len(saved.Manifest.Files) > 0 || !saved.Manifest.PrunePending {
+		saved.Manifest.Files = []store.KeepS3ManifestFile{}
+		saved.Manifest.PrunePending = true
+		saved.UpdatedAtMs = ec2KeepS3Now().UnixMilli()
+		if err := store.SaveSessionKeepS3(saved); err != nil {
+			return err
+		}
 	}
-	cleanupErr := drainKeepS3Pending(ctx, saved, ec2KeepS3Executor(executor))
-	cleanupErr = errors.Join(cleanupErr, deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(executor)))
-	if err := cleanupErr; err != nil {
-		slog.Warn("could not delete EC2 keep S3 prefix", "session_id", sessionID, "operation", operation, "prefix", fmt.Sprintf("s3://%s/%s", saved.Bucket, saved.Prefix), "error", err)
-	}
-	if err := store.DeleteSessionKeepS3(sessionID); err != nil {
-		slog.Warn("could not delete EC2 keep S3 record", "session_id", sessionID, "operation", operation, "error", err)
+	return c.DeleteSessionKeepFromS3(ctx, sessionID, executor)
+}
+
+func (c *Controller) deleteSessionKeepS3BestEffort(ctx context.Context, sessionID string, executor core.CommandExecutor, operation string) {
+	if err := c.retireSessionKeepS3(ctx, sessionID, executor); err != nil {
+		slog.Warn("could not delete EC2 keep S3 data; empty cleanup record retained for retry", "session_id", sessionID, "operation", operation, "error", err)
 	}
 }
 
@@ -1023,10 +1036,5 @@ func (c *Controller) CleanupSessionKeepS3AfterMove(ctx context.Context, sessionI
 			return nil
 		}
 	}
-	deleteErr := drainKeepS3Pending(ctx, saved, ec2KeepS3Executor(executor))
-	deleteErr = errors.Join(deleteErr, deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(executor)))
-	if deleteErr != nil {
-		deleteErr = fmt.Errorf("delete EC2 keep S3 prefix s3://%s/%s: %w", saved.Bucket, saved.Prefix, deleteErr)
-	}
-	return errors.Join(deleteErr, store.DeleteSessionKeepS3(sessionID))
+	return c.retireSessionKeepS3(ctx, sessionID, executor)
 }

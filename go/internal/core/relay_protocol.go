@@ -5729,6 +5729,7 @@ func (v *RelayRequestKeepS3Upload) UnmarshalJSON(data []byte) error {
 }
 
 type RelayResponsePayloadKeepS3Scanned struct {
+	SkippedInvalid  uint64              `json:"skipped_invalid,omitempty"`
 	Truncated       bool                `json:"truncated,omitempty"`
 	Files           []KeepS3ScannedFile `json:"files"`
 	SkippedSymlinks uint64              `json:"skipped_symlinks"`
