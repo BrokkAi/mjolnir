@@ -877,7 +877,7 @@ func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archiveP
 	loaded := 0
 	for _, entry := range packEntries {
 		relativeMirror := buildcache.MirrorRepoRelativePath(entry.origin)
-		cacheRepo := hostHome + "/" + relativeMirror
+		cacheRepo := hostCacheMirrorPath(hostTarget, hostHome, relativeMirror)
 		// Check whether the target clone-cache mirror exists FIRST, before
 		// opening or decompressing any pack entry from the archive.
 		exists, err := hostDirExists(hostTarget, cacheRepo, executor)
@@ -913,6 +913,14 @@ func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archiveP
 		}
 	}
 	return loaded, nil
+}
+
+// hostCacheMirrorPath joins a local filesystem path with local path rules.
+func hostCacheMirrorPath(host hostCacheTarget, home, relative string) string {
+	if _, local := host.(hostCacheTargetLocal); local {
+		return filepath.Join(home, filepath.FromSlash(relative))
+	}
+	return home + "/" + relative
 }
 
 // loadZipPackIntoBareRepo spools one zip pack entry to a temporary file and
