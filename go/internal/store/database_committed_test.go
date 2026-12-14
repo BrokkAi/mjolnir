@@ -630,6 +630,36 @@ func TestAnOwnershipChangeIsCheckedAgainstTheSessionsChildren(t *testing.T) {
 	}
 }
 
+// A relation is left out of the state while its parent's record cannot be
+// read. Once it can, the relation returns, and the sub-agents of its child
+// have to be checked as well as the child itself.
+func TestAParentThatBecomesReadableIsCheckedAgainstItsWholeSubtree(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	committedSaveSessions(t, path, "root", "child", "grandchild")
+	setup, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.Exec(`PRAGMA ignore_check_constraints=ON;
+             UPDATE sessions SET harness_kind='removed-harness' WHERE session_id='root';
+             PRAGMA ignore_check_constraints=OFF;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := setup.Close(); err != nil {
+		t.Fatal(err)
+	}
+	owner := committedTestWriter(t, path)
+	committedRelate(t, owner.writer, "root", "child", func(*core.SubagentRecord) {})
+	committedRelate(t, owner.writer, "child", "grandchild", func(*core.SubagentRecord) {})
+	err = committedExecute(owner.writer, "make the root readable", func(connection *Connection) error {
+		_, err := connection.Exec("UPDATE sessions SET harness_kind='codex' WHERE session_id='root'")
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "cannot spawn their own sub-agents") {
+		t.Fatalf("making the root readable = %v", err)
+	}
+}
+
 // A child's category comes from a table with no trigger of its own, so the
 // transaction that changes it must still refresh what the job publishes.
 func TestALaterTransactionRefreshesARecordTheJobAlreadyChanged(t *testing.T) {

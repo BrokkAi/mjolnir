@@ -345,6 +345,8 @@ func (c *Connection) commitChecked(transaction *Transaction) error {
 	defer operation.committing.Unlock()
 	next, wakes, err := operation.prepare(transaction)
 	if err != nil {
+		// Some callers drop the error of a best-effort write.
+		slog.Error("a database write was refused and rolled back", "operation", operation.label, "error", err)
 		return errors.Join(
 			fmt.Errorf("database refused %s and rolled its change back: %w", operation.label, err),
 			transaction.Tx.Rollback(),
@@ -1065,8 +1067,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			changed = true
 		}
 	}
-	sortedRelations := slices.Sorted(maps.Keys(relations))
-	for _, key := range sortedRelations {
+	for _, key := range slices.Sorted(maps.Keys(relations)) {
 		var text, category *string
 		err := transaction.QueryRow(`SELECT c.record_json, `+storedSubagentCategorySQL+`
              FROM subagent_sessions c WHERE c.child_session_id=?1`, key).Scan(&text, &category)
@@ -1091,9 +1092,13 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 				state.Subagents.Remove(key)
 			}
 			changed = true
+			// What a session may spawn depends on its own relation too.
+			if err := addChildren(key); err != nil {
+				return nil, err
+			}
 		}
 	}
-	for _, key := range sortedRelations {
+	for _, key := range slices.Sorted(maps.Keys(relations)) {
 		if err := state.ValidateSubagent(key); err != nil {
 			return nil, err
 		}
