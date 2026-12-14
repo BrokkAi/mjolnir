@@ -56,19 +56,21 @@ function view(route: PageRoute, hasConversation: boolean, onBack: () => void) {
 
 export function Page({ route, onBack, hasConversation }: { route: PageRoute; onBack: () => void; hasConversation: boolean }) {
   const title = routeTitle(route, () => undefined);
+  // UsageView renders its own <main>; other shared views expect the shell's <main> scrollport.
+  const Body = route.name === 'usage' ? 'div' : 'main';
   return (
     <section className="flex min-w-0 flex-1 flex-col bg-bg" aria-label={title}>
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
         <Button onClick={onBack} title={t('Back to the conversation (Esc)')}><ArrowLeft size={13} aria-hidden /> {t('Back')}</Button>
         <h1 className="truncate text-[14px] font-semibold">{title}</h1>
       </header>
-      <main className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <Body className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <RouteErrorBoundary resetKey={routeHash(route)}>
           <Suspense fallback={<div className="grid h-full place-items-center text-muted"><LoaderCircle className="size-6 animate-spin" aria-hidden /></div>}>
             {view(route, hasConversation, onBack)}
           </Suspense>
         </RouteErrorBoundary>
-      </main>
+      </Body>
     </section>
   );
 }

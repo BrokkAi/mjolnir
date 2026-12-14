@@ -527,9 +527,13 @@ export function App() {
     };
     window.addEventListener('pointerdown', cancel, { capture: true, once: true });
     window.addEventListener('keydown', cancel, { capture: true, once: true });
+    window.addEventListener('wheel', cancel, { capture: true, once: true, passive: true });
+    window.addEventListener('touchstart', cancel, { capture: true, once: true, passive: true });
     return () => {
       window.removeEventListener('pointerdown', cancel, true);
       window.removeEventListener('keydown', cancel, true);
+      window.removeEventListener('wheel', cancel, true);
+      window.removeEventListener('touchstart', cancel, true);
     };
   }, [loaded, decisionCardsSynced, implicit, route, splitId, paletteOpen, phoneOpen, shortcutsOpen, connectionsOpen]);
   useShortcuts();

@@ -167,9 +167,20 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
           {live ? (meta?.server_version ? 'mj ' + meta.server_version.split('+')[0] : t('connected')) : status === 'upgrading' ? t('upgrading…') : t('reconnecting…')}
         </span>
       </button>
-      <button type="button" onClick={() => set({ groupBy: 'attention', sidebarOpen: true })} className="hover:text-fg">
-        <span className={you ? 'font-semibold text-warn' : ''}>{tn(you, '%d needs you', '%d need you', you)}</span> · {tn(working, '%d working', '%d working', working)} · {tn(totalSessions, '%d session', '%d sessions', totalSessions)}
-      </button>
+      <span className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => openPriority()}
+          title={tf('Priority (%s)', shortcutKeys('priority'))}
+          className={you ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}
+        >
+          {tn(you, '%d needs you', '%d need you', you)}
+        </button>
+        <span aria-hidden>·</span>
+        <button type="button" onClick={() => set({ groupBy: 'attention', sidebarOpen: true })} className="hover:text-fg">
+          {tn(working, '%d working', '%d working', working)} · {tn(totalSessions, '%d session', '%d sessions', totalSessions)}
+        </button>
+      </span>
       <button type="button" onClick={() => set({ phoneOpen: true })} title={t('Show the QR code and address that open these sessions on a phone')} className="flex items-center gap-1 hover:text-fg">
         <Smartphone size={11} aria-hidden /> {t('Open on phone')}
       </button>
