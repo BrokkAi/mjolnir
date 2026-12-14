@@ -2301,6 +2301,42 @@ func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup
 			t.Fatalf("%s: %#v %v; want %#v", tc.key, state, uncertainty, tc.want)
 		}
 	}
+
+	// Unaccepted and uncertain outbox rows cleared before acceptance must also
+	// follow the restore cut S: a pre-S /clear (ordinal 18 <= 20) stays
+	// discarded, whereas a post-S /clear (ordinal 28 > 20) is re-offered.
+	prePending := mailboxTestParentEvent("pending-cleared-before-cut")
+	mailboxTestEnqueuePeer(t, prePending, record.ID, true, "attempt-pre-pending")
+	mailboxTestMust(t, clearMailboxWith(connection, record.ID, 18))
+
+	postPending := mailboxTestParentEvent("pending-cleared-after-cut")
+	mailboxTestEnqueuePeer(t, postPending, record.ID, true, "attempt-post-pending")
+	postUncertain := mailboxTestParentEvent("uncertain-cleared-after-cut")
+	mailboxTestEnqueuePeer(t, postUncertain, record.ID, true, "attempt-post-uncertain")
+	mailboxTestExec(t, connection, "UPDATE mailbox_delivery_attempts SET uncertain_reason='lost reply' WHERE event_key=?1", postUncertain.Key)
+	preStillPendingAtS := mailboxTestParentEvent("pre-s-still-pending-cleared-after-cut")
+	mailboxTestEnqueuePeer(t, preStillPendingAtS, record.ID, true, "attempt-pre-still-pending")
+	mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(preStillPendingAtS.Key, core.MailboxCommandID(preStillPendingAtS.Key), 19, "attempt-pre-still-pending"))
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,19,0)", record.ID, preStillPendingAtS.Key)
+	mailboxTestMust(t, clearMailboxWith(connection, record.ID, 28))
+
+	mailboxTestMust(t, ReofferMirrorMailboxEvents(record.ID, &core.CanonicalMailbox{
+		PendingEvents: []core.MailboxEvent{preStillPendingAtS},
+	}, 20))
+	for _, tc := range []struct {
+		key  string
+		want MailboxDeliveryState
+	}{
+		{prePending.Key, MailboxDeliveryStateDiscarded{}},
+		{postPending.Key, MailboxDeliveryStatePending{}},
+		{postUncertain.Key, MailboxDeliveryStatePending{}},
+		{preStillPendingAtS.Key, MailboxDeliveryStateAccepted{Value: 19}},
+	} {
+		state, uncertainty := mailboxTestStateAndUncertainty(t, record.ID, tc.key)
+		if state != tc.want || uncertainty != nil {
+			t.Fatalf("%s: %#v %v; want %#v", tc.key, state, uncertainty, tc.want)
+		}
+	}
 }
 
 func mailboxTestColumn(t *testing.T, conn Queryer, query string, args ...any) []string {

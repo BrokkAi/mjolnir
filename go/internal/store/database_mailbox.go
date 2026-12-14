@@ -351,11 +351,26 @@ func clearMailboxWith(conn Queryer, sessionID string, ordinal uint64) error {
 	}
 	for _, row := range candidates {
 		row := row
-		if err := writeRowDecision(conn, row.key, core.ApplyRow(&row.row, core.RowEventClear{
+		decision := core.ApplyRow(&row.row, core.RowEventClear{
 			CarrierPresent:         row.carrierPresent,
 			ExplicitlyAcknowledged: row.explicitlyAcknowledged,
-		})); err != nil {
+		})
+		if err := writeRowDecision(conn, row.key, decision); err != nil {
 			return err
+		}
+		if _, discarded := decision.(core.RowDecisionDiscarded); discarded {
+			// Record the clear ordinal when no earlier acceptance ordinal exists
+			// so restoring to a mirror cut S < clearOrdinal can distinguish and
+			// re-offer post-S cleared mail while preserving pre-S /clear discards.
+			if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id, event_key, accepted_ordinal, updated_at_ms, discarded_reason)
+ VALUES (?1, ?2, ?3, ?4, ?5)
+ ON CONFLICT(session_id, event_key) DO UPDATE SET
+  discarded_reason = excluded.discarded_reason,
+  accepted_ordinal = COALESCE(mailbox_delivery_state.accepted_ordinal, excluded.accepted_ordinal),
+  updated_at_ms = excluded.updated_at_ms`,
+				sessionID, row.key, int64(min(ordinal, math.MaxInt64)), time.Now().UnixMilli(), MailboxClearedReason); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1007,6 +1022,7 @@ func ReofferMirrorMailboxEvents(sessionID string, mailbox *core.CanonicalMailbox
 // reads it.
 type mirrorMailboxCut struct {
 	retained      map[string]struct{}
+	pending       []string
 	delivered     map[string]uint64
 	fieldsOrdinal int64
 	pins          map[string]string
@@ -1017,15 +1033,18 @@ func buildMirrorMailboxCut(mailbox *core.CanonicalMailbox, fieldsOrdinal uint64)
 		return mirrorMailboxCut{}, fmt.Errorf("mirror fields ordinal exceeds SQLite range: %w", errors.New("out of range integral type conversion attempted"))
 	}
 	retained := map[string]struct{}{}
+	pending := make([]string, 0, len(mailbox.PendingEvents))
 	for index := range mailbox.PendingEvents {
-		retained[mailbox.PendingEvents[index].Key] = struct{}{}
+		key := mailbox.PendingEvents[index].Key
+		retained[key] = struct{}{}
+		pending = append(pending, key)
 	}
 	delivered := map[string]uint64{}
 	for key, ordinal := range mailbox.DeliveredEventKeys {
 		retained[key] = struct{}{}
 		delivered[key] = ordinal
 	}
-	return mirrorMailboxCut{retained: retained, delivered: delivered, fieldsOrdinal: int64(fieldsOrdinal), pins: mailbox.FinishedKeyPins}, nil
+	return mirrorMailboxCut{retained: retained, pending: pending, delivered: delivered, fieldsOrdinal: int64(fieldsOrdinal), pins: mailbox.FinishedKeyPins}, nil
 }
 
 func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirrorMailboxCut, advanceGeneration bool) error {
@@ -1066,10 +1085,10 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
              LEFT JOIN mailbox_delivery_state AS d ON d.session_id=o.target_session_id AND d.event_key=o.event_key
              WHERE o.target_session_id=?1 AND o.failure IS NULL AND o.accepted_at IS NOT NULL AND a.uncertain_reason IS NOT NULL
              UNION ALL
-             SELECT o.event_key, 1, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.discarded_reason
+             SELECT o.event_key, 1, o.failure, o.accepted_command_id, COALESCE(o.accepted_ordinal, d.accepted_ordinal), a.attempt_id, a.command_id, a.uncertain_reason, d.discarded_reason
              FROM mailbox_outbox AS o LEFT JOIN mailbox_delivery_attempts AS a ON a.event_key=o.event_key
              LEFT JOIN mailbox_delivery_state AS d ON d.session_id=o.target_session_id AND d.event_key=o.event_key
-             WHERE o.target_session_id=?1 AND (o.failure IS NULL OR o.failure=?3) AND o.accepted_at IS NOT NULL AND o.accepted_ordinal>?2 AND a.uncertain_reason IS NULL`,
+             WHERE o.target_session_id=?1 AND (o.failure IS NULL OR o.failure=?3) AND o.accepted_at IS NOT NULL AND COALESCE(o.accepted_ordinal, d.accepted_ordinal)>?2 AND a.uncertain_reason IS NULL`,
 		[]any{sessionID, fieldsOrdinal, MailboxClearedReason}, func(rows *sql.Rows) (candidate, error) {
 			var row candidate
 			dests := append([]any{&row.key}, outboxRowDests(&row.row)...)
@@ -1138,6 +1157,23 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
 			return err
 		}
 		if _, err := tx.Exec("DELETE FROM mailbox_delivery_state WHERE session_id=?1 AND event_key IN (SELECT value FROM json_each(?2))", sessionID, string(encoded)); err != nil {
+			return err
+		}
+	}
+	if len(cut.pending) > 0 {
+		// Events still pending in the mirror at S had not been cleared at S;
+		// clear any post-S /clear discard recorded in SQLite so delivery state
+		// agrees with the restored worker's live pending queue.
+		encoded, err := json.Marshal(cut.pending)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE mailbox_delivery_state SET discarded_reason=NULL WHERE session_id=?1 AND discarded_reason=?2 AND event_key IN (SELECT value FROM json_each(?3))",
+			sessionID, MailboxClearedReason, string(encoded)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE mailbox_outbox SET failure=NULL WHERE target_session_id=?1 AND failure=?2 AND accepted_at IS NOT NULL AND event_key IN (SELECT value FROM json_each(?3))",
+			sessionID, MailboxClearedReason, string(encoded)); err != nil {
 			return err
 		}
 	}
