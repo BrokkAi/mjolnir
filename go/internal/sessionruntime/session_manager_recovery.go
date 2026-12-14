@@ -885,15 +885,7 @@ func restartOwnedWorkerWithPrepared(ctx context.Context, plan *sessiontypes.Work
 	defer swap.Release()
 	if owner != nil {
 		if provedDead {
-			prepared := ""
-			if staged != nil {
-				prepared, err = staged.Executable()
-				if err != nil {
-					return err
-				}
-			}
-			err := workerstaging.FenceDeadWorkerWithPrepared(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, prepared)
-			if err != nil {
+			if err := workerstaging.FenceDeadWorkerUsingCandidate(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, staged); err != nil {
 				return err
 			}
 			if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {

@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -37,6 +38,8 @@ const (
 
 // How long creating a parent's report root on its target may take.
 const reportRootTimeout time.Duration = 60 * time.Second
+
+var orchestratorRegisteredTestHook atomic.Pointer[func(context.Context)]
 
 func (r *RuntimeState) startCreateSession(ctx context.Context, request client.CreateSessionRequest) (client.RegisteredSession, error) {
 	return r.startCreateSessionWithDefaults(ctx, request, createDefaultsInteractive)
@@ -193,17 +196,6 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	}
 	if existing != nil {
 		session, found := r.SessionRecord(existing.ChildSessionID)
-		if found && session.State == core.SessionStateProvisioning {
-			if _, err := blocking(ctx, func() (struct{}, error) {
-				loaded, err := controller.ControllerLoad()
-				if err != nil {
-					return struct{}{}, err
-				}
-				return struct{}{}, loaded.RequireChildReportSession(existing.ChildSessionID)
-			}); err != nil {
-				return core.SubagentRecord{}, err
-			}
-		}
 		if err := r.finishSubagentRegistration(ctx, existing, !found || session.State == core.SessionStateProvisioning, false); err != nil {
 			return core.SubagentRecord{}, err
 		}
@@ -244,7 +236,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	if err != nil {
 		return core.SubagentRecord{}, err
 	}
-	if err := core.RequireChildReportTarget(template.HostOS()); err != nil {
+	if err := controller.RequireManagedCloneTarget(template); err != nil {
 		return core.SubagentRecord{}, err
 	}
 	bare := core.IsBareProjectTarget(template)
@@ -449,6 +441,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	}
 	reservation.CommitSession(&relation.ChildSessionID)
 	capacity.Drop()
+	runSuspendTestHook(ctx, &orchestratorRegisteredTestHook)
 	if err := r.finishSubagentRegistration(ctx, &relation, true, true); err != nil {
 		return core.SubagentRecord{}, err
 	}
@@ -462,8 +455,128 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 // owns. One match on that stretch moves such a child to `Error`, so the
 // parent sees a failed child and the oracle's one-live-oracle rule frees
 // its slot.
+// childReportPreparation identifies the host and the record whose target was prepared.
+type childReportPreparation struct {
+	sessionID string
+	locator   *core.TargetsTargetLocator
+}
+
+func childReportLocation(loaded *controller.Controller, request sessiontypes.RegisterSubagentRequest) (childReportPreparation, error) {
+	existing, err := store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
+	if err != nil {
+		return childReportPreparation{}, err
+	}
+	id := request.ParentSessionID
+	if existing != nil {
+		child := loaded.State.Sessions.GetShared(existing.ChildSessionID)
+		if child == nil || child.State != core.SessionStateProvisioning {
+			return childReportPreparation{}, nil
+		}
+		id = existing.ChildSessionID
+	}
+	reportBearing := request.Kind != core.SubagentKindReviewer || request.ReportRoot != nil
+	if !reportBearing && existing != nil {
+		report, err := store.LoadSubagentReport(existing.ChildSessionID)
+		if err != nil {
+			return childReportPreparation{}, err
+		}
+		reportBearing = report.ReportDir != nil
+	}
+	if !reportBearing {
+		return childReportPreparation{}, nil
+	}
+	session := loaded.State.Sessions.GetShared(id)
+	if session == nil {
+		return childReportPreparation{}, nil
+	}
+	if session.Target == nil {
+		return childReportPreparation{sessionID: id, locator: windowsCreateDestination(loaded, id)}, nil
+	}
+	backend, err := targets.BackendLocator(session.Target, session, &loaded.Config)
+	if err != nil {
+		return childReportPreparation{}, err
+	}
+	windows, ok := targets.WindowsTargetOf(&backend)
+	if !ok || windows.Local() {
+		return childReportPreparation{sessionID: id}, nil
+	}
+	return childReportPreparation{sessionID: id, locator: &backend}, nil
+}
+
+func sameChildReportHost(a, b childReportPreparation) bool {
+	if a.sessionID != b.sessionID {
+		return false
+	}
+	if a.locator == nil || b.locator == nil {
+		return a.locator == nil && b.locator == nil
+	}
+	return reflect.DeepEqual(a.locator.SSH, b.locator.SSH)
+}
+
+func prepareChildReportHost(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (childReportPreparation, error) {
+	for {
+		location, err := blocking(ctx, func() (childReportPreparation, error) {
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				return childReportPreparation{}, err
+			}
+			return childReportLocation(&loaded, request)
+		})
+		if err != nil {
+			return childReportPreparation{}, err
+		}
+		if location.locator != nil {
+			_, err = prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+				return struct{}{}, workerstaging.PrepareWindowsCleanupWorker(ctx, executor, location.locator)
+			})
+		}
+		current, checkErr := blocking(ctx, func() (childReportPreparation, error) {
+			loaded, loadErr := controller.ControllerLoad()
+			if loadErr != nil {
+				return childReportPreparation{}, loadErr
+			}
+			return childReportLocation(&loaded, request)
+		})
+		if checkErr != nil {
+			return childReportPreparation{}, checkErr
+		}
+		if !sameChildReportHost(location, current) {
+			continue
+		}
+		return location, err
+	}
+}
+
 func (r *RuntimeState) StartSubagentSession(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
-	upgradeWork, err := core.UpgradeActivity("subagent admission")
+	for {
+		prepared, err := prepareChildReportHost(ctx, request)
+		if err != nil {
+			return core.SubagentRecord{}, err
+		}
+		relation, err := r.startSubagentSessionPrepared(ctx, request, prepared)
+		if errors.Is(err, errWindowsCreateDestinationChanged) {
+			continue
+		}
+		return relation, err
+	}
+}
+
+func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request sessiontypes.RegisterSubagentRequest, prepared childReportPreparation) (core.SubagentRecord, error) {
+	// A registered child already owns durable work that must still finish
+	// scheduling during handoff. New registrations must not enter the gate
+	// after it starts draining.
+	existing, err := blocking(ctx, func() (*core.SubagentRecord, error) {
+		return store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
+	})
+	if err != nil {
+		return core.SubagentRecord{}, err
+	}
+	var upgradeWork *core.UpgradeWork
+	if existing != nil {
+		upgradeWork, err = core.UpgradeActivity("subagent admission")
+	} else {
+		upgradeWork, err = core.UpgradeActivityUnlessDraining("subagent admission")
+	}
 	if err != nil {
 		return core.SubagentRecord{}, err
 	}
@@ -479,6 +592,7 @@ func (r *RuntimeState) StartSubagentSession(ctx context.Context, request session
 			defer gate.RUnlock()
 		}
 	}
+	existingAtAdmission := existing != nil
 	type registration struct {
 		relation          core.SubagentRecord
 		needsProvisioning bool
@@ -489,6 +603,13 @@ func (r *RuntimeState) StartSubagentSession(ctx context.Context, request session
 		if err != nil {
 			return registration{}, err
 		}
+		current, err := childReportLocation(&loaded, request)
+		if err != nil {
+			return registration{}, err
+		}
+		if !sameChildReportHost(prepared, current) {
+			return registration{}, errWindowsCreateDestinationChanged
+		}
 		existing, err := store.LookupSubagentRequest(request.ParentSessionID, request.Kind.RequestKey(request.RequestKey))
 		if err != nil {
 			return registration{}, err
@@ -496,19 +617,6 @@ func (r *RuntimeState) StartSubagentSession(ctx context.Context, request session
 		if existing != nil {
 			child := loaded.State.Sessions.GetShared(existing.ChildSessionID)
 			needsProvisioning := child != nil && child.State == core.SessionStateProvisioning
-			reportBearing := request.Kind != core.SubagentKindReviewer || request.ReportRoot != nil
-			if needsProvisioning && !reportBearing {
-				report, err := store.LoadSubagentReport(existing.ChildSessionID)
-				if err != nil {
-					return registration{}, err
-				}
-				reportBearing = report.ReportDir != nil
-			}
-			if needsProvisioning && reportBearing {
-				if err := loaded.RequireChildReportSession(existing.ChildSessionID); err != nil {
-					return registration{}, err
-				}
-			}
 			if needsProvisioning {
 				if err := controller.RecoverRegisteredSubagentStartup(existing, request.FastMode); err != nil {
 					return registration{}, err
@@ -516,14 +624,14 @@ func (r *RuntimeState) StartSubagentSession(ctx context.Context, request session
 			}
 			return registration{relation: *existing, needsProvisioning: needsProvisioning, registeredHere: false}, nil
 		}
+		// The replay observed before admission vanished. Re-evaluate admission
+		// before this attempt can become a new registration.
+		if existingAtAdmission {
+			return registration{}, errWindowsCreateDestinationChanged
+		}
 		// The parent's report root is made before the child exists, so the
 		// child's first prompt can name its own directory under it. A
 		// request run again after a restart finds the same root.
-		if request.Kind == core.SubagentKindReviewer && request.ReportRoot != nil {
-			if err := loaded.RequireChildReportSession(request.ParentSessionID); err != nil {
-				return registration{}, err
-			}
-		}
 		executor := core.CancellableProcessExecutorWithTimeout(reportRootTimeout)
 		if request.Kind != core.SubagentKindReviewer {
 			root, err := loaded.PrepareSubagentReportRoot(request.ParentSessionID, &executor)

@@ -117,15 +117,16 @@ commit:
   smoke, which drives a built `mj` and then installs one with
   `scripts/install.sh`;
 - the three build jobs and the daemon image build; and
-- the move from Rust, below.
+- the upgrade from 3.1.0, below.
 
-### The move from Rust
+### The upgrade from 3.1.0
 
 Every install of a Rust release (3.1.0 and earlier) finds a new release through
 its ordinary update check and installs the archive that carries its platform's
-name. That archive is now the Go build, so the job `switch-from-rust` proves
-the move before anything is published. It downloads the x86_64 Linux archive
-of v3.1.0, the last release that carries a Rust build, and runs
+name. That archive is now the Go build, so the job
+`upgrade-from-3-1-0` ("Upgrade from 3.1.0") proves the move before anything is
+published. It downloads the x86_64 Linux archive of v3.1.0, the last release
+that carries a Rust build, and runs
 `tests/e2e/implementation_switch.py` from it to the new x86_64 Linux archive:
 on one store, the new build takes over the Rust daemon and its running session,
 and the Rust build, still open or installed again on top, must then refuse the
@@ -194,8 +195,8 @@ tag.
 
 The tag is the publication trigger. GitHub Actions checks that the tag names
 the commit's `PackageVersion`, then runs the checks, the three build jobs and
-the daemon image build side by side; the move from Rust starts as soon as the
-Linux archives exist. The GitHub Release is published only once everything
+the daemon image build side by side; the upgrade from 3.1.0 starts as
+soon as the Linux archives exist. The GitHub Release is published only once everything
 under "What gates a release" has passed, followed by npm publication. If
 anything fails, nothing is published: cancel the run, commit the fix on top of
 the release commit, delete the unpublished tag, and tag the fixed commit with
@@ -257,8 +258,8 @@ the tag's commit: an operating system whose archives all exist is published
 as it is, and one that lacks an archive is built again by its build job, with
 the earlier run's notices when they exist. It reuses `daemon:<version>` when
 that image was built from the tag's commit, builds it when it is absent, and
-stops when it was built from another commit. The move from Rust runs on the
-archives it is about to publish, reused or not, and a failure stops the
+stops when it was built from another commit. The upgrade from 3.1.0 runs on
+the archives it is about to publish, reused or not, and a failure stops the
 backfill. It publishes the GitHub release unless it is already published, and
 never marks it latest, so the installers and the update check keep offering
 the newest release. It then starts npm publication, which skips versions
@@ -267,7 +268,7 @@ moves back. There is no Discord announcement.
 
 A backfill builds with the tag's own packaging script, so it can complete only
 a tag of the Go-only release line. A tag from before it cannot be backfilled:
-its archives are a Rust build, which the move from Rust refuses.
+its archives are a Rust build, which the upgrade from 3.1.0 refuses.
 
 Retry a failed backfill by rerunning its failed jobs, which keeps everything
 that run already produced. Run backfills that must build macOS targets one at a

@@ -158,7 +158,7 @@ const preflightRun = async () => {
     'Checks / Web viewer unit and deterministic browser tests',
     'Generate release notices', 'Build and package Linux',
     'Build and package macOS', 'Build and package Windows',
-    'Move a Rust install to this release',
+    'Upgrade from 3.1.0',
     'Publish daemon image / Build amd64', 'Publish daemon image / Build arm64',
     'Package npm preflight', 'Create GitHub Release',
   ];

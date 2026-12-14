@@ -117,35 +117,12 @@ func (c *Controller) PrepareSubagentReportRoot(parentSessionID string, executor 
 	if err != nil {
 		return "", err
 	}
-	if err := core.RequireChildReportTarget(backend.HostOS()); err != nil {
-		return "", err
-	}
 	checkout, err := c.State.Checkout(parentSessionID)
 	if err != nil {
 		return "", err
 	}
 	root, excludeIn := subagentReportRoot(parent, &backend, checkout)
 	return prepareReportDir(executor, &backend, parentSessionID, root, excludeIn)
-}
-
-// RequireChildReportSession checks the placement that a wake will use.
-func (c *Controller) RequireChildReportSession(sessionID string) error {
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil {
-		return fmt.Errorf("unknown session %s", sessionID)
-	}
-	if session.Target == nil {
-		template, err := c.Config.EnsureTargetEnabled(session.TargetTemplateID)
-		if err != nil {
-			return err
-		}
-		return core.RequireChildReportTarget(template.HostOS())
-	}
-	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
-	if err != nil {
-		return err
-	}
-	return core.RequireChildReportTarget(backend.HostOS())
 }
 
 // Create a registered child's own report directory on its target. A
@@ -259,19 +236,6 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 	if request.Orchestrator {
 		if parent.Subagents == nil || !parent.Subagents.OrchestratorsEnabled() {
 			return core.SubagentRecord{}, errors.New("orchestrators are not enabled for this session")
-		}
-	}
-	if !reviewer || request.ReportRoot != nil {
-		if placement != nil {
-			template, err := c.Config.EnsureTargetEnabled(placement.TargetID)
-			if err != nil {
-				return core.SubagentRecord{}, err
-			}
-			if err := core.RequireChildReportTarget(template.HostOS()); err != nil {
-				return core.SubagentRecord{}, err
-			}
-		} else if err := c.RequireChildReportSession(parent.ID); err != nil {
-			return core.SubagentRecord{}, err
 		}
 	}
 	profile, ok := c.Config.EnabledProfile(request.ProfileID)
@@ -438,6 +402,9 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 	if placement != nil {
 		template, err := c.Config.EnsureTargetEnabled(placement.TargetID)
 		if err != nil {
+			return core.SubagentRecord{}, err
+		}
+		if err := RequireManagedCloneTarget(template); err != nil {
 			return core.SubagentRecord{}, err
 		}
 		if !profile.Kind.SupportsDelegationTools() {

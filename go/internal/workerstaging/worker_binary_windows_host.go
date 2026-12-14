@@ -59,9 +59,9 @@ func InstallWindowsWorkerAt(executor core.CommandExecutor, locator *core.Targets
 // before work and "hel-run-exit: <n>" at completion. Retry once only when the
 // start line is absent; a start without a trailer is an abnormal result and
 // must never be replayed. Strip both lines, preserving stdout and other stderr.
-func EnsureWindowsWorkerPublished(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (string, error) {
+func EnsureWindowsWorkerPublished(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (_ string, err error) {
 	ctx, cancel := workerDownloadContext(context.Background(), executor)
-	defer cancel()
+	defer cancel(&err)
 	return ensureWindowsWorkerPublished(ctx, executor, locator, source)
 }
 
@@ -117,9 +117,9 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	return installWindowsWorkerBinaryWithDigest(executor, ssh, locator, sessionID, source, destination, digest, sweep...)
 }
 
-func installWindowsWorkerBinaryWithDigest(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination, digest string, sweep ...windowsStagingSweep) error {
+func installWindowsWorkerBinaryWithDigest(executor core.CommandExecutor, ssh *core.SshTarget, locator *core.TargetsTargetLocator, sessionID, source, destination, digest string, sweep ...windowsStagingSweep) (err error) {
 	ctx, cancel := workerDownloadContext(context.Background(), executor)
-	defer cancel()
+	defer cancel(&err)
 	return installWindowsWorkerBinaryWithDigestContext(ctx, executor, ssh, locator, sessionID, source, destination, digest, sweep...)
 }
 

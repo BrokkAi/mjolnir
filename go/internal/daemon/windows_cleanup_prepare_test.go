@@ -257,6 +257,28 @@ func TestWindowsSuspendRefusedBeforeHostPreparation(t *testing.T) {
 	}
 }
 
+func TestSuspendReportsMissingTargetTemplate(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("missing target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("missing-template-suspend", workspace.ID, core.SessionStateRunning)
+	session.TargetTemplateID = "removed-ssh-target"
+	session.Target = core.TargetLocatorSshBare{Host: "posix.test", Workspace: "/tmp/workspaces/" + session.ID}
+	session.TargetRuntime = nil
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	err = state.SuspendSession(t.Context(), session.ID)
+	if err == nil || !strings.Contains(err.Error(), "no recorded target access settings") || strings.Contains(err.Error(), "Windows targets") || strings.Contains(err.Error(), "mj destroy") {
+		t.Fatalf("suspend resolution error = %v", err)
+	}
+}
+
 type missingCleanupWorkerExecutor struct {
 	core.ProcessExecutor
 	missing chan struct{}

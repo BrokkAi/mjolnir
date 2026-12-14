@@ -13,6 +13,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -1106,4 +1107,137 @@ func TestCloseOrchestratorFailureCarriesTheLifecycleReference(t *testing.T) {
 func TestSuspendErrorOwnerRefusesLiveMonitor(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	atomicSuspendStandInCase(t, "error-monitor")
+}
+
+func TestOrchestratorRegistrationHoldsAdmissionUntilScheduled(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	profileDir := t.TempDir()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileDir)
+	github := "https://github.com/example/project.git"
+	bundle := core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}}}
+	config.Bundles["project"] = bundle
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("orchestrator handoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	parent.TargetTemplateID = "local"
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), parent.ID)}
+	directory := t.TempDir()
+	parent.ProjectDirectory = &directory
+	parent.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
+	parent.Project = &core.ProjectBundleSnapshot{Bundle: bundle, Identities: map[string]core.RepositoryIdentity{"app": core.RepositoryIdentityFromRemote(github)}, NetworkSources: map[string]core.NetworkGitSource{}}
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	reached, resume, remove := hookPair(&orchestratorRegisteredTestHook)
+	defer remove()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	type outcome struct {
+		relation core.SubagentRecord
+		err      error
+	}
+	done := make(chan outcome, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case resume <- struct{}{}:
+		default:
+		}
+		cancel()
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			t.Error("orchestrator request did not stop")
+		}
+	})
+	request := core.SubagentToolRequest{RequestID: "handoff", Action: core.SubagentToolActionSpawnOrchestrator{TaskName: "orchestrator", Instructions: "work"}}
+	selection := &store.PreparedDelegation{Spawn: &store.PreparedSpawn{ProfileID: "codex", Model: "test", Prompt: "work"}}
+	go func() {
+		defer close(finished)
+		relation, err := state.startOrchestratorSession(ctx, parent.ID, request, selection)
+		done <- outcome{relation, err}
+	}()
+	select {
+	case <-reached:
+	case result := <-done:
+		t.Fatalf("spawn ended before registration: %v", result.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for orchestrator registration")
+	}
+	children, err := store.ListSubagentIDs(parent.ID)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("children at commit = %v, %v", children, err)
+	}
+	core.UpgradeGate().BeginDraining()
+	defer core.UpgradeGate().ExpireDrainForTest()
+	if core.UpgradeGate().TryClose() {
+		t.Fatal("handoff passed a registered orchestrator before its lifecycle was scheduled")
+	}
+	resume <- struct{}{}
+	select {
+	case result := <-done:
+		if result.err != nil {
+			t.Fatalf("spawn failed during handoff: %v", result.err)
+		}
+		if result.relation.ChildSessionID != children[0] {
+			t.Fatalf("spawn = %+v, child = %s", result.relation, children[0])
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("orchestrator scheduling did not finish")
+	}
+	children, err = store.ListSubagentIDs(parent.ID)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("children after scheduling = %v, %v", children, err)
+	}
+	saved, err := store.LookupSubagentRequest(parent.ID, core.SubagentKindWorker.RequestKey("handoff"))
+	if err != nil || saved == nil || saved.ChildSessionID != children[0] {
+		t.Fatalf("durable spawn answer = %+v, %v", saved, err)
+	}
+	deliveries, err := store.LoadLatestStartupGroup(children[0])
+	if err != nil || len(deliveries) == 0 {
+		t.Fatalf("startup deliveries = %v, %v", deliveries, err)
+	}
+	for _, delivery := range deliveries {
+		if delivery.Error != nil && strings.Contains(*delivery.Error, "handoff") {
+			t.Fatalf("handoff refusal saved in delivery: %+v", delivery)
+		}
+	}
+	record, err := store.ReadDurableSessionRecord(children[0])
+	if err != nil || record == nil {
+		t.Fatalf("registered child = %+v, %v", record, err)
+	}
+	if record.LastError != nil && strings.Contains(*record.LastError, "handoff") {
+		t.Fatalf("handoff refusal saved on child: %s", *record.LastError)
+	}
+	lifecycle := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch {
+		active := owner.lifecycle[children[0]]
+		if active == nil || active.kind != lifecycleKindCreate {
+			return nil
+		}
+		active.control.RequestCancel("test complete")
+		return active.result.Clone()
+	})
+	if lifecycle == nil {
+		t.Fatal("registered child has no scheduled create lifecycle")
+	}
+	defer lifecycle.Close()
+	core.UpgradeGate().ExpireDrainForTest()
+	waitCtx, stopWait := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stopWait()
+	_, waitErr := runtimeStateWaitLifecycleResult(waitCtx, lifecycle)
+	if errors.Is(waitErr, context.DeadlineExceeded) {
+		t.Fatalf("create lifecycle did not stop: %v", waitErr)
+	}
 }

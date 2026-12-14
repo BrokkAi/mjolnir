@@ -12,9 +12,9 @@ import (
 
 // PrepareWindowsCleanupWorker ensures the daemon's build is available for
 // subsequent read-only cleanup. Call before lifecycle admission or permits.
-func PrepareWindowsCleanupWorker(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator) error {
+func PrepareWindowsCleanupWorker(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator) (err error) {
 	ctx, cancel := workerDownloadContext(ctx, executor)
-	defer cancel()
+	defer cancel(&err)
 	source, digest, err := windowsPinnedCleanupSource(ctx, executor, locator)
 	if err != nil {
 		return err
@@ -54,6 +54,6 @@ func PrepareWindowsCleanupWorker(ctx context.Context, executor core.CommandExecu
 var errWindowsWorkerPinUnavailable = fmt.Errorf("Windows worker pin unavailable: %w", ErrWindowsWorkerNeedsPreparation)
 
 func windowsWorkerPinFailure(cause error) error {
-	refusal := core.RefusalPreconditionf("This daemon has no usable pinned Windows worker for this host. Install the matching worker and restart the daemon, then retry destroy.").Wrap(errWindowsWorkerPinUnavailable)
+	refusal := core.RefusalPreconditionf("This daemon has no usable pinned Windows worker for this host. Install the matching worker, restart the Mjolnir daemon, then try again.").Wrap(errWindowsWorkerPinUnavailable)
 	return fmt.Errorf("%w: %w", cause, refusal)
 }

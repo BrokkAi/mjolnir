@@ -123,7 +123,7 @@ func createWatchdogTestRuntime(t *testing.T, kind *core.SubagentKind) *RuntimeSt
 // pendingLifecycleWork is Rust's `std::future::pending()` lifecycle work: it
 // returns Done once release is closed (the test's end, where Rust drops the
 // runtime) or the lifecycle's context ends.
-func pendingLifecycleWork(release <-chan struct{}) lifecycleWork {
+func pendingLifecycleWork(release <-chan struct{}) func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 	return func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 		select {
 		case <-release:

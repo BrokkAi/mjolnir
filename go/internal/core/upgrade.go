@@ -560,6 +560,11 @@ func (g *Gate) EnterDescribed(label string, describer Describe) (*UpgradeWork, e
 	return g.registerAs(label, nil, describer), nil
 }
 
+// UpgradeHandoffWaitingRefusal reports the gate's drain refusal.
+func UpgradeHandoffWaitingRefusal() error {
+	return RefusalPreconditionf("a daemon upgrade handoff is waiting").WithCode(HandoffRefusalCode)
+}
+
 // EnterUnlessDraining admits work the handoff waits for but that can be put
 // off. Refused while a handoff is waiting, so this work cannot keep
 // extending the wait.
@@ -576,7 +581,7 @@ func (g *Gate) EnterUnlessDrainingDescribed(label string, describer Describe) (*
 		return nil, handoffUnderway()
 	}
 	if g.state.draining() {
-		return nil, RefusalPreconditionf("a daemon upgrade handoff is waiting").WithCode(HandoffRefusalCode)
+		return nil, UpgradeHandoffWaitingRefusal()
 	}
 	return g.registerAs(label, nil, describer), nil
 }

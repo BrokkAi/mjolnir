@@ -104,7 +104,7 @@ func (s *idleParkedSuspender) launchSweep(ctx context.Context) error {
 			if !ok || now.Sub(since) < s.cfg.threshold {
 				continue
 			}
-			out = append(out, idleParkedCandidate{id: id, parentID: meta.ParentSessionID, taskName: meta.TaskName, episode: episode, windows: loaded.EnsureSupportedOnWindowsTarget(id, nil, "suspend") != nil})
+			out = append(out, idleParkedCandidate{id: id, parentID: meta.ParentSessionID, taskName: meta.TaskName, episode: episode, windows: controller.IsWindowsTargetUnsupported(loaded.EnsureSupportedOnWindowsTarget(id, nil, "suspend"))})
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
 		return out, nil
