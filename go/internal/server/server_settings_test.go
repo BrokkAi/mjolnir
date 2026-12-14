@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -442,6 +443,74 @@ func TestSettingsSaveRefusesAStaleDraftWithoutWriting(t *testing.T) {
 	}
 	if readText(t, path) != before {
 		t.Fatal("a save of a lost hidden value wrote the file")
+	}
+}
+
+// Hard-won: #2095: a refused save was answered in English whatever language
+// the browser asked for.
+func TestSettingsSaveRefusalsAreInTheBrowsersLanguage(t *testing.T) {
+	if !inIsolatedStore(t, "TestSettingsSaveRefusalsAreInTheBrowsersLanguage") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	path := core.ConfigPath()
+	home := filepath.Join(filepath.Dir(path), "codex-home")
+	if err := os.MkdirAll(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(t, path, fmt.Sprintf("version = %d\n\n[profiles.codex]\nkind = \"codex\"\nhome = %s\n",
+		core.ConfigVersion, strconv.Quote(home)))
+	session := store.TestSession("session-1", "project")
+	session.State = core.SessionStateRunning
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	app := serve(newTestServer(t, anySnapshot()).options)
+	cookie := loginCookie(t, app)
+	_, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	opened := mustParse(t, body)
+	before := readText(t, path)
+
+	for _, tc := range []struct {
+		change func(draft *any)
+		want   string
+	}{
+		// A check the draft fails on its own.
+		{func(draft *any) {
+			subagents := valueMember(*draft, "subagents").(jsonvalue.Object)
+			subagents.Set("max_concurrent", mustParse(t, "99"))
+			setValueMember(draft, "subagents", subagents)
+		}, "[subagents] `max_concurrent` doit être compris entre 1 et 64"},
+		// A change a live session forbids; the profile and session stay as
+		// written.
+		{func(draft *any) { setValueMember(draft, "profiles", jsonvalue.Object{}) },
+			"La configuration modifierait le profil d'agent \"codex\", qu'une session active utilise encore. " +
+				"Arrêtez d'abord ces sessions, ou enregistrez les nouveaux paramètres sous un nouveau nom. " +
+				"Sessions qui l'utilisent : \"Agent title\"."},
+	} {
+		draft := cloneValue(valueMember(opened, "draft"))
+		tc.change(&draft)
+		save := mustMarshal(t, jsonvalue.Object{
+			{Key: "original", Value: valueMember(opened, "original")},
+			{Key: "draft", Value: draft},
+			{Key: "page", Value: []any{}},
+			{Key: "language", Value: "fr"},
+		})
+		status, body := settingsRequest(app, cookie, "/api/v1/settings/save", &save)
+		if status != http.StatusBadRequest {
+			t.Fatalf("%d %s", status, body)
+		}
+		if got := valueMember(mustParse(t, body), "error"); got != tc.want {
+			t.Errorf("error = %q, want %q", got, tc.want)
+		}
+		if readText(t, path) != before {
+			t.Fatal("a refused save wrote the file")
+		}
 	}
 }
 

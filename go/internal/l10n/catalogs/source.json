@@ -852,6 +852,23 @@
         ]
       }
     },
+    "setup change": {
+      "agent profile %s": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "project %s": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "runtime %s": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      }
+    },
     "shell command": {
       "%s · %d ms": {
         "in": [
@@ -980,6 +997,18 @@
       "none configured": {
         "in": [
           "internal/tui/render_quotas.go"
+        ]
+      }
+    },
+    "telemetry state": {
+      "off": {
+        "in": [
+          "internal/cli/telemetry_status.go"
+        ]
+      },
+      "on": {
+        "in": [
+          "internal/cli/telemetry_status.go"
         ]
       }
     },
@@ -1648,6 +1677,16 @@
         "internal/tui/setup_report.go"
       ]
     },
+    "\"%s\"": {
+      "in": [
+        "internal/core/profile_capabilities.go"
+      ]
+    },
+    "\"%s\" (effort \"%s\")": {
+      "in": [
+        "internal/core/profile_capabilities.go"
+      ]
+    },
     "%.0f%% left": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -1688,6 +1727,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `mj daemon restart`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "%d (default)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -1716,6 +1760,11 @@
       ],
       "other": "%d VMs"
     },
+    "%d above · %d below · PgUp/PgDn scroll": {
+      "in": [
+        "internal/tui/setup_render.go"
+      ]
+    },
     "%d attached client": {
       "in": [
         "internal/cli/main.go"
@@ -1732,6 +1781,12 @@
       "in": [
         "internal/tui/setup_previews.go"
       ]
+    },
+    "%d byte": {
+      "in": [
+        "internal/core/config_harness.go"
+      ],
+      "other": "%d bytes"
     },
     "%d command": {
       "in": [
@@ -1843,6 +1898,12 @@
       ],
       "other": "%d leftover scratch index files"
     },
+    "%d line above · PgUp scrolls": {
+      "in": [
+        "internal/tui/setup_render.go"
+      ],
+      "other": "%d lines above · PgUp scrolls"
+    },
     "%d match": {
       "in": [
         "internal/tui/resume.go"
@@ -1869,9 +1930,16 @@
     },
     "%d more": {
       "in": [
+        "internal/core/state.go",
         "internal/core/subagent.go",
         "internal/tui/surface_controls.go"
       ]
+    },
+    "%d more line below · PgDn scrolls": {
+      "in": [
+        "internal/tui/setup_render.go"
+      ],
+      "other": "%d more lines below · PgDn scrolls"
     },
     "%d mount": {
       "in": [
@@ -2324,6 +2392,31 @@
       ],
       "other": "%s +%d lines"
     },
+    "%s / %s": {
+      "in": [
+        "internal/client/settings_save.go"
+      ]
+    },
+    "%s = { from_env = %s } needs %s set, and not empty, in the environment of the process reading the configuration": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "%s = { from_secret = %s } names a secret that is not defined": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "%s = { from_secret = %s } needs %s: %s": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "%s = { from_secret = %s } needs `%s = \"...\"` in %s": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
     "%s Check %s.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -2449,6 +2542,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "%s after the prefix sends the literal prefix key and cannot be bound": {
+      "in": [
+        "internal/core/config_keys.go"
+      ]
+    },
     "%s ago": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2456,6 +2554,8 @@
     },
     "%s and %s": {
       "in": [
+        "internal/core/profile_capabilities.go",
+        "internal/core/state.go",
         "internal/core/subagent.go",
         "internal/setup/doctor.go"
       ]
@@ -2531,6 +2631,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "%s contains an invalid environment variable name": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
     "%s could not be read as an image: %v": {
       "in": [
         "internal/chat/chat_attachments.go"
@@ -2596,6 +2701,11 @@
         "internal/cli/daemon_container.go"
       ]
     },
+    "%s declares model provider %s with neither env_key nor experimental_bearer_token": {
+      "in": [
+        "internal/core/codex_provider.go"
+      ]
+    },
     "%s did not answer": {
       "in": [
         "internal/client/settings_machine_check.go"
@@ -2639,6 +2749,7 @@
     },
     "%s from %s": {
       "in": [
+        "internal/core/profile_capabilities.go",
         "internal/tui/palette.go"
       ]
     },
@@ -2670,6 +2781,16 @@
     "%s hourly / %s recent": {
       "in": [
         "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "%s is %d bytes": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "%s is %d bytes, and with the %d bytes Mjolnir adds to describe this session's environment, DSH's instructions would be %d bytes": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "%s is %s's prefix too: press it twice, or set [keys] prefix.": {
@@ -2717,6 +2838,16 @@
         "internal/setup/doctor.go"
       ]
     },
+    "%s is missing base_url for model provider %s": {
+      "in": [
+        "internal/core/codex_provider.go"
+      ]
+    },
+    "%s is missing wire_api = \"responses\" for model provider %s": {
+      "in": [
+        "internal/core/codex_provider.go"
+      ]
+    },
     "%s is no longer available.": {
       "in": [
         "internal/tui/availability.go"
@@ -2727,9 +2858,19 @@
         "internal/tui/availability.go"
       ]
     },
+    "%s is not UTF-8 text (line %d has the first byte that is not), but dsh-acp accepts only UTF-8 instructions. Save the file as UTF-8.": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "%s is not a folder": {
       "in": [
         "internal/cli/go.go"
+      ]
+    },
+    "%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "%s is not an SSH destination. Enter user@host, host:port, or a Host from your SSH config.": {
@@ -2802,6 +2943,11 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "%s is reserved for cancel and paste; write \"prefix+%s\" to bind it after the prefix": {
+      "in": [
+        "internal/core/config_keys.go"
+      ]
+    },
     "%s is retired: the main area shows one view at a time.": {
       "in": [
         "internal/tui/actions.go"
@@ -2842,6 +2988,11 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "%s names model_provider %s, which is not a Codex built-in provider, and has no [model_providers.%s] custom-provider table": {
+      "in": [
+        "internal/core/codex_provider.go"
+      ]
+    },
     "%s needs --workspace NAME: every session lives in a workspace": {
       "in": [
         "internal/cli/main.go"
@@ -2875,6 +3026,16 @@
     "%s on the machine": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "%s profile %s home must end in /%s (its XDG configuration directory)": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "%s profile %s must not override its managed XDG_DATA_HOME": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "%s profile (cross-harness supported)": {
@@ -2956,6 +3117,11 @@
       "in": [
         "internal/transcript/transcript.go",
         "internal/worker/relay_commands.go"
+      ]
+    },
+    "%s sets wire_api = %s for model provider %s; Codex only supports \"responses\"": {
+      "in": [
+        "internal/core/codex_provider.go"
       ]
     },
     "%s staged %s. Review and press Save to keep, or Esc to discard.": {
@@ -3085,6 +3251,12 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "%s › %s": {
+      "in": [
+        "internal/core/profile_capabilities.go",
+        "internal/core/state.go"
+      ]
+    },
     "%s%s hourly / %s%s recent": {
       "in": [
         "internal/tui/session_cpu_report.go"
@@ -3092,6 +3264,7 @@
     },
     "%s, %s": {
       "in": [
+        "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
@@ -3108,6 +3281,11 @@
     "%s, built %s": {
       "in": [
         "internal/client/build_identity.go"
+      ]
+    },
+    "%s, but dsh-acp loads at most %d bytes from each instruction file. Shorten the file by at least %s.": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "%s, committed %s": {
@@ -3250,6 +3428,9 @@
     },
     "%s; %s": {
       "in": [
+        "internal/core/config_secrets.go",
+        "internal/core/profile_capabilities.go",
+        "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go",
         "internal/setup/doctor.go",
         "internal/tui/session_cpu_report.go"
@@ -3559,6 +3740,21 @@
         "internal/chat/chat_attachments.go"
       ]
     },
+    "A Fastino key can be at most 4096 bytes.": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "A Fastino key can contain no whitespace.": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "A Fastino key must use printable ASCII.": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
     "A Git credential helper on %s supplies github.com credentials, but Git there does not rewrite %s to HTTPS, and SSH fails: %s. Agents' pushes to SSH GitHub remotes will fail.": {
       "in": [
         "internal/setup/doctor_github.go"
@@ -3705,6 +3901,16 @@
         "internal/controller/ec2_create.go"
       ]
     },
+    "AWS machine %s contains an empty optional value": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "AWS machine %s requires region, launch_template, and ssh_user": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
     "AWS region": {
       "in": [
         "internal/client/settings_schema.go"
@@ -3728,6 +3934,16 @@
     "AWS returned no instance type": {
       "in": [
         "internal/controller/ec2_create.go"
+      ]
+    },
+    "AWS target template %s contains an empty optional value": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "AWS target template %s requires region, launch_template, and ssh_user": {
+      "in": [
+        "internal/core/config_targets.go"
       ]
     },
     "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": {
@@ -4607,6 +4823,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Brief writer": {
+      "in": [
+        "internal/core/profile_capabilities.go"
+      ]
+    },
     "Bringing your conversation into focus": {
       "in": [
         "internal/tui/combined.go"
@@ -4665,6 +4886,11 @@
     "Bundle to inspect; defaults to the session's bundle or this local repository": {
       "in": [
         "internal/cli/image_commands.go"
+      ]
+    },
+    "CI": {
+      "in": [
+        "internal/cli/telemetry_status.go"
       ]
     },
     "CPU": {
@@ -4826,6 +5052,11 @@
     "Cancelling upload…": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Cannot %s: %s. %s": {
+      "in": [
+        "internal/core/profile_capabilities.go"
       ]
     },
     "Cannot destroy retired-harness session %s while supported-harness child %s depends on it.": {
@@ -5424,7 +5655,8 @@
     },
     "Code Review": {
       "in": [
-        "internal/client/settings_schema.go"
+        "internal/client/settings_schema.go",
+        "internal/core/profile_capabilities.go"
       ]
     },
     "Code review reviewers were configured from your profiles: %s.": {
@@ -5450,6 +5682,11 @@
     "Codex profile": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Codex profile %s has no file %s": {
+      "in": [
+        "internal/core/codex_provider.go"
       ]
     },
     "Codex with a custom provider: newest-flash, session (the session's model), or a model name. Blank: newest-flash.": {
@@ -6728,6 +6965,31 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "DO_NOT_TRACK": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
+    "DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `mj daemon restart`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `mj daemon restart`": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "DSH profile patch %s is not a regular file; replace it with a regular YAML file": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "Daemon": {
       "in": [
         "internal/client/settings_schema.go"
@@ -7720,6 +7982,16 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "Enter %s to save it.": {
+      "in": [
+        "internal/tui/setup_draft.go"
+      ]
+    },
+    "Enter %s. Mjolnir saves it in secrets.toml beside your configuration, so it does not need to be exported.": {
+      "in": [
+        "internal/tui/setup_render.go"
+      ]
+    },
     "Enter 1 or 2.": {
       "in": [
         "internal/cli/daemon_choice.go"
@@ -7743,6 +8015,11 @@
     "Enter a positive whole number of concurrent compile permits.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Enter a reference like { from_secret = \"NAME\" } or { from_env = \"NAME\" }.": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "Enter a whole GPU index from 0 to 2147483647.": {
@@ -7783,6 +8060,11 @@
     "Enter a whole number of seconds.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Enter an absolute path or a path starting with ~/.": {
+      "in": [
+        "internal/core/path_input.go"
       ]
     },
     "Enter at least 1 GB, or clear the field to use the default.": {
@@ -8376,6 +8658,46 @@
     "Get a session's work out as a patch, a pushed branch, or a git bundle": {
       "in": [
         "internal/cli/root.go"
+      ]
+    },
+    "Git URL %s contains invalid whitespace or option syntax": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "Git URL %s does not use a supported network transport": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "Git URL %s is a local repository path": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "Git URL %s is not a valid scp-style SSH endpoint": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "Git URL %s uses a local or helper transport": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "Git URL %s uses an unsupported helper transport": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "Git URL %s uses an unsupported non-network or malformed URL transport": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
+    "Git URL is empty": {
+      "in": [
+        "internal/core/remote_git.go"
       ]
     },
     "Git URL or GitHub owner/repository": {
@@ -9914,7 +10236,7 @@
         "internal/tui/setup_render.go"
       ]
     },
-    "MiniMax OAuth login": {
+    "MiniMax API key": {
       "in": [
         "internal/tui/setup_render.go"
       ]
@@ -10437,6 +10759,11 @@
     "Name:": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
+      ]
+    },
+    "Named-user paths are unsupported; use ~/ or an explicit path.": {
+      "in": [
+        "internal/core/path_input.go"
       ]
     },
     "Native": {
@@ -11506,7 +11833,8 @@
     },
     "Oracle": {
       "in": [
-        "internal/client/settings_schema.go"
+        "internal/client/settings_schema.go",
+        "internal/core/profile_capabilities.go"
       ]
     },
     "Oracle effort; requires --subagent-oracle": {
@@ -11701,6 +12029,11 @@
     "Path completion failed: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Path must not contain '..'.": {
+      "in": [
+        "internal/core/path_input.go"
       ]
     },
     "Path to the mj executable on the destination": {
@@ -12006,6 +12339,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Primary": {
+      "in": [
+        "internal/core/profile_capabilities.go"
+      ]
+    },
     "Primary agents": {
       "in": [
         "internal/core/usage_report.go"
@@ -12301,6 +12639,16 @@
     "Project %s is no longer configured.": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Project %s is used by a session: %s. Destroy those sessions before removing it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "Project %s is used by sessions: %s. Destroy those sessions before removing it.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Project %s uses a different SSH login (%s). Select project %s to use that login, or configure a project with a different checkout folder for the other login.": {
@@ -12994,6 +13342,11 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "Remove %s before saving.": {
+      "in": [
+        "internal/core/profile_capabilities.go"
+      ]
+    },
     "Remove `[profiles.%s.aws]`, or configure Bedrock (the AWS credential chain) for this profile.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -13027,6 +13380,11 @@
     "Remove inherited container sizing: use a fixed host's resources, or the destination's default size for a container": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Remove it there or keep a profile offering it enabled.": {
+      "in": [
+        "internal/core/profile_capabilities.go"
       ]
     },
     "Remove legacy untracked checkpoint payloads from stopped sessions": {
@@ -13829,6 +14187,7 @@
     "Reviewers": {
       "in": [
         "internal/chat/chat_active_render.go",
+        "internal/core/profile_capabilities.go",
         "internal/core/usage_report.go"
       ]
     },
@@ -14149,6 +14508,11 @@
     "Save it to find what it can run, or open it and choose Test.": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Save key": {
+      "in": [
+        "internal/tui/setup_form.go"
       ]
     },
     "Saved account %s is unavailable. Use Change setup to choose an account, or %s to restore it.": {
@@ -14852,6 +15216,16 @@
       ],
       "other": "Sessions use %s (%d sessions)"
     },
+    "Sessions using it, each after the sessions you open to reach it: %s.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "Sessions using it: %s.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Set (hidden)": {
       "in": [
         "internal/client/settings_view.go"
@@ -14981,6 +15355,17 @@
     "Setup could not finish: %s. Run `mj doctor` to check the installation, and restart `mj` to retry.": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Setup would change the %s, which %d live session still uses. Stop those sessions first, or save the new settings under a new name. %s": {
+      "in": [
+        "internal/core/state.go"
+      ],
+      "other": "Setup would change the %s, which %d live sessions still use. Stop those sessions first, or save the new settings under a new name. %s"
+    },
+    "Setup would change the %s, which a live session still uses. Stop those sessions first, or save the new settings under a new name. %s": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and Bazel.": {
@@ -15631,7 +16016,8 @@
     },
     "Straightforward": {
       "in": [
-        "internal/client/settings_schema.go"
+        "internal/client/settings_schema.go",
+        "internal/core/profile_capabilities.go"
       ]
     },
     "Straightforward subagents": {
@@ -15664,6 +16050,7 @@
     "Sub-agents": {
       "in": [
         "internal/client/settings_schema.go",
+        "internal/core/profile_capabilities.go",
         "internal/tui/actions.go",
         "internal/tui/palette.go",
         "internal/tui/wizards_render.go"
@@ -15692,7 +16079,8 @@
     },
     "Subtle": {
       "in": [
-        "internal/client/settings_schema.go"
+        "internal/client/settings_schema.go",
+        "internal/core/profile_capabilities.go"
       ]
     },
     "Subtle subagents": {
@@ -16140,6 +16528,22 @@
     "Telemetry": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Telemetry status is unavailable: %v": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Telemetry: collect: %s; upload: %s (%s); spool path %s; %d pending event": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ],
+      "other": "Telemetry: collect: %s; upload: %s (%s); spool path %s; %d pending events"
+    },
+    "Telemetry: collect: %s; upload: %s (%s); spool path %s; pending events unavailable: %s": {
+      "in": [
+        "internal/cli/telemetry_status.go"
       ]
     },
     "Tell agents the operator is away until this window is closed.": {
@@ -17511,6 +17915,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Update these selections or keep profiles offering them enabled.": {
+      "in": [
+        "internal/core/profile_capabilities.go"
+      ]
+    },
     "Updated mj from %s to %s.": {
       "in": [
         "internal/cli/update_command.go"
@@ -18363,6 +18772,41 @@
         "internal/cli/clapstyle.go"
       ]
     },
+    "[github.app.%s] key %s is not a valid GitHub permission name": {
+      "in": [
+        "internal/core/config_github.go"
+      ]
+    },
+    "[github.app.installations.%s] installation ID must be a positive integer": {
+      "in": [
+        "internal/core/config_github.go"
+      ]
+    },
+    "[github.app.installations] key %s is not a valid GitHub owner login": {
+      "in": [
+        "internal/core/config_github.go"
+      ]
+    },
+    "[github.app.installations] owner %s is configured more than once with different letter casing": {
+      "in": [
+        "internal/core/config_github.go"
+      ]
+    },
+    "[github.app] app_id must be a positive integer": {
+      "in": [
+        "internal/core/config_github.go"
+      ]
+    },
+    "[github.app] private_key_path must not be empty": {
+      "in": [
+        "internal/core/config_github.go"
+      ]
+    },
+    "[github] session_token_path: %s": {
+      "in": [
+        "internal/core/config_github.go"
+      ]
+    },
     "[idle]": {
       "in": [
         "internal/client/usage_format.go"
@@ -18394,9 +18838,64 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "[review] brief_writer needs a model while it is enabled": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "[review] reviewer model must not be empty": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "[review] supports at most %d reviewers": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
     "[session restarted]": {
       "in": [
         "internal/transcript/projection_observation.go"
+      ]
+    },
+    "[sessionwiki] archive_after_days = 0 would remove a session as soon as it stops; use 1 or more, or leave it empty to keep every session": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "[subagents.%s] adaptive effort is no longer supported": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "[subagents.%s] duplicate model/effort entry (%s)": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "[subagents.%s] may configure at most one model per provider (both %s and %s belong to %s)": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "[subagents.%s] model cannot be empty": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "[subagents.subtle] requires [subagents.straightforward]; configure straightforward alone or both": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "[subagents] `max_concurrent` must be between 1 and 64": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "[subagents] oracle_mode: %s": {
+      "in": [
+        "internal/core/config.go"
       ]
     },
     "[subcommands: %s]": {
@@ -18454,6 +18953,11 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "`cpus` %s is not a positive whole number": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
     "`fs.inotify.max_user_instances` on %s is %d.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -18467,6 +18971,21 @@
     "`git credential fill` did not answer in time; a credential helper may be waiting for input": {
       "in": [
         "internal/setup/doctor_github.go"
+      ]
+    },
+    "`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "`memory` %s must be positive": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "`memory` %s: %s": {
+      "in": [
+        "internal/core/config_targets.go"
       ]
     },
     "`mj cancel-turn` was replaced by `mj interrupt-turn`": {
@@ -18550,6 +19069,11 @@
         "internal/core/upgrade.go"
       ]
     },
+    "a direct binding needs a modifier, because the composer reads %s as text; write \"prefix+%s\" to bind it after the prefix": {
+      "in": [
+        "internal/core/config_keys.go"
+      ]
+    },
     "a live container on this host has no recorded RAM size, so Mjolnir cannot work out the RAM left safely": {
       "in": [
         "internal/core/state.go"
@@ -18568,6 +19092,11 @@
     "a newer daemon has not completed database initialization: %w": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "a non-loopback phone bind requires TLS": {
+      "in": [
+        "internal/core/config.go"
       ]
     },
     "a prompt may contain at most 10 files": {
@@ -18593,6 +19122,11 @@
     "a session cannot send a message to itself": {
       "in": [
         "internal/daemon/server_runtime_api_subagent_input.go"
+      ]
+    },
+    "a session in project %s": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "a session transition is in progress": {
@@ -18713,6 +19247,11 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "already bound by keys.%s": {
+      "in": [
+        "internal/core/config_keys.go"
+      ]
+    },
     "already queued event %s for session %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -18731,6 +19270,11 @@
     "an MCP server needs a command after `--`": {
       "in": [
         "internal/cli/mcp.go"
+      ]
+    },
+    "an MCP server needs a name": {
+      "in": [
+        "internal/core/config_mcp.go"
       ]
     },
     "an earlier create for %s remains; use mj ec2 list, then destroy its operation before retrying": {
@@ -18914,6 +19458,91 @@
         "internal/tui/palette.go"
       ]
     },
+    "build cache remote %s contains an S3 prefix with a dot segment": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "build cache remote %s must be s3://<bucket>/<prefix>": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "build cache remote %s must spell its S3 prefix without percent escapes": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s contains duplicate repository id %s": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s contains overlapping destinations %s and %s": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s default container size: %s": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s default container size: cpus %d is below the minimum of %d": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s default container size: memory %s is below the minimum of %d GiB": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s image for %s must be a non-empty image reference without whitespace": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "bundle %s image platform %s must be linux/<arch>": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "bundle %s must contain at least one repository": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s primary repository %s does not exist": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s repository %s destination: %s": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s repository %s local path must be absolute": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s repository %s must declare exactly one of `github` or `local`": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s repository %s: git_ref is no longer supported; remove it to start from the remote's default branch": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "bundle %s: %s": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
     "bundle_id is required for container targets": {
       "in": [
         "internal/server/server_validation.go"
@@ -18953,6 +19582,11 @@
     "cannot infer region from --zone": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "cannot parse float from empty string": {
+      "in": [
+        "internal/core/config_targets.go"
       ]
     },
     "cannot parse integer from empty string": {
@@ -19160,6 +19794,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "compiled DSN": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "completing": {
       "in": [
         "internal/chat/components.go"
@@ -19200,6 +19839,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "configuration error": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "configuration failed: %v": {
       "in": [
         "internal/server/server_api_config.go"
@@ -19218,6 +19862,11 @@
     "connection lost: %v": {
       "in": [
         "internal/chat/chat_active.go"
+      ]
+    },
+    "consent not recorded": {
+      "in": [
+        "internal/cli/telemetry_status.go"
       ]
     },
     "container": {
@@ -19240,6 +19889,11 @@
         "internal/cli/daemon_container.go"
       ]
     },
+    "container memory limit %s is too large": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
     "container resource allocation exceeds this host's reported CPU or memory limit": {
       "in": [
         "internal/server/server_validation.go"
@@ -19253,6 +19907,21 @@
     "container settings replacement cancelled": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "container shm_size %s is too large": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "container shm_size is too large": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "container shm_size must be positive": {
+      "in": [
+        "internal/core/config_targets.go"
       ]
     },
     "container targets require bundle_id, not project_directory": {
@@ -19415,6 +20084,16 @@
     "could not verify release of the Mjolnir daemon at %s within %ds: deadline has elapsed": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "couldn't parse %s into a ByteSize, %s": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "couldn't parse %s into a known SI unit, Failed to parse unit \"%s\"": {
+      "in": [
+        "internal/core/config_targets.go"
       ]
     },
     "cow · container-private copy-on-write": {
@@ -19665,6 +20344,26 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "destination must be a non-empty relative path": {
+      "in": [
+        "internal/core/config_loading.go"
+      ]
+    },
+    "destination must not be absolute": {
+      "in": [
+        "internal/core/config_loading.go"
+      ]
+    },
+    "destination must not contain '.'": {
+      "in": [
+        "internal/core/config_loading.go"
+      ]
+    },
+    "destination must not contain '..'": {
+      "in": [
+        "internal/core/config_loading.go"
+      ]
+    },
     "destroyed orphan worker resource %s": {
       "in": [
         "internal/cli/main.go"
@@ -19695,6 +20394,11 @@
         "internal/cli/dashboard_io_spawn.go"
       ]
     },
+    "development DSN": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "diagnosing session %s": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -19710,9 +20414,19 @@
         "internal/server/server_validation.go"
       ]
     },
+    "disable profile \"%s\"": {
+      "in": [
+        "internal/core/profile_capabilities.go"
+      ]
+    },
     "disabled": {
       "in": [
         "internal/client/daemon.go"
+      ]
+    },
+    "disabled in configuration": {
+      "in": [
+        "internal/cli/telemetry_status.go"
       ]
     },
     "disabled, so sub-agents do not use it": {
@@ -20049,6 +20763,11 @@
         "internal/client/settings_edit.go"
       ]
     },
+    "guardian.gpu_device exceeds the supported device index": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
     "harness default": {
       "in": [
         "internal/cli/api_commands.go"
@@ -20302,14 +21021,39 @@
         "internal/chat/chat.go"
       ]
     },
+    "invalid %s id %s; use 1-64 ASCII letters, digits, '.', '-' or '_'": {
+      "in": [
+        "internal/core/config_loading.go"
+      ]
+    },
     "invalid %s; use 1-64 ASCII letters, digits, '.', '-' or '_'": {
       "in": [
         "internal/server/server_validation.go"
       ]
     },
+    "invalid Codex profile name %s; use ASCII letters, digits, '-' or '_'": {
+      "in": [
+        "internal/core/codex_provider.go"
+      ]
+    },
     "invalid Content-Length header": {
       "in": [
         "internal/server/server_api_files.go"
+      ]
+    },
+    "invalid Git source for bundle %s repository %s: %s": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "invalid TOML in secrets file %s": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "invalid TOML in secrets file %s at byte %d": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "invalid Web Push subscription": {
@@ -20327,6 +21071,21 @@
         "internal/server/server_api_terminal_operations.go"
       ]
     },
+    "invalid container GPU device %s": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "invalid container memory limit %s": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "invalid container shm_size %s": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
     "invalid daemon container name: %s": {
       "in": [
         "internal/cli/daemon_container.go"
@@ -20335,6 +21094,11 @@
     "invalid digit found in string": {
       "in": [
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "invalid float literal": {
+      "in": [
+        "internal/core/config_targets.go"
       ]
     },
     "invalid imported session id": {
@@ -20350,6 +21114,21 @@
     "invalid project_directory: %v": {
       "in": [
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "invalid type for `%s`: expected a string": {
+      "in": [
+        "internal/core/codex_provider.go"
+      ]
+    },
+    "invalid type for `model_providers.%s`: expected a table": {
+      "in": [
+        "internal/core/codex_provider.go"
+      ]
+    },
+    "invalid type for `model_providers`: expected a table": {
+      "in": [
+        "internal/core/codex_provider.go"
       ]
     },
     "invalid value '%s' for '%s'": {
@@ -20427,6 +21206,11 @@
     "key [value]": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "keys.%s = \"%s\": %s": {
+      "in": [
+        "internal/core/config_keys.go"
       ]
     },
     "last 24 clock hours": {
@@ -20632,6 +21416,31 @@
         "internal/targets/targets_preflight.go"
       ]
     },
+    "machine %s build cache scheduler cpus must be a positive integer supported by mbx": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "machine %s build cache scheduler memory must be an mbx size such as 8GiB or \"none\"": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "machine %s has an unsafe workspace prefix": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "machine %s is reserved for this machine": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "machine %s is this machine, which is always called %s": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
     "machine or target %s already exists": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -20650,6 +21459,11 @@
     "machine runtime detection cancelled": {
       "in": [
         "internal/setup/setup_machines.go"
+      ]
+    },
+    "machines %s and %s describe the same host": {
+      "in": [
+        "internal/core/config_machines.go"
       ]
     },
     "mailbox event key %s already names a different session, body, or wake value": {
@@ -20721,6 +21535,26 @@
     "mbx: %s": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "mcp server %s may only use ASCII letters, digits, '-', and '_'": {
+      "in": [
+        "internal/core/config_mcp.go"
+      ]
+    },
+    "mcp server %s needs a non-empty command": {
+      "in": [
+        "internal/core/config_mcp.go"
+      ]
+    },
+    "mcp server name %s is longer than 64 bytes": {
+      "in": [
+        "internal/core/config_mcp.go"
+      ]
+    },
+    "mcp server name %s is reserved by Mjolnir": {
+      "in": [
+        "internal/core/config_mcp.go"
       ]
     },
     "menu": {
@@ -20832,6 +21666,16 @@
     "model %s does not offer %s as effort; choices: %s": {
       "in": [
         "internal/server/server_api_subagents.go"
+      ]
+    },
+    "model %s is still used by %s and no other enabled profile offers it": {
+      "in": [
+        "internal/core/profile_capabilities.go"
+      ]
+    },
+    "model %s is still used by %s and no other enabled profile offers that effort": {
+      "in": [
+        "internal/core/profile_capabilities.go"
       ]
     },
     "model %s offers no effort choices; spawn it without effort, not %s": {
@@ -20987,6 +21831,11 @@
         "internal/tui/wizards.go"
       ]
     },
+    "native DSH state lives under the profile home": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "newline": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -21037,6 +21886,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "no compiled DSN": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "no configured MCP servers": {
       "in": [
         "internal/cli/mcp.go"
@@ -21045,6 +21899,11 @@
     "no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed": {
       "in": [
         "internal/chat/clipboard.go"
+      ]
+    },
+    "no development DSN": {
+      "in": [
+        "internal/cli/telemetry_status.go"
       ]
     },
     "no eligible %s profile has available quota": {
@@ -21288,6 +22147,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "non-default instance": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "non-interactive moves require --yes": {
       "in": [
         "internal/cli/main.go"
@@ -21296,6 +22160,11 @@
     "none for this session": {
       "in": [
         "internal/tui/dialogs_container.go"
+      ]
+    },
+    "not a valid key combination": {
+      "in": [
+        "internal/core/config_keys.go"
       ]
     },
     "not cached": {
@@ -21321,6 +22190,7 @@
     },
     "not reported": {
       "in": [
+        "internal/cli/telemetry_status.go",
         "internal/tui/render_quota_pools.go"
       ]
     },
@@ -21548,6 +22418,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "parse Codex configuration %s: %s": {
+      "in": [
+        "internal/core/codex_provider.go"
+      ]
+    },
+    "parse Git URL %s: %s": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
     "parse daemon build version: %w": {
       "in": [
         "internal/cli/daemon.go"
@@ -21566,6 +22446,11 @@
     "parse elicitation response JSON: %w": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "parse phone bind address %s: invalid socket address syntax": {
+      "in": [
+        "internal/core/config.go"
       ]
     },
     "pass --allow-dirty and --allow-omitted-non-git to acknowledge import safety warnings": {
@@ -21673,6 +22558,11 @@
         "internal/transcript/projection_observation.go"
       ]
     },
+    "phone TLS requires both `tls_cert` and `tls_key`": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
     "pinned": {
       "in": [
         "internal/tui/render_quotas.go"
@@ -21748,9 +22638,29 @@
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "profile %s contains an invalid environment variable name": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s has an empty home path": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "profile %s is unavailable: %s": {
       "in": [
         "internal/server/server_api_subagents.go"
+      ]
+    },
+    "profile %s must not set %s in `environment`; %s": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s must use `home`, not override %s in `environment`": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "profile %s runs %s, not %s": {
@@ -21766,6 +22676,56 @@
     "profile %s: %s": {
       "in": [
         "internal/cli/api_commands.go",
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s: [profiles.%s.aws] role_arn %s is not a role ARN such as arn:aws:iam::123456789012:role/name": {
+      "in": [
+        "internal/core/config_aws.go"
+      ]
+    },
+    "profile %s: [profiles.%s.aws] session_policy is not a JSON policy document": {
+      "in": [
+        "internal/core/config_aws.go"
+      ]
+    },
+    "profile %s: [profiles.%s.aws] session_policy_arns entry %s is not an ARN": {
+      "in": [
+        "internal/core/config_aws.go"
+      ]
+    },
+    "profile %s: `claude_permission_mode` applies only to a Claude profile": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s: `codex_profile` %s must be a plain name of ASCII letters, digits, '-' or '_', naming <home>/<name>%s": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s: `codex_profile` applies only to a Codex profile": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s: `context_window_bytes` must be at least 32768": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s: `guardian_review_model` applies only to a Codex profile whose config.toml names a custom model provider, because Mjolnir generates the model catalog only for those": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s: `guardian_review_model` must be %s, %s, or a model slug from the provider's catalog": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s: `third_party_models` applies only to an Antigravity profile": {
+      "in": [
         "internal/core/config_harness.go"
       ]
     },
@@ -21869,6 +22829,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "put DSH's instructions in AGENTS.md in the profile home": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "queue cancellation %d accepted": {
       "in": [
         "internal/cli/api_commands.go"
@@ -21949,10 +22914,20 @@
         "internal/tui/actions.go"
       ]
     },
+    "read %s: %s": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "read %s: %w": {
       "in": [
         "internal/cli/app_command.go",
         "internal/controller/ec2_record.go"
+      ]
+    },
+    "read DSH profile patch %s: %s; fix the file's permissions or contents": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "read attachment %s: %s": {
@@ -22013,6 +22988,11 @@
     "read recipe %s: stream did not contain valid UTF-8": {
       "in": [
         "internal/cli/image_commands.go"
+      ]
+    },
+    "read secrets file %s: %s": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "read setup state: %w": {
@@ -22183,6 +23163,11 @@
         "internal/controller/ec2_destroy.go"
       ]
     },
+    "remove profile \"%s\"": {
+      "in": [
+        "internal/core/profile_capabilities.go"
+      ]
+    },
     "remove stale daemon admission %s: %w": {
       "in": [
         "internal/cli/daemon.go"
@@ -22223,6 +23208,11 @@
         "internal/cli/dashboard_io_spawn.go"
       ]
     },
+    "render %s: %s": {
+      "in": [
+        "internal/core/codex_provider.go"
+      ]
+    },
     "rendering": {
       "in": [
         "internal/tui/actions.go"
@@ -22246,6 +23236,11 @@
     "report the export: %w": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "repository %s has invalid mbx_namespace %s": {
+      "in": [
+        "internal/core/config_targets.go"
       ]
     },
     "repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session": {
@@ -22361,6 +23356,11 @@
     "restrict daemon log permissions %s: %w": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "restrict models on profile \"%s\"": {
+      "in": [
+        "internal/core/profile_capabilities.go"
       ]
     },
     "resume the existing goal": {
@@ -22795,6 +23795,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "set both `cpus` and `memory`, or neither": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
     "set the terminal title: %w": {
       "in": [
         "internal/cli/terminal_guard.go"
@@ -22905,6 +23910,11 @@
     "spool fetched payload: %w": {
       "in": [
         "internal/cli/api_client_fetch.go"
+      ]
+    },
+    "spool not opened": {
+      "in": [
+        "internal/cli/telemetry_status.go"
       ]
     },
     "spot request has an unknown state; retain the operation for inspection": {
@@ -23140,14 +24150,80 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "target %s (%s): %s": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "target %s has enabled = %s; write true or false": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "target %s has unknown kind %s; use one of %s": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "target %s must be a table": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "target %s names machine %s, which is not defined": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "target %s needs a kind: one of %s": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "target %s sets `permissions`, which only applies to a bare runtime": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "target %s sets build_cache, which now belongs to [machines.%s]": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "target %s sets permissions, which only applies to a bare runtime on an SSH machine": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
     "target %s to %s": {
       "in": [
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "target %s uses the old kind %s; write kind = %s and machine = %s": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
     "target %s: %s": {
       "in": [
         "internal/core/config_targets.go"
+      ]
+    },
+    "target %s: a Nitro sandbox runs on an SSH machine, not on this machine": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "target %s: a Windows SSH machine runs a bare harness only": {
+      "in": [
+        "internal/core/config_machines.go",
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target %s: an EC2 machine runs a bare harness only": {
+      "in": [
+        "internal/core/config_machines.go"
       ]
     },
     "target session %s does not exist or was destroyed": {
@@ -23187,6 +24263,81 @@
         "internal/daemon/server_runtime_api_subagent_input.go"
       ]
     },
+    "target template %s build cache directory must be absolute": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s build cache size %s is not a size such as 100GiB": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s build cache tools_directory must be absolute": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s build cache: %s": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s cannot disable memory_hard_limit; Nitro sandboxes use a fixed memory pool reserved at boot": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s gpus is only supported by Podman and Docker": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s has an empty container image": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s has an invalid SSH host": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s has an invalid SSH user": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s has an unsafe workspace prefix": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s shm_size is only supported by Podman and Docker": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s workspace storage helper must contain non-empty arguments": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s workspace storage is only supported by Podman": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s workspace storage is only supported by Podman; a Nitro sandbox always uses a volume": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
+    "target template %s workspace storage root must be absolute": {
+      "in": [
+        "internal/core/config_targets.go"
+      ]
+    },
     "task_name cannot be empty": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -23216,6 +24367,11 @@
     "testing target %s": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "the 1..9 range form is only valid for keys.switch_workspace": {
+      "in": [
+        "internal/core/config_keys.go"
       ]
     },
     "the Mjolnir API answered %s": {
@@ -23513,6 +24669,16 @@
         "internal/setup/doctor.go"
       ]
     },
+    "the prefix key cannot also be a direct binding": {
+      "in": [
+        "internal/core/config_keys.go"
+      ]
+    },
+    "the prefix must use ctrl, alt or super, or be a function key": {
+      "in": [
+        "internal/core/config_keys.go"
+      ]
+    },
     "the project's Git remote is not a network URL (it is a local path or an unsupported transport); SSH and container targets need an https://, ssh://, git://, or user@host:path remote": {
       "in": [
         "internal/core/local_git.go"
@@ -23581,6 +24747,11 @@
     "the suspension did not finish": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "the target's permission mode decides it": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "the turn ended as %s": {
@@ -24147,6 +25318,26 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "unknown variant `%s`, expected %s": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "unknown variant `%s`, expected %s or %s": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "unknown variant `%s`, expected one of %s": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
+    "unknown variant `%s`, there are no variants": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
     "unknown workspace": {
       "in": [
         "internal/server/server_validation.go"
@@ -24200,6 +25391,11 @@
     "unsupported GitHub token query field": {
       "in": [
         "internal/server/server_api_github.go"
+      ]
+    },
+    "unsupported Mjolnir config version %d; expected %d": {
+      "in": [
+        "internal/core/config.go"
       ]
     },
     "unsupported attachment upload mode": {

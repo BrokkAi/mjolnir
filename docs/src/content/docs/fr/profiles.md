@@ -219,7 +219,7 @@ d'isolation. Consultez
 
 ## Antigravity
 
-Mjolnir épingle Antigravity 1.5.15 pour son environnement d'exécution géré. L'exécutable est
+Mjolnir épingle Antigravity 1.5.30 pour son environnement d'exécution géré. L'exécutable est
 `agy` ; une installation déjà présente doit se trouver dans PATH ou à `~/.local/bin/agy` sur
 la cible. La découverte des profils vérifie `MJ_ANTIGRAVITY_HOME` et `~/.gemini` ;
 utilisez **Se connecter** dans Profils d'agent ou `mj login --profile <profile>` pour vous connecter.

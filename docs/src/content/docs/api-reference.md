@@ -1557,6 +1557,7 @@ All paths below are relative to `/api/v1`. These routes accept the API authentic
 | `PUT /sessions/{id}/terminal-draft` | Terminal authentication required. JSON fields `client_id`, `owner_pid`, `revision`, and `draft`; returns 204. |
 | `POST /sessions/{id}/read-receipt` | Terminal authentication required. JSON fields `client_id`, `workspace_id`, and `through`; returns `{"ordinal":N}`. See [notifications](/notifications/). |
 | `GET /profiles/login-errors` | Returns profile login errors. |
+| `GET /telemetry/status` | Returns the daemon's start-time telemetry decision (`collect`, `upload`, and the stable `reason` code when set), `spool_path`, and either `pending_events` or `pending_error` when the spool cannot be counted. |
 | `GET /profiles/{id}/subagent-options` | Optional `model` query; returns sub-agent model and effort options for a profile. |
 | `GET /wiki/search` | Optional `q` and `limit`; returns a history index search page. |
 | `POST /wiki/sync` | Requests index synchronization and returns sync status. |

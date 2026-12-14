@@ -2846,6 +2846,11 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			location, version, status.StartedAt,
 			l10n.Count(status.AttachedClients, "%d attached client", "%d attached clients", status.AttachedClients),
 			status.PhoneStatus))
+		if telemetryStatus, err := daemon.TelemetryStatus(ctx); err == nil {
+			fmt.Println(telemetryStatusLine(telemetryStatus))
+		} else if !telemetryStatusUnsupported(err) {
+			fmt.Println(l10n.F("Telemetry status is unavailable: %v", err))
+		}
 		if identity.Placement.Kind == client.DaemonPlacementKindHost {
 			if worker, ok := core.FindWorkerAncestor(status.Pid); ok {
 				fmt.Println(core.DaemonAncestryWarning(&worker))

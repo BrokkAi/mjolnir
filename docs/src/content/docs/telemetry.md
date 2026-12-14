@@ -28,6 +28,10 @@ even if you enable uploading later. Turning uploading off and restarting the
 daemon also ends earlier upload consent. A crash from a worker started under
 that earlier consent cannot be uploaded after you turn uploading on again.
 
+`mj daemon status` reports the running daemon's decision: whether it collects
+and uploads, why it does not when off, the spool path, and how many events are
+waiting in `pending/`.
+
 ## What an event contains
 
 Each event has an event ID, time, platform, severity, Mjolnir version, build

@@ -791,18 +791,68 @@ func spawnShutdownWatchdog(apiEndpoint *client.APIEndpointMetadata) {
 	})
 }
 
-func enqueueRemovedHosts(state *RuntimeState, tasks *async.JoinSet[string], inflight map[string]struct{}) {
-	for _, observation := range state.removedHostObservations() {
-		id, updatedAt := observation.V0, observation.V1
-		if _, held := inflight[id]; held {
+// removedHostRefresh is one observed session's refresh state. A session
+// whose observation task panicked is held at the session revision that
+// failed, so later refreshes neither re-enqueue it nor repeat the ERROR
+// until the session changes or stops being observed.
+type removedHostRefresh struct {
+	inFlight  bool
+	taskID    uint64
+	panicked  bool
+	updatedAt string
+}
+
+type removedHostRefreshes map[string]removedHostRefresh
+
+func enqueueRemovedHosts(state *RuntimeState, tasks *async.JoinSet[string], inflight removedHostRefreshes) {
+	inflight.enqueue(state.removedHostObservations(), tasks, func(ctx context.Context, observation removedHostObservation) string {
+		state.persistRemovedHost(ctx, observation.id, "Session target was removed from configuration", observation.updatedAt)
+		return observation.id
+	})
+}
+
+func (inflight removedHostRefreshes) enqueue(observations []removedHostObservation, tasks *async.JoinSet[string], work func(context.Context, removedHostObservation) string) {
+	observed := make(map[string]struct{}, len(observations))
+	for _, observation := range observations {
+		observed[observation.id] = struct{}{}
+	}
+	for id, state := range inflight {
+		if !state.inFlight {
+			if _, ok := observed[id]; !ok {
+				delete(inflight, id)
+			}
+		}
+	}
+	for _, observation := range observations {
+		state, held := inflight[observation.id]
+		if held && (state.inFlight || state.panicked && state.updatedAt == observation.updatedAt) {
 			continue
 		}
-		inflight[id] = struct{}{}
-		tasks.Spawn(context.Background(), func(ctx context.Context) string {
-			state.persistRemovedHost(ctx, id, "Session target was removed from configuration", updatedAt)
-			return id
+		handle := tasks.Spawn(context.Background(), func(ctx context.Context) string {
+			return work(ctx, observation)
 		})
+		inflight[observation.id] = removedHostRefresh{
+			inFlight: true, taskID: handle.ID(), updatedAt: observation.updatedAt,
+		}
 	}
+}
+
+// joined records one finished refresh task, reporting the session it
+// observed and whether the task failed.
+func (inflight removedHostRefreshes) joined(result async.JoinResult[string]) (string, bool) {
+	if result.Err != nil {
+		for id, state := range inflight {
+			if state.inFlight && state.taskID == result.ID {
+				state.inFlight = false
+				state.panicked = true
+				inflight[id] = state
+				return id, true
+			}
+		}
+		return "", true
+	}
+	delete(inflight, result.Value)
+	return result.Value, false
 }
 
 // Store compatibility is a mandatory guard, independent of optional profile,

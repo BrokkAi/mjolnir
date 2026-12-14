@@ -1024,7 +1024,8 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 	var lifecycle *startedLifecycle
 	switch action := spawn.action.(type) {
 	case server.ControllerActionDestroy:
-		started, err := spawn.daemonRuntime.startDestroySessionWithPreparation(ctx, action.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, true, destroyRequestAccepted, false)
+		started, err := spawn.daemonRuntime.startDestroySessionWithPreparation(
+			ctx, action.SessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, true, destroyRequestAccepted, false, control.lifecycle)
 		if err != nil {
 			return err
 		}

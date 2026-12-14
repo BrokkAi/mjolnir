@@ -310,6 +310,10 @@ func (b *profileBackend) ScanRecovery(ctx context.Context, request client.ScanRe
 	panic("not implemented")
 }
 
+func (b *profileBackend) PrepareDestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error {
+	return nil
+}
+
 func (b *profileBackend) DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error {
 	panic("not implemented")
 }

@@ -3,12 +3,16 @@
 package mjimport
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func museTestRecord(id string, sequence uint64, payloadType string, payload any) jsonvalue.Object {
@@ -97,5 +101,50 @@ func TestSummaryRejectsRelativeWorkspaceAndMixedSessionStreams(t *testing.T) {
 	_, err = museSummaryFromRecords("session.jsonl", records)
 	if err == nil || !strings.Contains(err.Error(), "different session stream") {
 		t.Fatal(err)
+	}
+}
+
+// A profile used only by workers may never have created a local history
+// store. Project catalog seeding reads that store best-effort, so an absent
+// store seeds nothing instead of failing every refresh; a file standing
+// where the store belongs is not absent and still fails.
+func TestRecentProjectDirectoriesTreatsAbsentHistoryStoreAsEmpty(t *testing.T) {
+	cases := []struct {
+		kind         core.HarnessKind
+		sessionsPath func(home string) string
+	}{
+		{core.HarnessKindMuse, func(home string) string {
+			root, err := checkpoint.MuseSessionsRoot(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return root
+		}},
+		{core.HarnessKindGrok, func(home string) string {
+			return filepath.Join(home, "sessions")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			home := t.TempDir()
+			executor := core.CancellableProcessExecutorWithTimeout(time.Minute)
+			seed, err := RecentProjectDirectories(tc.kind, home, 10, executor)
+			if err != nil {
+				t.Fatalf("%s absent store: %v", tc.kind, err)
+			}
+			if len(seed.Directories) != 0 || len(seed.Errors) != 0 {
+				t.Fatalf("%s absent store: seed %+v, want empty", tc.kind, seed)
+			}
+			sessions := tc.sessionsPath(home)
+			if err := os.MkdirAll(filepath.Dir(sessions), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(sessions, []byte("not a directory"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RecentProjectDirectories(tc.kind, home, 10, executor); err == nil {
+				t.Fatalf("%s file in place of store: want error, got none", tc.kind)
+			}
+		})
 	}
 }

@@ -94,6 +94,9 @@ func (d *DashboardState) beginStagedSettings(edits []wiretypes.SettingEdit, noti
 		dialog.openPage(setupPageForPath(first))
 		dialog.focusPath(first)
 		dialog.notice = &notice
+		// Anchor now, so the first paint already starts a new notice at its
+		// first line instead of wherever the previous one was scrolled to.
+		dialog.expireNotice()
 	}
 	// An open Settings stays open either way; a new one opens only with the
 	// edits in it.
@@ -443,6 +446,20 @@ func (d *DashboardState) takeSetupSubagentChoices() DashboardAction {
 // setupKeyCode is the key a press names, as crossterm's KeyCode names it: a
 // printable key is the character it types, so a shifted letter is the
 // upper-case character (crossterm's `Char('A')`).
+// setupKeyTypesText reports whether a key edits typed text: printable text
+// without Ctrl or Alt, or a key that moves or deletes within it.
+func setupKeyTypesText(key tea.Key) bool {
+	mods := setupKeyMods(key)
+	if key.Text != "" && !mods.Contains(tea.ModCtrl) && !mods.Contains(tea.ModAlt) {
+		return true
+	}
+	switch key.Code {
+	case tea.KeyBackspace, tea.KeyDelete, tea.KeyLeft, tea.KeyRight, tea.KeyHome, tea.KeyEnd:
+		return true
+	}
+	return false
+}
+
 func setupKeyCode(key tea.Key) rune {
 	if character, size := utf8.DecodeRuneInString(key.Text); size > 0 && size == len(key.Text) {
 		return character
@@ -557,6 +574,85 @@ func (d *DashboardState) handleSetupEvent(event tea.Msg, dialog *SetupDialog) Da
 					popupOpen = input.IsCompleting() || pending
 				}
 			}
+		}
+	}
+	// A notice taller than the dialog scrolls in place: PgUp/PgDn/Home/End
+	// move its window, and a wheel step over the notice does the same
+	// without stealing the page's wheel elsewhere. Arrows stay navigation.
+	// The editor keeps its keys for its field, but its wheel still scrolls
+	// the notice it draws.
+	if dialog.notice != nil && dialog.noticeMaxScroll > 0 && dialog.report == nil &&
+		dialog.managedSetup == nil && dialog.search == nil && !popupOpen &&
+		!dialog.form.ConfirmationOpen() {
+		noticeScroll := func(step int) {
+			dialog.scrollNoticeBy(step)
+			d.lastEventConsumed = true
+			d.mode = ModeSetup{dialog}
+		}
+		if wheel, ok := event.(tea.MouseWheelMsg); ok {
+			mouse := wheel.Mouse()
+			area := dialog.noticeArea
+			if mouse.X >= area.Min.X && mouse.X < area.Max.X && mouse.Y >= area.Min.Y && mouse.Y < area.Max.Y {
+				switch mouse.Button {
+				case tea.MouseWheelDown:
+					if dialog.noticeScroll < dialog.noticeMaxScroll {
+						noticeScroll(3)
+						return DashboardActionNone{}
+					}
+				case tea.MouseWheelUp:
+					if dialog.noticeScroll > 0 {
+						noticeScroll(-3)
+						return DashboardActionNone{}
+					}
+				default:
+				}
+			}
+		}
+		if isPress && !fieldFocused && dialog.editor == nil && setupKeyMods(press.Key()) == 0 {
+			// At a boundary the key falls through to the form, so paging
+			// a long page still works once the notice is fully shown.
+			switch setupKeyCode(press.Key()) {
+			case tea.KeyPgDown:
+				if dialog.noticeScroll < dialog.noticeMaxScroll {
+					noticeScroll(10)
+					return DashboardActionNone{}
+				}
+			case tea.KeyPgUp:
+				if dialog.noticeScroll > 0 {
+					noticeScroll(-10)
+					return DashboardActionNone{}
+				}
+			case tea.KeyHome:
+				if dialog.noticeScroll > 0 {
+					dialog.noticeScroll = 0
+					noticeScroll(0)
+					return DashboardActionNone{}
+				}
+			case tea.KeyEnd:
+				if dialog.noticeScroll < dialog.noticeMaxScroll {
+					dialog.noticeScroll = dialog.noticeMaxScroll
+					noticeScroll(0)
+					return DashboardActionNone{}
+				}
+			}
+		}
+	}
+	// The key page takes typed text itself. Enter, Esc and Tab still reach
+	// its buttons.
+	if dialog.managedKey != nil {
+		if paste, ok := event.(tea.PasteMsg); ok {
+			dialog.managedKey.input.InsertStr(paste.Content)
+			dialog.managedKey.err = nil
+			d.lastEventConsumed = true
+			d.mode = ModeSetup{dialog}
+			return DashboardActionNone{}
+		}
+		if isPress && setupKeyTypesText(press.Key()) {
+			dialog.managedKey.input.HandleKey(press)
+			dialog.managedKey.err = nil
+			d.lastEventConsumed = true
+			d.mode = ModeSetup{dialog}
+			return DashboardActionNone{}
 		}
 	}
 	var shortcut chat.Interaction[SetupControl]
@@ -763,6 +859,8 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 		}
 	case cancel && dialog.editor != nil:
 		dialog.back()
+	case (cancel || activates(SetupControlBack)) && dialog.managedKey != nil:
+		dialog.leaveManagedKey()
 	case (cancel || activates(SetupControlBack)) && dialog.managedSetup != nil:
 		dialog.leaveManagedSetup()
 	case cancel || activates(SetupControlCancel):

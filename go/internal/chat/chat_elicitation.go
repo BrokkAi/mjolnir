@@ -623,6 +623,10 @@ type elicitationView struct {
 	messagePageHeight int
 	messageMaxScroll  int
 	messageArea       *uv.Rectangle
+	// messageText is the source text the message surface currently exposes:
+	// the scrollable body when a question's title is pinned above it, or the
+	// whole prompt when the two are drawn together.
+	messageText string
 	// messageAnchor is the source line and grapheme offset at the top of the
 	// last rendered message viewport. Keeping this anchor lets a resize
 	// recompute wrapped rows at the new width without moving the reader to
@@ -638,12 +642,13 @@ type elicitationView struct {
 	// option list is taller than the space left above the answer controls.
 	focusScroll int
 	// lastOptionClick coalesces repeat clicks and protects actions that move
-	// under the pointer when a choice reflows.
+	// under the pointer when a click changes the answer or the page.
 	lastOptionClick *optionClick
 }
 
-// optionClick is a click on an option: which option, the screen cell it
-// landed on, and when.
+// optionClick is a click that armed the burst guard: the field and row when it
+// hit a selectable field row (both -1 otherwise), the screen cell it landed
+// on, and when.
 type optionClick struct {
 	field  int
 	option int
@@ -652,16 +657,36 @@ type optionClick struct {
 	at     time.Time
 }
 
-// absorbsNearbyAction extends the guarded burst when reflow places another
-// target under or beside the option's last click.
+// clickAnswerState is the answer and page state a completed click can change.
+type clickAnswerState struct {
+	values []fieldValue
+	custom indexSet
+	page   elicitationPage
+}
+
+func (d *elicitationDialog) captureClickAnswerState() clickAnswerState {
+	return clickAnswerState{
+		values: cloneFieldValues(d.values),
+		custom: d.activeCustomFields.clone(),
+		page:   d.currentPage(),
+	}
+}
+
+// changedBy reports whether the click changed the answer or moved to another
+// page. Either reflows the controls and arms the burst guard at the click cell.
+func (s clickAnswerState) changedBy(d *elicitationDialog) bool {
+	return !fieldValuesEqual(s.values, d.values) ||
+		!slices.Equal(s.custom, d.activeCustomFields) ||
+		s.page != d.currentPage()
+}
+
+// absorbsNearbyAction reports whether reflow placed another target under or
+// beside the guarded click. It is a read-only probe: only a completed click
+// renews the window.
 func (v *elicitationView) absorbsNearbyAction(x, y int, now time.Time) bool {
 	first := v.lastOptionClick
-	if first == nil || now.Sub(first.at) > DoubleClickInterval ||
-		max(x-first.column, first.column-x) > 1 || max(y-first.row, first.row-y) > 1 {
-		return false
-	}
-	first.at = now
-	return true
+	return first != nil && now.Sub(first.at) <= DoubleClickInterval &&
+		max(x-first.column, first.column-x) <= 1 && max(y-first.row, first.row-y) <= 1
 }
 
 type burstClickDecision uint8
@@ -1177,7 +1202,7 @@ func (d *elicitationDialog) handleMouseAt(mouse tea.MouseMsg, now time.Time) *co
 	return response
 }
 
-func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time) *core.ElicitationResponse {
+func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time) (response *core.ElicitationResponse) {
 	event := mouse.Mouse()
 	_, release := mouse.(tea.MouseReleaseMsg)
 	click := release && event.Button == tea.MouseLeft
@@ -1185,14 +1210,30 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 	if click {
 		decision = d.burstClick(d.surface, event.X, event.Y, now)
 	}
+	var before clickAnswerState
+	if click {
+		before = d.captureClickAnswerState()
+	}
+	// Choice-list mouse activations are picks, never submissions. Coalesce
+	// repeated clicks and absorb a nearby action exposed by a click reflow.
+	clickedIndex, clickedRow, clicked := 0, 0, false
+	defer func() {
+		if !click || response != nil || !before.changedBy(d) {
+			return
+		}
+		field, option := -1, -1
+		if clicked {
+			field, option = clickedIndex, clickedRow
+		}
+		// Record after the state change: a page-changing click reset the view
+		// and its guard before this point.
+		d.view.lastOptionClick = &optionClick{field: field, option: option, column: event.X, row: event.Y, at: now}
+	}()
 	result := d.view.form.HandleAt(mouse, now)
 	_, wheel := mouse.(tea.MouseWheelMsg)
 	if wheel {
 		d.view.lastOptionClick = nil
 	}
-	// Choice-list mouse activations are picks, never submissions. Coalesce
-	// repeated clicks and absorb a nearby action exposed by option reflow.
-	clickedIndex, clickedRow, clicked := 0, 0, false
 	if click {
 		switch interaction := result.Action.(type) {
 		case InteractionSelect[elicitationControl]:
@@ -1235,14 +1276,13 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 			display := d.displayFields[clickedIndex]
 			if _, selectable := selectOptionCount(&d.req.Fields[display.field]); selectable {
 				if d.picksOnPurpose(display) {
-					return d.clickOptionOnPurpose(clickedIndex, clickedRow, event, now)
+					return d.clickOptionOnPurpose(clickedIndex, clickedRow)
 				}
 				if _, multi := d.values[display.field].(*fieldValueMulti); multi {
 					d.focusControl(clickedIndex)
 					d.selectOption(clickedRow)
 					if option {
 						d.pickOption(display, clickedRow)
-						d.view.lastOptionClick = &optionClick{field: clickedIndex, option: clickedRow, column: event.X, row: event.Y, at: now}
 					} else if display.custom != nil && !display.alongside && !d.activeCustomFields.contains(*display.custom) {
 						d.pickOption(display, clickedRow)
 					}
@@ -1496,7 +1536,11 @@ func (d *elicitationDialog) goBack() {
 	d.resetPage()
 }
 
-func (d *elicitationDialog) promptText() string {
+// promptHeadingAndBody splits a question page's prompt into the current field
+// heading (title and required marker) drawn pinned above the message, and the
+// rest of the prompt that scrolls below it. Other pages have no pinned heading
+// and return their whole prompt as the body.
+func (d *elicitationDialog) promptHeadingAndBody() (string, string) {
 	if d.confirmingUnanswered {
 		unanswered := d.unanswered()
 		// The English has always said "questions" for one as well.
@@ -1504,20 +1548,48 @@ func (d *elicitationDialog) promptText() string {
 		for _, index := range unanswered {
 			text += fmt.Sprintf("%d. %s\n", index+1, d.req.Fields[d.displayFields[index].field].Title)
 		}
-		return text
+		return "", text
 	}
 	if !d.isPlanReview() && d.currentQuestion < len(d.displayFields) {
 		field := &d.req.Fields[d.displayFields[d.currentQuestion].field]
-		text := field.Title
+		firstLine, rest, multiline := strings.Cut(field.Title, "\n")
 		if field.Required {
-			text = l10n.F("%s (required)", field.Title)
+			firstLine = l10n.F("%s (required)", firstLine)
+		}
+		var lines []string
+		if multiline {
+			lines = append(lines, strings.Split(rest, "\n")...)
 		}
 		if field.Description != nil {
-			text += "\n" + *field.Description
+			lines = append(lines, strings.Split(*field.Description, "\n")...)
 		}
-		return text + "\n\n" + d.req.Message
+		lines = append(lines, "")
+		lines = append(lines, strings.Split(d.req.Message, "\n")...)
+		return firstLine, strings.Join(lines, "\n")
 	}
-	return d.req.Message
+	return "", d.req.Message
+}
+
+func (d *elicitationDialog) promptText() string {
+	heading, body := d.promptHeadingAndBody()
+	if heading == "" {
+		return body
+	}
+	return heading + "\n" + body
+}
+
+// scrollablePromptText is the prompt text the message pane scrolls. When a
+// question heading is pinned, only the body below it scrolls.
+func (d *elicitationDialog) scrollablePromptText() string {
+	_, body := d.promptHeadingAndBody()
+	return body
+}
+
+func (d *elicitationDialog) displayedMessageText() string {
+	if d.view.messageText != "" {
+		return d.view.messageText
+	}
+	return d.scrollablePromptText()
 }
 
 func (d *elicitationDialog) selectOption(selected int) {
@@ -1563,7 +1635,7 @@ func (d *elicitationDialog) selectionText(selection *SelectionRange, width int) 
 	}
 	var selected []string
 	base := 0
-	for _, line := range strings.Split(d.promptText(), "\n") {
+	for _, line := range strings.Split(d.displayedMessageText(), "\n") {
 		rows := wrappedRowCount(line, width)
 		lastRow := base + max(rows-1, 0)
 		if rows == 0 || base > selection.End.Row || lastRow < selection.Start.Row {
@@ -1617,16 +1689,15 @@ func (d *elicitationDialog) scrollMessage(delta int) {
 	// resizes retain that source position instead of repeatedly replacing it
 	// with whichever wrapped row happens to be at the top.
 	if d.view.messageAnchorWidth > 0 {
-		line, offset := messagePositionAtRow(d.promptText(), d.view.messageAnchorWidth, next)
+		line, offset := messagePositionAtRow(d.displayedMessageText(), d.view.messageAnchorWidth, next)
 		d.view.messageAnchor = &[2]int{line, offset}
 	}
 }
 
 // clickOptionOnPurpose is a single click on row of a page that picks on
 // purpose, the list's own activation included. On an option it toggles the
-// option as Space does and records the click for repeat-click detection.
-// On the text row it starts writing.
-func (d *elicitationDialog) clickOptionOnPurpose(index, row int, mouse tea.Mouse, now time.Time) *core.ElicitationResponse {
+// option as Space does. On the text row it starts writing.
+func (d *elicitationDialog) clickOptionOnPurpose(index, row int) *core.ElicitationResponse {
 	d.focusControl(index)
 	d.selectOption(row)
 	display := d.displayFields[index]
@@ -1642,7 +1713,6 @@ func (d *elicitationDialog) clickOptionOnPurpose(index, row int, mouse tea.Mouse
 		return nil
 	}
 	d.pickOption(display, row)
-	d.view.lastOptionClick = &optionClick{field: index, option: row, column: mouse.X, row: mouse.Y, at: now}
 	return nil
 }
 
@@ -2355,9 +2425,15 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 		naturalFocusHeight = focus.wrappedHeight(inner.Dx())
 	}
 	prompt := ""
+	heading, bodyText := "", ""
+	headingRows := 0
 	naturalMessageHeight := 0
 	if !inert {
 		prompt = dialog.promptText()
+		heading, bodyText = dialog.promptHeadingAndBody()
+		if heading != "" {
+			headingRows = min(NewParagraph(RawText(heading)).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16)
+		}
 		naturalMessageHeight = max(min(NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true}).LineCount(inner.Dx()), math.MaxUint16), 1)
 	}
 	rows := dialog.actionRows(inner.Dx())
@@ -2373,6 +2449,15 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 		minimumAnswer := min(naturalFocusHeight, 2)
 		messageHeight = min(naturalMessageHeight, max(max(bodyHeight-minimumAnswer, 0), bodyHeight/2), max(bodyHeight-1, 0))
 		focusHeight = max(bodyHeight-messageHeight, 0)
+	}
+	if heading != "" && bodyHeight > 1 {
+		// Keep the pinned heading and at least one scrolling body row when
+		// the page has room for a message region beyond the control row.
+		needed := min(headingRows+1, max(bodyHeight-1, 1))
+		if messageHeight < needed {
+			messageHeight = needed
+			focusHeight = max(bodyHeight-messageHeight, 0)
+		}
 	}
 	if inert {
 		messageHeight = 0
@@ -2399,36 +2484,65 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 			ConstraintLength(footerHeight),
 		).Split(inner)
 	}
+	messageViewportHeight := chunks[0].Dy()
 	var totalLines, maximumScroll, messageScroll int
 	if !inert {
-		message := NewParagraph(RawText(prompt)).WithWrap(Wrap{Trim: true})
-		totalLines = min(message.LineCount(chunks[0].Dx()), math.MaxUint16)
-		maximumScroll = max(totalLines-chunks[0].Dy(), 0)
+		width := chunks[0].Dx()
+		messageHeight := chunks[0].Dy()
+		// Split a question's heading from its scrolling body when there is
+		// room for both. A one-row message pane keeps the whole prompt on
+		// its title row and cannot scroll that title away.
+		split := heading != "" && messageHeight > 1
+		scrollText := prompt
+		display := NewParagraph(RawText(scrollText)).WithWrap(Wrap{Trim: true})
+		headingHeight := 0
+		bodyArea := chunks[0]
+		if split {
+			headingHeight = min(headingRows, messageHeight-1)
+			bodyArea = uv.Rect(chunks[0].Min.X, chunks[0].Min.Y+headingHeight, width, messageHeight-headingHeight)
+			scrollText = bodyText
+			display = NewParagraph(RawText(scrollText)).WithWrap(Wrap{Trim: true})
+			frame.RenderWidget(NewParagraph(RawText(heading)).WithWrap(Wrap{Trim: true}), uv.Rect(chunks[0].Min.X, chunks[0].Min.Y, width, headingHeight))
+		}
+		totalLines = min(display.LineCount(width), math.MaxUint16)
+		maximumScroll = max(totalLines-bodyArea.Dy(), 0)
+		if !split && messageHeight == 1 && heading != "" {
+			// One row cannot show a pinned heading and a scrolling body;
+			// keep the heading stable rather than scrolling hidden text.
+			maximumScroll = 0
+		}
 		messageScroll = dialog.view.messageScroll
-		if dialog.view.messageAnchorWidth != chunks[0].Dx() && dialog.view.messageAnchor != nil {
+		if dialog.view.messageAnchorWidth != width && dialog.view.messageAnchor != nil {
 			line, row := dialog.view.messageAnchor[0], dialog.view.messageAnchor[1]
 			source := ""
-			if lines := strings.Split(prompt, "\n"); line < len(lines) {
+			if lines := strings.Split(scrollText, "\n"); line < len(lines) {
 				source = lines[line]
 			}
-			messageScroll = min(wrappedPrefixRows(prompt, chunks[0].Dx(), line)+
-				min(wrappedRowForGraphemeOffset(source, chunks[0].Dx(), row), math.MaxUint16), math.MaxUint16)
+			messageScroll = min(wrappedPrefixRows(scrollText, width, line)+
+				min(wrappedRowForGraphemeOffset(source, width, row), math.MaxUint16), math.MaxUint16)
 		}
 		messageScroll = min(messageScroll, maximumScroll)
 		dialog.view.messageScroll = messageScroll
 		if dialog.view.messageAnchor == nil {
-			line, offset := messagePositionAtRow(prompt, chunks[0].Dx(), messageScroll)
+			line, offset := messagePositionAtRow(scrollText, width, messageScroll)
 			dialog.view.messageAnchor = &[2]int{line, offset}
 		}
-		dialog.view.messageAnchorWidth = chunks[0].Dx()
-		dialog.view.messagePageHeight = chunks[0].Dy()
+		dialog.view.messageAnchorWidth = width
+		dialog.view.messagePageHeight = bodyArea.Dy()
 		dialog.view.messageMaxScroll = maximumScroll
+		dialog.view.messageText = scrollText
+		messageViewportHeight = bodyArea.Dy()
 		messageArea := chunks[0]
 		dialog.view.messageArea = &messageArea
-		frame.RenderWidget(message.WithScroll(messageScroll, 0), chunks[0])
+		frame.RenderWidget(display.WithScroll(messageScroll, 0), bodyArea)
+		if split && headingHeight > 0 {
+			// The pinned heading is its own fixed surface so selecting it
+			// copies the heading, not the focus area or the stream behind it.
+			surfaces.Push(SurfaceFrameFixed(SurfaceIdElicitationHeading{}, uv.Rect(chunks[0].Min.X, chunks[0].Min.Y, width, headingHeight)))
+		}
 		// The message pane scrolls its own rows, so it registers in content
 		// space: a drag can reach the plan text above and below the viewport.
-		surfaces.Push(SurfaceFrameScrollable(SurfaceIdElicitationMessage{}, chunks[0], messageScroll, totalLines))
+		surfaces.Push(SurfaceFrameScrollable(SurfaceIdElicitationMessage{}, bodyArea, messageScroll, totalLines))
 		surfaces.Push(SurfaceFrameFixed(SurfaceIdModalBody{}, chunks[1]))
 	}
 
@@ -2589,7 +2703,7 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 		footer = *dialog.error
 	case maximumScroll > 0 && !picksOnPurpose:
 		start := messageScroll + 1
-		end := min(messageScroll+chunks[0].Dy(), totalLines)
+		end := min(messageScroll+messageViewportHeight, totalLines)
 		footer = l10n.F("Text %d–%d/%d · PgUp/PgDn or wheel scroll · %s · Enter answer · Alt+←/→ questions",
 			start, end, totalLines, spaceHelp)
 	case dialog.confirmingUnanswered:

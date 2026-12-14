@@ -257,6 +257,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		decision.Upload, decision.Consent = false, ""
 		decision.Destination = telemetry.DestinationFor(decision.Capture())
 		decision.Reason = "consent not recorded"
+		decision.ReasonCode = telemetry.ReasonConsentNotRecorded
 	} else {
 		decision = consented
 	}
@@ -266,7 +267,11 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		opened, err := telemetry.OpenSpool(layout.Root(), decision.Consent)
 		if err != nil {
 			slog.Warn("could not open the telemetry spool; not collecting", "error", err)
-			decision = telemetry.Decision{Unavailable: true, Reason: "spool not opened"}
+			decision = telemetry.Decision{
+				Unavailable: true,
+				Reason:      "spool not opened",
+				ReasonCode:  telemetry.ReasonSpoolNotOpened,
+			}
 			decision.Destination = telemetry.DestinationFor(decision.Capture())
 		} else {
 			spool = opened

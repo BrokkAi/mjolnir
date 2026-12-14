@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // CapabilityStateKind is the variant of a CapabilityState. The zero value is
@@ -185,70 +187,73 @@ type ProfileChange struct {
 
 type OrphanedModelUse struct {
 	Profiles []ProfileChange
-	Section  string
-	Model    string
-	Effort   *string
+	// Section is the Settings page that still selects the model.
+	Section l10n.Message
+	Model   string
+	Effort  *string
 }
 
-func (u *OrphanedModelUse) selection() string {
+func (u *OrphanedModelUse) selection() l10n.Message {
 	if u.Effort != nil {
-		return fmt.Sprintf("\"%s\" (effort \"%s\")", u.Model, *u.Effort)
+		return l10n.Msg("\"%s\" (effort \"%s\")", u.Model, *u.Effort)
 	}
-	return fmt.Sprintf("\"%s\"", u.Model)
+	return l10n.Msg("\"%s\"", u.Model)
 }
 
-// FormatOrphanedModelUsesRefusal explains which profile edits must be
-// accompanied by model selection edits.
-func FormatOrphanedModelUsesRefusal(orphaned []OrphanedModelUse) string {
+// OrphanedModelUsesRefusal explains which profile edits must be accompanied
+// by model selection edits. orphaned must not be empty.
+func OrphanedModelUsesRefusal(orphaned []OrphanedModelUse) Refusal {
 	profiles := map[string]ProfileChangeKind{}
 	for _, use := range orphaned {
 		for _, change := range use.Profiles {
 			profiles[change.ID] = change.Kind
 		}
 	}
-	changes := make([]string, 0, len(profiles))
+	var changes []any
 	for _, id := range sortedKeys(profiles) {
-		var verb string
+		var change l10n.Message
 		switch profiles[id] {
 		case ProfileChangeKindDisabled:
-			verb = "disable"
+			change = l10n.Msg("disable profile \"%s\"", id)
 		case ProfileChangeKindRemoved:
-			verb = "remove"
+			change = l10n.Msg("remove profile \"%s\"", id)
 		case ProfileChangeKindRestricted:
-			verb = "restrict models on"
+			change = l10n.Msg("restrict models on profile \"%s\"", id)
 		default:
 			panic(fmt.Sprintf("unclassified profile change kind %v", profiles[id]))
 		}
-		changes = append(changes, fmt.Sprintf("%s profile \"%s\"", verb, id))
+		changes = append(changes, change)
 	}
-	uses := make([]string, 0, len(orphaned))
+	uses := make([]any, 0, len(orphaned))
 	for index := range orphaned {
 		use := &orphaned[index]
-		unavailable := "it"
 		if use.Effort != nil {
-			unavailable = "that effort"
+			uses = append(uses, l10n.Msg("model %s is still used by %s and no other enabled profile offers that effort",
+				use.selection(), use.Section))
+			continue
 		}
-		uses = append(uses, fmt.Sprintf("model %s is still used by %s and no other enabled profile offers %s",
-			use.selection(), use.Section, unavailable))
+		uses = append(uses, l10n.Msg("model %s is still used by %s and no other enabled profile offers it",
+			use.selection(), use.Section))
 	}
-	remedy := "Update these selections or keep profiles offering them enabled."
+	remedy := l10n.Msg("Update these selections or keep profiles offering them enabled.")
 	if len(orphaned) == 1 && orphaned[0].Effort == nil {
-		remedy = "Remove it there or keep a profile offering it enabled."
+		remedy = l10n.Msg("Remove it there or keep a profile offering it enabled.")
 	}
-	return fmt.Sprintf("Cannot %s: %s. %s", strings.Join(changes, " and "), strings.Join(uses, "; "), remedy)
+	return RefusalPreconditionf("Cannot %s: %s. %s",
+		listWords("%s and %s", changes), listWords("%s; %s", uses), remedy)
 }
 
 // FormatOrphanedModelUsesNotice is a short, actionable warning while a
 // Settings draft is still being edited.
-func FormatOrphanedModelUsesNotice(orphaned []OrphanedModelUse) *string {
+func FormatOrphanedModelUsesNotice(loc l10n.Localizer, orphaned []OrphanedModelUse) *string {
 	if len(orphaned) == 0 {
 		return nil
 	}
-	uses := make([]string, 0, len(orphaned))
+	uses := make([]any, 0, len(orphaned))
 	for index := range orphaned {
-		uses = append(uses, fmt.Sprintf("%s from %s", orphaned[index].selection(), orphaned[index].Section))
+		uses = append(uses, l10n.Msg("%s from %s", orphaned[index].selection(), orphaned[index].Section))
 	}
-	notice := fmt.Sprintf("Remove %s before saving.", strings.Join(uses, "; "))
+	notice := l10n.Msg("Remove %s before saving.", listWords("%s; %s", uses)).In(loc)
 	return &notice
 }
 
@@ -347,19 +352,23 @@ func OrphanedModelUses(beforeView, afterView ProfileCapabilitiesView) []Orphaned
 		afterModels = append(afterModels, entry.choices.Models...)
 	}
 	type selectionUse struct {
-		section string
+		section l10n.Message
 		choice  SubagentChoice
+	}
+	// The pages as the Settings screen names them.
+	page := func(parent, name l10n.Text) l10n.Message {
+		return l10n.Msg("%s › %s", l10n.Msg(parent), l10n.Msg(name))
 	}
 	var uses []selectionUse
 	for _, section := range []struct {
-		name    string
+		name    l10n.Message
 		choices []SubagentChoice
 	}{
-		{"Sub-agents › Primary", after.Subagents.Primary},
-		{"Sub-agents › Straightforward", after.Subagents.Straightforward},
-		{"Sub-agents › Subtle", after.Subagents.Subtle},
-		{"Sub-agents › Oracle", after.Subagents.Oracle},
-		{"Code Review › Reviewers", after.Review.Reviewers},
+		{page("Sub-agents", "Primary"), after.Subagents.Primary},
+		{page("Sub-agents", "Straightforward"), after.Subagents.Straightforward},
+		{page("Sub-agents", "Subtle"), after.Subagents.Subtle},
+		{page("Sub-agents", "Oracle"), after.Subagents.Oracle},
+		{page("Code Review", "Reviewers"), after.Review.Reviewers},
 	} {
 		for _, choice := range section.choices {
 			uses = append(uses, selectionUse{section.name, choice})
@@ -367,7 +376,7 @@ func OrphanedModelUses(beforeView, afterView ProfileCapabilitiesView) []Orphaned
 	}
 	if after.Review.BriefWriter != nil {
 		if choice := after.Review.BriefWriter.Choice(); choice != nil {
-			uses = append(uses, selectionUse{"Code Review › Brief writer", *choice})
+			uses = append(uses, selectionUse{page("Code Review", "Brief writer"), *choice})
 		}
 	}
 	orphaned := []OrphanedModelUse{}
@@ -442,7 +451,7 @@ func OrphanedModelUses(beforeView, afterView ProfileCapabilitiesView) []Orphaned
 		}
 		orphan := OrphanedModelUse{Profiles: profiles, Section: use.section, Model: choice.Model, Effort: effort}
 		if !slices.ContainsFunc(orphaned, func(previous OrphanedModelUse) bool {
-			return previous.Section == orphan.Section && previous.Model == orphan.Model &&
+			return previous.Section.English() == orphan.Section.English() && previous.Model == orphan.Model &&
 				((previous.Effort == nil) == (orphan.Effort == nil)) &&
 				(previous.Effort == nil || *previous.Effort == *orphan.Effort)
 		}) {

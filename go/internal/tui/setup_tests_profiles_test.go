@@ -449,3 +449,73 @@ func TestAProfilePageHidesCodexOnlySettingsForOtherKinds(t *testing.T) {
 		}
 	}
 }
+
+// A key-only agent with no key in Mjolnir's environment asks for the key
+// first. Saving it writes the key to the secrets file and the profile names it
+// as a secret, so the configuration never holds the key itself.
+func TestManagedSetupAsksForTheKeyOfAKeyOnlyAgentWhenTheEnvironmentHasNone(t *testing.T) {
+	for _, tc := range []struct {
+		kind core.HarnessKind
+		key  string
+	}{
+		{core.HarnessKindDsh, "DEEPSEEK_API_KEY"},
+		{core.HarnessKindMcode, "MINIMAX_API_KEY"},
+	} {
+		t.Run(tc.kind.ID(), func(t *testing.T) {
+			t.Setenv(tc.key, "")
+			dashboard := dashboardWithSession(stoppedSession())
+			dashboard.beginSettingsSection("profiles", nil)
+			setupClick(dashboard, "Set up managed")
+			for range slices.Index(managedSetupHarnesses[:], tc.kind) {
+				dashboard.HandleKey(key(tea.KeyDown))
+			}
+			if _, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionNone); !ok {
+				t.Fatal("choosing a key-only agent without its key did not open the key page")
+			}
+			for _, character := range "sk-test" {
+				dashboard.HandleKey(key(character))
+			}
+			save, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveSetup)
+			if !ok {
+				t.Fatal("saving the key did not save the setup")
+			}
+			if !maps.Equal(save.Secrets, map[string]string{tc.key: "sk-test"}) {
+				t.Fatalf("secrets = %v", save.Secrets)
+			}
+			profile := setupValuePath(setupJSON(t, save.Updated), "profiles", tc.kind.ID())
+			reference := setupValuePath(profile, "environment", tc.key)
+			if !setupValueEqual(setupValueGet(reference, "from_secret"), tc.key) {
+				t.Fatalf("environment entry = %s", setupValueDisplay(reference))
+			}
+		})
+	}
+}
+
+// With the key already exported, a key-only agent saves at once and nothing
+// is written to the secrets file.
+func TestManagedSetupSavesAKeyOnlyAgentWithoutAskingWhenTheEnvironmentHasTheKey(t *testing.T) {
+	for _, tc := range []struct {
+		kind core.HarnessKind
+		key  string
+	}{
+		{core.HarnessKindDsh, "DEEPSEEK_API_KEY"},
+		{core.HarnessKindMcode, "MINIMAX_API_KEY"},
+	} {
+		t.Run(tc.kind.ID(), func(t *testing.T) {
+			t.Setenv(tc.key, "sk-from-environment")
+			dashboard := dashboardWithSession(stoppedSession())
+			dashboard.beginSettingsSection("profiles", nil)
+			setupClick(dashboard, "Set up managed")
+			for range slices.Index(managedSetupHarnesses[:], tc.kind) {
+				dashboard.HandleKey(key(tea.KeyDown))
+			}
+			save, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveSetup)
+			if !ok {
+				t.Fatal("a key-only agent with its key exported did not save at once")
+			}
+			if save.Secrets != nil {
+				t.Fatalf("secrets = %v, want none", save.Secrets)
+			}
+		})
+	}
+}

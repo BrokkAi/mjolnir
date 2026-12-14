@@ -294,21 +294,20 @@ func ManagedHarnessManifestMatches(path string, harness HarnessKind, installID s
 }
 
 const (
-	CodexACPPackage  = "@brokkai/codex-acp"
-	CodexACPVersion  = "1.16.0"
-	CodexCLIVersion  = "0.177.1"
-	ClaudeACPVersion = "0.108.0"
-	ClaudeCLIVersion = "2.1.326"
-	KimiVersion      = "2.6.3"
-	GrokVersion      = "1.0.89"
-	MuseACPPackage   = "@brokkai/muse-acp"
-	MuseACPVersion   = "0.28.0"
-	MuseVersion      = "1.4.28-R10562.1"
-	OpencodeVersion  = "2.2.7"
-	DshACPVersion    = "0.8.4"
-	DshACPPackage    = "@brokkai/dsh-acp"
-	// Do not upgrade past 1.5.16 until https://github.com/google-antigravity/antigravity-cli/issues/1890 is fixed.
-	AntigravityVersion = "1.5.16"
+	CodexACPPackage    = "@brokkai/codex-acp"
+	CodexACPVersion    = "1.16.0"
+	CodexCLIVersion    = "0.177.1"
+	ClaudeACPVersion   = "0.108.0"
+	ClaudeCLIVersion   = "2.1.326"
+	KimiVersion        = "2.6.3"
+	GrokVersion        = "1.0.89"
+	MuseACPPackage     = "@brokkai/muse-acp"
+	MuseACPVersion     = "0.28.0"
+	MuseVersion        = "1.4.28-R10562.1"
+	OpencodeVersion    = "2.2.7"
+	DshACPVersion      = "0.8.4"
+	DshACPPackage      = "@brokkai/dsh-acp"
+	AntigravityVersion = "1.5.30"
 )
 
 // HarnessNodeMinimumVersion is the oldest Node.js the harness runs on.
@@ -907,7 +906,7 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindMcode:
 		return HarnessPin{InstallID: "mcode-0.8.2", DisplayVersion: "MiniMax Code 0.8.2", Entrypoint: "node_modules/.bin/mcode", CLIEntrypoint: "node_modules/.bin/mcode"}
 	case HarnessKindAntigravity:
-		return HarnessPin{InstallID: "antigravity-1.5.16", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
+		return HarnessPin{InstallID: "antigravity-1.5.30", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:
 		return HarnessPin{InstallID: "muse-acp-0.28.0_muse-1.4.28-R10562.1", DisplayVersion: "muse-acp 0.28.0 + Muse Code 1.4.28-R10562.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindMuseNative:

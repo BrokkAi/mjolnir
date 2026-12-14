@@ -41,9 +41,9 @@ func CountMsg[N integer](n N, one, other Text, args ...any) Message {
 	return Message{format: one, other: other, counted: true, n: count, args: args}
 }
 
-// In is the message in l's language. An argument that is itself a Message (a
-// refusal's sentence inside the notice that reports it) is worded in l too, so
-// a French sentence never holds an English clause.
+// In is the message in l's language. An argument that is itself a Message, or
+// a Worded error (a refusal's sentence inside the notice that reports it), is
+// worded in l too, so a French sentence never holds an English clause.
 func (m Message) In(l Localizer) string {
 	args := wordedArgs(m.args, l)
 	switch {
@@ -57,21 +57,13 @@ func (m Message) In(l Localizer) string {
 	return l.F(m.format, args...)
 }
 
-// wordedArgs is args with each Message in l's language; the slice itself when
-// it holds none.
+// wordedArgs is args with each sentence held in pieces put in l's language;
+// the slice itself when it holds none.
 func wordedArgs(args []any, l Localizer) []any {
 	var worded []any
 	for i, argument := range args {
-		var nested Message
-		switch value := argument.(type) {
-		case Message:
-			nested = value
-		case *Message:
-			if value == nil {
-				continue
-			}
-			nested = *value
-		default:
+		nested, ok := nestedMessage(argument)
+		if !ok {
 			continue
 		}
 		if worded == nil {
@@ -83,6 +75,24 @@ func wordedArgs(args []any, l Localizer) []any {
 		return args
 	}
 	return worded
+}
+
+// nestedMessage is the sentence an argument holds in pieces: a Message, or a
+// Worded error's.
+func nestedMessage(argument any) (Message, bool) {
+	switch value := argument.(type) {
+	case Message:
+		return value, true
+	case *Message:
+		if value == nil {
+			return Message{}, false
+		}
+		return *value, true
+	case Worded:
+		words := value.Words()
+		return words, !words.IsZero()
+	}
+	return Message{}, false
 }
 
 // English is the message in the source's language.
@@ -148,17 +158,15 @@ func (m Message) MarshalJSON() ([]byte, error) {
 func (m Message) stored() messageJSON {
 	stored := messageJSON{Format: m.format, Other: m.other, Context: m.context, Counted: m.counted, N: m.n}
 	for _, argument := range m.args {
+		if words, ok := nestedMessage(argument); ok {
+			nested := words.stored()
+			stored.Args = append(stored.Args, messageArgJSON{M: &nested})
+			continue
+		}
 		switch value := argument.(type) {
-		case Message:
-			nested := value.stored()
-			stored.Args = append(stored.Args, messageArgJSON{M: &nested})
 		case *Message:
-			if value == nil {
-				stored.Args = append(stored.Args, messageArgJSON{S: new(string)})
-				continue
-			}
-			nested := value.stored()
-			stored.Args = append(stored.Args, messageArgJSON{M: &nested})
+			// A nil one, which says nothing.
+			stored.Args = append(stored.Args, messageArgJSON{S: new(string)})
 		case int:
 			number := int64(value)
 			stored.Args = append(stored.Args, messageArgJSON{I: &number})

@@ -175,6 +175,13 @@ func antigravityDSN(path string) string {
 // :` as they were. The `url` crate leaves `'()[]!*^|` unescaped, so the URI
 // it builds differs from agy's for such a directory, and agy would see the
 // recorded root and the request's own directory as two roots.
+//
+// Observed with agy 1.5.30 on Windows: `C:\a` is recorded as `file:///C:/a`
+// and `\\host\share\a` as `file://host/share/a`, with the same escapes, the
+// drive letter and names in the case they were given, and no `\\?\` prefix or
+// trailing separator. A conversation whose root keeps the backslashes
+// (`file://C:%5C…`) is unusable: agy reads what follows `C:` as a port number
+// and fails every turn.
 func workspaceURI(directory string) (string, error) {
 	if !filepath.IsAbs(directory) {
 		return "", fmt.Errorf("Antigravity workspace %s is not an absolute path", directory)
@@ -182,10 +189,24 @@ func workspaceURI(directory string) (string, error) {
 	if !utf8.ValidString(directory) {
 		return "", fmt.Errorf("Antigravity workspace %s is not UTF-8", strings.ToValidUTF8(directory, "�"))
 	}
+	scheme, path := "file://", directory
+	// Only a Windows path has a volume.
+	if filepath.VolumeName(directory) != "" {
+		path = filepath.ToSlash(filepath.Clean(directory))
+		if share, ok := strings.CutPrefix(path, "//?/UNC/"); ok {
+			path = "//" + share
+		}
+		path = strings.TrimPrefix(path, "//?/")
+		if host, ok := strings.CutPrefix(path, "//"); ok {
+			path = host
+		} else {
+			scheme = "file:///"
+		}
+	}
 	var uri strings.Builder
-	uri.WriteString("file://")
-	for i := 0; i < len(directory); i++ {
-		b := directory[i]
+	uri.WriteString(scheme)
+	for i := 0; i < len(path); i++ {
+		b := path[i]
 		switch {
 		case 'a' <= b && b <= 'z', 'A' <= b && b <= 'Z', '0' <= b && b <= '9',
 			strings.IndexByte("-_.~$&+,/:;=@", b) >= 0:

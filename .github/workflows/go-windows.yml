@@ -1,19 +1,29 @@
 name: Go Windows
 
-# The Go build's one Windows job: the only place its code runs on Windows
-# before a release (go.yml, the check-in lane, is Linux only and cross-compiles
-# and vets for Windows). nightly.yml calls it every night and on manual
-# dispatch, release.yml calls it for the commit it releases, and it can be
-# dispatched alone (`gh workflow run go-windows.yml --ref master`).
+# The Go build's Windows lane: check-ins run it for changes under go/, to the
+# Windows installer or its test, and to this workflow. release.yml calls it for
+# the commit it releases, and it can be dispatched alone
+# (`gh workflow run go-windows.yml --ref master`).
 #
-# The tests run without the race detector: go.yml runs every package under it
-# on Linux.
-#
-# Do not add workflow-level concurrency here: in a called workflow,
-# github.workflow is the caller's name, so the group would collide with the
-# caller's own.
+# One job builds, vets, tests the voice worker and runs the installer test;
+# the test suite runs as a matrix of shards using go/scripts/test-shard.ps1,
+# so the tests keep the native PowerShell environment. The tests run without
+# the race detector: go.yml runs every package under it on Linux.
 
 on:
+  push:
+    branches: [ 'master', 'ci/**' ]
+    paths:
+    - 'go/**'
+    - 'install.ps1'
+    - 'scripts/install-ps1.test.mjs'
+    - '.github/workflows/go-windows.yml'
+  pull_request:
+    paths:
+    - 'go/**'
+    - 'install.ps1'
+    - 'scripts/install-ps1.test.mjs'
+    - '.github/workflows/go-windows.yml'
   workflow_call:
     inputs:
       commit:
@@ -40,13 +50,21 @@ permissions:
 env:
   CI_COMMIT: ${{ inputs.commit || github.sha }}
 
+# As in go.yml, a pull request keeps only its newest run and every pushed
+# commit gets its own group. The group starts with go-windows- because in a
+# called workflow github.workflow is the caller's name; it must not collide
+# with the caller's own group.
+concurrency:
+  group: go-windows-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 defaults:
   run:
     working-directory: go
 
 jobs:
   windows:
-    name: Go on Windows (x86_64-pc-windows-msvc)
+    name: Go build on Windows (x86_64-pc-windows-msvc)
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -87,19 +105,6 @@ jobs:
         go -C voice-worker vet ./...
         go -C voice-worker test -count=1 ./...
 
-    # Every package of the module (#1910 took the last ones through).
-    #
-    # A failing package does not stop the others, and a failing step above
-    # does not stop this one, so one run reports every failure. -timeout only
-    # makes a hung test print its stack before the job's own limit kills the
-    # runner without one; it is not a speed budget.
-
-    - name: go test
-      if: ${{ !cancelled() && inputs.isolate == '' }}
-      env:
-        CGO_ENABLED: "0"
-      run: go test -count=1 -timeout 45m ./...
-
     # Manual dispatch only. A panic or a timeout ends a package's test process
     # and hides every test after it; this names every failing test of the
     # given packages in one run (go/scripts/test-isolated.sh).
@@ -120,3 +125,70 @@ jobs:
       if: ${{ !cancelled() }}
       working-directory: .
       run: node --test scripts/install-ps1.test.mjs
+
+  tests:
+    name: Go tests (${{ matrix.name }})
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.isolate == '' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    # The slow packages from the 2026-12-14 full run are split into shards by
+    # go/scripts/test-shard.ps1. The rest runs every package not named here, so a
+    # new package is covered without editing this matrix. Shard counts come
+    # from package times on that run (internal/checkpoint 860s,
+    # internal/worker 709s, internal/store 477s, internal/workerreview 379s,
+    # internal/cli 326s, cmd/mj 302s, internal/core 299s); raise a count when
+    # its legs approach the timeout.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { name: 'checkpoint 1/3', leg: checkpoint, packages: ./internal/checkpoint, shard: 0, shards: 3 }
+        - { name: 'checkpoint 2/3', leg: checkpoint, packages: ./internal/checkpoint, shard: 1, shards: 3 }
+        - { name: 'checkpoint 3/3', leg: checkpoint, packages: ./internal/checkpoint, shard: 2, shards: 3 }
+        - { name: 'worker 1/3', leg: worker, packages: ./internal/worker, shard: 0, shards: 3 }
+        - { name: 'worker 2/3', leg: worker, packages: ./internal/worker, shard: 1, shards: 3 }
+        - { name: 'worker 3/3', leg: worker, packages: ./internal/worker, shard: 2, shards: 3 }
+        - { name: 'store 1/3', leg: store, packages: ./internal/store, shard: 0, shards: 3 }
+        - { name: 'store 2/3', leg: store, packages: ./internal/store, shard: 1, shards: 3 }
+        - { name: 'store 3/3', leg: store, packages: ./internal/store, shard: 2, shards: 3 }
+        - { name: 'workerreview 1/2', leg: workerreview, packages: ./internal/workerreview, shard: 0, shards: 2 }
+        - { name: 'workerreview 2/2', leg: workerreview, packages: ./internal/workerreview, shard: 1, shards: 2 }
+        - { name: 'cli 1/2', leg: cli, packages: ./internal/cli, shard: 0, shards: 2 }
+        - { name: 'cli 2/2', leg: cli, packages: ./internal/cli, shard: 1, shards: 2 }
+        - { name: 'cmd-mj 1/2', leg: cmd-mj, packages: ./cmd/mj, shard: 0, shards: 2 }
+        - { name: 'cmd-mj 2/2', leg: cmd-mj, packages: ./cmd/mj, shard: 1, shards: 2 }
+        - { name: 'core 1/2', leg: core, packages: ./internal/core, shard: 0, shards: 2 }
+        - { name: 'core 2/2', leg: core, packages: ./internal/core, shard: 1, shards: 2 }
+        - { name: rest, leg: rest, packages: '', shard: 0, shards: 1 }
+    env:
+      CGO_ENABLED: "0"
+      PACKAGES: ${{ matrix.packages }}
+      LEG: ${{ matrix.leg }}
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ matrix.shards }}
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: ${{ env.CI_COMMIT }}
+        persist-credentials: false
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go/go.mod
+        cache-dependency-path: |
+          go/go.sum
+          go/voice-worker/go.sum
+    - name: go test
+      run: |
+        if ($env:LEG -eq 'rest') {
+          $split = '/(internal/(checkpoint|worker|store|workerreview|cli|core)|cmd/mj)$'
+          $packages = @(go list ./... | Where-Object { $_ -notmatch $split })
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -count=1 -timeout 45m $packages
+          exit $LASTEXITCODE
+        }
+        if ([int]$env:SHARDS -gt 1) {
+          & ./scripts/test-shard.ps1 $env:SHARD $env:SHARDS $env:PACKAGES -count=1 -timeout 45m
+        } else {
+          go test -count=1 -timeout 45m $env:PACKAGES
+        }
+        exit $LASTEXITCODE

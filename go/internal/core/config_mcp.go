@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ReservedMcpServerNames are the names Mjolnir's own servers use. A
@@ -73,7 +75,7 @@ func (c McpConfig) Validate() error {
 			return err
 		}
 		if c.Servers[name].Command == "" {
-			return fmt.Errorf("mcp server %s needs a non-empty command", debugString(name))
+			return l10n.NewError("mcp server %s needs a non-empty command", debugString(name))
 		}
 	}
 	return nil
@@ -181,20 +183,20 @@ func (s McpServerConfig) toLaunch(name string) ReviewMcpServer {
 
 func validateMcpServerName(name string) error {
 	if name == "" {
-		return fmt.Errorf("an MCP server needs a name")
+		return l10n.NewError("an MCP server needs a name")
 	}
 	if len(name) > 64 {
-		return fmt.Errorf("mcp server name %s is longer than 64 bytes", debugString(name))
+		return l10n.NewError("mcp server name %s is longer than 64 bytes", debugString(name))
 	}
 	for i := 0; i < len(name); i++ {
 		byteValue := name[i]
 		if !(byteValue >= 'a' && byteValue <= 'z' || byteValue >= 'A' && byteValue <= 'Z' ||
 			byteValue >= '0' && byteValue <= '9' || byteValue == '-' || byteValue == '_') {
-			return fmt.Errorf("mcp server %s may only use ASCII letters, digits, '-', and '_'", debugString(name))
+			return l10n.NewError("mcp server %s may only use ASCII letters, digits, '-', and '_'", debugString(name))
 		}
 	}
 	if slices.Contains(ReservedMcpServerNames[:], name) {
-		return fmt.Errorf("mcp server name %s is reserved by Mjolnir", debugString(name))
+		return l10n.NewError("mcp server name %s is reserved by Mjolnir", debugString(name))
 	}
 	return nil
 }

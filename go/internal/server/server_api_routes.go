@@ -71,6 +71,7 @@ import (
 //	/events => GET events::events
 //	/github-token => GET github_token
 //	/profiles/login-errors => GET profile_login_errors
+//	/telemetry/status => GET telemetry_status
 //	/profiles/{profile_id}/config => GET profile_config
 //	/profiles/{profile_id}/subagent-options => GET subagent_options
 //	/options => GET options
@@ -198,6 +199,7 @@ func router(state *serverState) *Router {
 		Route(get, "/events", events).
 		Route(get, "/github-token", githubToken).
 		Route(get, "/profiles/login-errors", profileLoginErrors).
+		Route(get, "/telemetry/status", telemetryStatus).
 		Route(get, "/profiles/{profile_id}/config", profileConfig).
 		Route(get, "/profiles/{profile_id}/subagent-options", subagentOptions).
 		Route(get, "/options", options).

@@ -1861,12 +1861,29 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 		defer result.Close()
 		defer completed.Close()
 		if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
-			slog.Warn("failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
+			pending, checkErr := startupCleanupPending(sessionID)
+			switch {
+			case checkErr != nil:
+				slog.Warn("could not check whether the failed startup cleanup remains pending", "session_id", sessionID, "error", errorChainText(err), "check_error", errorChainText(checkErr))
+			case pending:
+				slog.Warn("failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
+			}
 		}
 		state.removeCompletedLifecycle(completed)
 	})
 	return nil
 
+}
+
+// startupCleanupPending reports whether the durable session record still
+// awaits startup cleanup. A lifecycle error after the durable outcome was
+// saved (a controller reload failure, for example) does not schedule a retry.
+func startupCleanupPending(sessionID string) (bool, error) {
+	session, err := store.LoadSessionRecord(sessionID)
+	if err != nil {
+		return false, err
+	}
+	return session != nil && session.State == core.SessionStateStartupCleanup, nil
 }
 
 func (r *RuntimeState) resumeRetainedCleanups(ctx context.Context) {

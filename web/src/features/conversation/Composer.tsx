@@ -57,8 +57,8 @@ import { turnControlView } from './turnControls';
  * The textarea is rendered exactly once for the life of a session: focus,
  * keyboard insets, palette state and attachment changes may all re-render it,
  * but nothing unmounts it, so the keyboard never closes under the reader. The
- * dock pads for the keyboard with `pb-keyboard`/`pb-safe` and never resizes
- * `body`.
+ * dock pads with `pb-keyboard` (the keyboard or the home indicator, whichever
+ * is larger) and never resizes `body`.
  */
 
 const DICTATION_LABEL: Record<DictationPhase, () => string> = {
@@ -595,7 +595,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
           : t('This session cannot take messages.');
 
   return (
-    <div className="shrink-0 border-t border-line bg-surface pb-keyboard pb-safe" data-testid="composer">
+    <div className="shrink-0 border-t border-line bg-surface pb-keyboard" data-testid="composer">
       <div className="mx-auto w-full max-w-3xl px-3 py-2">
         {error && (
           <div

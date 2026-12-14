@@ -1,28 +1,17 @@
 name: Nightly
 
-# Nightly and manual runs of the Go build's macOS and Windows lanes
-# (go-macos.yml and go-windows.yml). Check-ins run Linux only; release.yml
-# also runs both lanes for the commit it releases. A failing lane opens or
-# reopens its own tracking issue ("Nightly macOS CI is failing" or "Nightly
-# Windows CI is failing"), and that lane's next passing run closes it. Only
-# the report jobs can write issues. When both lanes pass on a scheduled run,
-# the release job releases the tested commit. A manual run can test one lane
-# alone (`gh workflow run nightly.yml -f lanes=windows`); the other lane is
-# skipped and its tracking issue left as it is.
+# Nightly and manual runs of the Go build's macOS lane (go-macos.yml).
+# Windows runs on check-ins (go-windows.yml) and release.yml runs both lanes
+# for the commit it releases. A failing macOS run opens or reopens its tracking
+# issue ("Nightly macOS CI is failing"), and the next passing run closes it.
+# Only the report job can write issues. When macOS passes on a scheduled run,
+# the release job releases the tested commit once every check-in gate has
+# passed. A manual run never releases.
 
 on:
   schedule:
   - cron: '41 5 * * *'
-  workflow_dispatch:
-    inputs:
-      lanes:
-        description: Lanes to run
-        type: choice
-        options:
-        - both
-        - windows
-        - macos
-        default: both
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -32,22 +21,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A scheduled run has no inputs, so it runs both lanes. The report script
-  # finds a lane's failed jobs by these two job names ("macOS / ...",
-  # "Windows / ...").
+  # The report script finds the lane's failed jobs by the job name prefix
+  # "macOS / ...".
   macos:
     name: macOS
-    if: ${{ inputs.lanes != 'windows' }}
     uses: ./.github/workflows/go-macos.yml
 
-  windows:
-    name: Windows
-    if: ${{ inputs.lanes != 'macos' }}
-    uses: ./.github/workflows/go-windows.yml
-
   # Scheduled runs test the default branch. A manual dispatch updates the
-  # issues only when it tests master, so a branch dispatch cannot open or close
-  # them. The script takes its decision from its lane's result and ignores
+  # issue only when it tests master, so a branch dispatch cannot open or close
+  # it. The script takes its decision from the lane's result and ignores
   # cancelled or skipped runs.
   report-macos:
     name: Update the macOS tracking issue
@@ -68,35 +50,16 @@ jobs:
         LANE_RESULT: ${{ needs.macos.result }}
       run: bash scripts/nightly-issue.sh
 
-  report-windows:
-    name: Update the Windows tracking issue
-    needs: windows
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-      issues: write
-    steps:
-    - uses: actions/checkout@v6
-    - name: Open, update, or close the tracking issue
-      env:
-        GH_TOKEN: ${{ github.token }}
-        CI_LANE: windows
-        LANE_RESULT: ${{ needs.windows.result }}
-      run: bash scripts/nightly-issue.sh
-
-  # Every scheduled run whose macOS and Windows lanes both pass releases the
-  # commit they tested, as long as master's own check-in workflows passed on
-  # it and it holds a change the latest release does not. It is an ordinary
-  # release: the minor version goes up by one, as in RELEASING.md, and
-  # release.yml publishes the tag on every channel. A tag pushed with
-  # GITHUB_TOKEN starts no workflow, so the explicit dispatch runs release.yml
-  # once. A manual dispatch never releases.
+  # Every scheduled run whose macOS lane passes releases the commit it
+  # tested, as long as master's own check-in workflows passed on it and it
+  # holds a change the latest release does not. It is an ordinary release: the
+  # minor version goes up by one, as in RELEASING.md, and release.yml publishes
+  # the tag on every channel. A tag pushed with GITHUB_TOKEN starts no
+  # workflow, so the explicit dispatch runs release.yml once. A manual run
+  # never releases.
   release:
     name: Release master
-    needs: [macos, windows]
+    needs: macos
     if: ${{ github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -117,10 +80,11 @@ jobs:
     # exiting at the first match kills git log with SIGPIPE once the history
     # outgrows the pipe buffer, and pipefail fails the step on it.
     #
-    # A check-in workflow with a path filter (go.yml) starts only for a push
-    # that changes one of its paths, so that commit may have no run of its
-    # own. The newest push run on master whose commit it contains then speaks
-    # for it, provided nothing on the workflow's paths changed in between.
+    # A check-in workflow with a path filter (go.yml, go-windows.yml) starts
+    # only for a push that changes one of its paths, so that commit may have no
+    # run of its own. The newest push run on master whose commit it contains
+    # then speaks for it, provided nothing on the workflow's paths changed in
+    # between.
     # This job's own version commits are the one exception: they change the
     # version constant and start no workflow, and release.yml runs the same
     # checks on the tag before it publishes anything. The paths are read from
@@ -131,9 +95,10 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         # Every check-in workflow that must have passed, by file name: the Go
-        # build's own checks, and the checks of everything else a release
-        # uses (scripts, workflows, npm packaging, the web viewer).
-        GATES: go.yml checks.yml
+        # build's checks on Linux and Windows, and the checks of everything
+        # else a release uses (scripts, workflows, npm packaging, the web
+        # viewer).
+        GATES: go.yml go-windows.yml checks.yml
       run: |
         set -euo pipefail
         if git log -1 --format=%B HEAD | grep -Fq '[release-preflight]'; then
