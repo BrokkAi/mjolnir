@@ -88,3 +88,19 @@ func TestDirectoryExistsWindowsProbe(t *testing.T) {
 		t.Fatalf("got %q want %q", fixture.args, want)
 	}
 }
+
+func TestWindowsCheckoutGitEncodesUserPath(t *testing.T) {
+	fixture := &windowsCleanupFixture{output: core.CommandOutput{Stdout: []byte("head\n")}}
+	args := []string{"-C", `C:\Projects\100% space`, "rev-parse", "HEAD"}
+	output, err := OperationsFor(windowsLocator(), fixture).WindowsCheckoutGit(&testExecutor{}, args, "checkout")
+	if err != nil || string(output.Stdout) != "head\n" {
+		t.Fatalf("output=%+v err=%v", output, err)
+	}
+	if len(fixture.args) != 3 || fixture.args[0] != "windows-git" || fixture.args[1] != "--request" {
+		t.Fatalf("args=%v", fixture.args)
+	}
+	request, err := core.DecodeWindowsGitRequest(fixture.args[2])
+	if err != nil || !reflect.DeepEqual(request.Args, args) {
+		t.Fatalf("request=%+v err=%v", request, err)
+	}
+}

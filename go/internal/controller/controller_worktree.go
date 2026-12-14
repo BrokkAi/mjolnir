@@ -959,14 +959,6 @@ func managedNetworkGitCommand(class core.SshTrafficClass, target core.ManagedWor
 
 func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) core.CommandSpec {
 	commandArgs := append([]string{"-C", directory}, args...)
-	if ssh := targets.ManagedTargetSSH(target); ssh != nil && ssh.Os.IsWindows() {
-		locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
-		command, err := targets.OperationsFor(locator, nil).WindowsCheckoutGit(commandArgs, purpose)
-		if err != nil {
-			panic(err) // The locator above is always a Windows SSH target.
-		}
-		return command
-	}
 	return targets.ManagedTargetCommand(class, target, "git", commandArgs).WithPurpose(purpose)
 }
 
@@ -2082,13 +2074,19 @@ type checkoutPosition struct {
 }
 
 func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, fullBranchRef bool) (checkoutPosition, error) {
-	headCommit, err := managedGitStdout(
-		executor,
-		target,
-		directory,
-		[]string{"rev-parse", "HEAD"},
-		"resolve checkout head commit",
-	)
+	run := func(args []string, purpose string) (core.CommandOutput, error) {
+		if ssh := targets.ManagedTargetSSH(target); ssh != nil && ssh.Os.IsWindows() {
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
+			return targets.OperationsFor(locator, workerstaging.ControlWorker{}).WindowsCheckoutGit(executor, append([]string{"-C", directory}, args...), purpose)
+		}
+		command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
+		return executor.Execute(&command)
+	}
+	headOutput, err := run([]string{"rev-parse", "HEAD"}, "resolve checkout head commit")
+	if err != nil {
+		return checkoutPosition{}, err
+	}
+	headCommit, err := commandStdout(headOutput, "resolve checkout head commit")
 	if err != nil {
 		return checkoutPosition{}, err
 	}
@@ -2096,14 +2094,7 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 	if fullBranchRef {
 		branchArgs = []string{"symbolic-ref", "--quiet", "HEAD"}
 	}
-	branchCommand := managedGitCommand(
-		core.SshTrafficClassControl,
-		target,
-		directory,
-		branchArgs,
-		"resolve checkout branch",
-	)
-	branchOutput, err := executor.Execute(&branchCommand)
+	branchOutput, err := run(branchArgs, "resolve checkout branch")
 	if err != nil {
 		return checkoutPosition{}, err
 	}

@@ -806,7 +806,7 @@ func TestBulkAndControlUseIndependentRealMastersAndPreserveLegacyCleanup(t *test
 	stop := func(socket string) {
 		args := append([]string{"-O", "exit", "-o", controlPathOption(socket)}, server.ssh.SSHArgs...)
 		command := NewCommandSpec("ssh", append(args, server.ssh.Destination))
-		command.sshTransportOnly = true
+		command = command.WithLocalSSHCommand()
 		output, err := ProcessExecutor{}.Execute(&command)
 		if err != nil {
 			t.Fatal(err)

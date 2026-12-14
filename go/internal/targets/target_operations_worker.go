@@ -122,17 +122,21 @@ func (o Operations) UploadWindowsFile(executor core.CommandExecutor, source, des
 	return nil
 }
 
-// WindowsCheckoutGit runs a Git query directly on the Windows target.
-func (o Operations) WindowsCheckoutGit(args []string, purpose string) (core.CommandSpec, error) {
+// WindowsCheckoutGit runs Git through the pinned Windows helper's encoded request.
+func (o Operations) WindowsCheckoutGit(executor core.CommandExecutor, args []string, purpose string) (core.CommandOutput, error) {
 	windows, ok := WindowsTargetOf(o.locator)
 	if !ok {
-		return core.CommandSpec{}, errors.New("Windows target required")
+		return core.CommandOutput{}, errors.New("Windows target required")
 	}
-	argv := append([]string{"git"}, args...)
 	if windows.Local() {
-		return core.NewCommandSpec("git", args).WithPurpose(purpose), nil
+		command := core.NewCommandSpec("git", args).WithPurpose(purpose)
+		return executor.Execute(&command)
 	}
-	return core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, argv).WithPurpose(purpose), nil
+	encoded, err := core.EncodeWindowsGitRequest(core.WindowsGitRequest{Args: args})
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	return o.stager.RunWindowsStoreOperation(executor, o.locator, []string{"windows-git", "--request", encoded})
 }
 
 // WorkerBuildIDCommand identifies the installed worker's preflight protocol.

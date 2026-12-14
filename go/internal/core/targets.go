@@ -411,8 +411,8 @@ type CommandSpec struct {
 	SSHSessionProbe bool
 	// unsharedSSH leaves the caller's SSH arguments unchanged while retaining the host guard.
 	unsharedSSH bool
-	// sshTransportOnly permits a local SSH master operation with no remote command.
-	sshTransportOnly bool
+	// sshLocalCommand is an explicitly local invocation, not a target command.
+	sshLocalCommand bool
 	// SSHGzipStdin and SSHGzipStdout compress stdin or stdout on the SSH
 	// wire (GzipSSHStdin, GzipSSHStdout). Always serialized, as serde writes
 	// them without a skip condition.
@@ -589,6 +589,12 @@ func (c CommandSpec) WithSSHSession(ssh *SshTarget, class SshTrafficClass) Comma
 	return c
 }
 
+// WithLocalSSHCommand marks a local invocation that does not address a target host.
+func (c CommandSpec) WithLocalSSHCommand() CommandSpec {
+	c.sshLocalCommand = true
+	return c
+}
+
 // WithUnsharedSSHHost records the target for the host guard without leasing a connection.
 func (c CommandSpec) WithUnsharedSSHHost(ssh *SshTarget) CommandSpec {
 	destination := c.SSHDestination
@@ -694,7 +700,7 @@ func (c *CommandSpec) OpenSSHSessionWithoutMarker(executor CommandExecutor, walk
 func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, marker bool) (*SessionCommand, error) {
 	if c.SSHSession == nil {
 		program := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.ReplaceAll(c.Program, `\`, "/"))), ".exe")
-		if (program == "ssh" || program == "scp") && !c.sshTransportOnly {
+		if (program == "ssh" || program == "scp") && !c.sshLocalCommand {
 			return nil, fmt.Errorf("SSH target is required for %s", c.Purpose)
 		}
 		if c.SSHGzipStdin || c.SSHGzipStdout {

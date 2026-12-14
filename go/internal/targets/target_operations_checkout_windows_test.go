@@ -28,20 +28,18 @@ func TestNativeWindowsCheckoutGit(t *testing.T) {
 	run("-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "initial")
 	want := run("-C", dir, "rev-parse", "HEAD")
 	ops := OperationsFor(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}, nil)
-	cmd, err := ops.WindowsCheckoutGit([]string{"-C", dir, "rev-parse", "HEAD"}, "resolve checkout head")
+	out, err := ops.WindowsCheckoutGit(core.ProcessExecutor{}, []string{"-C", dir, "rev-parse", "HEAD"}, "resolve checkout head")
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := (core.ProcessExecutor{}).Execute(&cmd)
 	if err != nil || out.Status != 0 || strings.TrimSpace(string(out.Stdout)) != want {
 		t.Fatalf("query status=%d stdout=%s stderr=%s err=%v", out.Status, out.Stdout, out.Stderr, err)
 	}
 	branch := run("-C", dir, "symbolic-ref", "--quiet", "--short", "HEAD")
-	command, err := ops.WindowsCheckoutGit([]string{"-C", dir, "symbolic-ref", "--quiet", "--short", "HEAD"}, "resolve checkout branch")
+	out, err = ops.WindowsCheckoutGit(core.ProcessExecutor{}, []string{"-C", dir, "symbolic-ref", "--quiet", "--short", "HEAD"}, "resolve checkout branch")
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err = (core.ProcessExecutor{}).Execute(&command)
 	if err != nil || out.Status != 0 || strings.TrimSpace(string(out.Stdout)) != branch {
 		t.Fatalf("branch status=%d stdout=%s stderr=%s err=%v", out.Status, out.Stdout, out.Stderr, err)
 	}

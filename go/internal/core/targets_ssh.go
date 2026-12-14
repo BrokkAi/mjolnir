@@ -2001,7 +2001,7 @@ func masterCheckCommand(ssh *SshTarget, socket string) CommandSpec {
 	args := append([]string{}, ssh.SSHArgs...)
 	args = append(args, "-o", controlPathOption(socket), "-O", "check", ssh.Destination)
 	command := NewCommandSpec("ssh", args).WithPurpose("check a shared SSH connection")
-	command.sshTransportOnly = true
+	command = command.WithLocalSSHCommand()
 	return command
 }
 
@@ -2019,7 +2019,7 @@ func masterOpenCommand(ssh *SshTarget, socket string) CommandSpec {
 		ssh.Destination,
 	)
 	command := NewCommandSpec("ssh", args).WithSSHDestination(ssh.Destination).WithPurpose("open a shared SSH connection")
-	command.sshTransportOnly = true
+	command = command.WithLocalSSHCommand()
 	return command
 }
 
