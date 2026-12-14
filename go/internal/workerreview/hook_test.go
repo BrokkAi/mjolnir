@@ -3,14 +3,12 @@
 package workerreview
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -28,17 +26,6 @@ func hookTestShell(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return shell
-}
-
-// Windows reports ERROR_PRIVILEGE_NOT_HELD (1314) when Developer Mode is off.
-func hookTestSymlink(t *testing.T, target, link string) {
-	t.Helper()
-	if err := os.Symlink(target, link); err != nil {
-		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
-			t.Skip("creating a symlink requires the Windows symlink privilege")
-		}
-		t.Fatal(err)
-	}
 }
 
 func hookTestPush(t *testing.T, root string, gate bool, refs ...string) checkpoint.GitOutput {
@@ -312,12 +299,13 @@ documentation_only "$2" "$3"`, "sh", filepath.Join(temp, "classification"), base
 		t.Fatal("an executable under a documentation name was exempt")
 	}
 	testsGit(root, "reset", "--hard", base)
-	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o777); err != nil {
-		t.Fatal(err)
-	}
 	t.Run("symbolic link", func(t *testing.T) {
-		hookTestSymlink(t, "../tracked.txt", filepath.Join(root, "docs/link.md"))
-		testsGit(root, "add", "docs/link.md")
+		// Commit the link from the index: a Windows account needs a
+		// privilege to create one in the checkout.
+		target := filepath.Join(t.TempDir(), "target")
+		pushTestWrite(t, target, "../tracked.txt")
+		blob := testsGit(root, "hash-object", "-w", "--no-filters", target)
+		testsGit(root, "update-index", "--add", "--cacheinfo", "120000,"+blob+",docs/link.md")
 		testsGit(root, "commit", "-qm", "add a symbolic link")
 		if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
 			t.Fatal("a symbolic link under a documentation name was exempt")
@@ -577,7 +565,9 @@ func TestTrackedWorktreeHooksAreRefusedWithoutFileChanges(t *testing.T) {
 	}
 	t.Run("linked hooks directory", func(t *testing.T) {
 		alias := filepath.Join(temp, "linked-hooks")
-		hookTestSymlink(t, hooks, alias)
+		if err := core.InstallDirectoryLink(hooks, alias); err != nil {
+			t.Fatal(err)
+		}
 		testsGit(root, "config", "core.hooksPath", alias)
 		if got := hookTestInstall(t, root); got != HookInstall(HookInstallRefusedWorkTreeHooksDirectory{Path: hooks}) {
 			t.Fatalf("%#v", got)

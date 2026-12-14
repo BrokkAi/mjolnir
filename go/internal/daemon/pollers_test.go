@@ -319,7 +319,7 @@ func TestCredentialSyncCoversEveryHarnessOnThisMachineAsInAContainer(t *testing.
 // harness that cannot share its login keeps its sync whatever its file is.
 func TestCredentialSyncSkipsALocalLoginFileLinkedToTheProfile(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("symbolic links need privileges on Windows; Rust compiles this test for Unix only")
+		t.Skip("a Windows session never links its login: LinkSharedLogin refuses there")
 	}
 	directory := t.TempDir()
 	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude} {

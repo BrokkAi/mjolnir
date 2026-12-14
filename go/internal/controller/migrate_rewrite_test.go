@@ -25,44 +25,46 @@ func TestCodexDetachmentPreservesTargetAndSkipsSharedProfileDirectory(t *testing
 	requireNoError(t, os.WriteFile(original, []byte(`{"token":"secret"}`), 0o666))
 	owned := filepath.Join(root, "owned")
 	requireNoError(t, os.MkdirAll(filepath.Join(owned, "profile"), 0o777))
-	requireNoError(t, os.Symlink(original, filepath.Join(owned, "profile/auth.json")))
-	detached, err := DetachCodexAuthSymlink(owned)
-	requireNoError(t, err)
-	if !detached {
-		t.Fatal("the login symlink was not detached")
-	}
-	auth := filepath.Join(owned, "profile/auth.json")
-	info, err := os.Lstat(auth)
-	requireNoError(t, err)
-	if !info.Mode().IsRegular() {
-		t.Fatalf("auth.json is %v, want a regular file", info.Mode())
-	}
-	// Windows has no file modes (Go reports every writable file as 0666);
-	// an owner-only ACL there is #1788.
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %o, want 600", info.Mode().Perm())
-	}
-	got, err := os.ReadFile(auth)
-	requireNoError(t, err)
-	want, err := os.ReadFile(original)
-	requireNoError(t, err)
-	if !bytes.Equal(got, want) {
-		t.Fatalf("auth.json = %q, want %q", got, want)
+	// A login file is a link only where LinkSharedLogin makes one, which it
+	// refuses to do on Windows.
+	if runtime.GOOS != "windows" {
+		requireNoError(t, os.Symlink(original, filepath.Join(owned, "profile/auth.json")))
+		detached, err := DetachCodexAuthSymlink(owned)
+		requireNoError(t, err)
+		if !detached {
+			t.Fatal("the login symlink was not detached")
+		}
+		auth := filepath.Join(owned, "profile/auth.json")
+		info, err := os.Lstat(auth)
+		requireNoError(t, err)
+		if !info.Mode().IsRegular() {
+			t.Fatalf("auth.json is %v, want a regular file", info.Mode())
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("mode = %o, want 600", info.Mode().Perm())
+		}
+		got, err := os.ReadFile(auth)
+		requireNoError(t, err)
+		want, err := os.ReadFile(original)
+		requireNoError(t, err)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("auth.json = %q, want %q", got, want)
+		}
 	}
 	linked := filepath.Join(root, "linked")
 	requireNoError(t, os.Mkdir(linked, 0o777))
-	requireNoError(t, os.Symlink(shared, filepath.Join(linked, "profile")))
-	detached, err = DetachCodexAuthSymlink(linked)
+	requireNoError(t, core.InstallDirectoryLink(shared, filepath.Join(linked, "profile")))
+	detached, err := DetachCodexAuthSymlink(linked)
 	requireNoError(t, err)
 	if detached {
 		t.Fatal("a shared profile directory was detached")
 	}
-	info, err = os.Lstat(filepath.Join(linked, "profile"))
+	info, err := os.Lstat(filepath.Join(linked, "profile"))
 	requireNoError(t, err)
-	if info.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("the shared profile directory is no longer a symlink")
+	if !core.ModeIsLink(info.Mode()) {
+		t.Fatal("the shared profile directory is no longer a link")
 	}
-	got, err = os.ReadFile(original)
+	got, err := os.ReadFile(original)
 	requireNoError(t, err)
 	if string(got) != `{"token":"secret"}` {
 		t.Fatalf("the shared login = %q", got)

@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func sampleFor(t *testing.T, h CrashHeader, body string) []byte {
@@ -212,8 +214,8 @@ func TestDiscardPendingDoesNotFollowLinks(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(data, "telemetry"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(data, "telemetry", DestinationPending)); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
+	if err := core.InstallDirectoryLink(outside, filepath.Join(data, "telemetry", DestinationPending)); err != nil {
+		t.Fatal(err)
 	}
 	// The link itself may be refused or removed, but what it points to stays.
 	_ = DiscardPendingExisting(data, "")

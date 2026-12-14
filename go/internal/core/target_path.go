@@ -210,6 +210,8 @@ func HasParentDirForSSH(os SshHostOs, path string) bool {
 }
 
 // IsAbsoluteForSSH is IsAbsolute for a target of the given operating system.
+// On Windows it accepts drive-absolute paths only; project admission and
+// cross-platform fetch rely on this restriction.
 func IsAbsoluteForSSH(os SshHostOs, path string) bool {
 	switch os {
 	case SshHostOsPosix:
@@ -218,6 +220,14 @@ func IsAbsoluteForSSH(os SshHostOs, path string) bool {
 		return IsWindowsAbsolute(path)
 	}
 	panic("unclassified SSH host os " + string(os))
+}
+
+// IsAbsoluteIncludingUNCForSSH also accepts Windows UNC paths for checkpoint restore.
+func IsAbsoluteIncludingUNCForSSH(os SshHostOs, path string) bool {
+	if os == SshHostOsWindows {
+		return windowsPathIsAbsolute(path)
+	}
+	return IsAbsoluteForSSH(os, path)
 }
 
 // TextForSSH is Text for a target of the given operating system: a Windows
