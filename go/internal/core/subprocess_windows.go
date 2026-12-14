@@ -43,10 +43,28 @@ type OwnedJob struct {
 	handle uintptr
 }
 
-// childJob is the job an executor attaches a child to.
+// childJob is the job an executor starts a child in.
 type childJob = OwnedJob
 
-func childJobAttach(process *os.Process) (*childJob, error) { return OwnedJobAttachChild(process) }
+// spawnOwnedChild starts command inside a kill-on-close job. The child is
+// assigned to the job before it runs: Windows refuses to assign a process
+// that has already exited, so a quick command started first and assigned
+// after could finish its work and still be reported as failed.
+func spawnOwnedChild(command *exec.Cmd) (*childJob, error) {
+	if command.SysProcAttr == nil {
+		command.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	command.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
+	if err := SpawnChild(command); err != nil {
+		return nil, err
+	}
+	job, err := resumeInJob(command.Process)
+	if err != nil {
+		killAndReap(command)
+		return nil, err
+	}
+	return job, nil
+}
 
 // OwnedJobAttachChild puts process in a new kill-on-close job.
 func OwnedJobAttachChild(process *os.Process) (*OwnedJob, error) {
@@ -149,6 +167,8 @@ var (
 	kernel32Jobs       = windows.NewLazySystemDLL("kernel32.dll")
 	procIsProcessInJob = kernel32Jobs.NewProc("IsProcessInJob")
 	procOpenJobObjectW = kernel32Jobs.NewProc("OpenJobObjectW")
+
+	procNtResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
 )
 
 // captureProcesses adds an owned handle of every process in the job that is
@@ -341,48 +361,24 @@ func SpawnChildInJob(command *exec.Cmd) (*OwnedJob, error) {
 	return job, nil
 }
 
+// resumeInJob assigns a process started suspended to a new job, then lets it
+// run. NtResumeProcess resumes it through its handle: finding its thread with
+// a Toolhelp snapshot walks every thread on the machine, which cost 45 ms for
+// each child on a desktop PC.
 func resumeInJob(process *os.Process) (*OwnedJob, error) {
 	job, err := OwnedJobAttachChild(process)
 	if err != nil {
 		return nil, err
 	}
-	pid := uint32(process.Pid)
-	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
+	child, err := windows.OpenProcess(windows.PROCESS_SUSPEND_RESUME, false, uint32(process.Pid))
 	if err != nil {
 		job.close()
-		return nil, fmt.Errorf("snapshot child threads: %w", err)
+		return nil, fmt.Errorf("open suspended child: %w", err)
 	}
-	defer windows.CloseHandle(snapshot)
-	var entry windows.ThreadEntry32
-	entry.Size = uint32(unsafe.Sizeof(entry))
-	err = windows.Thread32First(snapshot, &entry)
-	resumed := 0
-	for err == nil {
-		if entry.OwnerProcessID == pid {
-			thread, openError := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, entry.ThreadID)
-			if openError != nil {
-				job.close()
-				return nil, fmt.Errorf("open suspended child thread: %w", openError)
-			}
-			previous, resumeError := windows.ResumeThread(thread)
-			_ = windows.CloseHandle(thread)
-			if previous == ^uint32(0) {
-				job.close()
-				return nil, fmt.Errorf("resume child thread: %w", resumeError)
-			}
-			if previous > 0 {
-				resumed++
-			}
-		}
-		err = windows.Thread32Next(snapshot, &entry)
-	}
-	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+	defer windows.CloseHandle(child)
+	if status, _, _ := procNtResumeProcess.Call(uintptr(child)); status != 0 {
 		job.close()
-		return nil, fmt.Errorf("enumerate child threads: %w", err)
-	}
-	if resumed == 0 {
-		job.close()
-		return nil, errors.New("suspended child had no thread to resume")
+		return nil, fmt.Errorf("resume child: %w", windows.NTStatus(status))
 	}
 	return job, nil
 }
