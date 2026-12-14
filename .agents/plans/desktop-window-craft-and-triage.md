@@ -31,6 +31,8 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 - [x] At the ninth check-in, the owner chose immediate cancellation in shared presence. The latest request supersedes any queued return, even if a cancelled lock request has yet to settle. The desktop checks sign-in and leaves pending or confirmed presence to the shared control.
 - [x] Upgrade waits belong to the current sign-in. Recovery stays enabled when the installer returns without quitting.
 
+- [x] Automatic AFK waits for a daemon acknowledgement or a new Away snapshot before offering “I’m back”. Manual AFK keeps immediate feedback. Unlock never infers that the daemon refused a request because the reply was cancelled.
+
 ## Surprises & Discoveries
 
 On Electron the renderer's upgrade readiness probe sometimes received the desktop shell. An isolated daemon test recorded repeated refused actions without a single probe reaching the daemon. The client now uses `HEAD /` for readiness and the desktop routes that method to the daemon. Normal page loads still use `GET /`.

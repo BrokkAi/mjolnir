@@ -24,6 +24,8 @@ interface PresenceRequest {
   from: number;
   /** The daemon accepted it; the snapshot that shows it may not have arrived. */
   accepted: boolean;
+  optimistic?: boolean;
+  previous?: PresenceRequest | null;
 }
 
 /** A request the daemon refused, and the presence it asked for. */
@@ -49,6 +51,7 @@ type Presence = Pick<SnapshotMetadata, 'operator_away' | 'operator_away_revision
  * AFK screen, while a new period started anywhere else still opens it.
  */
 export function shownAway(meta: Presence, request: PresenceRequest | null): boolean {
+  if (request && !request.accepted && request.optimistic === false) request = request.previous ?? null;
   if (request && (!request.accepted || (meta?.operator_away_revision ?? 0) === request.from)) return request.away;
   return meta?.operator_away === true;
 }
@@ -63,7 +66,7 @@ let intent = 0;
  * contradicts a request still in flight, such as "I'm back" pressed while
  * going AFK, waits for that one to settle.
  */
-export async function setOperatorAway(away: boolean, options?: ActionOptions): Promise<string | null> {
+export async function setOperatorAway(away: boolean, options?: ActionOptions & { optimistic?: boolean }): Promise<string | null> {
   if (options?.signal?.aborted) return null;
   const currentIntent = ++intent;
   const { request } = usePresenceRequest.getState();
@@ -79,14 +82,16 @@ export async function setOperatorAway(away: boolean, options?: ActionOptions): P
   return send(away, options);
 }
 
-async function send(away: boolean, options?: ActionOptions): Promise<string | null> {
+async function send(away: boolean, options?: ActionOptions & { optimistic?: boolean }): Promise<string | null> {
   // An older daemon publishes no revision: the request then shows only
   // until the daemon answers, as before revisions existed.
   const revision = useSessionStore.getState().meta?.operator_away_revision;
-  const sent: PresenceRequest = { away, from: revision ?? 0, accepted: false };
+  const current = usePresenceRequest.getState().request;
+  const previous = current?.accepted ? current : null;
+  const sent: PresenceRequest = { away, from: revision ?? 0, accepted: false, optimistic: options?.optimistic, previous };
   usePresenceRequest.setState({ request: sent, error: null });
   const retire = () => {
-    if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: null, error: null });
+    if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: previous, error: null });
   };
   options?.signal?.addEventListener('abort', retire, { once: true });
   const dispatched = useSessionStore.getState().dispatchAction({ action: 'set-operator-away', away }, options);
@@ -94,16 +99,16 @@ async function send(away: boolean, options?: ActionOptions): Promise<string | nu
   try {
     await dispatched;
     if (usePresenceRequest.getState().request === sent) {
-      usePresenceRequest.setState({ request: revision === undefined ? null : { ...sent, accepted: true } });
+      usePresenceRequest.setState({ request: revision === undefined ? null : { away, from: sent.from, accepted: true } });
     }
     return null;
   } catch (error) {
     if (options?.signal?.aborted) {
-      if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: null, error: null });
+      retire();
       return null;
     }
     const message = error instanceof Error ? error.message : String(error);
-    if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: null, error: { away, message, from: sent.from } });
+    if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: previous, error: { away, message, from: sent.from } });
     return message;
   } finally {
     options?.signal?.removeEventListener('abort', retire);

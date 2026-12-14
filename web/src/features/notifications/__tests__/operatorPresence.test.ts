@@ -98,6 +98,88 @@ describe('operator presence', () => {
     publish({ operator_away: true, operator_away_revision: 11 });
   });
 
+  it.each([60, undefined])('shows only confirmed Away during a lock request (revision %s)', async revision => {
+    signIn({ operator_away: false, operator_away_revision: revision });
+    let answer!: () => void;
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Promise<Response>(resolve => {
+      answer = () => resolve(new Response(null, { status: 202 }));
+    }) });
+    const lock = new AbortController();
+    const { result } = renderHook(() => useOperatorAway());
+    let request!: Promise<string | null>;
+    act(() => { request = setOperatorAway(true, { signal: lock.signal, optimistic: false }); });
+    expect(result.current).toEqual({ away: false, pending: true, error: null });
+    act(() => lock.abort());
+    expect(result.current.away).toBe(false);
+    await act(async () => { answer(); await request; });
+    expect(fetchMock.calls).toHaveLength(1);
+    publish({ operator_away: true, operator_away_revision: revision === undefined ? undefined : revision + 1 });
+    expect(result.current.away).toBe(true);
+    let back!: Promise<string | null>;
+    act(() => { back = setOperatorAway(false); });
+    expect(fetchMock.calls).toHaveLength(2);
+    await act(async () => { answer(); await back; });
+  });
+
+  it('shows an accepted lock request while waiting for its snapshot', async () => {
+    signIn({ operator_away: false, operator_away_revision: 65 });
+    let answer!: () => void;
+    mockFetch({ '/api/v1/actions': () => new Promise<Response>(resolve => {
+      answer = () => resolve(new Response(null, { status: 202 }));
+    }) });
+    const { result } = renderHook(() => useOperatorAway());
+    let request!: Promise<string | null>;
+    act(() => { request = setOperatorAway(true, { optimistic: false }); });
+    expect(result.current.away).toBe(false);
+    await act(async () => { answer(); await request; });
+    expect(result.current).toEqual({ away: true, pending: null, error: null });
+    publish({ operator_away: true, operator_away_revision: 66 });
+  });
+
+  it('sends a queued explicit return once when Away is confirmed before unlock', async () => {
+    signIn({ operator_away: false, operator_away_revision: 70 });
+    const answers: (() => void)[] = [];
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Promise<Response>(resolve => {
+      answers.push(() => resolve(new Response(null, { status: 202 })));
+    }) });
+    const lock = new AbortController();
+    const { result } = renderHook(() => useOperatorAway());
+    let request!: Promise<string | null>;
+    act(() => { request = setOperatorAway(true, { signal: lock.signal, optimistic: false }); });
+    expect(result.current.away).toBe(false);
+    publish({ operator_away: true, operator_away_revision: 71 });
+    expect(result.current.away).toBe(true);
+    let back!: Promise<string | null>;
+    act(() => { back = setOperatorAway(false); lock.abort(); });
+    await act(async () => { answers[0](); await request; });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    expect(fetchMock.calls.map(call => JSON.parse(String(call.init?.body)).away)).toEqual([true, false]);
+    await act(async () => { answers[1](); await back; });
+    expect(result.current.away).toBe(false);
+  });
+
+  it.each(['abort', 'reject'])('keeps the accepted return when a later lock request ends by %s', async outcome => {
+    const revision = outcome === 'abort' ? 80 : 90;
+    signIn({ operator_away: true, operator_away_revision: revision });
+    const answers: ((status: number) => void)[] = [];
+    mockFetch({ '/api/v1/actions': () => new Promise<Response>(resolve => {
+      answers.push(status => resolve(new Response(null, { status })));
+    }) });
+    const { result } = renderHook(() => useOperatorAway());
+    let back!: Promise<string | null>;
+    act(() => { back = setOperatorAway(false); });
+    await act(async () => { answers[0](202); await back; });
+    expect(result.current.away).toBe(false);
+    const lock = new AbortController();
+    let request!: Promise<string | null>;
+    act(() => { request = setOperatorAway(true, { signal: lock.signal, optimistic: false }); });
+    expect(result.current.away).toBe(false);
+    if (outcome === 'abort') act(() => lock.abort());
+    await act(async () => { answers[1](outcome === 'abort' ? 202 : 500); await request; });
+    expect(result.current.away).toBe(false);
+    publish({ operator_away: false, operator_away_revision: revision + 1 });
+  });
+
   it('keeps a snapshot from before the return from reopening AFK, and opens the next period', async () => {
     signIn({ operator_away: true, operator_away_revision: 4 });
     mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });

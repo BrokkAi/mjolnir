@@ -470,7 +470,7 @@ function usePowerEvents(): void {
       },
       signedIn: () => useSessionStore.getState().auth === 'signed_in',
       request: (lockId, signal) => setOperatorAway(true, {
-        signal, headers: { 'x-mj-desktop-lock': lockId },
+        signal, optimistic: false, headers: { 'x-mj-desktop-lock': lockId },
       }),
       report: error => useUiStore.getState().pushToast('error', tf('Could not go AFK: %s', error)),
     });
