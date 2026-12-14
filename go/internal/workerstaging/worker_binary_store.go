@@ -6,6 +6,7 @@
 package workerstaging
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,7 +28,9 @@ func PrestageHostContainerWorker(executor core.CommandExecutor, ssh *core.SshTar
 	if err != nil {
 		return err
 	}
-	source, err := materializeWorkerSource(availability)
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel()
+	source, err := materializeWorkerSource(ctx, availability)
 	if err != nil {
 		return err
 	}

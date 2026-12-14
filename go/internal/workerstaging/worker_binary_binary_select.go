@@ -3,6 +3,7 @@
 package workerstaging
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -18,6 +19,30 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+// Worker downloads share the cancellation owner of the executor used for
+// the surrounding staging operation, including flag-based cancellation.
+func workerDownloadContext(parent context.Context, executor core.CommandExecutor) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if executor.CancellationRequested() {
+				cancel()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return ctx, func() { cancel(); <-done }
+}
 
 // DisplayPath: Linux appends " (deleted)" to `/proc/<pid>/exe` for a
 // removed image. That marker belongs in a message but never in a decision,
@@ -118,6 +143,8 @@ func PreflightWorkerBinary(template core.TargetTemplate, executor core.CommandEx
 // PreflightHostWorkerBinary is PreflightWorkerBinary without trusting a
 // release's image: a worker of this build must be available from the host.
 func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.CommandExecutor) error {
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel()
 	if sshBare, ok := template.(core.TargetTemplateSshBare); ok {
 		platform, err := sshPlatformProbe(executor, sshBare)
 		if err != nil {
@@ -127,7 +154,7 @@ func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.Comma
 		if err != nil {
 			return err
 		}
-		_, err = materializeWorkerSource(availability)
+		_, err = materializeWorkerSource(ctx, availability)
 		return err
 	}
 	// Existing SSH bare hosts were resolved above. Containers and the
@@ -137,7 +164,10 @@ func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.Comma
 	for _, arch := range PreflightArchitectures(template) {
 		availability, err := WorkerBinaryForArch(arch, requirement)
 		if err == nil {
-			_, err = materializeWorkerSource(availability)
+			_, err = materializeWorkerSource(ctx, availability)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if err == nil {
 			return nil
@@ -241,6 +271,8 @@ type RecoveryWorkerSource struct{ Path, Digest string }
 // WindowsRecoveryWorkerSource uses the startup pin without rereading it. A
 // remote pin is verified by DownloadWorker the first time it is materialized.
 func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (RecoveryWorkerSource, error) {
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel()
 	platform, err := TargetPlatform(locator, executor)
 	if err != nil {
 		return RecoveryWorkerSource{}, err
@@ -272,7 +304,7 @@ func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor co
 	case WorkerBinaryAvailabilityRemote:
 		path := filepath.Join(snapshot.cacheRoot, digest, "hel")
 		if !remoteWorkerVerified(snapshot.cacheRoot, digest) {
-			path, err = DownloadWorker(source.URL, digest, source.Triple)
+			path, err = DownloadWorker(ctx, source.URL, digest, source.Triple)
 			if err != nil {
 				return RecoveryWorkerSource{}, err
 			}
@@ -284,6 +316,8 @@ func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor co
 }
 
 func WorkerBinaryFor(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (string, error) {
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel()
 	platform, err := TargetPlatform(locator, executor)
 	if err != nil {
 		return "", err
@@ -296,16 +330,16 @@ func WorkerBinaryFor(locator *core.TargetsTargetLocator, executor core.CommandEx
 	if err != nil {
 		return "", err
 	}
-	return materializeWorkerSource(availability)
+	return materializeWorkerSource(ctx, availability)
 }
 
-func materializeWorkerSource(source WorkerBinaryAvailability) (string, error) {
+func materializeWorkerSource(ctx context.Context, source WorkerBinaryAvailability) (string, error) {
 	var path string
 	switch source := source.(type) {
 	case WorkerBinaryAvailabilityLocal:
 		path = source.Path
 	case WorkerBinaryAvailabilityRemote:
-		return DownloadWorker(source.URL, source.SHA256, source.Triple)
+		return DownloadWorker(ctx, source.URL, source.SHA256, source.Triple)
 	default:
 		return "", errors.New("no worker source")
 	}
@@ -397,7 +431,10 @@ func rememberVerifiedRemoteWorker(root, digest string) {
 	verifiedRemoteWorkers.Store(remoteWorkerKey(root, digest), struct{}{})
 }
 
-func DownloadWorker(url, expectedSHA256, triple string) (string, error) {
+func DownloadWorker(ctx context.Context, url, expectedSHA256, triple string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if err := ValidateWorkerSHA256(expectedSHA256); err != nil {
 		return "", err
 	}
@@ -408,14 +445,14 @@ func DownloadWorker(url, expectedSHA256, triple string) (string, error) {
 	if remoteWorkerVerified(root, expectedSHA256) {
 		return remoteWorkerKey(root, expectedSHA256), nil
 	}
-	path, err := downloadWorker(url, expectedSHA256, triple)
+	path, err := downloadWorker(ctx, url, expectedSHA256, triple)
 	if err == nil {
 		rememberVerifiedRemoteWorker(root, expectedSHA256)
 	}
 	return path, err
 }
 
-func downloadWorker(url, expectedSHA256, triple string) (string, error) {
+func downloadWorker(ctx context.Context, url, expectedSHA256, triple string) (string, error) {
 	if err := ValidateWorkerSHA256(expectedSHA256); err != nil {
 		return "", err
 	}
@@ -442,7 +479,11 @@ func downloadWorker(url, expectedSHA256, triple string) (string, error) {
 	}
 	body, err := onDedicatedThread(func() ([]byte, error) {
 		client := &http.Client{Timeout: 120 * time.Second}
-		response, err := client.Get(url)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return nil, err
+		}
+		response, err := client.Do(request)
 		if err != nil {
 			return nil, err
 		}
@@ -457,6 +498,9 @@ func downloadWorker(url, expectedSHA256, triple string) (string, error) {
 		return io.ReadAll(response.Body)
 	})
 	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(body)

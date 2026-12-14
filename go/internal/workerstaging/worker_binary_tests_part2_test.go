@@ -343,7 +343,7 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 		_, err = stream.Write(body)
 		served <- err
 	}()
-	_, err = DownloadWorker(url, digest, "x86_64-unknown-linux-musl")
+	_, err = DownloadWorker(context.Background(), url, digest, "x86_64-unknown-linux-musl")
 	if serveErr := <-served; serveErr != nil {
 		t.Fatal(serveErr)
 	}
@@ -380,7 +380,10 @@ func TestCancelledCallerDoesNotWaitForAnotherWorkerDownload(t *testing.T) {
 	defer server.Close()
 	first := make(chan error, 1)
 	digest := strings.Repeat("d", 64)
-	go func() { _, err := DownloadWorker(server.URL+"?first", digest, "test"); first <- err }()
+	go func() {
+		_, err := DownloadWorker(context.Background(), server.URL+"?first", digest, "test")
+		first <- err
+	}()
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
@@ -390,7 +393,11 @@ func TestCancelledCallerDoesNotWaitForAnotherWorkerDownload(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	second := make(chan error, 1)
-	go func() { <-ctx.Done(); _, err := DownloadWorker(server.URL+"?second", digest, "test"); second <- err }()
+	go func() {
+		<-ctx.Done()
+		_, err := DownloadWorker(context.Background(), server.URL+"?second", digest, "test")
+		second <- err
+	}()
 	select {
 	case err := <-second:
 		if err == nil || !strings.Contains(err.Error(), "503") {
@@ -435,7 +442,7 @@ func TestWarmURLPinRejectsCorruptionWithValidStamp(t *testing.T) {
 	if remoteWorkerVerified(cache, digest) {
 		t.Fatal("corrupted artifact was memoized as verified")
 	}
-	_, err = DownloadWorker(remote.URL, digest, remote.Triple)
+	_, err = DownloadWorker(context.Background(), remote.URL, digest, remote.Triple)
 	requireErrorContains(t, err, "does not match")
 }
 

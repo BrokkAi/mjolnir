@@ -1,6 +1,7 @@
 package workerstaging
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -11,10 +12,109 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+func TestWindowsCleanupPreparationCancelsColdDownload(t *testing.T) {
+	const isolated = "MJ_TEST_CANCEL_COLD_CLEANUP_DOWNLOAD"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	entered, disconnected := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		close(entered)
+		<-request.Context().Done()
+		close(disconnected)
+	}))
+	defer server.Close()
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(core.WorkerBuildStamp())))
+	key := WorkerBinarySourceKey{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Availability: WorkerBinaryAvailabilityRemote{URL: server.URL, SHA256: digest, Triple: "x86_64-pc-windows-msvc"}}}})
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "detect target platform" {
+			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+		}
+		return core.CommandOutput{Status: 1}, nil
+	}}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- PrepareWindowsCleanupWorker(ctx, executor, locator) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("download did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled preparation succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("preparation did not stop")
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download connection remained open")
+	}
+}
+
+type downloadCancellationExecutor struct {
+	*workerTestExecutor
+	cancelled atomic.Bool
+}
+
+func (e *downloadCancellationExecutor) CancellationRequested() bool { return e.cancelled.Load() }
+
+func TestWorkerBinaryForCancelsColdDownload(t *testing.T) {
+	const isolated = "MJ_TEST_CANCEL_WORKER_SOURCE_DOWNLOAD"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	entered, disconnected := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		close(entered)
+		<-request.Context().Done()
+		close(disconnected)
+	}))
+	defer server.Close()
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(core.WorkerBuildStamp())))
+	key := WorkerBinarySourceKey{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Availability: WorkerBinaryAvailabilityRemote{URL: server.URL, SHA256: digest, Triple: "x86_64-pc-windows-msvc"}}}})
+	executor := &downloadCancellationExecutor{workerTestExecutor: &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+	}}}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	done := make(chan error, 1)
+	go func() { _, err := WorkerBinaryFor(locator, executor); done <- err }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("download did not start")
+	}
+	executor.cancelled.Store(true)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled download succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not stop")
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download connection remained open")
+	}
+}
 
 func TestWindowsCleanupPreparationUsesStartupPin(t *testing.T) {
 	const isolated = "MJ_TEST_WINDOWS_CLEANUP_STARTUP_PIN"
@@ -55,11 +155,11 @@ func TestWindowsCleanupPreparationUsesStartupPin(t *testing.T) {
 		},
 	}
 	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Availability: WorkerBinaryAvailabilityRemote{URL: server.URL, SHA256: digest, Triple: "x86_64-pc-windows-msvc"}}}})
-	if err := PrepareWindowsCleanupWorker(executor, locator); err != nil || downloads.Load() != 0 || published != 0 {
+	if err := PrepareWindowsCleanupWorker(context.Background(), executor, locator); err != nil || downloads.Load() != 0 || published != 0 {
 		t.Fatalf("present: err=%v downloads=%d publications=%d", err, downloads.Load(), published)
 	}
 	present = false
-	if err := PrepareWindowsCleanupWorker(executor, locator); err != nil {
+	if err := PrepareWindowsCleanupWorker(context.Background(), executor, locator); err != nil {
 		t.Fatal(err)
 	}
 	if downloads.Load() != 1 || published != 1 {
@@ -92,7 +192,7 @@ func TestWindowsCleanupPreparationDoesNotReresolveMissingPin(t *testing.T) {
 	}
 	t.Setenv("MJ_WORKER_BINARY", late)
 	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Error: "no worker at daemon startup"}}})
-	err := PrepareWindowsCleanupWorker(executor, locator)
+	err := PrepareWindowsCleanupWorker(context.Background(), executor, locator)
 	if err == nil || !strings.Contains(err.Error(), "no worker at daemon startup") || !strings.Contains(err.Error(), "restart") || commands != 1 {
 		t.Fatalf("err=%v commands=%d", err, commands)
 	}
@@ -136,7 +236,7 @@ func TestWindowsCleanupPreparationDoesNotPublishWithoutConfirmedMiss(t *testing.
 				}
 				return tc.output, nil
 			}}
-			err := PrepareWindowsCleanupWorker(executor, locator)
+			err := PrepareWindowsCleanupWorker(context.Background(), executor, locator)
 			if (err != nil) != tc.wantErr || calls != 2 {
 				t.Fatalf("err=%v calls=%d", err, calls)
 			}

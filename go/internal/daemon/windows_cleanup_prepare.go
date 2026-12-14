@@ -74,7 +74,7 @@ func prepareWindowsCreateHosts(ctx context.Context, hosts windowsCreateHostInven
 	}
 	if hosts.prospective != nil {
 		result, err := core.SpawnBlockingIn(ctx, func() error {
-			return workerstaging.PrepareWindowsCleanupWorker(executor, hosts.prospective)
+			return workerstaging.PrepareWindowsCleanupWorker(ctx, executor, hosts.prospective)
 		}).Join(context.WithoutCancel(ctx))
 		if err != nil {
 			return err
@@ -316,7 +316,7 @@ func prepareWindowsCleanupHostsUsing(ctx context.Context, locators []core.Target
 	// Wait for cancellation to terminate and reap the executor’s subprocesses.
 	_, err := core.SpawnBlockingIn(ctx, func() struct{} {
 		for i := range locators {
-			if err := workerstaging.PrepareWindowsCleanupWorker(executor, &locators[i]); err != nil {
+			if err := workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &locators[i]); err != nil {
 				// The target-loss and cleanup policies decide what an unreachable host
 				// means. Preparation must not prevent destroying a lost target.
 				slog.Warn("could not prepare Windows cleanup worker", "error", err)

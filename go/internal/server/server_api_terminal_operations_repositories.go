@@ -135,6 +135,10 @@ func destroyRecovery(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, ApiFailureHandoff()
 	}
+	if err := ctx.Err(); err != nil {
+		admission.Release()
+		return nil, err
+	}
 	if _, err := runDetached(ctx, "destroy recovered environment", func(ctx context.Context) (unit, error) {
 		defer admission.Release()
 		return unit{}, backend.DestroyRecovery(ctx, request)
