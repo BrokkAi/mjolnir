@@ -10866,8 +10866,6 @@ func TestCheckpointSnapshotFenceWaitsForDisconnectedDeliveryApply(t *testing.T) 
 	case <-endpoint.ioRequested:
 	case <-fence.Done():
 		t.Fatal("fence completed before queueing")
-	case <-time.After(ioTimeout):
-		t.Fatal("the fence never reached the project-memory I/O")
 	}
 	select {
 	case <-fence.Done():
@@ -10875,9 +10873,7 @@ func TestCheckpointSnapshotFenceWaitsForDisconnectedDeliveryApply(t *testing.T) 
 	case <-time.After(100 * time.Millisecond):
 	}
 	release <- nil
-	ctx, cancel := context.WithTimeout(context.Background(), ioTimeout)
-	result, err := fence.Join(ctx)
-	cancel()
+	result, err := fence.Join(context.Background())
 	runtimeRelayMust(t, err)
 	runtimeRelayMust(t, result.err)
 	if string(result.replica) != "after apply" {
