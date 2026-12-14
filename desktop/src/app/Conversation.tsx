@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
-import { AlertTriangle, Bot, Eye, FileDiff, GitBranch, LoaderCircle, Play, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Bot, Eye, FileDiff, GitBranch, LoaderCircle, Play, RefreshCw, X } from 'lucide-react';
 import { isSummaryRow } from '@/api/types';
 import type { SessionRow, ViewerSession } from '@/api/types';
 import { Composer } from '@/features/conversation/Composer';
@@ -14,7 +14,7 @@ import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { ATTENTION_LABEL, configValue, projectOf, targetKind } from './model';
 import { SessionMenuButton } from './SessionMenu';
-import { useDesktop } from './store';
+import { openPriority, useDesktop } from './store';
 import { AttentionGlyph, Button, Chip, IconButton, TargetIcon, withElements } from './ui';
 
 function Centered({ children }: { children: ReactNode }) {
@@ -64,6 +64,7 @@ function notLiveMessage(session: ViewerSession): string {
 
 function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split' }) {
   const meta = useSessionStore(state => state.meta);
+  const fromPriority = useUiStore(state => pane === 'main' && state.route.name === 'conversation' && state.route.from === 'priority');
   const { set, closeSplit, focus } = useDesktop.getState();
   const transition = session.verdict.transition;
   const status = transition ? transition : session.lifecycle === 'suspended' ? t('Suspended') : ATTENTION_LABEL[session.attention]();
@@ -79,6 +80,7 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
   return (
     <header className="flex shrink-0 flex-col gap-1.5 border-b border-line bg-surface px-3 py-2">
       <div className="flex items-center gap-2">
+        {fromPriority && <Button onClick={() => openPriority()} title={t('Priority')}><ArrowLeft size={13} aria-hidden /> {t('Priority')}</Button>}
         <AttentionGlyph attention={session.attention} />
         <h1 title={session.title} className="min-w-0 flex-1 truncate text-[14px] font-semibold">{session.title || session.id}</h1>
         <span className="hidden shrink-0 text-[11px] capitalize text-muted @2xl:inline">{status}</span>

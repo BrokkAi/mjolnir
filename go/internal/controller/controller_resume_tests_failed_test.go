@@ -192,9 +192,8 @@ func TestLostBundleSessionsReachResumeCompatibilityBeforeTheRecordChanges(t *tes
 	}
 	detail := alternateErrorText(err)
 	if (core.TargetTemplateLocalBare{}).HostOS().IsWindows() {
-		// A Windows target cannot resume yet, which resume says before it
-		// asks what the session's bundle needs.
-		if !strings.Contains(detail, "resume is not yet supported on Windows targets") {
+		// A cross-OS resume is refused before inspecting the bundle.
+		if !strings.Contains(detail, "#1957") {
 			t.Fatalf("%s", detail)
 		}
 	} else {

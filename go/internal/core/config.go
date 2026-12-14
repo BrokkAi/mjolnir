@@ -254,7 +254,8 @@ func (r *ReviewConfig) UnmarshalJSON(data []byte) error {
 // the change and hands back relations between it and the rest of the
 // repository, which every reviewer's prompt then carries.
 type BriefWriterConfig struct {
-	Enabled bool `json:"enabled" toml:"enabled"`
+	Enabled bool         `json:"enabled" toml:"enabled"`
+	Harness *HarnessKind `json:"harness,omitempty" toml:"harness,omitempty"`
 	// Model is required while Enabled. Resolved to a profile like a reviewer's.
 	Model  string  `json:"model" toml:"model"`
 	Effort *string `json:"effort,omitempty" toml:"effort,omitempty"`
@@ -265,7 +266,7 @@ func (b BriefWriterConfig) Choice() *SubagentChoice {
 	if !b.Enabled {
 		return nil
 	}
-	return &SubagentChoice{Model: b.Model, Effort: cloneStringPointer(b.Effort)}
+	return &SubagentChoice{Harness: CloneHarness(b.Harness), Model: b.Model, Effort: cloneStringPointer(b.Effort)}
 }
 
 const MaxReviewers = 3
@@ -625,7 +626,7 @@ func ApplyLegacyOverride(list []SubagentChoice, count *int, model, effort *strin
 			first := global.Reviewers[0]
 			uniform = &first
 			for _, slot := range global.Reviewers {
-				if !slot.equal(first) {
+				if !slot.Equal(first) {
 					uniform = nil
 					break
 				}
@@ -664,16 +665,45 @@ func ApplyLegacyOverride(list []SubagentChoice, count *int, model, effort *strin
 		last := result[len(result)-1]
 		size := min(max(*count, 1), MaxReviewers)
 		for len(result) < size {
-			result = append(result, SubagentChoice{Model: last.Model, Effort: cloneStringPointer(last.Effort)})
+			result = append(result, last.Clone())
 		}
 		result = result[:size]
 	}
 	return result
 }
 
-// equal is SubagentChoice's PartialEq.
-func (s SubagentChoice) equal(other SubagentChoice) bool {
-	return s.Model == other.Model && equalStringPointers(s.Effort, other.Effort)
+// Equal compares a complete configured model choice.
+func (s SubagentChoice) Equal(other SubagentChoice) bool {
+	return HarnessEqual(s.Harness, other.Harness) && s.Model == other.Model && equalStringPointers(s.Effort, other.Effort)
+}
+
+// Clone copies a choice without sharing its optional fields.
+func (s SubagentChoice) Clone() SubagentChoice {
+	s.Harness = CloneHarness(s.Harness)
+	s.Effort = cloneStringPointer(s.Effort)
+	return s
+}
+
+// HarnessEqual compares optional harness qualifiers.
+func HarnessEqual(left, right *HarnessKind) bool {
+	return left == nil && right == nil || left != nil && right != nil && *left == *right
+}
+
+// CloneHarness copies an optional harness qualifier.
+func CloneHarness(harness *HarnessKind) *HarnessKind {
+	if harness == nil {
+		return nil
+	}
+	cloned := *harness
+	return &cloned
+}
+
+// FormatHarnessModelLabel distinguishes equal model names from different harnesses.
+func FormatHarnessModelLabel(model string, harness *HarnessKind) string {
+	if harness == nil {
+		return model
+	}
+	return fmt.Sprintf("%s [%s]", model, harness.DisplayName())
 }
 
 // SessionWikiConfig controls indexing every session into the user's
@@ -849,6 +879,22 @@ func (o *oneOrManyChoices) UnmarshalJSON(data []byte) error {
 		o.choices = nil
 		return nil
 	}
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var one SubagentChoice
+		if err := json.Unmarshal(data, &one); err != nil {
+			return err
+		}
+		o.choices = []SubagentChoice{one}
+		return nil
+	}
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var many []SubagentChoice
+		if err := json.Unmarshal(data, &many); err != nil {
+			return err
+		}
+		o.choices = many
+		return nil
+	}
 	var one SubagentChoice
 	if err := json.Unmarshal(data, &one); err == nil {
 		o.choices = []SubagentChoice{one}
@@ -864,12 +910,19 @@ func (o *oneOrManyChoices) UnmarshalJSON(data []byte) error {
 
 func validateSubagentCategory(task string, choices []SubagentChoice) error {
 	type pair struct {
-		model  string
-		effort string
-		has    bool
+		harness HarnessKind
+		model   string
+		effort  string
+		has     bool
+	}
+	type poolUse struct {
+		choice string
+		label  string
 	}
 	seenPairs := map[pair]bool{}
-	seenProviders := map[string]string{}
+	seenPools := map[string]poolUse{}
+	unqualifiedProviders := map[string]poolUse{}
+	qualifiedProviders := map[string]poolUse{}
 	for _, choice := range choices {
 		if strings.TrimSpace(choice.Model) == "" {
 			return l10n.NewError("[subagents.%s] model cannot be empty", task)
@@ -878,23 +931,43 @@ func validateSubagentCategory(task string, choices []SubagentChoice) error {
 			return l10n.NewError("[subagents.%s] adaptive effort is no longer supported", task)
 		}
 		key := pair{model: NormalizeModel(strings.TrimSpace(choice.Model))}
+		if choice.Harness != nil {
+			key.harness = *choice.Harness
+		}
 		if choice.Effort != nil {
 			key.effort, key.has = *choice.Effort, true
 		}
 		if seenPairs[key] {
-			return l10n.NewError("[subagents.%s] duplicate model/effort entry (%s)", task, choice.Model)
+			return l10n.NewError("[subagents.%s] duplicate model/effort entry (%s)", task, FormatHarnessModelLabel(choice.Model, choice.Harness))
 		}
 		seenPairs[key] = true
-		// Load balancing picks one model per provider by quota. Pooled
-		// oracles all answer, so two models from one provider are two answers.
-		if provider := ModelProvider(choice.Model); provider != nil && task != "oracle" {
-			identity := fmt.Sprintf("%d/%s", QuotaProviderOrdinal(provider), provider.DisplayName())
-			if previous, ok := seenProviders[identity]; ok {
-				return l10n.NewError("[subagents.%s] may configure at most one model per provider (both %s and %s belong to %s)",
-					task, previous, choice.Model, provider.DisplayName())
-			}
-			seenProviders[identity] = choice.Model
+		if task == "oracle" {
+			continue
 		}
+		pool, label, provider, constrained := subagentChoiceQuotaPool(choice)
+		if !constrained {
+			continue
+		}
+		formatted := FormatHarnessModelLabel(choice.Model, choice.Harness)
+		if choice.Harness == nil {
+			unqualifiedProviders[pool] = poolUse{choice: formatted, label: label}
+			if previous, ok := qualifiedProviders[pool]; ok {
+				return l10n.NewError("[subagents.%s] may configure at most one model per provider (both %s and %s belong to %s)",
+					task, previous.choice, formatted, label)
+			}
+		} else if provider != nil {
+			providerKey := subagentProviderPoolKey(provider)
+			qualifiedProviders[providerKey] = poolUse{choice: formatted, label: label}
+			if previous, ok := unqualifiedProviders[providerKey]; ok {
+				return l10n.NewError("[subagents.%s] may configure at most one model per provider (both %s and %s belong to %s)",
+					task, previous.choice, formatted, provider.DisplayName())
+			}
+		}
+		if previous, ok := seenPools[pool]; ok {
+			return l10n.NewError("[subagents.%s] may configure at most one model per provider (both %s and %s belong to %s)",
+				task, previous.choice, formatted, label)
+		}
+		seenPools[pool] = poolUse{choice: formatted, label: label}
 	}
 	return nil
 }
@@ -906,8 +979,9 @@ func validateSubagentCategory(task string, choices []SubagentChoice) error {
 // rather than run at the default. A field added here therefore needs a daemon
 // socket protocol version, as before #1557.
 type SubagentChoice struct {
-	Model  string  `json:"model" toml:"model"`
-	Effort *string `json:"effort,omitempty" toml:"effort,omitempty"`
+	Harness *HarnessKind `json:"harness,omitempty" toml:"harness,omitempty"`
+	Model   string       `json:"model" toml:"model"`
+	Effort  *string      `json:"effort,omitempty" toml:"effort,omitempty"`
 }
 
 // UnmarshalJSON applies serde's deny_unknown_fields and the required `model`.
@@ -917,8 +991,8 @@ func (s *SubagentChoice) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	for key := range fields {
-		if key != "model" && key != "effort" {
-			return fmt.Errorf("unknown field `%s`, expected `model` or `effort`", key)
+		if key != "harness" && key != "model" && key != "effort" {
+			return fmt.Errorf("unknown field `%s`, expected `harness`, `model` or `effort`", key)
 		}
 	}
 	if _, ok := fields["model"]; !ok {
@@ -1266,20 +1340,30 @@ func sha256JSONHex(value any, what string) string {
 // ahead of a request; aggregating harnesses advertise hundreds of models.
 func (c Config) SelectedModels(id string) []string {
 	models := map[string]struct{}{}
+	var harness *HarnessKind
+	if id != "" {
+		if profile, ok := c.Profiles[id]; ok {
+			harness = &profile.Kind
+		}
+	}
+	include := func(choice SubagentChoice) {
+		if harness == nil || choice.Harness == nil || *choice.Harness == *harness {
+			models[choice.Model] = struct{}{}
+		}
+	}
 	for _, choices := range [][]SubagentChoice{
 		c.Subagents.Primary, c.Subagents.Straightforward, c.Subagents.Subtle, c.Subagents.Oracle,
 	} {
 		for _, choice := range choices {
-			models[choice.Model] = struct{}{}
+			include(choice)
 		}
 	}
-	_ = id
 	for _, choice := range c.Review.Reviewers {
-		models[choice.Model] = struct{}{}
+		include(choice)
 	}
 	if writer := c.Review.BriefWriter; writer != nil {
 		if choice := writer.Choice(); choice != nil {
-			models[choice.Model] = struct{}{}
+			include(*choice)
 		}
 	}
 	return sortedKeys(models)
@@ -2197,7 +2281,7 @@ func configFromStored(stored storedConfig) (Config, error) {
 		}
 		resolved[id] = target
 	}
-	// Versions 1 through 24 acquire this build's defaults in memory and
+	// Versions 1 through 25 acquire this build's defaults in memory and
 	// upgrade on the next ordinary save. Version 12 splits machines from
 	// runtimes; version 13 added automatic continuation (since removed);
 	// version 14 moves the global cache opt-out onto machines; version 15
@@ -2209,9 +2293,9 @@ func configFromStored(stored storedConfig) (Config, error) {
 	// session GitHub credential default; 23 adds target-specific sub-agent
 	// choices; 24 generalizes [subagents] into multi-pair category lists and
 	// drops [subagents.yolo.*]; 25 adds configured MCP servers under
-	// [mcp.servers].
+	// [mcp.servers]; 26 adds harness-qualified model choices.
 	version := stored.Version
-	if version >= 1 && version <= 24 {
+	if version >= 1 && version <= 25 {
 		version = ConfigVersion
 	}
 	bundles := stored.Bundles
@@ -4085,7 +4169,7 @@ func RoleAssignmentSnapshotFromConfig(config *Config) RoleAssignmentSnapshot {
 	clone := func(choices []SubagentChoice) []SubagentChoice {
 		cloned := make([]SubagentChoice, 0, len(choices))
 		for _, choice := range choices {
-			cloned = append(cloned, SubagentChoice{Model: choice.Model, Effort: cloneStringPointer(choice.Effort)})
+			cloned = append(cloned, choice.Clone())
 		}
 		return cloned
 	}
@@ -4124,7 +4208,7 @@ func (s RoleAssignmentSnapshot) Equal(other RoleAssignmentSnapshot) bool {
 }
 
 func roleChoicesEqual(a, b []SubagentChoice) bool {
-	return slices.EqualFunc(a, b, SubagentChoice.equal)
+	return slices.EqualFunc(a, b, SubagentChoice.Equal)
 }
 
 // roleChoiceSlice is Option::as_slice.
@@ -4139,10 +4223,11 @@ func roleChoiceSlice(choice *SubagentChoice) []SubagentChoice {
 // role, or false when nothing did.
 func DiffRoleAssignments(old, new *RoleAssignmentSnapshot) (string, bool) {
 	choice := func(c SubagentChoice) string {
+		model := FormatHarnessModelLabel(c.Model, c.Harness)
 		if c.Effort != nil && *c.Effort != "" {
-			return fmt.Sprintf("%s (%s)", c.Model, *c.Effort)
+			return fmt.Sprintf("%s (%s)", model, *c.Effort)
 		}
-		return c.Model
+		return model
 	}
 	diff := func(label string, old, new []SubagentChoice) (string, bool) {
 		if roleChoicesEqual(old, new) {

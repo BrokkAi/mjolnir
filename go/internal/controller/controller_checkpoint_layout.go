@@ -129,7 +129,7 @@ func (c *Controller) LiveSyncRepositories(sessionID string, executor core.Comman
 		}
 		repositories = append(repositories, core.SyncRepository{
 			ID:             repository.ID,
-			Checkout:       core.Join(layout.WorkspaceRoot, repository.RelativeDestination),
+			Checkout:       core.JoinForSSH(layout.Backend.HostOS(), layout.WorkspaceRoot, repository.RelativeDestination),
 			Primary:        primary,
 			Managed:        managed,
 			Borrowed:       borrowed,
@@ -156,9 +156,17 @@ func (c *Controller) checkpointReportDirectories(sessionID string) ([]string, er
 		return nil, err
 	}
 	reports := map[string]string{}
+	hostOS := core.SshHostOsPosix
+	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.TargetRuntime != nil {
+		hostOS = session.TargetRuntime.HostOS()
+	}
 	for _, row := range rows {
 		childID, directory := row[0], row[1]
-		if name, ok := core.HostPathFileName(directory); !ok || name != childID {
+		name, ok := core.HostPathFileName(directory)
+		if hostOS.IsWindows() {
+			name, ok = core.ProjectFileName(directory)
+		}
+		if !ok || name != childID {
 			return nil, errors.New("persisted report directory does not name its child")
 		}
 		if _, occupied := reports[childID]; !occupied {

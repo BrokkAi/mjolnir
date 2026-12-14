@@ -145,12 +145,14 @@ jobs:
         [[ "$("$installed/mj" --version)" == "mj "* ]]
         # The workers mj will stage are the ones this build expects.
         expected="$("$installed/mj-worker" worker build-id)"
-        for worker in "$installed"/mj-worker-*-unknown-linux-musl; do
+        for worker in "$installed"/mj-worker-*-unknown-linux-musl "$installed"/mj-worker-*-apple-darwin; do
           LC_ALL=C grep -a -q -F "MJ-WORKER-BUILD:$expected" "$worker" || {
             echo "$worker is not build $expected" >&2
             exit 1
           }
         done
+        file "$installed/mj-worker-x86_64-apple-darwin" | grep -q 'Mach-O.*x86_64'
+        file "$installed/mj-worker-aarch64-apple-darwin" | grep -q 'Mach-O.*arm64'
         # An installed build is not a development build: it may start the
         # default instance's daemon, which a build run from go/bin refuses.
         if go/bin/mj daemon restart 2>"$RUNNER_TEMP/refused.txt"; then

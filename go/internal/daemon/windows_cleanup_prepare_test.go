@@ -9,8 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -222,12 +222,9 @@ func TestWindowsCleanupPreparationDoesNotHoldAdmission(t *testing.T) {
 	}
 }
 
-func TestWindowsSuspendRefusedBeforeHostPreparation(t *testing.T) {
+func TestWindowsSuspendPreparesBeforeAdmission(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("fake SSH probe uses a POSIX test executable")
 	}
 	workspace, err := store.CreateWorkspace("Windows suspension")
 	if err != nil {
@@ -240,20 +237,44 @@ func TestWindowsSuspendRefusedBeforeHostPreparation(t *testing.T) {
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
-	bin := t.TempDir()
-	marker := filepath.Join(bin, "ssh-was-called")
-	script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "ssh-was-called")
+	installWindowsCleanupPreparationProbe(t, bin, marker)
 	state := testRuntimeStateLoadingTheStore(t)
-	err = state.SuspendSession(t.Context(), session.ID)
-	if err == nil || !strings.Contains(err.Error(), "suspend is not yet supported on Windows targets") || !strings.Contains(err.Error(), "mj destroy "+session.ID) {
-		t.Fatalf("suspend = %v", err)
+	// Parent invocations carry preparation in context. Exercise the admitted
+	// path with none to ensure it cannot commit a Windows close.
+	started, err := state.startSuspendSessionOrigin(t.Context(), session.ID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationParent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = waitStartedLifecycle(t.Context(), started)
+	if err == nil || !strings.Contains(err.Error(), "placement changed during suspension preparation") {
+		t.Fatalf("unprepared Windows suspend = %v", err)
+	}
+	snapshot, err := store.ActorSubmissionCheck(session.ID, nil)
+	if err != nil || snapshot.State == nil || *snapshot.State != core.SessionStateRunning || snapshot.CloseKind != nil {
+		t.Fatalf("unprepared suspend wrote an intent: %+v, %v", snapshot, err)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("suspend contacted the host: %v", err)
+		t.Fatalf("unprepared suspend contacted the target: %v", err)
+	}
+	err = state.SuspendSession(t.Context(), session.ID)
+	if err == nil {
+		t.Fatal("unreachable helper host succeeded")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("helper not prepared: %v", err)
+	}
+	saved := resumeDurableRecord(t, session.ID)
+	if saved.State != core.SessionStateRunning {
+		t.Fatalf("state changed before preparation: %v", saved.State)
 	}
 }
 
@@ -525,7 +546,7 @@ func TestWindowsFailedCreateCleanupPreparesOnceAndLeavesDurableRetryOnHandoff(t 
 	}
 }
 
-func TestInterruptedWindowsCloseRefusesAndCanBeDestroyed(t *testing.T) {
+func TestInterruptedWindowsClosePreparationFailureCanBeDestroyed(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -534,6 +555,17 @@ func TestInterruptedWindowsCloseRefusesAndCanBeDestroyed(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := runtimeTestSession("interrupted-windows-close", workspace.ID, core.SessionStateClosing)
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
 	session.TargetRuntime = &settings
 	if err := store.SaveSession(&session); err != nil {
@@ -541,8 +573,8 @@ func TestInterruptedWindowsCloseRefusesAndCanBeDestroyed(t *testing.T) {
 	}
 	state := testRuntimeStateLoadingTheStore(t)
 	err = state.recoverSuspension(t.Context(), session.ID)
-	if err == nil || !strings.Contains(err.Error(), "mj destroy "+session.ID) {
-		t.Fatalf("recovery refusal = %v", err)
+	if err == nil {
+		t.Fatal("recovery succeeded after preparation failed")
 	}
 	current, err := store.LoadSessionRecord(session.ID)
 	if err != nil || current == nil || current.State != core.SessionStateClosing {
@@ -781,5 +813,184 @@ func TestInterruptedPosixCreateRepointedToWindowsDoesNotBlockStartup(t *testing.
 	})
 	if present, err := store.HasSessionCreateIntent(session.ID); err != nil || present {
 		t.Fatalf("intent after settlement: %v, %v", present, err)
+	}
+}
+
+func TestWindowsResumePreparesBeforeAdmission(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Windows resume preparation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = template
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("windows-resume-before-probe", workspace.ID, core.SessionStateStopped)
+	session.TargetTemplateID = "winbox"
+	settings := core.TargetRuntimeSettingsFromTemplate(template)
+	session.TargetRuntime = &settings
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "ssh-was-called")
+	installWindowsCleanupPreparationProbe(t, bin, marker)
+	state := testRuntimeStateLoadingTheStore(t)
+	err = state.ResumeSession(t.Context(), client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: workspace.ID, ProfileID: session.LastProfile, TargetTemplateID: "winbox"})
+	if err == nil {
+		t.Fatal("unreachable helper host succeeded")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("helper not prepared: %v", err)
+	}
+	saved := resumeDurableRecord(t, session.ID)
+	if saved.State != core.SessionStateStopped {
+		t.Fatalf("state changed before preparation: %v", saved.State)
+	}
+}
+
+func TestWindowsPreparationCacheSharesAHostAndRunsOthers(t *testing.T) {
+	cache := &windowsPreparationCache{}
+	enteredA, enteredB := make(chan struct{}), make(chan struct{})
+	releaseA := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseA:
+		default:
+			close(releaseA)
+		}
+	}()
+	results := make(chan error, 3)
+	var calls atomic.Int32
+	go func() {
+		results <- cache.prepare(t.Context(), "host-a", func() error { calls.Add(1); close(enteredA); <-releaseA; return nil })
+	}()
+	<-enteredA
+	go func() {
+		results <- cache.prepare(t.Context(), "host-a", func() error { calls.Add(1); return errors.New("duplicate host preparation") })
+	}()
+	go func() { results <- cache.prepare(t.Context(), "host-b", func() error { close(enteredB); return nil }) }()
+	select {
+	case <-enteredB:
+	case <-time.After(daemonTestWait):
+		t.Fatal("unrelated host waited for host-a")
+	}
+	close(releaseA)
+	for range 3 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("host-a prepared %d times", calls.Load())
+	}
+}
+
+func TestWindowsSuspendPreflightStaysReadOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		dryRun            bool
+		withoutCheckpoint bool
+		historyOnly       bool
+	}{
+		{name: "dry_run", dryRun: true, withoutCheckpoint: true},
+		{name: "without_checkpoint", withoutCheckpoint: true},
+		{name: "history_only", historyOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !isolatedTestStore(t, daemonTestsModule) {
+				return
+			}
+			workspace, err := store.CreateWorkspace("Windows read-only preflight")
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := runtimeTestSession("windows-preflight-"+tc.name, workspace.ID, core.SessionStateRunning)
+			session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
+			settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+			session.TargetRuntime = &settings
+			if err := store.SaveSession(&session); err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(t.TempDir(), "hel.exe")
+			if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+				t.Fatal(err)
+			}
+			workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+				{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+			}})
+			bin := t.TempDir()
+			marker := filepath.Join(bin, "ssh-called")
+			script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
+			if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			state := testRuntimeStateLoadingTheStore(t)
+			if _, err := state.SuspendPreflight(t.Context(), session.ID, tc.dryRun, tc.withoutCheckpoint, tc.historyOnly); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("read-only preflight contacted Windows: %v", err)
+			}
+		})
+	}
+}
+
+func TestWindowsSuspendPreparationUsesAdmittedParticipants(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Windows suspend participants")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("participant-parent", workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("participant-child", workspace.ID, core.SessionStateStopped)
+	child.Target = core.TargetLocatorSshBare{Host: "nonparticipant.test", Workspace: `.local\share\hel\workspaces\` + child.ID}
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "nonparticipant.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+	child.TargetRuntime = &settings
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "ssh-called")
+	installWindowsCleanupPreparationProbe(t, bin, marker)
+	control := NewLifecycleControl()
+	prepared, err := prepareWindowsSuspendTree(t.Context(), parent.ID, true, &control, &windowsPreparationCache{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared) != 1 || prepared[child.ID].err != nil {
+		t.Fatalf("preparation included a stopped child: %+v", prepared)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("stopped child contacted Windows: %v", err)
+	}
+	ctx := context.WithValue(t.Context(), suspendPreparationKey{}, prepared)
+	if err := checkSuspendPreparation(ctx, parent.ID, true); err != nil {
+		t.Fatalf("nonparticipant changed the recheck: %v", err)
+	}
+	// A newly eligible POSIX child needs no preparation entry.
+	posix := runtimeTestSession("posix-participant", workspace.ID, core.SessionStateProvisioning)
+	resumeRegisterSubagent(t, &posix, runtimeTestSubagent(posix.ID, parent.ID), true)
+	if err := checkSuspendPreparation(ctx, parent.ID, true); err != nil {
+		t.Fatalf("new POSIX participant was refused: %v", err)
+	}
+	child.State = core.SessionStateRunning
+	if err := store.SaveSession(&child); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSuspendPreparation(ctx, parent.ID, true); !errors.Is(err, errWindowsCreateDestinationChanged) {
+		t.Fatalf("new participant was not rechecked: %v", err)
 	}
 }

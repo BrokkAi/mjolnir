@@ -3764,3 +3764,99 @@ func TestTerminalCommandProjection(t *testing.T) {
 		})
 	}
 }
+
+func TestModelIdentityProjectionAndInvalidation(t *testing.T) {
+	const options = `[{"id":"model","name":"Model","type":"select","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.5"}]}]`
+	for _, update := range []bool{false, true} {
+		session := core.MaterializedSessionEmpty("identity")
+		if update {
+			projectionApplyObservation(t, &session, projectionUpdateJSON(t, `{"sessionUpdate":"config_option_update","configOptions":`+options+`}`))
+		} else {
+			var parsed []schema.SessionConfigOption
+			if err := json.Unmarshal([]byte(options), &parsed); err != nil {
+				t.Fatal(err)
+			}
+			projectionApplyObservation(t, &session, core.RelayObservationSessionConfigured{ConfigOptions: parsed})
+		}
+		if id := session.Configuration.ModelIdentity; id == nil || id.Value != "opus" || id.Identity != "claude-opus-5-5" {
+			t.Fatalf("identity = %+v", id)
+		}
+		if _, ok := session.Configuration.Values[core.ModelIdentityProjectionKey]; ok {
+			t.Fatal("identity leaked into values")
+		}
+		projectionApplyObservation(t, &session, core.RelayObservationConfigurationUpdated{Key: core.ModelIdentityProjectionKey, Value: "bad"})
+		if session.Configuration.ModelIdentity == nil {
+			t.Fatal("reserved write altered identity")
+		}
+		projectionApplyObservation(t, &session, core.RelayObservationConfigurationUpdated{Key: "model", Value: "sonnet"})
+		if session.Configuration.ModelIdentity != nil {
+			t.Fatal("identity survived model change")
+		}
+	}
+}
+
+func TestLiveBaselineResolvesEffectiveModelIdentity(t *testing.T) {
+	session := core.MaterializedSessionEmpty("baseline-identity")
+	worker := core.NewRelaySnapshot("baseline-identity")
+	update := projectionUpdateJSON(t, `{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","name":"Model","type":"select","currentValue":"unavailable","options":[{"value":"sonnet","name":"Sonnet 5.0"},{"value":"opus","name":"Opus 5.5"}]}]}`)
+	event := projectionEvent(t, &session, update)
+	if err := core.ApplyRelayEvent(&worker, &event); err != nil {
+		t.Fatal(err)
+	}
+	worker.Config["model"] = "opus"
+	baseline := core.LiveSessionBaseline{State: worker.OperationalState()}
+	recovered, err := MaterializedSessionFromLiveBaseline(&baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := recovered.Configuration.ModelIdentity; id == nil || id.Value != "opus" || id.Identity != "claude-opus-5-5" {
+		t.Fatalf("identity = %+v", id)
+	}
+}
+
+func TestCustomModelIdentityProjection(t *testing.T) {
+	const options = `[{"id":"llm_model","name":"Model","category":"model","type":"select","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.5"}]},{"id":"reasoning_effort","name":"Effort","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"high","name":"High"}]}]`
+	session := core.MaterializedSessionEmpty("custom-baseline")
+	worker := core.NewRelaySnapshot("custom-baseline")
+	event := projectionEvent(t, &session, projectionUpdateJSON(t, `{"sessionUpdate":"config_option_update","configOptions":`+options+`}`))
+	if err := core.ApplyRelayEvent(&worker, &event); err != nil {
+		t.Fatal(err)
+	}
+	baseline := core.LiveSessionBaseline{State: worker.OperationalState()}
+	recovered, err := MaterializedSessionFromLiveBaseline(&baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.Configuration.Values["model"] != "opus" || recovered.Configuration.Values["effort"] != "high" || recovered.Configuration.ModelIdentity == nil {
+		t.Fatalf("baseline: %+v", recovered.Configuration)
+	}
+	for _, update := range []bool{false, true} {
+		session := core.MaterializedSessionEmpty("custom-identity")
+		if update {
+			projectionApplyObservation(t, &session, projectionUpdateJSON(t, `{"sessionUpdate":"config_option_update","configOptions":`+options+`}`))
+		} else {
+			var parsed []schema.SessionConfigOption
+			if err := json.Unmarshal([]byte(options), &parsed); err != nil {
+				t.Fatal(err)
+			}
+			projectionApplyObservation(t, &session, core.RelayObservationSessionConfigured{ConfigOptions: parsed})
+		}
+		if session.Configuration.Values["model"] != "opus" || session.Configuration.Values["effort"] != "high" || session.Configuration.ModelIdentity == nil {
+			t.Fatalf("configuration: %+v", session.Configuration)
+		}
+		for _, event := range []struct{ key, value, model, identity string }{{"other", "x", "opus", "claude-opus-5-5"}, {"llm_model", "opus", "opus", "claude-opus-5-5"}, {"llm_model", "sonnet", "sonnet", ""}, {"llm_model", "haiku", "haiku", ""}, {"model", "opus", "opus", ""}} {
+			projectionApplyObservation(t, &session, core.RelayObservationConfigurationUpdated{Key: event.key, Value: event.value})
+			c := session.Configuration
+			if c.Values["model"] != event.model || c.Values["llm_model"] != event.model || c.ModelIdentity == nil || c.ModelIdentity.Identity != event.identity || c.ModelIdentity.OptionID != "llm_model" {
+				t.Fatalf("after %+v: %+v", event, c)
+			}
+		}
+		fresh := core.MaterializedSessionEmpty("canonical-change")
+		projectionApplyObservation(t, &fresh, projectionUpdateJSON(t, `{"sessionUpdate":"config_option_update","configOptions":`+options+`}`))
+		projectionApplyObservation(t, &fresh, core.RelayObservationConfigurationUpdated{Key: "model", Value: "sonnet"})
+		if fresh.Configuration.Values["llm_model"] != "sonnet" || fresh.Configuration.ModelIdentity == nil || fresh.Configuration.ModelIdentity.Identity != "" {
+			t.Fatalf("canonical change: %+v", fresh.Configuration)
+		}
+
+	}
+}

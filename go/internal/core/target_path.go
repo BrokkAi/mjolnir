@@ -68,7 +68,7 @@ func IsAbsoluteOnHostOrTarget(path string) bool {
 // both `/` and `\` on every controller, where Path::file_name would not on a
 // POSIX one; a drive root has none.
 func ProjectFileName(path string) (string, bool) {
-	if !IsWindowsAbsolute(path) {
+	if !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, path) {
 		return pathFileName(path)
 	}
 	trimmed := strings.TrimRight(path, `/\`)
@@ -83,23 +83,18 @@ func ProjectFileName(path string) (string, bool) {
 // last `/` or `\` on every controller and keeps its root: the parent of
 // `D:/.git` is `D:/`, and a drive root has no parent.
 func ProjectParent(path string) (string, bool) {
-	if !IsWindowsAbsolute(path) {
+	if !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, path) {
 		return pathParent(path)
 	}
 	trimmed := strings.TrimRight(path, `/\`)
-	if len(trimmed) <= 2 {
+	parent := ParentForSSH(SshHostOsWindows, path)
+	if strings.HasPrefix(parent, `\\`) {
+		parent = strings.TrimRight(parent, `\`)
+	}
+	if len(parent) >= len(trimmed) {
 		return "", false
 	}
-	cut := strings.LastIndexAny(trimmed, `/\`)
-	if cut < 0 {
-		return "", false
-	}
-	prefix := trimmed[:cut]
-	if len(prefix) == 2 {
-		// `D:` alone is not a root: keep the separator.
-		return trimmed[:cut+1], true
-	}
-	return prefix, true
+	return path[:len(parent)], true
 }
 
 // IsProjectAbsolute is IsAbsoluteOnHostOrTarget, or a Windows drive path: for

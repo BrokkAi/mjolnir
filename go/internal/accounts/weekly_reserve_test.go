@@ -911,13 +911,43 @@ func TestAliasesResolveAcrossHarnessesAndPaidFallbacksStayFlexible(t *testing.T)
 	if !requireMembership(t, plan.RoleMembership, "oracle").Equal(RoleReserveProtected(both)) {
 		t.Fatalf("oracle = %+v", requireMembership(t, plan.RoleMembership, "oracle"))
 	}
-	for _, key := range []string{"Claude Opus 5.5", "claude-opus-5-5", "opus"} {
-		if membership, ok := plan.ReviewerLegMembership[key]; !ok || !membership.Equal(RoleReserveProtected(both)) {
-			t.Fatalf("%s = %+v (%v)", key, membership, ok)
-		}
+	key := ReviewerLegKey{Model: "Claude Opus 5.5"}
+	if membership, ok := plan.ReviewerLegMembership[key]; !ok || !membership.Equal(RoleReserveProtected(both)) {
+		t.Fatalf("reviewer leg = %+v (%v)", membership, ok)
 	}
 	if !requireMembership(t, plan.RoleMembership, "subtle").Equal(RoleReserveFlexible) {
 		t.Fatalf("an OpenCode paid fallback must make the role flexible: %+v", requireMembership(t, plan.RoleMembership, "subtle"))
+	}
+}
+
+func TestDeepSeekValueCollisionDoesNotReserveKimiForSubtle(t *testing.T) {
+	reset := reserveTestNow + 144*3600
+	kimi := subProfile("kimi", core.HarnessKindKimi, []string{"kimi-code/k3.1-pro"},
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(100), reserveI64(reset), nil)},
+		schedulerText("hash-kimi"), reservePrice(200))
+	dsh := apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"})
+	dsh.Models = []core.SessionConfigChoice{reserveChoiceOf("deepseek-flash", "deepseek-flash")}
+	minimax := subProfile("mcode", core.HarnessKindMcode, nil,
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(100), reserveI64(reset), nil)},
+		schedulerText("hash-mcode"), reservePrice(200))
+	minimax.Models = []core.SessionConfigChoice{reserveChoiceOf("m:minimax:deepseek-flash:v:thinking", "DeepSeek-Flash")}
+	// Real config on master carries unqualified model strings (`Harness == nil`).
+	roles := []ReserveRoleInput{reserveRoleAny("subtle", "kimi-code/k3.1-pro", "deepseek-flash")}
+	buckets := spreadBuckets("subtle", "kimi", "kimi-code/k3.1-pro", 10.0, 168, nil)
+	for _, profiles := range [][]ReserveProfileInput{
+		{kimi, dsh, minimax},
+		{kimi, minimax, dsh},
+	} {
+		plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+			map[ProfilePoolKey]map[int64]bool{}, map[EmpiricalBudgetKey]float64{},
+			map[string]PinnedSession{}, 0.5, reserveTestNow)
+		if got := requireMembership(t, plan.RoleMembership, "subtle"); !got.Equal(RoleReserveFlexible) {
+			t.Fatalf("profiles=%v: subtle = %+v, want Flexible", profiles, got)
+		}
+		kimiPool := mustPoolOf(t, &plan, "kimi", nil)
+		if got := plan.ReserveAgainst(kimiPool, RoleReserveFlexible); got != 0 {
+			t.Fatalf("profiles=%v: Kimi reserve = %v, want 0", profiles, got)
+		}
 	}
 }
 
@@ -1181,4 +1211,171 @@ func requireMembership(t *testing.T, memberships map[string]RoleReserveMembershi
 		t.Fatalf("no membership recorded for %s", role)
 	}
 	return membership
+}
+
+// Hard-won: live DSH/MiniMax DeepSeek-Flash catalogs made Kimi's subtle reserve look subscription-only.
+func TestDeepSeekFlashHarnessCollisionDoesNotReserveKimi(t *testing.T) {
+	kimi := subProfile("kimi", core.HarnessKindKimi, []string{"kimi-code/k3.1-pro"},
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(67), reserveI64(reserveTestNow+120*3600), nil)}, nil, nil)
+	dsh := apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"})
+	dsh.Models[0].Name = "DeepSeek-Flash"
+	mcode := apiProfile("mcode", core.HarnessKindMcode, []string{"m:minimax:deepseek-flash:v:thinking"})
+	mcode.Models[0].Name = "DeepSeek-Flash"
+	profiles := []ReserveProfileInput{kimi, dsh, mcode}
+	dshHarness := core.HarnessKindDsh
+	for _, tc := range []struct {
+		name    string
+		harness *core.HarnessKind
+	}{
+		{name: "dsh pinned", harness: &dshHarness},
+		{name: "legacy unqualified", harness: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kimiHarness := core.HarnessKindKimi
+			roles := []ReserveRoleInput{{Role: "subtle", Choices: []ReserveRoleChoice{
+				{Harness: &kimiHarness, Model: "kimi-code/k3.1-pro"},
+				{Harness: tc.harness, Model: "deepseek-flash"},
+			}}}
+			plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(),
+				spreadBuckets("subtle", "kimi", "kimi-code/k3.1-pro", 100.0, 168, nil),
+				map[ProfilePoolKey]map[int64]bool{}, map[EmpiricalBudgetKey]float64{}, map[string]PinnedSession{}, 0.5, reserveTestNow)
+			if membership := requireMembership(t, plan.RoleMembership, "subtle"); membership.Protected {
+				t.Fatalf("subtle = %+v", membership)
+			}
+			kimiPool := plan.ProfileToPool[NewProfilePoolKey("kimi", nil)]
+			if got := plan.Pools[kimiPool].TotalReservedPct; got != 0 {
+				t.Fatalf("Kimi weekly reserve = %v", got)
+			}
+		})
+	}
+}
+
+func TestResolveCallerMembershipUsesRequestedHarnessAndEffortLeg(t *testing.T) {
+	protectedPool := PoolIdentity{AccountKey: "protected"}
+	highPool := PoolIdentity{AccountKey: "high"}
+	maxPool := PoolIdentity{AccountKey: "max"}
+	protected := RoleReserveProtected(NewProtectedGroupKey(protectedPool))
+	high := RoleReserveProtected(NewProtectedGroupKey(highPool))
+	max := RoleReserveProtected(NewProtectedGroupKey(maxPool))
+	plan := CrossRoleReservePlan{ReviewerLegMembership: map[ReviewerLegKey]RoleReserveMembership{
+		{Model: "claude-opus-5-5"}:                                                                   RoleReserveFlexible,
+		{Harness: core.HarnessKindClaude, Model: "claude-opus-5-5"}:                                  protected,
+		{Harness: core.HarnessKindClaude, Model: "claude-opus-5-5", Effort: "high", HasEffort: true}: high,
+		{Harness: core.HarnessKindClaude, Model: "claude-opus-5-5", Effort: "max", HasEffort: true}:  max,
+	}}
+	snapshot := QuotaTelemetrySnapshot{WeeklyReserves: &plan}
+	claude := core.HarnessKindClaude
+	antigravity := core.HarnessKindAntigravity
+	for _, tc := range []struct {
+		name     string
+		choice   core.SubagentChoice
+		expected RoleReserveMembership
+	}{
+		{name: "unqualified flexible", choice: core.SubagentChoice{Model: "claude-opus-5-5"}, expected: RoleReserveFlexible},
+		{name: "Claude protected", choice: core.SubagentChoice{Harness: &claude, Model: "claude-opus-5-5"}, expected: protected},
+		{name: "high effort", choice: core.SubagentChoice{Harness: &claude, Model: "anthropic/claude-opus-5-5", Effort: schedulerText("high")}, expected: high},
+		{name: "max effort", choice: core.SubagentChoice{Harness: &claude, Model: "claude-opus-5-5", Effort: schedulerText("max")}, expected: max},
+		{name: "ad hoc Antigravity override", choice: core.SubagentChoice{Harness: &antigravity, Model: "claude-opus-5-5"}, expected: RoleReserveFlexible},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := snapshot.ResolveCallerMembership("reviewer", &tc.choice, nil); !got.Equal(tc.expected) {
+				t.Fatalf("membership = %+v, want %+v", got, tc.expected)
+			}
+		})
+	}
+}
+
+func TestHistoricalReviewerDemandDoesNotCrossPinnedHarnesses(t *testing.T) {
+	claude := subProfile("claude", core.HarnessKindClaude, []string{"claude-opus-5-5"},
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-claude"), reservePrice(200))
+	profiles := []ReserveProfileInput{claude}
+	roles := []ReserveRoleInput{reserveRole("reviewer", reserveChoiceSpec{"claude-opus-5-5", core.HarnessKindClaude})}
+	build := func(model string, harness core.HarnessKind) CrossRoleReservePlan {
+		buckets := spreadBuckets("reviewer", "claude", model, 100.0, 168, nil)
+		for index := range buckets {
+			buckets[index].Harness = core.CloneHarness(&harness)
+		}
+		return BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+			map[ProfilePoolKey]map[int64]bool{}, reserveBudgets(reserveBudgetSpec{"Anthropic", reservePrice(200), 1000.0}),
+			map[string]PinnedSession{}, 0.5, reserveTestNow)
+	}
+	claudePool := PoolIdentity{AccountKey: "acct:hash-claude"}
+	for _, model := range []string{"claude-opus-5-5", "unmatched-opus"} {
+		plan := build(model, core.HarnessKindAntigravity)
+		if got := plan.Pools[claudePool].TotalReservedPct; got != 0 {
+			t.Fatalf("Antigravity %s charged Claude: %v", model, got)
+		}
+	}
+	plan := build("claude-opus-5-5", core.HarnessKindClaude)
+	if got := plan.Pools[claudePool].TotalReservedPct; !(got > 0) {
+		t.Fatal("a matching Claude turn no longer reserves its own pool")
+	}
+}
+
+func TestLegacyReviewerDemandIgnoresReusedProfileHarness(t *testing.T) {
+	profiles := []ReserveProfileInput{
+		subProfile("claude", core.HarnessKindClaude, []string{"claude-opus-5-5"},
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-claude"), reservePrice(200)),
+		subProfile("reused", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-codex"), reservePrice(200)),
+	}
+	roles := []ReserveRoleInput{reserveRole("reviewer", reserveChoiceSpec{"claude-opus-5-5", core.HarnessKindClaude}, reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex})}
+	buckets := spreadBuckets("reviewer", "reused", "claude-opus-5-5", 100.0, 168, nil)
+	plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+		map[ProfilePoolKey]map[int64]bool{}, reserveBudgets(reserveBudgetSpec{"Anthropic", reservePrice(200), 1000}, reserveBudgetSpec{"OpenAI", reservePrice(200), 1000}),
+		map[string]PinnedSession{}, 0.5, reserveTestNow)
+	if got := plan.Pools[PoolIdentity{AccountKey: "acct:hash-claude"}].TotalReservedPct; got <= 0 {
+		t.Fatalf("matching Claude reserve = %v", got)
+	}
+	if got := plan.Pools[PoolIdentity{AccountKey: "acct:hash-codex"}].TotalReservedPct; got != 0 {
+		t.Fatalf("unrelated Codex reserve = %v", got)
+	}
+}
+
+func TestReviewerSnapshotIdentityIsAuthoritativeAcrossDiscoveryRefresh(t *testing.T) {
+	reset := reserveTestNow + 144*3600
+	// Two separate reviewer legs: an unversioned "opus" leg backed by a paid
+	// API profile, and a subscription "claude-opus-5-6" leg backed by Claude
+	// whose live catalog now advertises {Value: "opus", Name: "Opus 5.6"}.
+	paidOriginal := apiProfile("paid-opus", core.HarnessKindOpenCode, nil)
+	paidOriginal.Models = []core.SessionConfigChoice{reserveChoiceOf("opus", "Opus")}
+	claudeNew := subProfile("claude-new", core.HarnessKindClaude, nil,
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reset), nil)},
+		schedulerText("hash-claude-new"), reservePrice(200))
+	claudeNew.Models = []core.SessionConfigChoice{reserveChoiceOf("opus", "Opus 5.6")}
+	profiles := []ReserveProfileInput{paidOriginal, claudeNew}
+	roles := []ReserveRoleInput{reserveRole("reviewer",
+		reserveChoiceSpec{"opus", core.HarnessKindOpenCode},
+		reserveChoiceSpec{"claude-opus-5-6", core.HarnessKindClaude},
+	)}
+
+	// A turn whose turn-start snapshot recorded unversioned "opus" (without
+	// a version in its label) must NOT be reinterpreted as "claude-opus-5-6"
+	// by today's live catalog and must NOT inflate claude-new's reserve.
+	snapshotBuckets := spreadBuckets("reviewer", "paid-opus", "opus", 100.0, 168, nil)
+	for index := range snapshotBuckets {
+		id := "opus"
+		snapshotBuckets[index].ModelIdentity = &id
+	}
+	snapshotPlan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), snapshotBuckets,
+		map[ProfilePoolKey]map[int64]bool{}, reserveBudgets(reserveBudgetSpec{"Anthropic", reservePrice(200), 1000}),
+		map[string]PinnedSession{}, 0.5, reserveTestNow)
+	claudeNewPool := PoolIdentity{AccountKey: "acct:hash-claude-new"}
+	if got := snapshotPlan.Pools[claudeNewPool].TotalReservedPct; got != 0 {
+		t.Fatalf("authoritative snapshot 'opus' shifted demand to claude-opus-5-6 leg: reserved=%v", got)
+	}
+
+	// By contrast, a pre-upgrade legacy bucket (ModelIdentity == nil) on Claude
+	// still resolves through live catalog alias resolution onto claude-opus-5-6.
+	claude := core.HarnessKindClaude
+	legacyBuckets := spreadBuckets("reviewer", "claude-new", "opus", 100.0, 168, nil)
+	for index := range legacyBuckets {
+		legacyBuckets[index].Harness = &claude
+	}
+	legacyPlan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), legacyBuckets,
+		map[ProfilePoolKey]map[int64]bool{}, reserveBudgets(reserveBudgetSpec{"Anthropic", reservePrice(200), 1000}),
+		map[string]PinnedSession{}, 0.5, reserveTestNow)
+	if got := legacyPlan.Pools[claudeNewPool].TotalReservedPct; got <= 0 {
+		t.Fatalf("legacy pre-upgrade bucket should still resolve via live catalog: reserved=%v", got)
+	}
 }

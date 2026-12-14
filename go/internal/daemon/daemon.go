@@ -937,6 +937,7 @@ type daemonLifecycleResult interface{ isDaemonLifecycleResult() }
 type daemonLifecycleResultDone struct {
 	alreadyPermanentlyClosed bool
 	idleSkipped              bool
+	retryPreparation         bool
 }
 
 type daemonLifecycleResultDeferredCleanup struct{}

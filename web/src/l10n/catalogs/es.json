@@ -682,6 +682,7 @@
     "Decisions": "Decisiones",
     "Decisions (%d)": "Decisiones (%d)",
     "Decline": "Rechazar",
+    "Default": "Predeterminado",
     "Default candidate": "Candidato predeterminado",
     "Default for the target": "Predeterminado del destino",
     "Delegation": "Delegación",
@@ -798,6 +799,7 @@
     "Git start point": "Punto de partida de Git",
     "Git tracking needs repair before this project can launch.": "Hay que reparar el seguimiento de Git antes de poder iniciar este proyecto.",
     "Give the daemon a name and an address.": "Dale al daemon un nombre y una dirección.",
+    "Global default": "Predeterminado global",
     "Go AFK": "Ausentarse",
     "Go AFK (%s). %s": "Ausentarse (%s). %s",
     "Go AFK: %s": "Ausentarse: %s",
@@ -1102,6 +1104,7 @@
     "Previous session in the sidebar": "Sesión anterior en la barra lateral",
     "Primary agents": "Agentes principales",
     "Priority": "Prioridad",
+    "Priority (%s)": "Prioridad (%s)",
     "Priority views": "Vistas de Prioridad",
     "Priority, %d needs attention": {
       "one": "Prioridad, %d requiere atención",

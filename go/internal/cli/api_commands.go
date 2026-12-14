@@ -205,7 +205,8 @@ type newArgs struct {
 	title *string
 	// model load balances across usable profiles for this model and
 	// optional effort. Conflicts with profile.
-	model *string
+	model   *string
+	harness *string
 	// effort is the harness reasoning effort to select before the first
 	// prompt.
 	effort *string
@@ -220,18 +221,21 @@ type newArgs struct {
 	subagentStraightforward *string
 	// subagentStraightforwardEffort overrides straightforward sub-agent
 	// effort (requires --subagent-straightforward).
-	subagentStraightforwardEffort *string
+	subagentStraightforwardEffort  *string
+	subagentStraightforwardHarness *string
 	// subagentSubtle overrides the configured model for subtle Mjolnir
 	// sub-agents.
 	subagentSubtle *string
 	// subagentSubtleEffort overrides subtle sub-agent effort (requires
 	// --subagent-subtle).
-	subagentSubtleEffort *string
+	subagentSubtleEffort  *string
+	subagentSubtleHarness *string
 	// subagentOracle is the oracle model for this session, independent of
 	// delegation.
 	subagentOracle *string
 	// subagentOracleEffort is the oracle effort; requires --subagent-oracle.
-	subagentOracleEffort *string
+	subagentOracleEffort  *string
+	subagentOracleHarness *string
 	// subagentModel is retired (hidden); use the four per-type sub-agent
 	// flags.
 	subagentModel *string
@@ -239,7 +243,7 @@ type newArgs struct {
 	// flags.
 	subagentEffort *string
 	// reviewers is the reviewer model and optional effort
-	// (`--reviewer MODEL[:EFFORT]`); the final colon suffix is effort only
+	// (`--reviewer [HARNESS:]MODEL[:EFFORT]`); the final colon suffix is effort only
 	// when a known effort (minimal, low, medium, high, xhigh, max); a
 	// trailing colon escapes it. Repeat up to three times.
 	reviewers []string
@@ -293,18 +297,22 @@ func (args *newArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("workspace_id", "Workspace id to create the session in. `--workspace NAME` names the same workspace by name", storeOptional(&args.workspaceID))
 	meta.option("title", "Title shown in session lists. Defaults to the project and profile", storeOptional(&args.title))
 	meta.option("model", "Load balance across usable profiles for this model and optional effort", storeOptional(&args.model), conflictsWith("profile"))
+	meta.option("harness", "Harness for the selected model", storeOptional(&args.harness), requires("model"), conflictsWith("profile"))
 	meta.option("effort", "Harness reasoning effort to select before the first prompt", storeOptional(&args.effort))
 	meta.option("subagents", "Delegation policy: native, mjolnir, or none (no delegation tools). Defaults to mjolnir, with a notice when unavailable and native or none is used", storeOptional(&args.subagents))
 	meta.flag(&args.orchestrators, "orchestrators", "Enable orchestrators (requires Mjolnir delegation)")
 	meta.option("subagent_straightforward", "Override the configured model for straightforward Mjolnir sub-agents", storeOptional(&args.subagentStraightforward))
 	meta.option("subagent_straightforward_effort", "Override straightforward sub-agent effort (requires --subagent-straightforward)", storeOptional(&args.subagentStraightforwardEffort))
+	meta.option("subagent_straightforward_harness", "Harness for the straightforward sub-agent", storeOptional(&args.subagentStraightforwardHarness), requires("subagent_straightforward"))
 	meta.option("subagent_subtle", "Override the configured model for subtle Mjolnir sub-agents", storeOptional(&args.subagentSubtle))
 	meta.option("subagent_subtle_effort", "Override subtle sub-agent effort (requires --subagent-subtle)", storeOptional(&args.subagentSubtleEffort))
+	meta.option("subagent_subtle_harness", "Harness for the subtle sub-agent", storeOptional(&args.subagentSubtleHarness), requires("subagent_subtle"))
 	meta.option("subagent_oracle", "Oracle model for this session, independent of delegation", storeOptional(&args.subagentOracle))
 	meta.option("subagent_oracle_effort", "Oracle effort; requires --subagent-oracle", storeOptional(&args.subagentOracleEffort), requires("subagent_oracle"))
+	meta.option("subagent_oracle_harness", "Harness for the oracle sub-agent", storeOptional(&args.subagentOracleHarness), requires("subagent_oracle"))
 	meta.option("subagent_model", "Retired; use the four per-type sub-agent flags", storeOptional(&args.subagentModel), hidden())
 	meta.option("subagent_effort", "Retired; use the four per-type sub-agent flags", storeOptional(&args.subagentEffort), hidden())
-	meta.option("reviewers", "Reviewer model and optional effort; final colon suffix is effort only when a known effort (minimal, low, medium, high, xhigh, max); trailing colon escapes it. Repeat up to three times", appendString(&args.reviewers), withLong("reviewer"), withValueName("MODEL[:EFFORT]"), multiple())
+	meta.option("reviewers", "Reviewer model and optional effort; final colon suffix is effort only when a known effort (minimal, low, medium, high, xhigh, max); trailing colon escapes it. Repeat up to three times", appendString(&args.reviewers), withLong("reviewer"), withValueName("[HARNESS:]MODEL[:EFFORT]"), multiple())
 	meta.option("review", "Whether this session is reviewed before push (`push`) or not (`off`). Omitted follows `[review]`: review runs when reviewers are configured", storeOptional(&args.review), withValueName("off|push"))
 	meta.flag(&args.noProjectMemory, "no_project_memory", "Start this session with no project memory: nothing from the workspace's project memory is loaded into the harness, and the harness is offered no memory directory to write to. Sub-agents of the session get none either. Without this flag the session loads the workspace's project memory")
 	meta.flag(&args.noGitHubEvents, "no_github_events", "Exclude this session from GitHub watcher delivery targets. Sub-agents inherit the choice")
@@ -1608,18 +1616,29 @@ func newSubagentPolicy(args *newArgs) (*core.SubagentPolicy, error) {
 	return subagentPolicy(
 		args.subagents,
 		args.subagentStraightforward,
-		args.subagentStraightforwardEffort,
+		args.subagentStraightforwardEffort, args.subagentStraightforwardHarness,
 		args.subagentSubtle,
-		args.subagentSubtleEffort,
+		args.subagentSubtleEffort, args.subagentSubtleHarness,
 		args.subagentModel,
 		args.subagentEffort,
 		args.orchestrators,
 	)
 }
 
+func optionalHarness(value *string) (*core.HarnessKind, error) {
+	if value == nil {
+		return nil, nil
+	}
+	kind, err := core.ParseHarnessFlag(*value)
+	if err != nil {
+		return nil, err
+	}
+	return &kind, nil
+}
+
 // oracleOverride is the oracle model and effort the flags name, or nil when
 // they name none.
-func oracleOverride(model, effort *string) (*core.SubagentChoice, error) {
+func oracleOverride(model, effort, harness *string) (*core.SubagentChoice, error) {
 	if effort != nil && model == nil {
 		return nil, l10n.Errorf("--subagent-oracle-effort requires --subagent-oracle")
 	}
@@ -1632,13 +1651,17 @@ func oracleOverride(model, effort *string) (*core.SubagentChoice, error) {
 	if model == nil {
 		return nil, nil
 	}
-	return &core.SubagentChoice{Model: *model, Effort: effort}, nil
+	kind, err := optionalHarness(harness)
+	if err != nil {
+		return nil, err
+	}
+	return &core.SubagentChoice{Model: *model, Effort: effort, Harness: kind}, nil
 }
 
 // subagentPolicy is the delegation policy the flags shared by `mj new` and
 // `mj move` ask for, or nil to keep the default.
 func subagentPolicy(
-	mode, straightforward, straightforwardEffort, subtle, subtleEffort, retiredModel, retiredEffort *string,
+	mode, straightforward, straightforwardEffort, straightforwardHarness, subtle, subtleEffort, subtleHarness, retiredModel, retiredEffort *string,
 	orchestrators bool,
 ) (*core.SubagentPolicy, error) {
 	is := func(value *string, text string) bool { return value != nil && *value == text }
@@ -1663,10 +1686,18 @@ func subagentPolicy(
 		}
 		policy := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
 		if straightforward != nil {
-			policy.Straightforward = &core.SubagentChoice{Model: *straightforward, Effort: straightforwardEffort}
+			kind, err := optionalHarness(straightforwardHarness)
+			if err != nil {
+				return nil, err
+			}
+			policy.Straightforward = &core.SubagentChoice{Model: *straightforward, Effort: straightforwardEffort, Harness: kind}
 		}
 		if subtle != nil {
-			policy.Subtle = &core.SubagentChoice{Model: *subtle, Effort: subtleEffort}
+			kind, err := optionalHarness(subtleHarness)
+			if err != nil {
+				return nil, err
+			}
+			policy.Subtle = &core.SubagentChoice{Model: *subtle, Effort: subtleEffort, Harness: kind}
 		}
 		return policy, nil
 	}
@@ -1709,10 +1740,19 @@ func sessionReview(trigger *string, choices []string) (core.SessionReview, error
 				model = prefix
 			}
 		}
+		var harness *core.HarnessKind
+		if strings.HasPrefix(model, ":") {
+			model = model[1:]
+		} else if prefix, rest, ok := strings.Cut(model, ":"); ok {
+			if kind, err := core.ParseHarnessFlag(prefix); err == nil {
+				harness = &kind
+				model = rest
+			}
+		}
 		if strings.TrimSpace(model) == "" {
 			return nil, l10n.Errorf("reviewer model must not be empty")
 		}
-		reviewers = append(reviewers, core.SubagentChoice{Model: model, Effort: effort})
+		reviewers = append(reviewers, core.SubagentChoice{Model: model, Effort: effort, Harness: harness})
 	}
 	if trigger == nil {
 		if len(reviewers) == 0 {
@@ -1767,6 +1807,10 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 	if err != nil {
 		return err
 	}
+	harness, err := optionalHarness(args.harness)
+	if err != nil {
+		return err
+	}
 	prompt, err := readPrompt(args.prompt, args.promptFile)
 	if err != nil {
 		return err
@@ -1779,7 +1823,7 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 	if err != nil {
 		return err
 	}
-	oracleChoice, err := oracleOverride(args.subagentOracle, args.subagentOracleEffort)
+	oracleChoice, err := oracleOverride(args.subagentOracle, args.subagentOracleEffort, args.subagentOracleHarness)
 	if err != nil {
 		return err
 	}
@@ -1816,6 +1860,7 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 		ProjectDirectory:      projectDirectory,
 		Title:                 args.title,
 		Model:                 args.model,
+		Harness:               harness,
 		Effort:                args.effort,
 		Prompt:                prompt,
 		Cpus:                  args.cpus,
@@ -4176,9 +4221,10 @@ func models(ctx context.Context, args modelsArgs) error {
 		results := make([]profileModels, len(ids))
 		var asking sync.WaitGroup
 		for index, id := range ids {
+			kind := config.Profiles[id].Kind
 			asking.Go(func() {
 				config, err := api.models(ctx, id, nil, args.unrestricted, args.withDisabled)
-				results[index] = profileModels{profile: id, config: config, err: err}
+				results[index] = profileModels{profile: id, harness: kind, config: config, err: err}
 			})
 		}
 		asking.Wait()
@@ -4208,21 +4254,24 @@ func models(ctx context.Context, args modelsArgs) error {
 // profileModels is one profile's answer to a models request, as the
 // aggregate collects them (Rust's (String, Result<ProfileConfig>)).
 type profileModels struct {
+	harness core.HarnessKind
 	profile string
 	config  core.ProfileConfig
 	err     error
 }
 
-// renderModelsAggregate is the aggregated `mj models` view: one row per
-// normalized model identity, naming every profile that offers it. Provider
-// qualifiers fold away, so `openai/gpt-5.3-codex` and `gpt-5.3-codex` share a
-// row.
+// renderModelsAggregate groups offerings by harness and model identity.
 func renderModelsAggregate(results []profileModels, json bool) (string, error) {
-	type offered struct {
-		name     string
-		profiles []string
+	type key struct {
+		harness core.HarnessKind
+		id      string
 	}
-	byModel := map[string]*offered{}
+	type offered struct {
+		value, name string
+		profiles    []string
+	}
+	entries := map[key]*offered{}
+	var catalogs []core.HarnessCatalog
 	unavailable := map[string]string{}
 	var unavailableOrder []string
 	for _, result := range results {
@@ -4231,52 +4280,67 @@ func renderModelsAggregate(results []profileModels, json bool) (string, error) {
 			unavailableOrder = append(unavailableOrder, result.profile)
 			continue
 		}
-		for _, model := range result.config.Models {
-			key := core.NormalizeModel(model.Value)
-			entry, ok := byModel[key]
-			if !ok {
-				entry = &offered{name: model.Name}
-				byModel[key] = entry
+		catalogs = append(catalogs, core.HarnessCatalog{Harness: result.harness, Models: result.config.Models})
+	}
+	for _, choice := range core.MergeHarnessChoices(catalogs) {
+		k := key{choice.Harness, core.ChoiceModelID(&choice.SessionConfigChoice)}
+		entries[k] = &offered{value: choice.Value, name: choice.Name}
+	}
+	for _, result := range results {
+		if result.err != nil {
+			continue
+		}
+		for _, choice := range result.config.Models {
+			k := key{result.harness, core.ChoiceModelID(&choice)}
+			entry := entries[k]
+			if !slices.Contains(entry.profiles, result.profile) {
+				entry.profiles = append(entry.profiles, result.profile)
 			}
-			entry.profiles = append(entry.profiles, result.profile)
 		}
 	}
-	values := sortedKeys(byModel)
-	if json {
-		models := make([]any, 0, len(values))
-		for _, value := range values {
-			entry := byModel[value]
-			profiles := make([]any, 0, len(entry.profiles))
-			for _, profile := range entry.profiles {
-				profiles = append(profiles, profile)
-			}
-			models = append(models, jsonvalue.Object{
-				{Key: "value", Value: value},
-				{Key: "name", Value: entry.name},
-				{Key: "profiles", Value: profiles},
-			})
+	keys := make([]key, 0, len(entries))
+	for k := range entries {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b key) int {
+		if n := strings.Compare(entries[a].value, entries[b].value); n != 0 {
+			return n
 		}
-		// A BTreeMap of the failures: its keys sorted.
+		if n := strings.Compare(string(a.harness), string(b.harness)); n != 0 {
+			return n
+		}
+		return strings.Compare(a.id, b.id)
+	})
+	if json {
+		models := make([]any, 0, len(keys))
+		for _, k := range keys {
+			e := entries[k]
+			profiles := make([]any, 0, len(e.profiles))
+			for _, p := range e.profiles {
+				profiles = append(profiles, p)
+			}
+			models = append(models, jsonvalue.Object{{Key: "value", Value: e.value}, {Key: "harness", Value: string(k.harness)}, {Key: "harness_name", Value: k.harness.DisplayName()}, {Key: "name", Value: e.name}, {Key: "profiles", Value: profiles}})
+		}
 		failures := jsonvalue.Object{}
-		for _, profile := range sortedKeys(unavailable) {
-			failures = append(failures, jsonvalue.Member{Key: profile, Value: unavailable[profile]})
+		for _, p := range sortedKeys(unavailable) {
+			failures = append(failures, jsonvalue.Member{Key: p, Value: unavailable[p]})
 		}
 		encoded, err := core.SerdeJSONPretty(jsonvalue.Object{{Key: "models", Value: models}, {Key: "unavailable", Value: failures}})
 		if err != nil {
-			return "", fmt.Errorf("serialize the aggregated model catalog: %w", err) //l10n:ignore internal invariant: encoding a value this program built
+			return "", fmt.Errorf("serialize the aggregated model catalog: %w", err) //l10n:ignore internal invariant
 		}
 		return string(encoded), nil
 	}
 	var lines []string
-	for _, value := range values {
-		entry := byModel[value]
-		lines = append(lines, fmt.Sprintf("%s  %s: %s", value, entry.name, strings.Join(entry.profiles, ", ")))
+	for _, k := range keys {
+		e := entries[k]
+		lines = append(lines, fmt.Sprintf("%s [%s]  %s: %s", e.value, k.harness.DisplayName(), e.name, strings.Join(e.profiles, ", ")))
 	}
-	if len(byModel) == 0 {
+	if len(entries) == 0 {
 		lines = append(lines, l10n.T("no profile reports any models"))
 	}
-	for _, profile := range unavailableOrder {
-		lines = append(lines, fmt.Sprintf("%s: %s", profile, unavailable[profile]))
+	for _, p := range unavailableOrder {
+		lines = append(lines, fmt.Sprintf("%s: %s", p, unavailable[p]))
 	}
 	return strings.Join(lines, "\n"), nil
 }

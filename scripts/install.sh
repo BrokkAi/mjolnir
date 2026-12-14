@@ -3,8 +3,8 @@
 # Install `mj` from this checkout together with its dictation helper and the
 # workers its sessions need: this machine's worker for local sessions, the
 # static Linux workers for both architectures, which `mj` uploads to container
-# and remote (SSH) targets, and the x64 Windows worker for Windows SSH
-# machines. `mj` looks for them beside its own binary, the
+# and remote (SSH) targets, both Mac workers, and the x64 Windows worker for
+# SSH machines. `mj` looks for them beside its own binary, the
 # layout the release archives use.
 #
 # Everything is built first, in go/bin/.source-install, so a failed build
@@ -33,8 +33,6 @@
 # default instance like any installed `mj`, and the next `mj` started
 # replaces a running daemon of an older build.
 #
-# No worker for a remote Mac is installed; such a target needs the release
-# installer, whose archive bundles them.
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

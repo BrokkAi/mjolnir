@@ -119,14 +119,15 @@ func (d *PreparedDelegation) UnmarshalJSON(data []byte) error {
 }
 
 type PreparedSpawn struct {
-	ProfileID string  `json:"profile_id"`
-	Model     string  `json:"model"`
-	Effort    *string `json:"effort"`
-	FastMode  bool    `json:"fast_mode"`
-	Prompt    string  `json:"prompt"`
+	Harness   *core.HarnessKind `json:"harness,omitempty"`
+	ProfileID string            `json:"profile_id"`
+	Model     string            `json:"model"`
+	Effort    *string           `json:"effort"`
+	FastMode  bool              `json:"fast_mode"`
+	Prompt    string            `json:"prompt"`
 }
 
-// UnmarshalJSON requires every member but effort, as serde does.
+// UnmarshalJSON requires every member except effort and harness, as serde does.
 func (s *PreparedSpawn) UnmarshalJSON(data []byte) error {
 	if err := databaseCheckFields(data, false, nil,
 		[]string{"profile_id", "model", "fast_mode", "prompt"}); err != nil {

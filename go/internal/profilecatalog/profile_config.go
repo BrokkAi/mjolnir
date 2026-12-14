@@ -36,6 +36,22 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// ModelSelectionKey identifies one configured model within a harness. An
+// empty harness is a legacy unqualified choice; an empty model requests the
+// complete model list.
+type ModelSelectionKey struct {
+	Harness core.HarnessKind
+	Model   string
+}
+
+func selectionHarness(selection ModelSelectionKey) *core.HarnessKind {
+	if selection.Harness == "" {
+		return nil
+	}
+	harness := selection.Harness
+	return &harness
+}
+
 // SubagentOptions is the pre-session choice of sub-agent models and
 // efforts. Pre-session choices use the same enabled-profile set as
 // delegation. Discovery remains supervised and cached; independent profiles
@@ -45,7 +61,11 @@ func SubagentOptions(ctx context.Context, parent string, model *string) (core.Su
 	if err != nil {
 		return core.SubagentOptions{}, err
 	}
-	return SubagentOptionsWith(ctx, &config, parent, model, func(ctx context.Context, id string, model *string) (core.ProfileConfig, error) {
+	selection := ModelSelectionKey{}
+	if model != nil {
+		selection.Model = *model
+	}
+	return SubagentOptionsWith(ctx, &config, parent, selection, func(ctx context.Context, id string, model *string) (core.ProfileConfig, error) {
 		return Discover(ctx, id, model, false)
 	})
 }
@@ -112,9 +132,13 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 	if len(pinned) == 0 {
 		return nil
 	}
-	models := map[string]bool{}
+	models := map[ModelSelectionKey]bool{}
 	for _, entry := range pinned {
-		models[entry.choice.Model] = true
+		key := ModelSelectionKey{Model: entry.choice.Model}
+		if entry.choice.Harness != nil {
+			key.Harness = *entry.choice.Harness
+		}
+		models[key] = true
 	}
 	options, err := catalog.AdmissionOptions(ctx, config, profileID, models)
 	if err != nil {
@@ -122,7 +146,11 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 	}
 	for _, entry := range pinned {
 		section := "subagents." + entry.taskType.ID()
-		offered := options[entry.choice.Model]
+		key := ModelSelectionKey{Model: entry.choice.Model}
+		if entry.choice.Harness != nil {
+			key.Harness = *entry.choice.Harness
+		}
+		offered := options[key]
 		if err := offered.Validate(entry.choice); err != nil {
 			return refuse("[%s]: %s", section, err.Error())
 		}
@@ -134,18 +162,22 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 // profile through probe, which discovers a profile's choices with model
 // selected (nil for the profile's default). Rust's generic `F: Fn(String,
 // Option<String>) -> Future<Output = Result<ProfileConfig>>`.
-func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string, model *string, probe func(ctx context.Context, id string, model *string) (core.ProfileConfig, error)) (core.SubagentOptions, error) {
-	if _, err := config.NamedProfile(parent); err != nil {
-		return core.SubagentOptions{}, err
+func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string, selection ModelSelectionKey, probe func(ctx context.Context, id string, model *string) (core.ProfileConfig, error)) (core.SubagentOptions, error) {
+	if strings.TrimSpace(parent) != "" {
+		if _, err := config.NamedProfile(parent); err != nil {
+			return core.SubagentOptions{}, err
+		}
 	}
+	harness := selectionHarness(selection)
 	candidates := []string{}
 	for _, id := range slices.Sorted(maps.Keys(config.Profiles)) {
-		if config.Profiles[id].Enabled {
+		profile := config.Profiles[id]
+		if profile.Enabled && (harness == nil || profile.Kind == *harness) {
 			candidates = append(candidates, id)
 		}
 	}
 	options := core.SubagentOptions{
-		Models:      []core.SessionConfigChoice{},
+		Models:      []core.ModelOption{},
 		Efforts:     []core.SessionConfigChoice{},
 		Unavailable: []string{},
 	}
@@ -168,19 +200,18 @@ func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string
 		})
 	}
 	waiting.Wait()
-	models := []core.SessionConfigChoice{}
-	for _, result := range defaults {
-		if result.err == nil {
-			models = append(models, result.choices.Models...)
+	catalogs := make([]core.HarnessCatalog, 0, len(candidates))
+	for index, id := range candidates {
+		if defaults[index].err == nil {
+			catalogs = append(catalogs, core.HarnessCatalog{Harness: config.Profiles[id].Kind, Models: defaults[index].choices.Models})
 		}
 	}
 	var identity *string
-	if model != nil {
-		resolved := core.ModelID(models, *model)
+	if selection.Model != "" {
+		resolved := core.ResolveHarnessModelID(catalogs, harness, selection.Model)
 		identity = &resolved
 	}
 	type optionResult struct {
-		models     []core.SessionConfigChoice
 		efforts    []core.SessionConfigChoice
 		effortsErr error
 		err        error
@@ -197,11 +228,7 @@ func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string
 			efforts := []core.SessionConfigChoice{}
 			var effortsErr error
 			if identity != nil {
-				preferred := *identity
-				if model != nil {
-					preferred = *model
-				}
-				if offer, ok := core.Offer(choices.Models, *identity, preferred); ok {
+				if offer, ok := core.Offer(choices.Models, *identity, selection.Model); ok {
 					if choices.Model != nil && *choices.Model == offer.Value && len(choices.Efforts) > 0 {
 						efforts = choices.Efforts
 					} else {
@@ -213,7 +240,7 @@ func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string
 			}
 			// Spawn gets model availability from the default catalogue.
 			// A probe after selecting a model describes its efforts only.
-			results[index] = optionResult{models: choices.Models, efforts: efforts, effortsErr: effortsErr}
+			results[index] = optionResult{efforts: efforts, effortsErr: effortsErr}
 		})
 	}
 	waiting.Wait()
@@ -223,7 +250,6 @@ func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string
 			options.Note(core.DiscoveryBlocker{Profile: id, Kind: core.DiscoveryBlockerFailed, Error: result.err.Error()})
 			continue
 		}
-		options.Models = append(options.Models, result.models...)
 		if result.effortsErr != nil {
 			options.Note(core.DiscoveryBlocker{Profile: id, Kind: core.DiscoveryBlockerFailed, Error: result.effortsErr.Error()})
 			continue
@@ -236,7 +262,7 @@ func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string
 			}
 		}
 	}
-	options.Models = core.MergedChoices(options.Models)
+	options.Models = core.MergeHarnessChoices(catalogs)
 	return options, nil
 }
 

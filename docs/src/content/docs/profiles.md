@@ -1460,3 +1460,5 @@ handoffs; see
 
 Continue with [Session lifecycle](/sessions/) to see how profile, model, effort,
 plan mode, and resume choices interact.
+
+Aggregate `mj models` output groups choices by harness and displays `<model> [<Harness>]`; JSON includes `harness` and `harness_name`. Sub-agent and reviewer configuration choices can specify an optional `harness` to select that harness for the model.

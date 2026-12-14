@@ -495,6 +495,7 @@
     },
     "%d decision": {
       "in": [
+        "desktop/src/app/Sidebar.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
       ],
       "other": "%d decisions"
@@ -1140,7 +1141,7 @@
     },
     "A session could not be started": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/components/LaunchFailureAlerts.tsx"
       ]
     },
     "A turn was running when this check ran. Select \"Interrupt active work\" below to stop active work, or leave it unchecked to suspend only if idle.": {
@@ -1733,7 +1734,7 @@
     },
     "Check the project and target, then retry. Details are in the daemon logs.": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/components/LaunchFailureAlerts.tsx"
       ]
     },
     "Checked before the move": {
@@ -2402,6 +2403,11 @@
         "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
+    "Default": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Default candidate": {
       "in": [
         "web/src/features/targets/TargetsView.tsx"
@@ -2598,7 +2604,7 @@
     },
     "Dismiss launch failure": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/components/LaunchFailureAlerts.tsx"
       ]
     },
     "Dismiss notice": {
@@ -2949,6 +2955,11 @@
     "Give the daemon a name and an address.": {
       "in": [
         "desktop/electron/main.ts"
+      ]
+    },
+    "Global default": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Go AFK": {
@@ -3359,7 +3370,7 @@
     },
     "Launch failures": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/components/LaunchFailureAlerts.tsx"
       ]
     },
     "Leave a page": {
@@ -3886,6 +3897,7 @@
       "in": [
         "desktop/src/app/App.tsx",
         "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/Pages.tsx",
         "web/src/components/shell/routeMeta.ts",
         "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/new-session/NewSessionView.tsx"
@@ -4270,7 +4282,7 @@
     },
     "Open": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/components/LaunchFailureAlerts.tsx"
       ]
     },
     "Open Session ↗": {
@@ -4336,7 +4348,8 @@
     },
     "Open priority": {
       "in": [
-        "desktop/src/app/Chrome.tsx"
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/Sidebar.tsx"
       ]
     },
     "Open quota": {
@@ -4536,10 +4549,16 @@
     },
     "Priority": {
       "in": [
-        "desktop/src/app/Chrome.tsx",
+        "desktop/electron/main.ts",
+        "desktop/src/app/Conversation.tsx",
         "web/src/components/shell/NavContent.tsx",
         "web/src/components/shell/routeMeta.ts",
         "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Priority (%s)": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
       ]
     },
     "Priority views": {
@@ -4576,7 +4595,6 @@
     },
     "Profile default": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },

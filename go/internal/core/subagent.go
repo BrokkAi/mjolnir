@@ -271,6 +271,14 @@ func (p *SubagentPolicy) ForLaunch(harness HarnessKind, subagent *SubagentRecord
 	return *p
 }
 
+// ForWorkerLaunch removes choices the worker never reads. Relay protocol 119
+// workers strictly reject the harness field those choices can now carry.
+func (p SubagentPolicy) ForWorkerLaunch() SubagentPolicy {
+	p.Straightforward = nil
+	p.Subtle = nil
+	return p
+}
+
 // DeserializeOptionalPolicy is upgrade compatibility for persisted records
 // and internal handoff only: a legacy boolean (true is mjolnir, false is
 // native) or a policy; null is none. Public creation APIs decode the policy
@@ -359,7 +367,7 @@ const eligibilityNote = "Mjolnir does not substitute another model, effort, or l
 // SubagentOptions are choices before a parent session exists, using the
 // same eligibility as spawn.
 type SubagentOptions struct {
-	Models  []SessionConfigChoice `json:"models"`
+	Models  []ModelOption         `json:"models"`
 	Efforts []SessionConfigChoice `json:"efforts"`
 	// Unavailable is one English sentence for each profile that could not
 	// contribute. Pending and Failed say which kind each is, so no reader
@@ -381,9 +389,16 @@ func (o *SubagentOptions) UnmarshalJSON(data []byte) error {
 // text is shown as is.
 func (o *SubagentOptions) Validate(choice *SubagentChoice) error {
 	model := choice.Model
-	if _, ok := ModelCatalogResolve(o.Models, model); strings.TrimSpace(model) == "" || !ok {
+	models := make([]SessionConfigChoice, 0, len(o.Models))
+	for _, offered := range o.Models {
+		if choice.Harness == nil || offered.Harness == *choice.Harness {
+			models = append(models, offered.SessionConfigChoice)
+		}
+	}
+	label := FormatHarnessModelLabel(model, choice.Harness)
+	if _, ok := ModelCatalogResolve(models, model); strings.TrimSpace(model) == "" || !ok {
 		return fmt.Errorf("Selected subagent model %s is unavailable.%s %s",
-			debugString(model), choiceList(" Available models", o.Models), eligibilityNote)
+			debugString(label), choiceList(" Available models", models), eligibilityNote)
 	}
 	if choice.Effort == nil {
 		return nil
@@ -396,7 +411,7 @@ func (o *SubagentOptions) Validate(choice *SubagentChoice) error {
 		}
 	}
 	return fmt.Errorf("Select an available effort for subagent model %s.%s %s",
-		debugString(model), choiceList(" Available efforts", o.Efforts), eligibilityNote)
+		debugString(label), choiceList(" Available efforts", o.Efforts), eligibilityNote)
 }
 
 // choiceList is "<label>: a, b." for a non-empty list of choices, otherwise

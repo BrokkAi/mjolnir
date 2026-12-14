@@ -17,14 +17,20 @@ Options:
           Override the configured model for straightforward Mjolnir sub-agents
       --subagent-straightforward-effort <SUBAGENT_STRAIGHTFORWARD_EFFORT>
           Override straightforward sub-agent effort (requires --subagent-straightforward)
+      --subagent-straightforward-harness <SUBAGENT_STRAIGHTFORWARD_HARNESS>
+          Harness for the straightforward sub-agent
       --subagent-subtle <SUBAGENT_SUBTLE>
           Override the configured model for subtle Mjolnir sub-agents
       --subagent-subtle-effort <SUBAGENT_SUBTLE_EFFORT>
           Override subtle sub-agent effort (requires --subagent-subtle)
+      --subagent-subtle-harness <SUBAGENT_SUBTLE_HARNESS>
+          Harness for the subtle sub-agent
       --subagent-oracle <SUBAGENT_ORACLE>
           Override the oracle model for this session
       --subagent-oracle-effort <SUBAGENT_ORACLE_EFFORT>
           Oracle effort; requires --subagent-oracle
+      --subagent-oracle-harness <SUBAGENT_ORACLE_HARNESS>
+          Harness for the oracle sub-agent
       --discard-untracked
           Discard untracked files, nested repositories, and untracked stashes on cross-target Move
       --abort-operation

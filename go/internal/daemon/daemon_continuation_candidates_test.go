@@ -75,3 +75,20 @@ func TestQuotaMoveCandidatesFilterModelHealthAndKeepUsagePricedLast(t *testing.T
 		t.Fatalf("usage-priced = %v", last)
 	}
 }
+
+func TestWrapDestinationsCanonicalizesLaunchModelIdentity(t *testing.T) {
+	launchValue := "opus"
+	candidates := []accounts.SubagentCandidate{{
+		ProfileID: "claude-2",
+		Harness:   core.HarnessKindClaude,
+		Choices: core.ProfileConfig{
+			Model:      &launchValue,
+			Models:     []core.SessionConfigChoice{{Value: "opus", Name: "Opus 5.5"}},
+			ObservedAt: 1,
+		},
+	}}
+	wrapped := wrapDestinations(candidates, launchValue)
+	if len(wrapped) != 1 || wrapped[0].AsScheduledCandidate().Model != "claude-opus-5-5" {
+		t.Fatalf("wrapped scheduled model = %+v, want claude-opus-5-5", wrapped)
+	}
+}

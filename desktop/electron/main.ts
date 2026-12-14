@@ -8,6 +8,7 @@ import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { Connections, type Persisted, type StoredConnection } from './connections.ts';
 import { findMj, installerDirectory, type Fetch } from './daemon.ts';
+import { parseDeepLink, type DeepLinkTarget } from './deeplink.ts';
 import { installerFor, installMjolnir } from './installer.ts';
 import { activeLanguage, setLanguage, t, tc, tf } from './l10n.ts';
 import { forward, isDaemonPath } from './proxy.ts';
@@ -187,7 +188,9 @@ function handleProtocol(request: Request): Promise<Response> {
 }
 
 let window: BrowserWindow | null = null;
-let pendingSession: string | null = null;
+let ready = false;
+let rendererReady = false;
+let pendingTarget: DeepLinkTarget | null = null;
 
 function send(channel: string, value: unknown): void {
   window?.webContents.send(channel, value);
@@ -197,21 +200,25 @@ function command(name: string): () => void {
   return () => send('mj:command', name);
 }
 
-function sessionFromLink(link: string | undefined): string | null {
-  if (!link?.startsWith(`${DEEP_LINK}://`)) return null;
-  const match = /^mjolnir:\/\/session\/([A-Za-z0-9_-]+)/.exec(link);
-  return match?.[1] ?? null;
+function deliverTarget(target: DeepLinkTarget): void {
+  if (target.kind === 'session') send('mj:open-session', target.sessionId);
+  else send('mj:open-priority', { tab: target.tab, decisionId: target.decisionId });
 }
 
-function openSession(id: string): void {
+function openTarget(target: DeepLinkTarget): void {
   if (!window) {
-    pendingSession = id;
+    pendingTarget = target;
+    if (ready) createWindow();
     return;
   }
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
-  send('mj:open-session', id);
+  if (!rendererReady) {
+    pendingTarget = target;
+    return;
+  }
+  deliverTarget(target);
 }
 
 /**
@@ -290,6 +297,7 @@ function buildMenu(): Menu {
       label: tc('menu', 'View'),
       submenu: [
         { label: t('Command Palette…'), accelerator: 'CmdOrCtrl+K', click: command('palette') },
+        { label: t('Priority'), accelerator: 'CmdOrCtrl+P', click: command('priority') },
         { label: t('Toggle Sidebar'), accelerator: 'CmdOrCtrl+B', click: command('toggle-sidebar') },
         { label: t('Toggle Changes Panel'), accelerator: 'CmdOrCtrl+D', click: command('toggle-panel') },
         { label: t('Toggle Split View'), accelerator: 'CmdOrCtrl+\\', click: command('toggle-split') },
@@ -351,9 +359,11 @@ function createWindow(): void {
       spellcheck: true,
     },
   });
+  rendererReady = false;
   window.once('ready-to-show', () => window?.show());
   window.on('closed', () => {
     window = null;
+    rendererReady = false;
   });
   // The window only ever shows the app. Links open in the person's browser.
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -365,11 +375,8 @@ function createWindow(): void {
     event.preventDefault();
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
-  window.webContents.once('did-finish-load', () => {
-    if (pendingSession) {
-      send('mj:open-session', pendingSession);
-      pendingSession = null;
-    }
+  window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) rendererReady = false;
   });
   void window.loadURL(APP_ORIGIN + '/');
 }
@@ -420,8 +427,8 @@ function registerIpc(): void {
     if (typeof count === 'number' && Number.isFinite(count)) app.setBadgeCount(Math.max(0, Math.floor(count)));
   });
   ipcMain.on('mj:terminal-focus', (_event, focused: unknown) => {
-    // While the terminal has the keyboard, Ctrl+D, Ctrl+B, Ctrl+K, Ctrl+L and
-    // Ctrl+N are the shell's, not the menu's. macOS needs none of this: its menu
+    // While the terminal has the keyboard, Ctrl+D, Ctrl+B, Ctrl+K, Ctrl+L,
+    // Ctrl+N and Ctrl+P are the shell's, not the menu's. macOS needs none of this: its menu
     // shortcuts use Command, which a shell does not, and copy and paste there
     // are menu shortcuts the terminal must keep.
     if (process.platform !== 'darwin') window?.webContents.setIgnoreMenuShortcuts(focused === true);
@@ -435,16 +442,29 @@ function registerIpc(): void {
   });
   // A window that loads after the download finished still learns of it.
   ipcMain.handle('mj:app-update', () => appUpdate);
+  // The renderer claims any deep link or notification target queued while the
+  // window was launching or reloading, and opens direct delivery for later ones.
+  ipcMain.handle('mj:take-pending-target', () => {
+    rendererReady = true;
+    const target = pendingTarget;
+    pendingTarget = null;
+    return target;
+  });
   ipcMain.on('mj:restart-to-update', () => {
     // Without a question, and opening the app again afterwards.
     if (appUpdate !== null) autoUpdater.quitAndInstall(true, true);
   });
   ipcMain.on('mj:notify', (_event, input: unknown) => {
-    const { title, body, sessionId } = (input ?? {}) as { title?: unknown; body?: unknown; sessionId?: unknown };
-    if (typeof title !== 'string' || typeof body !== 'string' || typeof sessionId !== 'string') return;
+    const { title, body, sessionId, decisionId } = (input ?? {}) as { title?: unknown; body?: unknown; sessionId?: unknown; decisionId?: unknown };
+    const hasDecision = typeof decisionId === 'string' && decisionId.length > 0;
+    const hasSession = typeof sessionId === 'string' && sessionId.length > 0;
+    if (typeof title !== 'string' || typeof body !== 'string' || (!hasDecision && !hasSession)) return;
     if (!Notification.isSupported()) return;
     const notification = new Notification({ title: title.slice(0, 120), body: body.slice(0, 400) });
-    notification.on('click', () => openSession(sessionId));
+    notification.on('click', () => {
+      if (hasDecision) openTarget({ kind: 'priority', tab: 'decisions', decisionId });
+      else if (hasSession) openTarget({ kind: 'session', sessionId });
+    });
     notification.show();
   });
 }
@@ -519,8 +539,8 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.setAsDefaultProtocolClient(DEEP_LINK);
   app.on('second-instance', (_event, argv) => {
-    const id = sessionFromLink(argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
-    if (id) openSession(id);
+    const target = parseDeepLink(argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
+    if (target) openTarget(target);
     else if (window) {
       if (window.isMinimized()) window.restore();
       window.focus();
@@ -528,15 +548,15 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('open-url', (event, url) => {
     event.preventDefault();
-    const id = sessionFromLink(url);
-    if (id) openSession(id);
+    const target = parseDeepLink(url);
+    if (target) openTarget(target);
   });
   app.on('window-all-closed', () => {
     // Sessions run in the daemon and its workers; closing the window stops nothing.
     if (process.platform !== 'darwin') app.quit();
   });
   app.on('activate', () => {
-    if (!window) createWindow();
+    if (ready && !window) createWindow();
   });
 
   void app.whenReady().then(async () => {
@@ -558,10 +578,12 @@ if (!app.requestSingleInstanceLock()) {
     // Before anything is drawn or said: the menus, and what finding the daemon reports.
     await loadLanguage();
     Menu.setApplicationMenu(buildMenu());
-    pendingSession = sessionFromLink(process.argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
+    // Preserve a macOS `open-url` target received before `whenReady` settled.
+    pendingTarget ??= parseDeepLink(process.argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
     // The window opens at once and shows "Connecting…"; finding or starting
     // the daemon must not hold up the first paint.
     void connections.start();
+    ready = true;
     createWindow();
     keepUpdated();
   });

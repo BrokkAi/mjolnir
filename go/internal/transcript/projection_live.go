@@ -31,26 +31,7 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 	}
 	maps.Copy(values, optionValues)
 	effective := core.EffectiveSessionConfigFromOperational(state.Config, state.ConfigOptions)
-	for _, selector := range []struct {
-		canonical string
-		value     *string
-	}{{"model", effective.Model}, {"effort", effective.Effort}} {
-		option := core.FindSessionConfigOption(state.ConfigOptions, selector.canonical)
-		if option == nil {
-			continue
-		}
-		if option.Select != nil {
-			if selector.value != nil {
-				values[string(option.ID)] = *selector.value
-				values[selector.canonical] = *selector.value
-			} else {
-				delete(values, string(option.ID))
-				delete(values, selector.canonical)
-			}
-		} else if value, ok := values[string(option.ID)]; ok {
-			values[selector.canonical] = value
-		}
-	}
+	applyCanonicalConfigSelectors(values, state.ConfigOptions, map[string]*string{"model": effective.Model, "effort": effective.Effort})
 	// CurrentModeUpdate changes the legacy mode without reissuing the option
 	// catalogue. Its accepted value is newer than that catalogue's mode value.
 	if mode, ok := state.Config["mode"]; ok {
@@ -59,6 +40,8 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 		values["mode"] = string(state.Modes.CurrentModeID)
 	}
 	delete(values, core.ProjectionKey)
+	delete(values, core.ModelIdentityProjectionKey)
+	projection.Configuration.ModelIdentity = core.ModelIdentityFromConfigOptions(state.ConfigOptions, effective.Model)
 	delete(values, HandoffStateKey)
 	projection.Configuration.Values = values
 	if state.Goal.Known {

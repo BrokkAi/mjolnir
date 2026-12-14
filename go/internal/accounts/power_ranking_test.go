@@ -295,3 +295,20 @@ func spawnRankingServer(t *testing.T, hits *atomic.Int64, published *powerRankin
 	}()
 	return fmt.Sprintf("http://%s/power-ranking.json", listener.Addr())
 }
+
+func TestHarnessLookupContinuesPastAnUnrelatedEarlierAlias(t *testing.T) {
+	claude := core.HarnessKindClaude.ID()
+	antigravity := core.HarnessKindAntigravity.ID()
+	snapshot := PowerRankingSnapshot{SchemaVersion: 1, Entries: []PowerRankingEntry{
+		{Model: "claude-opus-5", Harness: &antigravity, Effort: powerRankingText("high"), TasksPer200Sub: powerRankingFloat(1)},
+		{Model: "claude-opus-5-5", Harness: &claude, Effort: powerRankingText("high"), TasksPer200Sub: powerRankingFloat(42)},
+	}}
+	if got := snapshot.Lookup("claude-opus-5-5", powerRankingText("high"), core.HarnessKindClaude); got == nil || got.Model != "claude-opus-5-5" || !powerRankingCloseEnough(got.TasksPer200Sub, 42) {
+		t.Fatalf("snapshot lookup = %+v", got)
+	}
+	store := PowerRankingStoreWithURL(t.TempDir(), 1, "http://127.0.0.1:1/power-ranking.json")
+	store.state.ranked = newPowerRankingRanked(snapshot)
+	if got := store.Lookup("claude-opus-5-5", powerRankingText("high"), core.HarnessKindClaude); got == nil || got.Model != "claude-opus-5-5" || !powerRankingCloseEnough(got.TasksPer200Sub, 42) {
+		t.Fatalf("store lookup = %+v", got)
+	}
+}
