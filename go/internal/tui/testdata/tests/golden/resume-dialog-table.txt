@@ -23,16 +23,16 @@
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
-│          │ │                                                                                                               │ │  ── ▁   ▄ ╮
-│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │   machine │
+│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │  ── ▁   ▄ ╮
+│          │                                                                                                                   │   machine │
 │          │                                                                                                                   │  ─────────╯
-│          │                                                                                                                   │  ── ▁   ▄ ╮
-│          │                                                   bifrost-fird                                                    │           │
+│          │                                                   bifrost-fird                                                    │  ── ▁   ▄ ╮
 │          │                                                                                                                   │           │
 │          │   Cancel     Destroy     Resume                                                                                   │           │
 │          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│                                                                                                                                          │
 ╰────────                                                                                                                         ─────────╯
-/ search
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === native import target (140x34) ===
 ╭ Workspa                                                                                                                         ─────────╮
 │ default                                                                                                                                  │
@@ -58,16 +58,16 @@
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
-│          │ │                                                                                                               │ │  ── ▁   ▄ ╮
-│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │   machine │
+│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │  ── ▁   ▄ ╮
+│          │                                                                                                                   │   machine │
 │          │                                                                                                                   │  ─────────╯
-│          │                                                                                                                   │  ── ▁   ▄ ╮
-│          │                                          master · 1.0KB · ~/Projects/hel                                          │           │
+│          │                                          master · 1.0KB · ~/Projects/hel                                          │  ── ▁   ▄ ╮
 │          │                                                                                                                   │           │
 │          │   Cancel     Import                                                                                               │           │
 │          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│                                                                                                                                          │
 ╰────────                                                                                                                         ─────────╯
-/ search
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === stored target after config removal (120x34) ===
 ╭ Worksp                                                                                                        ───────╮
 │ defaul                                                                                                               │
@@ -93,16 +93,16 @@
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
-│         │ │                                                                                              │ │   ▁   ▄ ╮
-│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │  achine │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                 hel · Publication status unknown                                 │         │
+│         │                                 hel · Publication status unknown                                 │   ▁   ▄ ╮
 │         │                                                                                                  │         │
 │         │   Cancel     Destroy     Resume                                                                  │         │
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
 ╰───────                                                                                                        ───────╯
-/ search                                                                                                        lette
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then g sessions · a read · b panes · q detach · u web · : / ? palette
 ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pretty name"]
 === cross-source activity order (140x34) ===
 ╭ Workspa                                                                                                                         ─────────╮
@@ -129,16 +129,16 @@ ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pre
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
-│          │ │                                                                                                               │ │  ── ▁   ▄ ╮
-│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │   machine │
+│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │  ── ▁   ▄ ╮
+│          │                                                                                                                   │   machine │
 │          │                                                                                                                   │  ─────────╯
-│          │                                                                                                                   │  ── ▁   ▄ ╮
-│          │                                         hel · Publication status unknown                                          │           │
+│          │                                         hel · Publication status unknown                                          │  ── ▁   ▄ ╮
 │          │                                                                                                                   │           │
 │          │   Cancel     Destroy     Resume                                                                                   │           │
 │          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│                                                                                                                                          │
 ╰────────                                                                                                                         ─────────╯
-/ search
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === history including older archived records (120x34) ===
 ╭ Worksp                                                                                                        ───────╮
 │ defaul                                                                                                               │
@@ -164,16 +164,16 @@ ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pre
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
-│         │ │                                                                                              │ │   ▁   ▄ ╮
-│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │  achine │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                 hel · Publication status unknown                                 │         │
+│         │                                 hel · Publication status unknown                                 │   ▁   ▄ ╮
 │         │                                                                                                  │         │
 │         │   Cancel     Destroy     Resume                                                                  │         │
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
 ╰───────                                                                                                        ───────╯
-/ search                                                                                                         palette
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 native archive metadata: true
 === native archived conversation (120x34) ===
 ╭ Worksp                                                                                                        ───────╮
@@ -200,16 +200,16 @@ native archive metadata: true
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
-│         │ │                                                                                              │ │   ▁   ▄ ╮
-│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │  achine │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                  master · 1.0KB · ~/Projects/hel                                 │         │
+│         │                                  master · 1.0KB · ~/Projects/hel                                 │   ▁   ▄ ╮
 │         │                                                                                                  │         │
 │         │   Cancel     Import                                                                              │         │
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
 ╰───────                                                                                                        ───────╯
-/ search                                                                                                         palette
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 archive shortcut action: None
 === native archived conversation remains listed (120x34) ===
 ╭ Worksp                                                                                                        ───────╮
@@ -236,16 +236,16 @@ archive shortcut action: None
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
-│         │ │                                                                                              │ │   ▁   ▄ ╮
-│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │  achine │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                  master · 1.0KB · ~/Projects/hel                                 │         │
+│         │                                  master · 1.0KB · ~/Projects/hel                                 │   ▁   ▄ ╮
 │         │                                                                                                  │         │
 │         │   Cancel     Import                                                                              │         │
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
 ╰───────                                                                                                        ───────╯
-/ search                                                                                                         palette
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 d key action: None
 === resume dialog before destroy button (120x34) ===
 ╭ Worksp                                                                                                        ───────╮
@@ -272,16 +272,16 @@ d key action: None
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
-│         │ │                                                                                              │ │   ▁   ▄ ╮
-│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │  achine │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                 hel · Publication status unknown                                 │         │
+│         │                                 hel · Publication status unknown                                 │   ▁   ▄ ╮
 │         │                                                                                                  │         │
 │         │   Cancel     Destroy     Resume                                                                  │         │
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
 ╰───────                                                                                                        ───────╯
-/ search                                                                                                         palette
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 Destroy button action: None
 === destroy confirmation (120x34) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
@@ -338,30 +338,30 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │          │ ☐ User messages only                                                                                              │           │
 │          │                                                                                                                   │           │
 │          │ ╭ Archived sessions · newest first · ? Syncing session index… ──────────────────────────────────────────────────╮ │           │
-│          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
-│          │ │codex-2         localhost/project         Sep 1, 2026     archived bare                                        │ │           │
-│          │ │codex-2         podman                    Sep 1, 2026     archived container                                   │ │           │
-│          │ │codex-2         local/sub                 Sep 1, 2026     archived nested                                      │ │           │
-│          │ │codex-2         was-a-target              Sep 1, 2026     archived retired                                     │ │           │
+│          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            ▐ │           │
+│          │ │codex-2         localhost/project         Sep 1, 2026     archived bare                                        ▐ │           │
+│          │ │codex-2         podman                    Sep 1, 2026     archived container                                   ▐ │           │
+│          │ │codex-2         local/sub                 Sep 1, 2026     archived nested                                      ▐ │           │
+│          │ │codex-2         was-a-target              Sep 1, 2026     archived retired                                     ▐ │           │
 │          │ │mjolnir         local/project             Sep 1, 2026     archived untagged                                    │ │           │
-│          │ │codex-2         localhost/project         Sep 1, 2026     archived worktree                                    │ │           │
 │          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │           │
 │          │                                                                                                                   │           │
 │          │ ╭ Archived transcript ──────────────────────────────────────────────────────────────────────────────────────────╮ │           │
 │          │ │Loading the archived transcript…                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
 │          │ │                                                                                                               │ │  ─────────╮
-│          │ │                                                                                                               │ │           │
 │          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │           │
+│          │                                                                                                                   │           │
 │          │                                                                                                                   │  ─────────╯
-│          │                                                                                                                   │  ── ▁   ▄ ╮
-│          │                                  archived · 7 messages · the last thing it said                                   │   machine │
-│          │                                                                                                                   │  ─────────╯
-│          │   Cancel     Restore                                                                                              │  ── ▁   ▄ ╮
-│          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│          │                                  archived · 7 messages · the last thing it said                                   │  ── ▁   ▄ ╮
+│          │                                                                                                                   │   machine │
+│          │   Cancel     Restore                                                                                              │  ─────────╯
+│          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ── ▁   ▄ ╮
 │                                                                                                                                          │
 │                                                                                                                                          │
+│                                            ││OPENAI                                                                                      │
 │                                            ││ + 2 refreshing…                                                                            │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
@@ -390,16 +390,16 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
-│         │ │                                                                                              │ │   ▁   ▄ ╮
-│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │  achine │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                 hel · Publication status unknown                                 │         │
+│         │                                 hel · Publication status unknown                                 │   ▁   ▄ ╮
 │         │                                                                                                  │         │
 │         │   Cancel     Destroy     Resume                                                                  │         │
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
 ╰───────                                                                                                        ───────╯
-/ search                                                                                                         palette
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === Import tab (120x34) ===
 ╭ Worksp                                                                                                        ───────╮
 │ defaul                                                                                                               │
@@ -425,16 +425,16 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
-│         │ │                                                                                              │ │   ▁   ▄ ╮
-│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │  achine │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                  master · 1.0KB · ~/Projects/hel                                 │         │
+│         │                                  master · 1.0KB · ~/Projects/hel                                 │   ▁   ▄ ╮
 │         │                                                                                                  │         │
 │         │   Cancel     Import                                                                              │         │
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
 ╰───────                                                                                                        ───────╯
-/ search                                                                                                         palette
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === Left returns to Hel (120x34) ===
 ╭ Worksp                                                                                                        ───────╮
 │ defaul                                                                                                               │
@@ -460,16 +460,16 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
-│         │ │                                                                                              │ │   ▁   ▄ ╮
-│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │  achine │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                 hel · Publication status unknown                                 │         │
+│         │                                 hel · Publication status unknown                                 │   ▁   ▄ ╮
 │         │                                                                                                  │         │
 │         │   Cancel     Destroy     Resume                                                                  │         │
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
 ╰───────                                                                                                        ───────╯
-/ search                                                                                                         palette
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === mirror-only recovery (120x34) ===
 ╭ Worksp                                                                                                        ───────╮
 │ defaul                                                                                                               │
@@ -495,16 +495,16 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
-│         │ │                                                                                              │ │   ▁   ▄ ╮
-│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │  achine │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                 hel · Publication status unknown                                 │         │
+│         │                                 hel · Publication status unknown                                 │   ▁   ▄ ╮
 │         │                                                                                                  │         │
 │         │   Cancel     Destroy     Resume                                                                  │         │
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
 ╰───────                                                                                                        ───────╯
-/ search                                                                                                         palette
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === select resumable Hel row (120x34) ===
 ╭ Worksp                                                                                                        ───────╮
 │ defaul                                                                                                               │
@@ -530,16 +530,16 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
-│         │ │                                                                                              │ │   ▁   ▄ ╮
-│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │  achine │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                 hel · Publication status unknown                                 │         │
+│         │                                 hel · Publication status unknown                                 │   ▁   ▄ ╮
 │         │                                                                                                  │         │
 │         │   Cancel     Destroy     Resume                                                                  │         │
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
 ╰───────                                                                                                        ───────╯
-/ search                                                                                                         palette
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 resume selection action: None
 mode after selecting Hel row: "Resume wizard"
 === resume wizard (120x34) ===
@@ -602,16 +602,16 @@ mode after selecting Hel row: "Resume wizard"
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
-│         │ │                                                                                              │ │   ▁   ▄ ╮
-│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │  achine │
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                  master · 1.0KB · ~/Projects/hel                                 │         │
+│         │                                  master · 1.0KB · ~/Projects/hel                                 │   ▁   ▄ ╮
 │         │                                                                                                  │         │
 │         │   Cancel     Import                                                                              │         │
 │         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
 ╰───────                                                                                                        ───────╯
-/ search                                                                                                         palette
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 native import action: ImportSession { profile_id: "codex-1", native_session_id: "native-2", display_title: "Native" }
 === dashboard after importing native row (120x34) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
@@ -676,16 +676,16 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
 │         │ │                                                                                              │ │  ───────╮
-│         │ │                                                                                              │ │         │
 │         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │         │
+│         │                                                                                                  │         │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                 hel · Publication status unknown                                 │  achine │
-│         │                                                                                                  │  ───────╯
-│         │   Cancel     Open                                                                                │   ▁   ▄ ╮
-│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│         │                                 hel · Publication status unknown                                 │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
+│         │   Cancel     Open                                                                                │  ───────╯
+│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯   ▁   ▄ ╮
 │                                                                                                                      │
 │                                                                                                                      │
+│                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
@@ -717,16 +717,16 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
 │         │ │                                                                                              │ │  ───────╮
-│         │ │                                                                                              │ │         │
 │         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │         │
+│         │                                                                                                  │         │
 │         │                                                                                                  │  ───────╯
 │         │                                                                                                  │   ▁   ▄ ╮
 │         │                                                                                                  │  achine │
-│         │                                                                                                  │  ───────╯
-│         │   Cancel     Restore                                                                             │   ▁   ▄ ╮
-│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│         │   Cancel     Restore                                                                             │  ───────╯
+│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯   ▁   ▄ ╮
 │                                                                                                                      │
 │                                                                                                                      │
+│                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
@@ -763,16 +763,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
 │         │ │                                                                                              │ │  ───────╮
-│         │ │                                                                                              │ │         │
 │         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │         │
+│         │                                                                                                  │         │
 │         │                                                                                                  │  ───────╯
-│         │                                                                                                  │   ▁   ▄ ╮
-│         │                                 hel · Publication status unknown                                 │  achine │
-│         │                                                                                                  │  ───────╯
-│         │   Cancel     Open                                                                                │   ▁   ▄ ╮
-│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│         │                                 hel · Publication status unknown                                 │   ▁   ▄ ╮
+│         │                                                                                                  │  achine │
+│         │   Cancel     Open                                                                                │  ───────╯
+│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯   ▁   ▄ ╮
 │                                                                                                                      │
 │                                                                                                                      │
+│                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
@@ -804,16 +804,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
 │         │ │                                                                                              │ │  ───────╮
-│         │ │                                                                                              │ │         │
 │         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │         │
+│         │                                                                                                  │         │
 │         │                                                                                                  │  ───────╯
 │         │                                                                                                  │   ▁   ▄ ╮
 │         │                                                                                                  │  achine │
-│         │                                                                                                  │  ───────╯
-│         │   Cancel     Destroy     Resume                                                                  │   ▁   ▄ ╮
-│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│         │   Cancel     Destroy     Resume                                                                  │  ───────╯
+│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯   ▁   ▄ ╮
 │                                                                                                                      │
 │                                                                                                                      │
+│                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
@@ -845,16 +845,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │  ───────╯
 │         │ │                                                                                              │ │  ───────╮
-│         │ │                                                                                              │ │         │
 │         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │         │
+│         │                                                                                                  │         │
 │         │                                                                                                  │  ───────╯
 │         │                                                                                                  │   ▁   ▄ ╮
 │         │                                                                                                  │  achine │
-│         │                                                                                                  │  ───────╯
-│         │   Cancel     Open                                                                                │   ▁   ▄ ╮
-│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│         │   Cancel     Open                                                                                │  ───────╯
+│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯   ▁   ▄ ╮
 │                                                                                                                      │
 │                                                                                                                      │
+│                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
@@ -883,16 +883,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
-│          │ │                                                                                                               │ │  ── ▁   ▄ ╮
-│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │   machine │
+│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │  ── ▁   ▄ ╮
+│          │                                                                                                                   │   machine │
 │          │                                                                                                                   │  ─────────╯
 │          │                                                                                                                   │  ── ▁   ▄ ╮
 │          │                                                                                                                   │           │
-│          │                                                                                                                   │           │
 │          │   Cancel     Open                                                                                                 │           │
 │          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│                                                                                                                                          │
 ╰────────                                                                                                                         ─────────╯
-/ search
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === narrow session index sync progress (80x34) ===
 ╭ Wo                                                                       ────╮
 │ de                                                                           │
@@ -918,16 +918,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │   or │
 ╰───  │ │                                                             │ │  ────╯
-╭ Ta  │ │                                                             │ │    ▄ ╮
-│  H  │ ╰─────────────────────────────────────────────────────────────╯ │  ine │
+╭ Ta  │ ╰─────────────────────────────────────────────────────────────╯ │    ▄ ╮
+│  H  │                                                                 │  ine │
 ╰───  │                                                                 │  ────╯
 ╭ Pr  │                                                                 │    ▄ ╮
 │ANT  │                                                                 │      │
-│ +   │                                                                 │      │
-│OPE  │   Cancel     Open                                               │      │
-│ +   ╰─────────────────────────────────────────────────────────────────╯      │
+│ +   │   Cancel     Open                                               │      │
+│OPE  ╰─────────────────────────────────────────────────────────────────╯      │
+│ +                                                                            │
 ╰───                                                                       ────╯
-/ se                                                                       te
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === session index sync failure (140x34) ===
 ╭ Workspa                                                                                                                         ─────────╮
 │ default                                                                                                                                  │
@@ -953,16 +953,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
-│          │ │                                                                                                               │ │  ── ▁   ▄ ╮
-│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │   machine │
+│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │  ── ▁   ▄ ╮
+│          │                                                                                                                   │   machine │
 │          │                                                                                                                   │  ─────────╯
 │          │                                                                                                                   │  ── ▁   ▄ ╮
 │          │                                                                                                                   │           │
-│          │                                                                                                                   │           │
 │          │   Cancel     Open                                                                                                 │           │
 │          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│                                                                                                                                          │
 ╰────────                                                                                                                         ─────────╯
-/ search
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === narrow session index sync failure (80x34) ===
 ╭ Wo                                                                       ────╮
 │ de                                                                           │
@@ -988,16 +988,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │   or │
 ╰───  │ │                                                             │ │  ────╯
-╭ Ta  │ │                                                             │ │    ▄ ╮
-│  H  │ ╰─────────────────────────────────────────────────────────────╯ │  ine │
+╭ Ta  │ ╰─────────────────────────────────────────────────────────────╯ │    ▄ ╮
+│  H  │                                                                 │  ine │
 ╰───  │                                                                 │  ────╯
 ╭ Pr  │                                                                 │    ▄ ╮
 │ANT  │                                                                 │      │
-│ +   │                                                                 │      │
-│OPE  │   Cancel     Open                                               │      │
-│ +   ╰─────────────────────────────────────────────────────────────────╯      │
+│ +   │   Cancel     Open                                               │      │
+│OPE  ╰─────────────────────────────────────────────────────────────────╯      │
+│ +                                                                            │
 ╰───                                                                       ────╯
-/ se                                                                       te
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Hel history loading with sync progress (140x34) ===
 ╭ Workspa                                                                                                                         ─────────╮
 │ default                                                                                                                                  │
@@ -1023,16 +1023,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
-│          │ │                                                                                                               │ │  ── ▁   ▄ ╮
-│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │   machine │
+│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │  ── ▁   ▄ ╮
+│          │                                                                                                                   │   machine │
 │          │                                                                                                                   │  ─────────╯
 │          │                                                                                                                   │  ── ▁   ▄ ╮
 │          │                                                                                                                   │           │
-│          │                                                                                                                   │           │
 │          │   Cancel     Destroy     Resume                                                                                   │           │
 │          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│                                                                                                                                          │
 ╰────────                                                                                                                         ─────────╯
-/ search
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === Hel history failure with sync failure (140x34) ===
 ╭ Workspa                                                                                                                         ─────────╮
 │ default                                                                                                                                  │
@@ -1058,16 +1058,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
-│          │ │                                                                                                               │ │  ── ▁   ▄ ╮
-│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │   machine │
+│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │  ── ▁   ▄ ╮
+│          │                                                                                                                   │   machine │
 │          │                                                                                                                   │  ─────────╯
 │          │                                                                                                                   │  ── ▁   ▄ ╮
 │          │                                                                                                                   │           │
-│          │                                                                                                                   │           │
 │          │   Cancel     Destroy     Resume                                                                                   │           │
 │          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│                                                                                                                                          │
 ╰────────                                                                                                                         ─────────╯
-/ search
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === Hel compact history and sync failures (80x34) ===
 ╭ Wo                                                                       ────╮
 │ de                                                                           │
@@ -1093,16 +1093,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │   or │
 ╰───  │ │                                                             │ │  ────╯
-╭ Ta  │ │                                                             │ │    ▄ ╮
-│  H  │ ╰─────────────────────────────────────────────────────────────╯ │  ine │
+╭ Ta  │ ╰─────────────────────────────────────────────────────────────╯ │    ▄ ╮
+│  H  │                                                                 │  ine │
 ╰───  │                                                                 │  ────╯
 ╭ Pr  │                                                                 │    ▄ ╮
 │ANT  │                                                                 │      │
-│ +   │                                                                 │      │
-│OPE  │   Cancel     Destroy     Resume                                 │      │
-│ +   ╰─────────────────────────────────────────────────────────────────╯      │
+│ +   │   Cancel     Destroy     Resume                                 │      │
+│OPE  ╰─────────────────────────────────────────────────────────────────╯      │
+│ +                                                                            │
 ╰───                                                                       ────╯
-/ se                                                                       te
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Hel history loading during final search (80x34) ===
 ╭ Wo                                                                       ────╮
 │ de                                                                           │
@@ -1128,16 +1128,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │   or │
 ╰───  │ │                                                             │ │  ────╯
-╭ Ta  │ │                                                             │ │    ▄ ╮
-│  H  │ ╰─────────────────────────────────────────────────────────────╯ │  ine │
+╭ Ta  │ ╰─────────────────────────────────────────────────────────────╯ │    ▄ ╮
+│  H  │                                                                 │  ine │
 ╰───  │                                                                 │  ────╯
 ╭ Pr  │                                                                 │    ▄ ╮
 │ANT  │                                                                 │      │
-│ +   │                                                                 │      │
-│OPE  │   Cancel     Destroy     Resume                                 │      │
-│ +   ╰─────────────────────────────────────────────────────────────────╯      │
+│ +   │   Cancel     Destroy     Resume                                 │      │
+│OPE  ╰─────────────────────────────────────────────────────────────────╯      │
+│ +                                                                            │
 ╰───                                                                       ────╯
-/ se                                                                       te
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Hel history failure during final search (80x34) ===
 ╭ Wo                                                                       ────╮
 │ de                                                                           │
@@ -1163,16 +1163,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │   or │
 ╰───  │ │                                                             │ │  ────╯
-╭ Ta  │ │                                                             │ │    ▄ ╮
-│  H  │ ╰─────────────────────────────────────────────────────────────╯ │  ine │
+╭ Ta  │ ╰─────────────────────────────────────────────────────────────╯ │    ▄ ╮
+│  H  │                                                                 │  ine │
 ╰───  │                                                                 │  ────╯
 ╭ Pr  │                                                                 │    ▄ ╮
 │ANT  │                                                                 │      │
-│ +   │                                                                 │      │
-│OPE  │   Cancel     Destroy     Resume                                 │      │
-│ +   ╰─────────────────────────────────────────────────────────────────╯      │
+│ +   │   Cancel     Destroy     Resume                                 │      │
+│OPE  ╰─────────────────────────────────────────────────────────────────╯      │
+│ +                                                                            │
 ╰───                                                                       ────╯
-/ se                                                                       te
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Import history loading with sync progress (140x34) ===
 ╭ Workspa                                                                                                                         ─────────╮
 │ default                                                                                                                                  │
@@ -1198,16 +1198,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
-│          │ │                                                                                                               │ │  ── ▁   ▄ ╮
-│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │   machine │
+│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │  ── ▁   ▄ ╮
+│          │                                                                                                                   │   machine │
 │          │                                                                                                                   │  ─────────╯
 │          │                                                                                                                   │  ── ▁   ▄ ╮
 │          │                                                                                                                   │           │
-│          │                                                                                                                   │           │
 │          │   Cancel     Import                                                                                               │           │
 │          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│                                                                                                                                          │
 ╰────────                                                                                                                         ─────────╯
-/ search
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === Import history failure with sync failure (140x34) ===
 ╭ Workspa                                                                                                                         ─────────╮
 │ default                                                                                                                                  │
@@ -1233,16 +1233,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
-│          │ │                                                                                                               │ │  ── ▁   ▄ ╮
-│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │   machine │
+│          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │  ── ▁   ▄ ╮
+│          │                                                                                                                   │   machine │
 │          │                                                                                                                   │  ─────────╯
 │          │                                                                                                                   │  ── ▁   ▄ ╮
 │          │                                                                                                                   │           │
-│          │                                                                                                                   │           │
 │          │   Cancel     Import                                                                                               │           │
 │          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│                                                                                                                                          │
 ╰────────                                                                                                                         ─────────╯
-/ search
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === Import compact history and sync failures (80x34) ===
 ╭ Wo                                                                       ────╮
 │ de                                                                           │
@@ -1268,16 +1268,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │   or │
 ╰───  │ │                                                             │ │  ────╯
-╭ Ta  │ │                                                             │ │    ▄ ╮
-│  H  │ ╰─────────────────────────────────────────────────────────────╯ │  ine │
+╭ Ta  │ ╰─────────────────────────────────────────────────────────────╯ │    ▄ ╮
+│  H  │                                                                 │  ine │
 ╰───  │                                                                 │  ────╯
 ╭ Pr  │                                                                 │    ▄ ╮
 │ANT  │                                                                 │      │
-│ +   │                                                                 │      │
-│OPE  │   Cancel     Import                                             │      │
-│ +   ╰─────────────────────────────────────────────────────────────────╯      │
+│ +   │   Cancel     Import                                             │      │
+│OPE  ╰─────────────────────────────────────────────────────────────────╯      │
+│ +                                                                            │
 ╰───                                                                       ────╯
-/ se                                                                       te
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Import history loading during final search (80x34) ===
 ╭ Wo                                                                       ────╮
 │ de                                                                           │
@@ -1303,16 +1303,16 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │   or │
 ╰───  │ │                                                             │ │  ────╯
-╭ Ta  │ │                                                             │ │    ▄ ╮
-│  H  │ ╰─────────────────────────────────────────────────────────────╯ │  ine │
+╭ Ta  │ ╰─────────────────────────────────────────────────────────────╯ │    ▄ ╮
+│  H  │                                                                 │  ine │
 ╰───  │                                                                 │  ────╯
 ╭ Pr  │                                                                 │    ▄ ╮
 │ANT  │                                                                 │      │
-│ +   │                                                                 │      │
-│OPE  │   Cancel     Import                                             │      │
-│ +   ╰─────────────────────────────────────────────────────────────────╯      │
+│ +   │   Cancel     Import                                             │      │
+│OPE  ╰─────────────────────────────────────────────────────────────────╯      │
+│ +                                                                            │
 ╰───                                                                       ────╯
-/ se                                                                       te
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Import history failure during final search (80x34) ===
 ╭ Wo                                                                       ────╮
 │ de                                                                           │
@@ -1338,13 +1338,13 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │   or │
 ╰───  │ │                                                             │ │  ────╯
-╭ Ta  │ │                                                             │ │    ▄ ╮
-│  H  │ ╰─────────────────────────────────────────────────────────────╯ │  ine │
+╭ Ta  │ ╰─────────────────────────────────────────────────────────────╯ │    ▄ ╮
+│  H  │                                                                 │  ine │
 ╰───  │                                                                 │  ────╯
 ╭ Pr  │                                                                 │    ▄ ╮
 │ANT  │                                                                 │      │
-│ +   │                                                                 │      │
-│OPE  │   Cancel     Import                                             │      │
-│ +   ╰─────────────────────────────────────────────────────────────────╯      │
+│ +   │   Cancel     Import                                             │      │
+│OPE  ╰─────────────────────────────────────────────────────────────────╯      │
+│ +                                                                            │
 ╰───                                                                       ────╯
-/ se                                                                       te
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette

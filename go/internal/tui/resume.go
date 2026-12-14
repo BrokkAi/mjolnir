@@ -2915,13 +2915,13 @@ const (
 	// terminal is tall enough.
 	listMinimumRows = 5
 	// resumeFixedRows is the rows every band but the list and the preview
-	// takes: tabs, search, the user-only checkbox, footer and the five gaps
-	// between them and the preview.
-	resumeFixedRows = 12
+	// takes: tabs, search, the user-only checkbox directly under it, footer
+	// and the four gaps between them and the preview.
+	resumeFixedRows = 11
 	// resumeDialogHeight is the dialog's requested height: the full list, the
 	// preview's minimum and the fixed bands, plus the dialog border and
 	// padding.
-	resumeDialogHeight = 30
+	resumeDialogHeight = 29
 )
 
 // resumeBands is the dialog body split into its bands: tabs, search, the
