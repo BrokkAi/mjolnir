@@ -581,7 +581,7 @@ func (c *Controller) SettleSupersededMoveForClose(ctx context.Context, sessionAd
 		}
 		c.State.Sessions.Insert(sessionID, stopped)
 		if settlement.IsSuspendLike() {
-			c.deleteSessionKeepS3BestEffort(ctx, sessionID, executor, "suspend")
+			c.DeleteSessionKeepS3BestEffort(ctx, sessionID, executor, "suspend")
 		}
 	}
 	// Source ownership and the Move's resolution became durable together.

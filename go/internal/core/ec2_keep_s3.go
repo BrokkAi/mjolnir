@@ -2,9 +2,49 @@ package core
 
 import (
 	"errors"
+	"math"
 	"net"
+	"path"
 	"strings"
+	"unicode/utf8"
 )
+
+type KeepS3ManifestEntry struct {
+	Path   string
+	Size   uint64
+	SHA256 string
+}
+
+func ValidateKeepS3ManifestPath(p string) bool {
+	return utf8.ValidString(p) && p != "" && p != "." && p != ".." && !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\\x00") && path.Clean(p) == p
+}
+
+func ValidateKeepS3ManifestEntries(entries []KeepS3ManifestEntry) error {
+	paths := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if !ValidateKeepS3ManifestPath(e.Path) {
+			return errors.New("invalid keep path")
+		}
+		if paths[e.Path] {
+			return errors.New("duplicate keep path")
+		}
+		if e.Size >= math.MaxInt64 {
+			return errors.New("keep file too large")
+		}
+		if !IsLowerHexSha256(e.SHA256) {
+			return errors.New("invalid keep hash")
+		}
+		paths[e.Path] = true
+	}
+	for p := range paths {
+		for parent := path.Dir(p); parent != "."; parent = path.Dir(parent) {
+			if paths[parent] {
+				return errors.New("colliding keep paths")
+			}
+		}
+	}
+	return nil
+}
 
 type Ec2KeepS3Policy struct {
 	Enabled         bool

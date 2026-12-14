@@ -556,6 +556,7 @@ type fakeKeepS3Relay struct {
 	uploads        []core.RelayRequestKeepS3Upload
 	httpClient     *http.Client
 	unstable       map[string]bool
+	extraScanned   []core.KeepS3ScannedFile
 	failPath       string
 	requestError   error
 	afterUpload    func()
@@ -584,6 +585,8 @@ func (r *fakeKeepS3Relay) scanned() []core.KeepS3ScannedFile {
 		}
 		files = append(files, item)
 	}
+	files = append(files, r.extraScanned...)
+	slices.SortFunc(files, func(a, b core.KeepS3ScannedFile) int { return strings.Compare(a.Path, b.Path) })
 	return files
 }
 
@@ -918,7 +921,7 @@ func TestEc2KeepS3ChangedMultipartUploadAbortsAndKeepsPreviousManifest(t *testin
 	if f == nil {
 		return
 	}
-	old := store.KeepS3ManifestFile{Path: "large", Size: 3, MtimeNs: 1, Inode: 7, SHA256: "old", ETag: "old"}
+	old := store.KeepS3ManifestFile{Path: "large", Size: 3, MtimeNs: 1, Inode: 7, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("old"))), ETag: "old"}
 	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{old}}, UpdatedAtMs: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -936,7 +939,7 @@ func TestEc2KeepS3ChangedMultipartUploadAbortsAndKeepsPreviousManifest(t *testin
 		t.Fatal("changed multipart upload was completed")
 	}
 	saved, err := store.LoadSessionKeepS3(f.session.ID)
-	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].SHA256 != "old" {
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte("old"))) {
 		t.Fatalf("previous manifest was not retained: %+v %v", saved, err)
 	}
 }
@@ -1035,7 +1038,7 @@ func TestEc2KeepS3DeleteAbortsUploadsAndMoveCleanupPreservesOnlySameDestination(
 	}
 	f.fake.addUpload(f.bucket, "incomplete-1", testKeepS3Key(prefix, []byte("large-1")))
 	f.fake.addUpload(f.bucket, "incomplete-2", testKeepS3Key(prefix, []byte("large-2")))
-	manifest := store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "file-0", Size: 4, SHA256: "hash"}}}
+	manifest := store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "file-0", Size: 4, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("hash")))}}}
 	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: prefix, Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: manifest, UpdatedAtMs: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -1045,7 +1048,7 @@ func TestEc2KeepS3DeleteAbortsUploadsAndMoveCleanupPreservesOnlySameDestination(
 	if f.credentialExports != 0 || len(f.fake.snapshotBucket(f.bucket).objects) != 3 {
 		t.Fatal("same-destination Move deleted or contacted S3")
 	}
-	f.controller.deleteSessionKeepS3BestEffort(t.Context(), f.session.ID, nil, "suspend")
+	f.controller.DeleteSessionKeepS3BestEffort(t.Context(), f.session.ID, nil, "suspend")
 	bucket := f.fake.snapshotBucket(f.bucket)
 	if len(bucket.objects) != 0 || len(bucket.uploads) != 0 {
 		t.Fatalf("cleanup left objects=%d uploads=%d", len(bucket.objects), len(bucket.uploads))
@@ -1066,7 +1069,7 @@ func TestEc2KeepS3SpotLossLeavesSavedPrefixIntact(t *testing.T) {
 	}
 	f.fake.createBucket(f.bucket)
 	f.fake.putObject(f.bucket, testKeepS3Key(f.session.ID+"/", []byte("retained")), []byte("retained"))
-	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "evidence", Size: 8, SHA256: "hash"}}}, UpdatedAtMs: 1}); err != nil {
+	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "evidence", Size: 8, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("hash")))}}}, UpdatedAtMs: 1}); err != nil {
 		t.Fatal(err)
 	}
 	// Spot fencing performs no intentional keep cleanup; only Resume may pull it.
@@ -1081,7 +1084,7 @@ func TestEc2KeepS3ChangedSinglePutKeepsPreviousManifest(t *testing.T) {
 	if f == nil {
 		return
 	}
-	old := store.KeepS3ManifestFile{Path: "small", Size: 3, SHA256: "old", ETag: "old"}
+	old := store.KeepS3ManifestFile{Path: "small", Size: 3, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("old"))), ETag: "old"}
 	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{old}}, UpdatedAtMs: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -1092,7 +1095,7 @@ func TestEc2KeepS3ChangedSinglePutKeepsPreviousManifest(t *testing.T) {
 		t.Fatal("expected retry error")
 	}
 	saved, err := store.LoadSessionKeepS3(f.session.ID)
-	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].SHA256 != "old" {
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte("old"))) {
 		t.Fatalf("previous manifest was not retained: %+v %v", saved, err)
 	}
 }
@@ -1106,7 +1109,7 @@ func TestEc2KeepS3MoveToDifferentDestinationCleanup(t *testing.T) {
 			}
 			f.fake.createBucket(f.bucket)
 			f.fake.putObject(f.bucket, testKeepS3Key(f.session.ID+"/", []byte("old")), []byte("old"))
-			if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "evidence", Size: 3, SHA256: "hash"}}}, UpdatedAtMs: 1}); err != nil {
+			if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "evidence", Size: 3, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("hash")))}}}, UpdatedAtMs: 1}); err != nil {
 				t.Fatal(err)
 			}
 			if destination == "different-bucket" {
@@ -1153,7 +1156,7 @@ func TestEc2KeepS3ChangedUploadToNewDestinationPreservesOldManifest(t *testing.T
 	oldBucket := "old-keep-bucket"
 	f.fake.createBucket(oldBucket)
 	f.fake.putObject(oldBucket, testKeepS3Key("old/", []byte("old")), []byte("old"))
-	saved := &store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: oldBucket, Prefix: "old/", Region: fakeKeepS3Region, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "session", Size: 3, SHA256: "old"}}}, UpdatedAtMs: 1}
+	saved := &store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: oldBucket, Prefix: "old/", Region: fakeKeepS3Region, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "session", Size: 3, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("old")))}}}, UpdatedAtMs: 1}
 	if err := store.SaveSessionKeepS3(saved); err != nil {
 		t.Fatal(err)
 	}
@@ -1175,7 +1178,7 @@ func TestEc2KeepS3DeleteFailureRetainsDurableRecord(t *testing.T) {
 	}
 	f.fake.createBucket(f.bucket)
 	f.fake.putObject(f.bucket, testKeepS3Key(f.session.ID+"/", []byte("old")), []byte("old"))
-	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "evidence", Size: 3, SHA256: "hash"}}}, UpdatedAtMs: 1}); err != nil {
+	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "evidence", Size: 3, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("hash")))}}}, UpdatedAtMs: 1}); err != nil {
 		t.Fatal(err)
 	}
 	f.fake.list500 = true
@@ -1185,7 +1188,7 @@ func TestEc2KeepS3DeleteFailureRetainsDurableRecord(t *testing.T) {
 	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved == nil {
 		t.Fatalf("failed cleanup removed durable row: %+v %v", saved, err)
 	}
-	f.controller.deleteSessionKeepS3BestEffort(t.Context(), f.session.ID, nil, "suspend")
+	f.controller.DeleteSessionKeepS3BestEffort(t.Context(), f.session.ID, nil, "suspend")
 	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved == nil || len(saved.Manifest.Files) != 0 {
 		t.Fatalf("suspend cleanup record: %+v %v", saved, err)
 	}
@@ -2511,5 +2514,135 @@ func TestEc2KeepS3BucketSetupLockCancellation(t *testing.T) {
 	cancel()
 	if _, err := lockDefaultKeepBucket(ctx, key); !errors.Is(err, context.Canceled) {
 		t.Fatalf("lock cancellation: %v", err)
+	}
+}
+
+func TestEc2KeepS3RejectsCrossPageManifestCollision(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["original"] = []byte("old")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(f.relay.data, "original")
+	f.relay.data["reports"] = []byte("one")
+	f.relay.data["reports-old"] = []byte("two")
+	f.relay.data["reports/latest.txt"] = []byte("three")
+	f.relay.scanLimit = 1
+	if err := f.sync(t); err == nil {
+		t.Fatal("accepted colliding manifest")
+	}
+	after, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || after == nil || !slices.Equal(after.Manifest.Files, before.Manifest.Files) || !after.Manifest.PrunePending {
+		t.Fatalf("prior snapshot changed: %+v %v", after, err)
+	}
+	delete(f.relay.data, "reports")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	after, err = store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || after == nil || len(after.Manifest.Files) != 2 || after.Manifest.PrunePending {
+		t.Fatalf("clean rescan %+v %v", after, err)
+	}
+}
+
+func TestEc2KeepS3UnreadableEntries(t *testing.T) {
+	for _, scenario := range []string{"sibling and deletion", "new only", "protected switch", "unrelated switch", "retire deleted"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			if scenario != "new only" {
+				f.relay.data["a/old"] = []byte("old")
+				f.relay.data["deleted"] = []byte("deleted")
+				if err := f.sync(t); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.relay.extraScanned = []core.KeepS3ScannedFile{{Path: "a/", Unreadable: true}}
+			switch scenario {
+			case "sibling and deletion":
+				delete(f.relay.data, "a/old")
+				delete(f.relay.data, "deleted")
+				f.relay.data["readable"] = []byte("new")
+			case "new only":
+				f.relay.extraScanned = []core.KeepS3ScannedFile{{Path: "new", Unreadable: true}}
+			case "protected switch":
+				delete(f.relay.data, "a/old")
+				delete(f.relay.data, "deleted")
+				f.fake.createBucket("other")
+				loc := "s3://other/prefix"
+				f.template.ContainerTemplate.KeepBucket = &loc
+				f.controller.Config.Targets["spot"] = f.template
+			case "unrelated switch":
+				f.relay.extraScanned = []core.KeepS3ScannedFile{{Path: "new", Unreadable: true}}
+				f.fake.createBucket("other")
+				loc := "s3://other/prefix"
+				f.template.ContainerTemplate.KeepBucket = &loc
+				f.controller.Config.Targets["spot"] = f.template
+			case "retire deleted":
+				delete(f.relay.data, "a/old")
+				delete(f.relay.data, "deleted")
+				f.relay.extraScanned = []core.KeepS3ScannedFile{{Path: "new", Unreadable: true}}
+			}
+			calls := f.fake.callCount()
+			if err := f.sync(t); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := store.LoadSessionKeepS3(f.session.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "new only":
+				if saved != nil || f.fake.callCount() != calls {
+					t.Fatal("unreadable new file contacted AWS")
+				}
+			case "protected switch":
+				if saved == nil || saved.Bucket != f.bucket || f.fake.callCount() != calls {
+					t.Fatalf("old snapshot not retained %+v", saved)
+				}
+			case "unrelated switch":
+				if saved == nil || saved.Bucket != "other" {
+					t.Fatalf("switch not promoted %+v", saved)
+				}
+			case "retire deleted":
+				if saved != nil {
+					t.Fatalf("removed snapshot retained %+v", saved)
+				}
+			case "sibling and deletion":
+				if saved == nil || len(saved.Manifest.Files) != 2 || saved.Manifest.Files[0].Path != "a/old" || saved.Manifest.Files[1].Path != "readable" {
+					t.Fatalf("incorrect manifest %+v", saved)
+				}
+				if _, ok := f.fake.snapshotBucket(f.bucket).objects[testKeepS3Key(f.session.ID+"/", []byte("deleted"))]; ok {
+					t.Fatal("deleted blob retained")
+				}
+			}
+		})
+	}
+}
+
+func TestEc2KeepS3RejectsMalformedScanBeforeAWS(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.extraScanned = []core.KeepS3ScannedFile{{Path: "file", Size: 1, SHA256: "../../bad"}}
+	if err := f.sync(t); err == nil {
+		t.Fatal("accepted invalid hash")
+	}
+	if f.fake.callCount() != 0 || f.credentialExports != 0 {
+		t.Fatal("invalid scan reached AWS")
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved != nil {
+		t.Fatalf("record %+v %v", saved, err)
 	}
 }

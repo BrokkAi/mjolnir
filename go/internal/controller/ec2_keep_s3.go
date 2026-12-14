@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -196,6 +197,16 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		}
 		cursor := after
 		for _, file := range page.Files {
+			pathText := file.Path
+			if file.Unreadable && strings.HasSuffix(pathText, "/") {
+				pathText = strings.TrimSuffix(pathText, "/")
+			}
+			if !core.ValidateKeepS3ManifestPath(pathText) || (file.Unreadable && file.Unstable) {
+				return errors.New("invalid keep scan path")
+			}
+			if !file.Unreadable && !file.Unstable && (file.Size >= math.MaxInt64 || !core.IsLowerHexSha256(file.SHA256)) {
+				return errors.New("invalid keep scan metadata")
+			}
 			if file.Path <= cursor {
 				return errors.New("keep S3 scan did not advance")
 			}
@@ -221,18 +232,56 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	}
 	stableFiles := make([]core.KeepS3ScannedFile, 0, len(scanned.Files))
 	unstablePaths := map[string]bool{}
+	unreadableFiles := map[string]bool{}
+	var unreadableDirs []string
 	for _, file := range scanned.Files {
-		if file.Unstable {
+		switch {
+		case file.Unreadable:
+			if strings.HasSuffix(file.Path, "/") {
+				unreadableDirs = append(unreadableDirs, file.Path)
+			} else {
+				unreadableFiles[file.Path] = true
+			}
+		case file.Unstable:
 			unstablePaths[file.Path] = true
-		} else {
+		default:
 			stableFiles = append(stableFiles, file)
 		}
 	}
-	if len(unstablePaths) > 0 && ((saved != nil && !matchingSaved) || (saved == nil && len(stableFiles) == 0)) {
-		return errors.New("EC2 keep file changed during scan; retrying")
+	protected := func(path string) bool {
+		if unreadableFiles[path] {
+			return true
+		}
+		for _, prefix := range unreadableDirs {
+			if strings.HasPrefix(path, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(unreadableFiles) > 0 || len(unreadableDirs) > 0 {
+		slog.Warn("skipped unreadable entries inside EC2 keep directory during S3 sync", "session_id", sessionID, "files", len(unreadableFiles), "directories", len(unreadableDirs))
 	}
 	if len(scanned.Files) == 0 {
 		return c.retireSessionKeepS3(ctx, sessionID, nil)
+	}
+	if saved == nil && len(stableFiles) == 0 && len(unstablePaths) == 0 {
+		return nil
+	}
+	if saved != nil && !matchingSaved {
+		for _, old := range saved.Manifest.Files {
+			if protected(old.Path) {
+				slog.Warn("EC2 keep S3 destination change deferred until files are readable", "session_id", sessionID)
+				return nil
+			}
+		}
+		if len(stableFiles) == 0 && len(unstablePaths) == 0 {
+			return c.retireSessionKeepS3(ctx, sessionID, nil)
+		}
+	}
+
+	if len(unstablePaths) > 0 && ((saved != nil && !matchingSaved) || (saved == nil && len(stableFiles) == 0)) {
+		return errors.New("EC2 keep file changed during scan; retrying")
 	}
 
 	previous := map[string]store.KeepS3ManifestFile{}
@@ -262,15 +311,23 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		return store.KeepS3ManifestFile{Path: file.Path, Size: file.Size, MtimeNs: file.MtimeNs, CtimeNs: file.CtimeNs, Inode: file.Inode, Executable: file.Executable, SHA256: file.SHA256, ETag: etag}
 	}
 	if matchingSaved && len(toUpload) == 0 {
-		files := make([]store.KeepS3ManifestFile, 0, len(stableFiles)+len(unstablePaths))
-		for path := range unstablePaths {
-			if old, ok := previous[path]; ok {
-				files = append(files, old)
+		byName := map[string]store.KeepS3ManifestFile{}
+		for path, old := range previous {
+			if protected(path) || unstablePaths[path] {
+				byName[path] = old
 			}
 		}
 		for _, file := range stableFiles {
-			files = append(files, makeFile(file, previousBlobs[file.SHA256]))
+			byName[file.Path] = makeFile(file, previousBlobs[file.SHA256])
 		}
+		files := make([]store.KeepS3ManifestFile, 0, len(byName))
+		for _, file := range byName {
+			files = append(files, file)
+		}
+		if len(files) == 0 && len(unstablePaths) == 0 {
+			return c.retireSessionKeepS3(ctx, sessionID, nil)
+		}
+
 		slices.SortFunc(files, func(a, b store.KeepS3ManifestFile) int { return strings.Compare(a.Path, b.Path) })
 		metadataChanged := saved.Account != policy.ExpectedAccount || saved.IsDefaultBucket != policy.IsDefaultBucket || (saved.AwsProfile == nil) != (policy.AwsProfile == nil)
 		if saved.AwsProfile != nil && policy.AwsProfile != nil && *saved.AwsProfile != *policy.AwsProfile {
@@ -404,6 +461,11 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	if saved != nil && !matchingSaved && len(changedPaths) > 0 {
 		return errors.New("EC2 keep files changed during sync; retrying")
 	}
+	for path, old := range previous {
+		if protected(path) {
+			manifest[path] = old
+		}
+	}
 	for path := range unstablePaths {
 		if old, ok := previous[path]; ok {
 			manifest[path] = old
@@ -430,6 +492,9 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		files = append(files, file)
 	}
 	slices.SortFunc(files, func(a, b store.KeepS3ManifestFile) int { return strings.Compare(a.Path, b.Path) })
+	if matchingSaved && len(files) == 0 && len(unstablePaths) == 0 && len(changedPaths) == 0 {
+		return c.retireSessionKeepS3(ctx, sessionID, nil)
+	}
 	newRecord := &store.SessionKeepS3Record{SessionID: sessionID, Bucket: policy.Bucket, Prefix: prefix, Region: resolvedRegion, Account: policy.ExpectedAccount, AwsProfile: policy.AwsProfile, IsDefaultBucket: policy.IsDefaultBucket, Manifest: store.KeepS3Manifest{Files: files}, UpdatedAtMs: ec2KeepS3Now().UnixMilli()}
 	newRecord.Manifest.PrunePending = hadPriorPrune || len(changedPaths) > 0
 	if saved != nil {
@@ -1038,6 +1103,13 @@ func pruneKeepS3Destination(ctx context.Context, dest store.KeepS3Destination, k
 
 // Publish the manifest before pruning objects, and retain cleanup work on failure.
 func commitAndPruneKeepS3(ctx context.Context, record *store.SessionKeepS3Record, previousBlobs map[string]string, matchingSaved bool, executor core.CommandExecutor) error {
+	entries := make([]core.KeepS3ManifestEntry, 0, len(record.Manifest.Files))
+	for _, file := range record.Manifest.Files {
+		entries = append(entries, core.KeepS3ManifestEntry{Path: file.Path, Size: file.Size, SHA256: file.SHA256})
+	}
+	if err := core.ValidateKeepS3ManifestEntries(entries); err != nil {
+		return err
+	}
 	live := make(map[string]bool, len(record.Manifest.Files))
 	for _, file := range record.Manifest.Files {
 		live[file.SHA256] = true
@@ -1096,7 +1168,7 @@ func (c *Controller) retireSessionKeepS3(ctx context.Context, sessionID string, 
 	return c.DeleteSessionKeepFromS3(ctx, sessionID, executor)
 }
 
-func (c *Controller) deleteSessionKeepS3BestEffort(ctx context.Context, sessionID string, executor core.CommandExecutor, operation string) {
+func (c *Controller) DeleteSessionKeepS3BestEffort(ctx context.Context, sessionID string, executor core.CommandExecutor, operation string) {
 	if err := c.retireSessionKeepS3(ctx, sessionID, executor); err != nil {
 		slog.Warn("could not delete EC2 keep S3 data; empty cleanup record retained for retry", "session_id", sessionID, "operation", operation, "error", err)
 	}

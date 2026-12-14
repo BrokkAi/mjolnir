@@ -18,25 +18,28 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"syscall"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/unix"
 )
 
-func keepS3ValidPath(p string) bool {
-	return utf8.ValidString(p) && p != "" && p != "." && path.Clean(p) == p && !strings.HasPrefix(p, "/") && !strings.Contains(p, "\\") && !strings.ContainsRune(p, 0) && p != ".." && !strings.HasPrefix(p, "../")
-}
+func keepS3ValidPath(p string) bool { return core.ValidateKeepS3ManifestPath(p) }
 
 // Open each component relative to a directory descriptor, never following a
 // symlink even if an entry is replaced during the traversal.
+var keepS3OpenHook func(string) error
+
 func keepS3Open(root *os.File, name string) (*os.File, error) {
+	if keepS3OpenHook != nil {
+		if err := keepS3OpenHook(name); err != nil {
+			return nil, err
+		}
+	}
 	if name != "." && !keepS3ValidPath(name) {
 		return nil, errors.New("invalid keep file path")
 	}
@@ -119,6 +122,38 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 	for _, k := range known {
 		cache[k.Path] = k
 	}
+	emit := func(item core.KeepS3ScannedFile) error {
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return err
+		}
+		additional := len(encoded)
+		if len(files) > 0 {
+			additional++
+		}
+		if frameBytes+additional > limit && len(files) > 0 {
+			return errKeepS3ScanPageFull
+		}
+		if frameBytes+additional > core.MaxFrameBytes {
+			return errors.New("keep scan entry exceeds relay frame")
+		}
+		frameBytes += additional
+		files = append(files, item)
+		skipped += pendingSkipped
+		pendingSkipped = 0
+		invalid += pendingInvalid
+		pendingInvalid = 0
+		return nil
+	}
+	unreadable := func(name string, isDir bool) error {
+		if isDir {
+			name += "/"
+			if after != "" && strings.HasPrefix(after, name) && after != name {
+				return errors.New("keep directory became unreadable during scan; retrying")
+			}
+		}
+		return emit(core.KeepS3ScannedFile{Path: name, Unreadable: true})
+	}
 	var walk func(string) error
 	walk = func(prefix string) error {
 		var d *os.File
@@ -155,7 +190,8 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				name = prefix + "/" + name
 			}
 			if entry.IsDir() {
-				if after != "" && !strings.HasPrefix(after, name+"/") && name+"/" <= after {
+				dirPath := name + "/"
+				if after != "" && (after == dirPath || (!strings.HasPrefix(after, dirPath) && dirPath < after)) {
 					continue
 				}
 			} else if name <= after {
@@ -177,12 +213,24 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				pendingSkipped++
 				continue
 			}
+			if errors.Is(err, fs.ErrPermission) {
+				if err := unreadable(name, entry.IsDir()); err != nil {
+					return err
+				}
+				continue
+			}
 			if err != nil {
 				return fmt.Errorf("open keep entry: %w", err)
 			}
 			info, err := f.Stat()
 			if err != nil {
 				_ = f.Close()
+				if errors.Is(err, fs.ErrPermission) {
+					if err := unreadable(name, entry.IsDir()); err != nil {
+						return err
+					}
+					continue
+				}
 				return err
 			}
 			if info.IsDir() {
@@ -190,6 +238,12 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				if err := walk(name); err != nil {
 					if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
 						pendingSkipped++
+						continue
+					}
+					if errors.Is(err, fs.ErrPermission) {
+						if err := unreadable(name, true); err != nil {
+							return err
+						}
 						continue
 					}
 					return err
@@ -222,11 +276,23 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				n, err := io.Copy(h, &keepS3ContextReader{ctx: ctx, r: io.LimitReader(f, info.Size()+1)})
 				if err != nil {
 					_ = f.Close()
+					if errors.Is(err, fs.ErrPermission) {
+						if err := unreadable(name, false); err != nil {
+							return err
+						}
+						continue
+					}
 					return err
 				}
 				after, statErr := f.Stat()
 				if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
 					_ = f.Close()
+					if errors.Is(statErr, fs.ErrPermission) {
+						if err := unreadable(name, false); err != nil {
+							return err
+						}
+						continue
+					}
 					return statErr
 				}
 				current, openErr := keepS3Open(root, name)
@@ -242,6 +308,12 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 				}
 				if openErr != nil && !errors.Is(openErr, fs.ErrNotExist) {
 					_ = f.Close()
+					if errors.Is(openErr, fs.ErrPermission) {
+						if err := unreadable(name, false); err != nil {
+							return err
+						}
+						continue
+					}
 					return openErr
 				}
 				if uint64(n) != item.Size || statErr != nil || openErr != nil || !keepS3SameMetadata(info, currentInfo) || !keepS3SameMetadata(info, after) {
@@ -252,26 +324,9 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 
 			}
 			_ = f.Close()
-			encoded, err := json.Marshal(item)
-			if err != nil {
+			if err := emit(item); err != nil {
 				return err
 			}
-			additional := len(encoded)
-			if len(files) > 0 {
-				additional++
-			}
-			if frameBytes+additional > limit && len(files) > 0 {
-				return errKeepS3ScanPageFull
-			}
-			if frameBytes+additional > core.MaxFrameBytes {
-				return errors.New("keep scan entry exceeds relay frame")
-			}
-			frameBytes += additional
-			files = append(files, item)
-			skipped += pendingSkipped
-			pendingSkipped = 0
-			invalid += pendingInvalid
-			pendingInvalid = 0
 		}
 		return nil
 	}
@@ -354,6 +409,12 @@ func keepS3Validate(item core.KeepS3UploadItem) error {
 // overridden by a caller-provided transport.
 var keepS3HTTPClient = http.DefaultClient
 
+type keepS3HTTPStatusError struct{ status int }
+
+func (e *keepS3HTTPStatusError) Error() string {
+	return fmt.Sprintf("keep S3 upload returned status %d", e.status)
+}
+
 func keepS3Put(ctx context.Context, raw string, reader io.Reader, size uint64, h hash.Hash) (string, uint64, error) {
 	counter := &keepS3CountingReader{r: io.TeeReader(reader, h)}
 	var body io.Reader = http.NoBody
@@ -380,11 +441,14 @@ func keepS3Put(ctx context.Context, raw string, reader io.Reader, size uint64, h
 		if ctx.Err() != nil {
 			return "", counter.n, ctx.Err()
 		}
+		if errors.Is(counter.err, fs.ErrPermission) {
+			return "", counter.n, counter.err
+		}
 		return "", counter.n, errors.New("keep S3 upload failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", counter.n, fmt.Errorf("keep S3 upload returned status %d", resp.StatusCode)
+		return "", counter.n, &keepS3HTTPStatusError{status: resp.StatusCode}
 	}
 	return resp.Header.Get("ETag"), counter.n, nil
 }
@@ -411,13 +475,17 @@ func (b *keepS3RequestBody) Close() error {
 }
 
 type keepS3CountingReader struct {
-	r io.Reader
-	n uint64
+	r   io.Reader
+	n   uint64
+	err error
 }
 
 func (r *keepS3CountingReader) Read(p []byte) (int, error) {
 	n, err := r.r.Read(p)
 	r.n += uint64(n)
+	if errors.Is(err, fs.ErrPermission) {
+		r.err = err
+	}
 	return n, err
 }
 
@@ -442,7 +510,7 @@ func keepS3Upload(ctx context.Context, dir string, uploads []core.KeepS3UploadIt
 	for _, item := range uploads {
 		result := core.KeepS3UploadedItem{Path: item.Path}
 		f, err := keepS3Open(root, item.Path)
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 			result.Changed = true
 			results = append(results, result)
 			continue
@@ -453,6 +521,10 @@ func keepS3Upload(ctx context.Context, dir string, uploads []core.KeepS3UploadIt
 		info, err := f.Stat()
 		if err != nil {
 			_ = f.Close()
+			if errors.Is(err, fs.ErrPermission) {
+				results = append(results, core.KeepS3UploadedItem{Path: item.Path, Changed: true})
+				continue
+			}
 			return nil, err
 		}
 		if !info.Mode().IsRegular() {
@@ -481,6 +553,10 @@ func keepS3Upload(ctx context.Context, dir string, uploads []core.KeepS3UploadIt
 			_ = f.Close()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
+			}
+			if errors.Is(readErr, fs.ErrPermission) {
+				results = append(results, core.KeepS3UploadedItem{Path: item.Path, Changed: true})
+				continue
 			}
 			if readErr != nil {
 				return nil, readErr
@@ -545,7 +621,11 @@ func keepS3Upload(ctx context.Context, dir string, uploads []core.KeepS3UploadIt
 			_ = current.Close()
 		}
 		_ = f.Close()
-		changed := statErr != nil || openErr != nil || !keepS3SameMetadata(info, after) || !keepS3SameMetadata(info, currentInfo) || !keepS3SameRoot(root, dir)
+		var statusErr *keepS3HTTPStatusError
+		if errors.As(uploadErr, &statusErr) {
+			return nil, uploadErr
+		}
+		changed := errors.Is(uploadErr, fs.ErrPermission) || statErr != nil || openErr != nil || !keepS3SameMetadata(info, after) || !keepS3SameMetadata(info, currentInfo) || !keepS3SameRoot(root, dir)
 		if !changed && uploadErr != nil {
 			return nil, uploadErr
 		}

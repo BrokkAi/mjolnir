@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -559,5 +560,80 @@ func TestKeepS3ScanSkipsInvalidUTF8AcrossPages(t *testing.T) {
 	}
 	if _, err := keepS3Upload(t.Context(), dir, []core.KeepS3UploadItem{{Path: "bad\x80", URL: "https://example.com"}}); err == nil {
 		t.Fatal("accepted invalid UTF-8 upload")
+	}
+}
+
+func TestKeepS3UnreadableDirectoryPagingAndUpload(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "a"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a-b", "z"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := keepS3OpenHook
+	keepS3OpenHook = func(name string) error {
+		if name == "a" {
+			return fs.ErrPermission
+		}
+		return nil
+	}
+	defer func() { keepS3OpenHook = old }()
+	var names []string
+	after := ""
+	for {
+		files, truncated, _, _, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) != 1 {
+			t.Fatalf("page %+v", files)
+		}
+		names = append(names, files[0].Path)
+		if files[0].Path == "a/" && !files[0].Unreadable {
+			t.Fatal("directory marker not unreadable")
+		}
+		after = files[0].Path
+		if !truncated {
+			break
+		}
+	}
+	if strings.Join(names, ",") != "a-b,a/,z" {
+		t.Fatalf("order %v", names)
+	}
+	if _, _, _, _, err := keepS3ScanPage(t.Context(), dir, nil, "a/file", 1); err == nil {
+		t.Fatal("accepted backward directory marker")
+	}
+	keepS3OpenHook = func(name string) error {
+		if name == "a-b" {
+			return fs.ErrPermission
+		}
+		return nil
+	}
+	result, err := keepS3Upload(t.Context(), dir, []core.KeepS3UploadItem{{Path: "a-b", URL: "http://keep.test"}})
+	if err != nil || len(result) != 1 || !result[0].Changed {
+		t.Fatalf("permission loss %+v %v", result, err)
+	}
+}
+
+func TestKeepS3MultipartHTTP403RemainsErrorWhenFileChanges(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "file")
+	if err := os.WriteFile(name, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := newKeepS3TestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if err := os.WriteFile(name, []byte("more"), 0600); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	sum := sha256.Sum256([]byte("data"))
+	_, err := keepS3Upload(t.Context(), dir, []core.KeepS3UploadItem{{Path: "file", Size: 4, SHA256: hex.EncodeToString(sum[:]), Final: true, Parts: []core.KeepS3UploadPart{{PartNumber: 1, Size: 4, URL: srv.URL}}}})
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected HTTP 403 error, got %v", err)
 	}
 }

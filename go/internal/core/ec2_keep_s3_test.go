@@ -2,6 +2,8 @@ package core
 
 import (
 	"encoding/json"
+	"math"
+	"strings"
 	"testing"
 )
 
@@ -91,6 +93,35 @@ func TestEc2RecordSpot(t *testing.T) {
 		record, ok := decodeEc2StoredRecord([]byte(tt.input))
 		if ok != tt.valid || record.spot != tt.spot {
 			t.Errorf("%s: spot=%v valid=%v", tt.input, record.spot, ok)
+		}
+	}
+}
+
+func TestValidateKeepS3ManifestEntries(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		valid bool
+	}{
+		{"valid", []string{"reports-old", "reports/latest.txt"}, true},
+		{"nonadjacent collision", []string{"reports", "reports-old", "reports/latest.txt"}, false},
+		{"duplicate", []string{"x", "x"}, false}, {"root", []string{"/"}, false}, {"unclean", []string{"a//b"}, false}, {"invalid utf8", []string{"bad\x80"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var entries []KeepS3ManifestEntry
+			for _, p := range tc.paths {
+				entries = append(entries, KeepS3ManifestEntry{Path: p, Size: 1, SHA256: hash})
+			}
+			err := ValidateKeepS3ManifestEntries(entries)
+			if (err == nil) != tc.valid {
+				t.Fatalf("error %v", err)
+			}
+		})
+	}
+	for _, entry := range []KeepS3ManifestEntry{{Path: "x", Size: math.MaxInt64, SHA256: hash}, {Path: "x", Size: 1, SHA256: "BAD"}} {
+		if ValidateKeepS3ManifestEntries([]KeepS3ManifestEntry{entry}) == nil {
+			t.Fatal("invalid metadata accepted")
 		}
 	}
 }

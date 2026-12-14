@@ -7,14 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 type KeepS3RestoreFile struct {
@@ -60,43 +60,21 @@ func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *htt
 	default:
 		return errors.New("invalid keep restore stage mode")
 	}
-	paths := make(map[string]bool, len(spec.Files))
+	entries := make([]core.KeepS3ManifestEntry, 0, len(spec.Files))
 	for _, file := range spec.Files {
-		if !utf8.ValidString(file.Path) || file.Path == "" || strings.ContainsAny(file.Path, "\\\x00") || path.IsAbs(file.Path) || filepath.IsAbs(file.Path) || filepath.VolumeName(file.Path) != "" {
+		if filepath.IsAbs(file.Path) || filepath.VolumeName(file.Path) != "" {
 			return errors.New("invalid keep restore path")
 		}
-		for _, part := range strings.Split(file.Path, "/") {
-			if part == ".." {
-				return errors.New("invalid keep restore path")
-			}
-		}
-		normalized := path.Clean(file.Path)
-		if normalized == "." {
-			return errors.New("invalid keep restore path")
-		}
-		if paths[normalized] {
-			return errors.New("duplicate keep restore path")
-		}
-		paths[normalized] = true
-		if file.Size >= math.MaxInt64 {
-			return errors.New("keep restore file too large")
-		}
-		hash, err := hex.DecodeString(file.SHA256)
-		if err != nil || len(hash) != sha256.Size || strings.ToLower(file.SHA256) != file.SHA256 {
-			return errors.New("invalid keep restore hash")
-		}
+		entries = append(entries, core.KeepS3ManifestEntry{Path: file.Path, Size: file.Size, SHA256: file.SHA256})
 		u, err := url.Parse(file.URL)
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			return errors.New("invalid keep restore URL")
 		}
 	}
-	for p := range paths {
-		for parent := path.Dir(p); parent != "."; parent = path.Dir(parent) {
-			if paths[parent] {
-				return errors.New("colliding keep restore paths")
-			}
-		}
+	if err := core.ValidateKeepS3ManifestEntries(entries); err != nil {
+		return err
 	}
+
 	if err := ensureNoSymlinkedKeepAncestors(dest); err != nil {
 		return err
 	}
