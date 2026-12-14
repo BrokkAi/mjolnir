@@ -165,6 +165,31 @@ func readWire[T any](backend *core.TargetsTargetLocator, sessionID string, root 
 	return decodeWire[T](root, name, answers[0])
 }
 
+// readWorkerExitRecord reads one worker exit record through
+// workerstaging.ReadWorkerExitRecord, the one decoding for exit records:
+// a missing file and the launch fence's padded `null` placeholder both
+// mean no record was written.
+func readWorkerExitRecord(backend *core.TargetsTargetLocator, sessionID string, root string, name string, executor core.CommandExecutor) (*workerstaging.WorkerExitRecord, bool, error) {
+	answers, err := readWireBatch(backend, sessionID, root, []string{name}, "read suspend record "+name, executor)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(answers) != 1 {
+		return nil, false, fmt.Errorf("read suspend record %s: unexpected answer count", name)
+	}
+	if answers[0] == nil {
+		return nil, false, nil
+	}
+	record, err := workerstaging.ReadWorkerExitRecord(*answers[0])
+	if err != nil {
+		return nil, false, fmt.Errorf("decode %s/%s: %w", root, name, err)
+	}
+	if record == nil {
+		return nil, false, nil
+	}
+	return record, true, nil
+}
+
 func writeWire(backend *core.TargetsTargetLocator, sessionID string, root string, name string, value any, executor core.CommandExecutor) error {
 	return targets.OperationsFor(backend, workerstaging.ControlWorker{}).WriteSuspendRecord(executor, sessionID, root, name, value)
 }

@@ -1,12 +1,15 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -115,6 +118,51 @@ func TestFailedWakeAcceptedHeldRemainsRunning(t *testing.T) {
 	requireNoError(t, err)
 	if !known || state != core.SessionStateRunning {
 		t.Fatalf("state = %v (known %v), want running", state, known)
+	}
+}
+
+// A fenced worker that died before writing an exit leaves the reserved
+// padded `null` placeholder. That is "no exit record": the local wake
+// path must not error on it or log at WARN.
+func TestFailedWakeFencedExitPlaceholderNull(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv(subagentParkPlacementKey, string(parkOnLocalBare))
+	controller := wakingController(t, t.TempDir(), 0)
+	backend, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "fenced wake placeholder")
+	requireNoError(t, err)
+	defer owner.Release()
+	ctx := owner.ScopeBlocking(context.Background())
+	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
+	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
+	placeholder := append([]byte("null"), bytes.Repeat([]byte{' '}, worker.ReservedExitRecordBytes-len("null"))...)
+	placeholder[worker.ReservedExitRecordBytes-1] = '\n'
+	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.FencedWorkerExitFile), placeholder, 0600))
+	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})
+	pending := worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchPending}
+	stateBytes, err := json.Marshal(pending)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.WorkerLaunchStateFile), stateBytes, 0600))
+	executor.fence.launch.With(func(record *worker.LaunchRecord) { *record = pending })
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, &backend, workerRoot)
+	slog.SetDefault(previous)
+	if err == nil || err.Error() != "connection failed" {
+		t.Fatalf("settle error = %v, want the observed failure", err)
+	}
+	if strings.Contains(logs.String(), "level=WARN") {
+		t.Fatalf("placeholder exit record logged at WARN: %s", logs.String())
+	}
+	state, known, err := store.LoadSessionState(core.LatchRelaySession)
+	requireNoError(t, err)
+	if !known || state != core.SessionStateParked {
+		t.Fatalf("state = %v (known %v), want parked (no exit record)", state, known)
 	}
 }
 

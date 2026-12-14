@@ -403,7 +403,7 @@ func logFilenameAt(kind ProcessKind, now time.Time) string {
 // started under this data directory yet, or its metadata predates this
 // process.
 func currentDaemonPID(dataDir string) (uint32, bool) {
-	body, err := os.ReadFile(core.DataLayoutAt(dataDir).DaemonJSON())
+	body, err := core.ReadSharedFile(core.DataLayoutAt(dataDir).DaemonJSON())
 	if err != nil {
 		return 0, false
 	}

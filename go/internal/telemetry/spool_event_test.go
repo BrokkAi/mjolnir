@@ -155,6 +155,8 @@ func TestSpoolPersistence(t *testing.T) {
 	}
 }
 
+// Hard-won: #1310: on Windows a file in the spool directory's place counted
+// as an empty spool.
 func TestPendingCountCountsPublishedEventsOnly(t *testing.T) {
 	root := t.TempDir()
 	consent := strings.Repeat("a", 32)

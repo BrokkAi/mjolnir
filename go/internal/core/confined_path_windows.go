@@ -27,6 +27,15 @@ var errConfinedLink = errors.New("refusing to follow a link")
 
 func confinedName(dir *os.File, name string) string { return filepath.Join(dir.Name(), name) }
 
+// notDirectoryError answers as syscall.ENOTDIR and nothing else. Windows
+// defines that code as ERROR_PATH_NOT_FOUND, which also matches
+// fs.ErrNotExist, so returning it reads a file in a directory's place as
+// nothing there.
+type notDirectoryError struct{}
+
+func (notDirectoryError) Error() string        { return "not a directory" }
+func (notDirectoryError) Is(target error) bool { return target == syscall.ENOTDIR }
+
 func openDirNoFollow(parent *os.File, name string) (*os.File, error) {
 	path := confinedName(parent, name)
 	info, err := os.Lstat(path)
@@ -39,7 +48,7 @@ func openDirNoFollow(parent *os.File, name string) (*os.File, error) {
 	if !info.IsDir() {
 		// ENOTDIR, as openat with O_DIRECTORY answers on Unix: callers tell a
 		// non-directory from a failure by it (openMemoryDirectory).
-		return nil, &os.PathError{Op: "open", Path: path, Err: syscall.ENOTDIR}
+		return nil, &os.PathError{Op: "open", Path: path, Err: notDirectoryError{}}
 	}
 	return os.Open(path)
 }
