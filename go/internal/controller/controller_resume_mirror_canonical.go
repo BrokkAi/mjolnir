@@ -77,7 +77,14 @@ func readMirrorWorkerFields(sessionDir string, manifest *checkpoint.Manifest) (c
 	return fields, nil
 }
 
-const mirrorRestoreInterruptedMessage = "the target was lost"
+const (
+	// mirrorRestoreEventCommandID identifies synthetic settlement events written
+	// by mirror restore. It sits outside ordinary command IDs and is folded into
+	// the V2 event digest, so retries recognize prior synthetic settlements
+	// cryptographically without colliding with real worker restarts.
+	mirrorRestoreEventCommandID     = "mirror:restore"
+	mirrorRestoreInterruptedMessage = "the target was lost"
+)
 
 func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFields) (MirrorCanonical, error) {
 	loaded, generation, err := store.LoadMaterializedSessionWithGeneration(sessionID)
@@ -88,64 +95,54 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		return MirrorCanonical{}, errors.New("mirror session projection is missing")
 	}
 	projection := *loaded
-	active := projection.ActiveTurn
-	interrupted := active != nil
-	orphaned := false
-	for _, item := range projection.Transcript {
-		switch body := item.Body.(type) {
-		case core.TranscriptBodyAgent:
-			orphaned = orphaned || body.Streaming
-		case core.TranscriptBodyThought:
-			orphaned = orphaned || body.Streaming
-		case core.TranscriptBodyTool:
-			status, ok := body.Call.RawStatus()
-			if !ok {
-				status = "pending"
-			}
-			orphaned = orphaned || ((status == "pending" || status == "in_progress") && len(body.Call.TerminalIDs()) == 0)
-		default:
-		}
-		if orphaned {
-			break
-		}
-	}
-	var settledCommandID string
+	priorSettled := priorMirrorSettlement(&projection)
+	originalFrontier := projection.AppliedEventOrdinal
+	var interrupted bool
 	var observation core.RelayObservation
-	if active != nil {
-		commandID := active.CommandID
-		if active.SteeredInto != nil {
-			commandID = *active.SteeredInto
+	if priorSettled {
+		if originalFrontier > 0 {
+			originalFrontier--
 		}
-		settledCommandID = commandID
-		reason := core.OutcomeReasonWorkerRestarted
-		observation = core.RelayObservationCommandInterrupted{
-			CommandID:      commandID,
-			Command:        core.RelayCommandKindPrompt,
-			Message:        mirrorRestoreInterruptedMessage,
-			Reason:         &reason,
-			ContinuationID: nil,
-		}
-	} else if _, running := projection.Execution.(core.MaterializedExecutionStateRunning); running || orphaned {
-		observation = core.RelayObservationSessionRestarted{}
-	}
-	// Bound worker-sourced metadata (notifications, native-use ordinals, and
-	// worker-ahead detection) against the daemon's real worker relay prefix
-	// before any synthetic restore settlement event at ordinal F+1. On an
-	// idempotent retry after a prior call already persisted that settlement,
-	// recover the same pre-settlement frontier F.
-	metadataFrontier := projection.AppliedEventOrdinal
-	if observation == nil {
-		if priorSettled, priorCommandID := priorSyntheticMirrorSettlement(&projection); priorSettled {
-			if settledCommandID == "" {
-				settledCommandID = priorCommandID
+	} else {
+		active := projection.ActiveTurn
+		interrupted = active != nil
+		orphaned := false
+		for _, item := range projection.Transcript {
+			switch body := item.Body.(type) {
+			case core.TranscriptBodyAgent:
+				orphaned = orphaned || body.Streaming
+			case core.TranscriptBodyThought:
+				orphaned = orphaned || body.Streaming
+			case core.TranscriptBodyTool:
+				status, ok := body.Call.RawStatus()
+				if !ok {
+					status = "pending"
+				}
+				orphaned = orphaned || ((status == "pending" || status == "in_progress") && len(body.Call.TerminalIDs()) == 0)
+			default:
 			}
-			if metadataFrontier > 0 {
-				metadataFrontier--
+			if orphaned {
+				break
 			}
 		}
+		if active != nil {
+			commandID := active.CommandID
+			if active.SteeredInto != nil {
+				commandID = *active.SteeredInto
+			}
+			reason := core.OutcomeReasonWorkerRestarted
+			observation = core.RelayObservationCommandInterrupted{
+				CommandID:      commandID,
+				Command:        core.RelayCommandKindPrompt,
+				Message:        mirrorRestoreInterruptedMessage,
+				Reason:         &reason,
+				ContinuationID: nil,
+			}
+		} else if _, running := projection.Execution.(core.MaterializedExecutionStateRunning); running || orphaned {
+			observation = core.RelayObservationSessionRestarted{}
+		}
 	}
-	evidenceDowngraded := metadataFrontier > fields.Ordinal
-	workerAhead := fields.Ordinal > metadataFrontier
+	evidenceDowngraded := originalFrontier > fields.Ordinal
 	if observation != nil {
 		recordedAtMs := time.Now().UnixMilli()
 		if projection.LastActivityAtMs != nil {
@@ -153,16 +150,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		} else {
 			recordedAtMs = max(recordedAtMs, 0)
 		}
-		event := core.RelayEvent{
-			Format:         core.RelayEventFormatV1,
-			Ordinal:        projection.AppliedEventOrdinal + 1,
-			PreviousDigest: projection.AppliedEventDigest,
-			Digest:         "",
-			RecordedAtMs:   recordedAtMs,
-			CommandID:      nil,
-			Observation:    observation,
-		}
-		event.Digest, err = core.RelayEventDigest(&event)
+		event, err := mirrorSettlementEvent(projection.AppliedEventOrdinal+1, recordedAtMs, observation)
 		if err != nil {
 			return MirrorCanonical{}, err
 		}
@@ -170,7 +158,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		if err != nil {
 			return MirrorCanonical{}, err
 		}
-		outcome, err := store.ApplyProjectionEvent(sessionID, generation, event.Ordinal, event.PreviousDigest, event.Digest, &projected.Mutation)
+		outcome, err := store.ApplyProjectionEvent(sessionID, generation, event.Ordinal, projection.AppliedEventDigest, event.Digest, &projected.Mutation)
 		if err != nil {
 			return MirrorCanonical{}, err
 		}
@@ -186,12 +174,12 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		return MirrorCanonical{}, err
 	}
 	canonical.AssessmentState = fields.AssessmentState
-	canonical.NotificationStack = clampMirrorNotificationStack(fields.NotificationStack, metadataFrontier)
+	canonical.NotificationStack = clampMirrorNotificationStack(fields.NotificationStack, originalFrontier)
 	if fields.NativeUseEvidence != nil {
 		copied := *fields.NativeUseEvidence
 		if fields.NativeUseEvidence.OpenedOrdinal != nil {
 			opened := *fields.NativeUseEvidence.OpenedOrdinal
-			if opened > metadataFrontier {
+			if opened > originalFrontier {
 				copied.OpenedOrdinal = nil
 				copied.Usage = core.NativeSessionUseUnknown
 			} else {
@@ -209,7 +197,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	}
 	droppedWakes := restoreQueue(&canonical.QueuedPrompts, fields.Mailbox.WakePrompts)
 	seedMailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
-	reconcileMirrorMailbox(&seedMailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, settledCommandID, workerAhead)
+	reconcileMirrorMailbox(&seedMailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts)
 	droppedMailboxKeys := []string{}
 	if len(droppedWakes) != 0 {
 		deliveries, err := store.ProjectedMailboxDeliveries(sessionID)
@@ -246,24 +234,51 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	}, nil
 }
 
-func priorSyntheticMirrorSettlement(projection *core.MaterializedSession) (bool, string) {
-	if projection.AppliedEventOrdinal == 0 {
-		return false, ""
+func mirrorSettlementEvent(ordinal uint64, recordedAtMs int64, observation core.RelayObservation) (core.RelayEvent, error) {
+	commandID := mirrorRestoreEventCommandID
+	event := core.RelayEvent{
+		Format:       core.RelayEventFormatV2,
+		Ordinal:      ordinal,
+		RecordedAtMs: recordedAtMs,
+		CommandID:    &commandID,
+		Observation:  observation,
 	}
+	digest, err := core.RelayEventDigest(&event)
+	if err != nil {
+		return core.RelayEvent{}, err
+	}
+	event.Digest = digest
+	return event, nil
+}
+
+func priorMirrorSettlement(projection *core.MaterializedSession) bool {
+	if projection.AppliedEventOrdinal == 0 || projection.LastActivityAtMs == nil {
+		return false
+	}
+	recordedAtMs := *projection.LastActivityAtMs
 	if projection.LastTurnOutcome != nil && projection.LastTurnOutcome.CompletedOrdinal == projection.AppliedEventOrdinal {
-		if intOut, ok := projection.LastTurnOutcome.Outcome.(core.TurnOutcomeKindInterrupted); ok &&
-			intOut.Reason != nil && *intOut.Reason == core.OutcomeReasonWorkerRestarted &&
-			intOut.Message == mirrorRestoreInterruptedMessage {
-			return true, projection.LastTurnOutcome.CommandID
+		reason := core.OutcomeReasonWorkerRestarted
+		candidate, err := mirrorSettlementEvent(
+			projection.AppliedEventOrdinal,
+			recordedAtMs,
+			core.RelayObservationCommandInterrupted{
+				CommandID:      projection.LastTurnOutcome.CommandID,
+				Command:        core.RelayCommandKindPrompt,
+				Message:        mirrorRestoreInterruptedMessage,
+				Reason:         &reason,
+				ContinuationID: nil,
+			},
+		)
+		if err == nil && candidate.Digest == projection.AppliedEventDigest {
+			return true
 		}
 	}
-	restartID := fmt.Sprintf("%s%d", core.SessionRestartItemPrefix, projection.AppliedEventOrdinal)
-	for _, item := range projection.Transcript {
-		if item.StableID == restartID {
-			return true, ""
-		}
-	}
-	return false, ""
+	candidate, err := mirrorSettlementEvent(
+		projection.AppliedEventOrdinal,
+		recordedAtMs,
+		core.RelayObservationSessionRestarted{},
+	)
+	return err == nil && candidate.Digest == projection.AppliedEventDigest
 }
 
 func clampMirrorNotificationStack(stack *core.NotificationStack, frontier uint64) *core.NotificationStack {
@@ -309,52 +324,42 @@ func cloneCanonicalMailbox(mailbox core.CanonicalMailbox) core.CanonicalMailbox 
 }
 
 // reconcileMirrorMailbox aligns per-command mailbox maps from an unquiesced
-// live-sync snapshot with the settled canonical queue. An interrupted active
-// turn (and, when the worker snapshot is ahead of the daemon prefix, any
-// unseen active or worker-queued prompt still holding claimed/steered/frozen
-// input at the snapshot ordinal) retains its quota/steered/frozen input the
-// way ApplyCommandInterrupted without a continuation does, while non-queued
-// entries are pruned so canonical validation and the restored relay seed hold
-// contexts only for queued prompts.
-func reconcileMirrorMailbox(mailbox *core.CanonicalMailbox, pendingContext **string, queuedPrompts []core.CanonicalQueuedPrompt, interruptedCommandID string, workerAhead bool) {
+// live-sync snapshot with the settled canonical queue. Any non-queued command
+// still holding Claimed, Steered, or FrozenPromptContexts is given the worker's
+// interrupted-without-continuation treatment (Claimed and Steered prepended to
+// Pending, FrozenPromptContexts prepended to PendingPromptContext) in sorted
+// key order, matching the at-least-once semantics already used for Pending at
+// S and outbox mail re-offer after S; all four per-command maps are then pruned
+// to queued prompts so canonical validation and the restored relay seed hold
+// per-command entries only for queued prompts. Publication catches the
+// projection up through S before publishing a mirror, so S <= F holds for
+// published mirrors and no unprojected steer from (F, S] can duplicate a still-
+// queued prompt.
+func reconcileMirrorMailbox(mailbox *core.CanonicalMailbox, pendingContext **string, queuedPrompts []core.CanonicalQueuedPrompt) {
 	queued := make(map[string]struct{}, len(queuedPrompts))
 	for i := range queuedPrompts {
 		if queuedPrompts[i].Kind.Kind != core.CanonicalQueuedCommandKindSetConfig {
 			queued[queuedPrompts[i].CommandID] = struct{}{}
 		}
 	}
-	var retainIDs []string
-	if interruptedCommandID != "" {
-		if _, stillQueued := queued[interruptedCommandID]; !stillQueued {
-			retainIDs = append(retainIDs, interruptedCommandID)
+	nonQueued := map[string]struct{}{}
+	collect := func(commandID string) {
+		if _, stillQueued := queued[commandID]; !stillQueued {
+			nonQueued[commandID] = struct{}{}
 		}
 	}
-	if workerAhead {
-		extra := map[string]struct{}{}
-		collect := func(commandID string) {
-			if commandID == interruptedCommandID {
-				return
-			}
-			if _, stillQueued := queued[commandID]; !stillQueued {
-				extra[commandID] = struct{}{}
-			}
-		}
-		for commandID := range mailbox.QuotaInput.Claimed {
-			collect(commandID)
-		}
-		for commandID := range mailbox.QuotaInput.Steered {
-			collect(commandID)
-		}
-		for commandID := range mailbox.QuotaInput.FrozenPromptContexts {
-			collect(commandID)
-		}
-		if len(extra) > 0 {
-			retainIDs = append(retainIDs, slices.Sorted(maps.Keys(extra))...)
-		}
+	for commandID := range mailbox.QuotaInput.Claimed {
+		collect(commandID)
+	}
+	for commandID := range mailbox.QuotaInput.Steered {
+		collect(commandID)
+	}
+	for commandID := range mailbox.QuotaInput.FrozenPromptContexts {
+		collect(commandID)
 	}
 	var retained []json.RawMessage
 	var frozenContexts []string
-	for _, commandID := range retainIDs {
+	for _, commandID := range slices.Sorted(maps.Keys(nonQueued)) {
 		retained = append(retained, mailbox.QuotaInput.Claimed[commandID]...)
 		retained = append(retained, mailbox.QuotaInput.Steered[commandID]...)
 		if frozen, ok := mailbox.QuotaInput.FrozenPromptContexts[commandID]; ok {
