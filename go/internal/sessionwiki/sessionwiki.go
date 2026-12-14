@@ -3066,13 +3066,6 @@ func fillSessionTags(conn store.Queryer, rows []client.WikiRow) error {
 	return nil
 }
 
-// nameScanLimit is how far back a title or project match looks. Those
-// columns have no index of their own, so this is a scan of the most recent
-// sessions rather than of the whole corpus. Fetch only metadata here: the
-// regular recent-session query also loads a preview, summary and tags for
-// every row, none of which title matching needs.
-const nameScanLimit = 2_000
-
 // idLike is the indexed sessions whose id starts with the query, when the
 // query reads as a pasted id: hexadecimal digits and dashes only (dashes for
 // a harness's own UUID), and at least as long as the id prefix Mjolnir
@@ -3102,12 +3095,15 @@ func idLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, er
 }
 
 // namedLike is the indexed sessions whose title or project contains the
-// query, ignoring case.
+// query, ignoring case, most recently active first. Those columns have no
+// index, so this reads every session's metadata (a few milliseconds for
+// 6,500 sessions, measured 2026-12-14); it fetches only metadata, not the
+// preview, summary and tags the recent-session listing loads.
 func namedLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, error) {
 	needle := strToLowercase(query)
-	statement, err := conn.Prepare(fmt.Sprintf(`SELECT session_id, tool, path, project, title, started, ended, msg_count, kind,
+	statement, err := conn.Prepare(`SELECT session_id, tool, path, project, title, started, ended, msg_count, kind,
                 archived_at IS NOT NULL
-         FROM files ORDER BY COALESCE(ended, started) DESC, session_id LIMIT %d`, nameScanLimit))
+         FROM files ORDER BY COALESCE(ended, started) DESC, session_id`)
 	if err != nil {
 		return nil, fmt.Errorf("prepare recent SessionWiki metadata scan: %w", err)
 	}

@@ -1046,10 +1046,11 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	if _, err := connection.Exec("UPDATE files SET title = 'restic notes', started = '2020-03-02T00:00:00Z', ended = '2026-04-01T00:00:00Z' WHERE session_id = 'newest-titled'"); err != nil {
 		t.Fatal(err)
 	}
-	// More recently started rows must not hide an older session with new activity.
-	if _, err := connection.Exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2000)
-		INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count, started)
-		SELECT '/filler/' || x, 'codex', 'filler-' || x, '/other', 'other', 0, 0, 0, '2025-01-01T00:00:00Z' FROM n`); err != nil {
+	// However many newer sessions do not match, they must not hide an older
+	// title match: the title and project scan reads every session.
+	if _, err := connection.Exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2001)
+		INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count, started, ended)
+		SELECT '/filler/' || x, 'codex', 'filler-' || x, '/other', 'other', 0, 0, 0, '2026-04-15T00:00:00Z', '2026-04-16T00:00:00Z' FROM n`); err != nil {
 		t.Fatal(err)
 	}
 	recent, err = queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, nil, false, false, true, visibility)
