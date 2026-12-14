@@ -361,6 +361,7 @@ func (c *Controller) restoreSessionInPlaceWithMode(ctx context.Context, sessionI
 					Profile:                   &plan.profile,
 					Archive:                   &verifiedArchive,
 					RestoredArchive:           verifiedArchive.ArchivePath,
+					RestoredArchiveManifest:   &verifiedArchive.Manifest,
 					ResumedProjectDirectory:   previousProjectDirectory,
 					ResumedContainerWorkspace: previous.ContainerWorkspace,
 					// The repositories are already in the workspace, untouched

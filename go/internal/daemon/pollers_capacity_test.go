@@ -4,9 +4,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -348,39 +350,166 @@ func TestCapacityChangedTargetsGetOneFollowUpAndRemovedResultsAreDiscarded(t *te
 	})
 }
 
-func TestCapacityProbePanicsAreReportedAndDoNotPreventRetry(t *testing.T) {
-	var first atomic.Bool
-	first.Store(true)
-	targetsTx, triggers, updates := spawnCapacityPollerWith(func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
-		if first.Swap(false) {
-			panic("test capacity probe panic")
+func TestCapacityProbePanicIsHeldUntilTheTargetOrRefreshChanges(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		var panicking atomic.Bool
+		panicking.Store(true)
+		targetsTx, triggers, updates := spawnCapacityPollerWith(func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+			calls.Add(1)
+			if panicking.Swap(false) {
+				panic("test capacity probe panic")
+			}
+			return core.DeploymentCapacityUsage{}, false, nil
+		})
+		t.Cleanup(func() {
+			targetsTx.Close()
+			updates.Close()
+		})
+		target := capacityTarget("local")
+		publish := func(targets []core.DeploymentCapacityTarget, generation uint64) {
+			targetsTx.SendModify(func(inputs *capacityProbeSet) {
+				inputs.targets = targets
+				inputs.refreshGeneration = generation
+			})
 		}
-		return core.DeploymentCapacityUsage{}, false, nil
+		expectFailure := func(generation uint64) {
+			t.Helper()
+			update, ok := updates.Recv(context.Background())
+			if !ok {
+				t.Fatal("the poller's updates ended")
+			}
+			if update.target.ID != "local" {
+				t.Fatalf("failed target = %q", update.target.ID)
+			}
+			if update.Result.Err == nil || !strings.Contains(update.Result.Err.Error(), "test capacity probe panic") {
+				t.Fatalf("result error = %v", update.Result.Err)
+			}
+			if update.RefreshGeneration != generation {
+				t.Fatalf("refresh generation = %d, want %d", update.RefreshGeneration, generation)
+			}
+		}
+		errorLogs := func() int { return strings.Count(logs.String(), "level=ERROR msg=\"capacity probe task panicked\"") }
+
+		publish([]core.DeploymentCapacityTarget{target}, 0)
+		expectFailure(0)
+		if got := errorLogs(); got != 1 {
+			t.Fatalf("panic logged %d times, want 1: %s", got, logs.String())
+		}
+		// The same target and refresh generation neither rerun the probe nor
+		// repeat the failure.
+		requireNoError(t, triggers.Send(context.Background(), struct{}{}))
+		time.Sleep(10 * time.Millisecond)
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("unchanged target reran the panicked probe: %d calls", got)
+		}
+		if update, ok, _ := updates.TryRecv(); ok {
+			t.Fatalf("unchanged target republished a result: %+v", update)
+		}
+		if got := errorLogs(); got != 1 {
+			t.Fatalf("unchanged target repeated the panic log: %d", got)
+		}
+		// Dropping and re-adding the same target clears the held panic.
+		publish(nil, 0)
+		time.Sleep(time.Millisecond)
+		publish([]core.DeploymentCapacityTarget{target}, 0)
+		recovered, ok := updates.Recv(context.Background())
+		if !ok {
+			t.Fatal("the poller's updates ended")
+		}
+		if recovered.Result.Err != nil {
+			t.Fatalf("retry after target returned failed: %v", recovered.Result.Err)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("calls after re-adding target = %d, want 2", got)
+		}
+		if got := errorLogs(); got != 1 {
+			t.Fatalf("re-adding target repeated the panic log: %d", got)
+		}
+		// A changed target identity admits one retry after a panic, and a
+		// refresh request clears the panic held for that identity.
+		panicking.Store(true)
+		target.Host = "changed-host"
+		publish([]core.DeploymentCapacityTarget{target}, 0)
+		expectFailure(0)
+		if got := errorLogs(); got != 2 {
+			t.Fatalf("panic logs after a new target identity = %d, want 2", got)
+		}
+		publish([]core.DeploymentCapacityTarget{target}, 1)
+		refreshed, ok := updates.Recv(context.Background())
+		if !ok {
+			t.Fatal("the poller's updates ended")
+		}
+		if refreshed.Result.Err != nil {
+			t.Fatalf("the retry failed: %v", refreshed.Result.Err)
+		}
+		if got := errorLogs(); got != 2 {
+			t.Fatalf("successful retry repeated the panic log: %d", got)
+		}
+		panicking.Store(true)
+		target.Host = "changed-again"
+		publish([]core.DeploymentCapacityTarget{target}, 1)
+		expectFailure(1)
+		target.Host = "changed-last"
+		publish([]core.DeploymentCapacityTarget{target}, 1)
+		recovered, ok = updates.Recv(context.Background())
+		if !ok {
+			t.Fatal("the poller's updates ended")
+		}
+		if recovered.Result.Err != nil {
+			t.Fatalf("retry after a changed target failed: %v", recovered.Result.Err)
+		}
+		if got := calls.Load(); got != 6 {
+			t.Fatalf("probe calls = %d, want 6", got)
+		}
+		if got := errorLogs(); got != 3 {
+			t.Fatalf("panic logs = %d, want 3", got)
+		}
 	})
-	t.Cleanup(func() {
-		targetsTx.Close()
-		updates.Close()
+}
+
+func TestFleetSubprobePanicCarriesAPanicDisposition(t *testing.T) {
+	target := core.DeploymentCapacityTarget{
+		ID:     "aws:fleet",
+		Kind:   core.DeploymentCapacityKindAwsFleet,
+		Probes: []core.CommandSpec{core.NewCommandSpec("probe", nil)},
+	}
+	_, _, err := collectCapacityWith(context.Background(), &target, func(context.Context, *core.CommandSpec) (core.CommandOutput, error) {
+		panic("fleet subprobe boom")
 	})
-	targetsTx.SendModify(func(inputs *capacityProbeSet) {
-		inputs.targets = []core.DeploymentCapacityTarget{capacityTarget("local")}
-	})
-	failure, ok := updates.Recv(context.Background())
+	panicInfo, ok := capacityProbePanicOf(err)
 	if !ok {
-		t.Fatal("the poller's updates ended")
+		t.Fatalf("fleet subprobe panic = %v, want a panic disposition", err)
 	}
-	if failure.target.ID != "local" {
-		t.Fatalf("failed target = %q", failure.target.ID)
+	if panicInfo.timedOut || !strings.Contains(panicInfo.cause.Error(), "fleet subprobe boom") {
+		t.Fatalf("panic disposition = %+v", panicInfo)
 	}
-	if failure.Result.Err == nil || !strings.Contains(failure.Result.Err.Error(), "test capacity probe panic") {
-		t.Fatalf("result error = %v", failure.Result.Err)
+}
+
+func TestLocalCapacityJoinPrefersACompletedPanicOverCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	completed := core.Spawn(func() int { panic("join boom") })
+	<-completed.Done()
+	if _, err := joinLocalCapacitySample(completed, ctx); err == nil ||
+		errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "join boom") {
+		t.Fatalf("completed panic join error = %v", err)
 	}
-	requireNoError(t, triggers.Send(context.Background(), struct{}{}))
-	retried, ok := updates.Recv(context.Background())
-	if !ok {
-		t.Fatal("the poller's updates ended")
+	blocked := make(chan struct{})
+	pending := core.Spawn(func() int {
+		<-blocked
+		return 0
+	})
+	if _, err := joinLocalCapacitySample(pending, ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled pending join error = %v, want context canceled", err)
 	}
-	if retried.Result.Err != nil {
-		t.Fatalf("the retry failed: %v", retried.Result.Err)
+	close(blocked)
+	if _, err := pending.Join(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 
