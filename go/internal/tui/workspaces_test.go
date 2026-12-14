@@ -796,7 +796,7 @@ func TestWorkspaceDeleteRefreshKeepsSelectionAndRejectsStaleSnapshots(t *testing
 	manager.selectIndex(1)
 	manager.openSelectedCommand(true)
 	d.workspaceManagerMutation(WorkspaceMutationClose)
-	d.FinishWorkspaceDeletion(gen, "b")
+	d.FinishWorkspaceDeletion(gen, "b", false)
 	if manager.busy != nil || manager.error != nil || len(manager.entries) != 2 || manager.selectedEntry().Workspace.ID != "c" || slices.ContainsFunc(manager.entries, func(entry WorkspaceManagementEntry) bool { return entry.Workspace.ID == "b" }) {
 		t.Fatalf("deletion: %+v, error: %v", manager.entries, manager.error)
 	}
@@ -818,5 +818,68 @@ func TestWorkspaceDeleteRefreshKeepsSelectionAndRejectsStaleSnapshots(t *testing
 	}
 	if d.WorkspaceManagementAcceptsRefresh(gen, revision) {
 		t.Fatal("refresh can overwrite a newer mutation")
+	}
+}
+
+func TestWorkspaceDeleteLateConfirmationAfterTimeout(t *testing.T) {
+	for _, workspaceID := range []string{core.DefaultWorkspaceID, "ordinary"} {
+		t.Run(workspaceID, func(t *testing.T) {
+			d := dashboardWithSession(runningSession())
+			gen := workspacesLoadGeneration(t, d.BeginWorkspaceManager())
+			entry := workspacesEntry(workspaceID, "Example")
+			entry.Workspace.SessionCount = 1
+			d.FinishWorkspaceManagement(gen, []WorkspaceManagementEntry{entry}, nil, false)
+			manager := workspacesManagerOf(t, d)
+			manager.openSelectedCommand(true)
+			d.workspaceManagerMutation(WorkspaceMutationClose)
+			d.FinishWorkspaceManagement(gen, nil, fmt.Errorf("did not acknowledge"), false)
+			if manager.busy != nil || manager.error == nil {
+				t.Fatal("timeout did not unlock the dialog")
+			}
+			d.FinishWorkspaceDeletion(gen, workspaceID, true)
+			if manager.busy != nil || manager.error != nil || len(manager.entries) != 0 {
+				t.Fatalf("late deletion: entries %v, error %v", manager.entries, manager.error)
+			}
+		})
+	}
+}
+
+func TestWorkspaceDeleteLateConfirmationUpdatesReopenedManager(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	gen := workspacesLoadGeneration(t, d.BeginWorkspaceManager())
+	entry := workspacesEntry("a", "Example")
+	entry.Workspace.SessionCount = 1
+	d.FinishWorkspaceManagement(gen, []WorkspaceManagementEntry{entry}, nil, false)
+	manager := workspacesManagerOf(t, d)
+	manager.openSelectedCommand(true)
+	d.workspaceManagerMutation(WorkspaceMutationClose)
+	d.FinishWorkspaceManagement(gen, nil, fmt.Errorf("did not acknowledge"), false)
+	d.CancelModal()
+	reopened := workspacesLoadGeneration(t, d.BeginWorkspaceManager())
+	d.FinishWorkspaceManagement(reopened, []WorkspaceManagementEntry{entry}, nil, false)
+	d.FinishWorkspaceDeletion(gen, "a", true)
+	if manager = workspacesManagerOf(t, d); len(manager.entries) != 0 || manager.error != nil {
+		t.Fatalf("late deletion: entries %v error %v", manager.entries, manager.error)
+	}
+}
+
+func TestLateWorkspaceDeleteKeepsOtherManagerMutation(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	gen := workspacesLoadGeneration(t, d.BeginWorkspaceManager())
+	a, b := workspacesEntry("a", "A"), workspacesEntry("b", "B")
+	d.FinishWorkspaceManagement(gen, []WorkspaceManagementEntry{a, b}, nil, false)
+	manager := workspacesManagerOf(t, d)
+	manager.selectIndex(1)
+	manager.openSelectedCommand(false)
+	if _, ok := d.workspaceManagerMutation(WorkspaceMutationRename).(DashboardActionRenameWorkspace); !ok {
+		t.Fatal("rename did not start")
+	}
+	revision := d.WorkspaceManagementRevision()
+	d.FinishWorkspaceDeletion(gen, "a", true)
+	if manager.busy == nil || *manager.busy != WorkspaceMutationRename || len(manager.entries) != 1 || manager.selectedEntry().Workspace.ID != "b" {
+		t.Fatal("late delete disturbed the rename or its selected workspace")
+	}
+	if d.WorkspaceManagementRevision() == revision {
+		t.Fatal("late delete did not invalidate older refreshes")
 	}
 }

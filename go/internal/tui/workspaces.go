@@ -754,18 +754,36 @@ func (d *DashboardState) BeginWorkspaceManager() DashboardAction {
 }
 
 // FinishWorkspaceDeletion removes the confirmed deletion from the current snapshot.
-func (d *DashboardState) FinishWorkspaceDeletion(generation uint64, workspaceID string) WorkspaceManagementOutcome {
-	if !d.WorkspaceManagementIsCurrent(generation) {
+func (d *DashboardState) FinishWorkspaceDeletion(generation uint64, workspaceID string, late bool) WorkspaceManagementOutcome {
+	manager := workspaceManagerRef(d.mode)
+	if manager == nil {
 		return workspaceManagementOutcomeIgnored()
 	}
-	manager := workspaceManagerRef(d.mode)
 	entries := make([]WorkspaceManagementEntry, 0, len(manager.entries))
 	for _, entry := range manager.entries {
 		if entry.Workspace.ID != workspaceID {
 			entries = append(entries, entry.Clone())
 		}
 	}
-	return d.FinishWorkspaceManagement(generation, entries, nil, false)
+	if manager.busy != nil && (late || !d.WorkspaceManagementIsCurrent(generation)) {
+		// Another manager operation owns its completion; update its visible list
+		// without accepting or cancelling that operation.
+		selectedID := ""
+		if selected := manager.selectedEntry(); selected != nil {
+			selectedID = selected.Workspace.ID
+		}
+		d.workspaceManagementRevision++
+		manager.entries = entries
+		selected := slices.IndexFunc(entries, func(entry WorkspaceManagementEntry) bool { return entry.Workspace.ID == selectedID })
+		if selected >= 0 {
+			manager.selected = selected
+		} else {
+			manager.selected = min(manager.selected, max(len(entries)-1, 0))
+		}
+		manager.syncForm()
+		return WorkspaceManagementOutcome{Foreground: true, Action: DashboardActionNone{}}
+	}
+	return d.FinishWorkspaceManagement(manager.generation, entries, nil, false)
 }
 
 // WorkspaceManagementRevision identifies the snapshot a background refresh follows.

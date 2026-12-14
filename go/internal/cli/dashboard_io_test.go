@@ -3,10 +3,12 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -996,5 +998,38 @@ func lifecycleSession(id, workspaceID string, state core.SessionState) core.Sess
 		FailureGeneration:         0,
 		LastCheckpointError:       nil,
 		Checkpoint:                nil,
+	}
+}
+
+func TestWorkspaceRefusalThroughCriticalSaveDoesNotLogError(t *testing.T) {
+	for _, test := range []struct {
+		failure   error
+		wantError bool
+	}{
+		{core.RefusalPrecondition("open sessions"), false},
+		{&client.HttpApiError{Status: http.StatusConflict, Message: "open sessions"}, false},
+		{fmt.Errorf("connection lost"), true},
+	} {
+		failure := test.failure
+		var output bytes.Buffer
+		original := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+		tracker, _ := client.NewCriticalOperationTracker()
+		updates := async.NewUnbounded[dashboardIoUpdate]()
+		task := spawnCriticalAsync(tracker, "workspace", updates, time.Second,
+			func(context.Context) (struct{}, error) { return struct{}{}, failure },
+			func(_ struct{}, err error) dashboardIoUpdate { return dashboardIoUpdateWorkspaceManagement{err: err} })
+		err := task.join(context.Background())
+		slog.SetDefault(original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		update, ok, _ := updates.TryRecv()
+		if !ok || update.(dashboardIoUpdateWorkspaceManagement).err == nil {
+			t.Fatalf("refusal missing: %#v", update)
+		}
+		if got := strings.Contains(output.String(), "level=ERROR"); got != test.wantError {
+			t.Fatalf("error log = %v, want %v: %s", got, test.wantError, output.String())
+		}
 	}
 }

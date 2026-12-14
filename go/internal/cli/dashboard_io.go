@@ -105,6 +105,7 @@ type dashboardIoUpdateRepositoryRemotesRepaired struct {
 // successful create; the dashboard must still verify the modal generation
 // before applying it. (Rust attaches this comment to WorkspaceClosed.)
 type dashboardIoUpdateWorkspaceManagement struct {
+	late       bool
 	generation uint64
 	result     workspaceManagementResult
 	err        error
@@ -1154,6 +1155,10 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateWorkspaceManagement:
 		if update.err != nil {
+			if update.late {
+				c.dashboard.SetNotice(l10n.F("Workspace operation failed: %s", update.err.Error()))
+				return
+			}
 			if !c.dashboard.FinishWorkspaceManagement(update.generation, nil, update.err, false).Foreground {
 				c.dashboard.SetNotice(l10n.F("Workspace operation failed: %s", update.err.Error()))
 			}
@@ -1167,7 +1172,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.WorkspaceDraftNotice(update.generation, *result.draftNotice)
 		}
 		if deleted := result.deletedWorkspaceID; deleted != nil {
-			c.workspaceDeleteConfirmed(update.generation, *deleted)
+			c.workspaceDeleteConfirmed(update.generation, *deleted, update.late)
 			spawnWorkspaceRefreshAfterDelete(update.generation, c.dashboard.WorkspaceManagementRevision(), c.dashboardIoTx)
 			return
 		}
@@ -2358,8 +2363,8 @@ func lifecycleNoticeName(state *core.StateState, sessionID string, takenAtStart 
 }
 
 // workspaceDeleteConfirmed applies the durable result before any refresh.
-func (c *dashboardContext) workspaceDeleteConfirmed(generation uint64, workspaceID string) {
-	c.dashboard.FinishWorkspaceDeletion(generation, workspaceID)
+func (c *dashboardContext) workspaceDeleteConfirmed(generation uint64, workspaceID string, late bool) {
+	c.dashboard.FinishWorkspaceDeletion(generation, workspaceID, late)
 	c.discardWorkspaceComposers(workspaceID)
 	if pending := c.pendingWorkspaceSelection; pending != nil && *pending == workspaceID {
 		c.pendingWorkspaceSelection = nil
