@@ -222,7 +222,7 @@ func TestWindowsCleanupPreparationDoesNotHoldAdmission(t *testing.T) {
 	}
 }
 
-func TestWindowsSuspendRefusedBeforeHostPreparation(t *testing.T) {
+func TestWindowsSuspendPreparesBeforeAdmission(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -240,6 +240,13 @@ func TestWindowsSuspendRefusedBeforeHostPreparation(t *testing.T) {
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "ssh-was-called")
 	script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
@@ -249,11 +256,15 @@ func TestWindowsSuspendRefusedBeforeHostPreparation(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	state := testRuntimeStateLoadingTheStore(t)
 	err = state.SuspendSession(t.Context(), session.ID)
-	if err == nil || !strings.Contains(err.Error(), "suspend is not yet supported on Windows targets") || !strings.Contains(err.Error(), "mj destroy "+session.ID) {
-		t.Fatalf("suspend = %v", err)
+	if err == nil {
+		t.Fatal("unreachable helper host succeeded")
 	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("suspend contacted the host: %v", err)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("helper not prepared: %v", err)
+	}
+	saved := resumeDurableRecord(t, session.ID)
+	if saved.State != core.SessionStateRunning {
+		t.Fatalf("state changed before preparation: %v", saved.State)
 	}
 }
 
@@ -525,7 +536,7 @@ func TestWindowsFailedCreateCleanupPreparesOnceAndLeavesDurableRetryOnHandoff(t 
 	}
 }
 
-func TestInterruptedWindowsCloseRefusesAndCanBeDestroyed(t *testing.T) {
+func TestInterruptedWindowsClosePreparationFailureCanBeDestroyed(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -534,6 +545,17 @@ func TestInterruptedWindowsCloseRefusesAndCanBeDestroyed(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := runtimeTestSession("interrupted-windows-close", workspace.ID, core.SessionStateClosing)
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
 	session.TargetRuntime = &settings
 	if err := store.SaveSession(&session); err != nil {
@@ -541,8 +563,8 @@ func TestInterruptedWindowsCloseRefusesAndCanBeDestroyed(t *testing.T) {
 	}
 	state := testRuntimeStateLoadingTheStore(t)
 	err = state.recoverSuspension(t.Context(), session.ID)
-	if err == nil || !strings.Contains(err.Error(), "mj destroy "+session.ID) {
-		t.Fatalf("recovery refusal = %v", err)
+	if err == nil {
+		t.Fatal("recovery succeeded after preparation failed")
 	}
 	current, err := store.LoadSessionRecord(session.ID)
 	if err != nil || current == nil || current.State != core.SessionStateClosing {
@@ -781,5 +803,55 @@ func TestInterruptedPosixCreateRepointedToWindowsDoesNotBlockStartup(t *testing.
 	})
 	if present, err := store.HasSessionCreateIntent(session.ID); err != nil || present {
 		t.Fatalf("intent after settlement: %v, %v", present, err)
+	}
+}
+
+func TestWindowsResumePreparesBeforeAdmission(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("fake SSH probe uses a POSIX test executable")
+	}
+	workspace, err := store.CreateWorkspace("Windows resume preparation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["winbox"] = template
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("windows-resume-before-probe", workspace.ID, core.SessionStateStopped)
+	session.TargetTemplateID = "winbox"
+	settings := core.TargetRuntimeSettingsFromTemplate(template)
+	session.TargetRuntime = &settings
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "ssh-was-called")
+	script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	state := testRuntimeStateLoadingTheStore(t)
+	err = state.ResumeSession(t.Context(), client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: workspace.ID, ProfileID: session.LastProfile, TargetTemplateID: "winbox"})
+	if err == nil {
+		t.Fatal("unreachable helper host succeeded")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("helper not prepared: %v", err)
+	}
+	saved := resumeDurableRecord(t, session.ID)
+	if saved.State != core.SessionStateStopped {
+		t.Fatalf("state changed before preparation: %v", saved.State)
 	}
 }

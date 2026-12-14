@@ -189,9 +189,8 @@ func TestResumingAStoppedBorrowerWaitsOutARepairOfItsWorkspace(t *testing.T) {
 	}
 }
 
-// A plain Suspend and a Resume of a Windows session say what they are before
-// any admission or host probe, whose answers would read as transient.
-func TestSuspendAndResumeOfAWindowsSessionAreRefusedBeforeAnyProbe(t *testing.T) {
+// Cross-OS resume refuses before changing a recorded Windows session.
+func TestWindowsCrossOSResumeRefusedBeforeAnyProbe(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -200,40 +199,28 @@ func TestSuspendAndResumeOfAWindowsSessionAreRefusedBeforeAnyProbe(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	config := core.DefaultConfig()
+	config.Targets["other-posix"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test", Os: core.SshHostOsPosix}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
 	session := runtimeTestSession("windows-gates", workspace.ID, core.SessionStateRunning)
-	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{
-		SSH: core.SshConnection{
-			Host:      "win.test",
-			ExtraArgs: []string{},
-			Os:        core.SshHostOsWindows,
-		},
-		Permissions:     core.PermissionModeGuardian,
-		WorkspacePrefix: ".local/share/hel/workspaces",
-	})
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces"})
 	session.TargetRuntime = &settings
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	suspend := state.SuspendSession(ctx, session.ID)
-	if suspend == nil || !strings.Contains(suspend.Error(), "suspend is not yet supported on Windows targets") {
-		t.Fatalf("suspend = %v", suspend)
-	}
-	resume := state.ResumeSession(ctx, client.ResumeSessionRequest{
-		SessionID:        session.ID,
-		WorkspaceID:      workspace.ID,
-		ProfileID:        session.LastProfile,
-		TargetTemplateID: session.TargetTemplateID,
-	})
-	if resume == nil || !strings.HasSuffix(resume.Error(), "resume is not yet supported on Windows targets") {
-		t.Fatalf("resume = %v", resume)
+	err = state.ResumeSession(ctx, client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: workspace.ID, ProfileID: session.LastProfile, TargetTemplateID: "other-posix"})
+	if err == nil || !strings.Contains(err.Error(), "#1957") {
+		t.Fatalf("resume = %v", err)
 	}
 	stored, err := store.LoadState()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if current := stored.Sessions.GetShared(session.ID); current == nil || current.State != core.SessionStateRunning {
-		t.Fatalf("the refused calls moved the session: %+v", current)
+		t.Fatalf("refused resume changed session: %+v", current)
 	}
 }
 

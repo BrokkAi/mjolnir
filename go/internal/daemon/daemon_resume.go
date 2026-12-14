@@ -78,7 +78,7 @@ func (r *RuntimeState) resumeSessionForHostReplacement(ctx context.Context, cand
 	}
 	request := client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: session.WorkspaceID, ProfileID: session.LastProfile, TargetTemplateID: targetName}
 	origin := &hostReplacementResume{replacementID, candidate.ExpectedUpdatedAt, expectedNewOp}
-	started, err := r.startResumeSessionInner(ctx, request, NewLifecycleControl(), false, false, nil, origin)
+	started, err := r.startResumeSessionInner(ctx, request, NewLifecycleControl(), false, false, nil, origin, nil)
 	if err != nil {
 		return "failed", err
 	}
@@ -399,14 +399,21 @@ func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request cli
 			}
 			hosts = &inventory
 		}
-		started, err := r.startResumeSessionInner(ctx, request, control, fromParent, fromAutoSuspended, hosts, nil)
+		var destination *core.TargetsTargetLocator
+		if failed == nil {
+			destination, err = prepareWindowsResumeDestination(ctx, request.SessionID, request.TargetTemplateID, &control)
+			if err != nil {
+				return startedLifecycle{}, err
+			}
+		}
+		started, err := r.startResumeSessionInner(ctx, request, control, fromParent, fromAutoSuspended, hosts, nil, destination)
 		if !errors.Is(err, errWindowsCreateDestinationChanged) {
 			return started, err
 		}
 	}
 }
 
-func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume) (startedLifecycle, error) {
+func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume, preparedDestination *core.TargetsTargetLocator) (startedLifecycle, error) {
 	gate := r.workspaceResumeGate(request.WorkspaceID)
 	if err := acquireWorkspaceResumeGate(ctx, gate, &control); err != nil {
 		return startedLifecycle{}, err
@@ -455,8 +462,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 		}
 		return r.startFailedLaunchRetry(ctx, record, string(encoded), control, *hosts)
 	}
-	// Refuse before any probe of the host: a Windows target has no
-	// checkpoint to resume from, and a probe would only mislead.
+	// Check the destination before lifecycle admission or target probes.
 	if _, err := blocking(ctx, func() (struct{}, error) {
 		if replacement != nil {
 			return struct{}{}, nil
@@ -466,6 +472,9 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			return struct{}{}, err
 		}
 		target := request.TargetTemplateID
+		if replacement == nil && !reflect.DeepEqual(preparedDestination, windowsResumeDestination(&loaded, request.SessionID, target)) {
+			return struct{}{}, errWindowsCreateDestinationChanged
+		}
 		if err := loaded.EnsureSupportedOnWindowsTarget(request.SessionID, &target, "resume"); err != nil {
 			return struct{}{}, err
 		}

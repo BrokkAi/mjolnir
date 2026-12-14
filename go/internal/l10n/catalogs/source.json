@@ -2772,11 +2772,6 @@
         "internal/client/settings_edit.go"
       ]
     },
-    "%s is not yet supported on Windows targets": {
-      "in": [
-        "internal/controller/controller.go"
-      ]
-    },
     "%s is older than %s, the oldest Git version Mjolnir supports. Before-push review cannot review merged work with it.": {
       "in": [
         "internal/setup/doctor.go"
@@ -10244,6 +10239,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Move is not yet supported on Windows targets": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Move is unavailable now: %s.": {
       "in": [
         "internal/tui/wizards_dashboard_targets.go"
@@ -11534,6 +11534,11 @@
       "in": [
         "internal/core/usage_report.go",
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Orchestrators with their own placement are not yet supported on Windows targets": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Organize": {
@@ -13556,9 +13561,19 @@
         "internal/tui/lib.go"
       ]
     },
+    "Resuming a Windows session on another target is not yet supported; resume on its original target": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Resuming an OriginDelta checkpoint onto an SSH bare target is not supported yet; resume on a local bare or container target.": {
       "in": [
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Resuming will start from a fresh checkout with your conversation history intact.": {
@@ -16752,6 +16767,11 @@
     "The session import failed.": {
       "in": [
         "internal/tui/dialogs.go"
+      ]
+    },
+    "The session placement changed during suspension preparation; retry the suspension.": {
+      "in": [
+        "internal/daemon/daemon_close.go"
       ]
     },
     "The session was not imported.": {
@@ -23108,11 +23128,6 @@
     "susp": {
       "in": [
         "internal/tui/session_usage_report.go"
-      ]
-    },
-    "suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session": {
-      "in": [
-        "internal/daemon/daemon_close.go"
       ]
     },
     "suspend requested before the upgrade needs consent: %s": {

@@ -28,7 +28,7 @@ type idleParkedSuspendConfig struct {
 }
 type idleParkedCandidate struct {
 	id, parentID, taskName, episode string
-	windows                         bool
+	refusal                         error
 }
 type idleParkedKey struct{ id, episode string }
 type idleParkedRetry struct {
@@ -41,7 +41,6 @@ type idleParkedSuspender struct {
 	cfg      idleParkedSuspendConfig
 	mu       sync.Mutex
 	retries  map[idleParkedKey]idleParkedRetry
-	windows  map[idleParkedKey]bool
 	inFlight map[string]struct{}
 	wg       sync.WaitGroup
 }
@@ -51,7 +50,6 @@ func spawnIdleParkedOrchestratorSuspender(state *RuntimeState, cancellation cont
 		state:    state,
 		cfg:      idleParkedSuspendConfig{now: time.Now, threshold: idleParkedOrchestratorSuspendAfter, interval: idleParkedSweepInterval},
 		retries:  make(map[idleParkedKey]idleParkedRetry),
-		windows:  make(map[idleParkedKey]bool),
 		inFlight: make(map[string]struct{}),
 	}
 	return core.Spawn(func() struct{} {
@@ -104,7 +102,11 @@ func (s *idleParkedSuspender) launchSweep(ctx context.Context) error {
 			if !ok || now.Sub(since) < s.cfg.threshold {
 				continue
 			}
-			out = append(out, idleParkedCandidate{id: id, parentID: meta.ParentSessionID, taskName: meta.TaskName, episode: episode, windows: controller.IsWindowsTargetUnsupported(loaded.EnsureSupportedOnWindowsTarget(id, nil, "suspend"))})
+			refusal := loaded.EnsureSupportedOnWindowsTarget(id, nil, "suspend")
+			if refusal == nil {
+				refusal = loaded.EnsureSupportedOnWindowsTarget(id, nil, "resume")
+			}
+			out = append(out, idleParkedCandidate{id: id, parentID: meta.ParentSessionID, taskName: meta.TaskName, episode: episode, refusal: refusal})
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
 		return out, nil
@@ -116,9 +118,6 @@ func (s *idleParkedSuspender) launchSweep(ctx context.Context) error {
 	s.mu.Lock()
 	if s.retries == nil {
 		s.retries = make(map[idleParkedKey]idleParkedRetry)
-	}
-	if s.windows == nil {
-		s.windows = make(map[idleParkedKey]bool)
 	}
 	if s.inFlight == nil {
 		s.inFlight = make(map[string]struct{})
@@ -132,20 +131,8 @@ func (s *idleParkedSuspender) launchSweep(ctx context.Context) error {
 			delete(s.retries, key)
 		}
 	}
-	for key := range s.windows {
-		if _, active := s.inFlight[key.id]; !active && !present[key] {
-			delete(s.windows, key)
-		}
-	}
 	for _, c := range candidates {
 		key := idleParkedKey{c.id, c.episode}
-		if c.windows {
-			if !s.windows[key] {
-				slog.Debug("idle parked orchestrator is on a Windows target", "session_id", c.id, "episode", c.episode)
-				s.windows[key] = true
-			}
-			continue
-		}
 		if _, active := s.inFlight[c.id]; active {
 			continue
 		}
@@ -185,7 +172,11 @@ func (s *idleParkedSuspender) processCandidate(ctx context.Context, c idleParked
 	key := idleParkedKey{c.id, c.episode}
 	blockedKey := core.SubagentAutoSuspendBlockedKey(c.parentID, c.id, c.episode)
 	startedAt := time.Now()
-	started, err := s.state.startIdleParkedSuspend(ctx, c.id, c.episode)
+	err := c.refusal
+	var started startedLifecycle
+	if err == nil {
+		started, err = s.state.startIdleParkedSuspend(ctx, c.id, c.episode)
+	}
 	if err == nil {
 		var result daemonLifecycleResult
 		result, err = waitStartedLifecycle(ctx, started)

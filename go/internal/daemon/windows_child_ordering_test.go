@@ -5,7 +5,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -161,7 +160,7 @@ esac
 	}
 }
 
-func TestWindowsChildCloseContinuesAfterPreparationFailure(t *testing.T) {
+func TestWindowsChildCloseStopsBeforeAdmissionAfterPreparationFailure(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -172,15 +171,6 @@ func TestWindowsChildCloseContinuesAfterPreparationFailure(t *testing.T) {
 	}
 	marker := filepath.Join(dir, "probe")
 	release := filepath.Join(dir, "release")
-	logPath := filepath.Join(dir, "close.log")
-	logFile, err := os.Create(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer logFile.Close()
-	previousLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(logFile, nil)))
-	defer slog.SetDefault(previousLogger)
 	t.Setenv("MJ_TEST_CLOSE_PROBE", marker)
 	t.Setenv("MJ_TEST_CLOSE_RELEASE", release)
 	exited := filepath.Join(dir, "probe-exited")
@@ -230,7 +220,7 @@ esac
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	reached, resume, remove := hookPair(&childCloseBeforeCommitTestHook)
+	_, resume, remove := hookPair(&childCloseBeforeCommitTestHook)
 	defer remove()
 	closeCtx, closeCancel := context.WithCancel(t.Context())
 	defer closeCancel()
@@ -268,25 +258,14 @@ esac
 	if err := os.WriteFile(release, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	waitHook(t, reached, "close after failed helper preparation")
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("unreachable host was not probed: %v", err)
-	}
-	logData, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(logData), "could not prepare Windows cleanup worker") {
-		t.Fatalf("missing preparation warning: %s", logData)
-	}
-	control := withOwner(state, func(owner *runtimeStateOwner) LifecycleControl { return owner.lifecycle[child.ID].control })
-	if !control.RequestCancel("test complete") {
-		t.Error("close could not be cancelled")
-	}
-	resume <- struct{}{}
 	if err := <-done; err == nil {
-		t.Fatal("cancelled close unexpectedly succeeded")
+		t.Fatal("close succeeded after preparation failed")
 	}
+	saved := resumeDurableRecord(t, child.ID)
+	if saved.State != core.SessionStateParked {
+		t.Fatalf("child state changed: %v", saved.State)
+	}
+
 }
 
 func TestWindowsWakePreparationYieldsToHandoff(t *testing.T) {

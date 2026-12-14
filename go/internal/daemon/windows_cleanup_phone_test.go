@@ -241,7 +241,7 @@ func TestPhoneDestroyChildFailureSettlesParent(t *testing.T) {
 	}
 }
 
-func TestWorkspaceCloseRefusesWindowsMemberWithoutHostContact(t *testing.T) {
+func TestWorkspaceCloseReportsWindowsPreparationFailure(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -265,11 +265,11 @@ func TestWorkspaceCloseRefusesWindowsMemberWithoutHostContact(t *testing.T) {
 	}
 	state := testRuntimeStateLoadingTheStore(t)
 	err = state.CloseWorkspace(t.Context(), workspace.ID)
-	if err == nil || !strings.Contains(err.Error(), "suspend is not yet supported on Windows targets") {
+	if err == nil || !strings.Contains(err.Error(), "Workspace retained") {
 		t.Fatalf("workspace close = %v", err)
 	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("refused Windows member contacted its host: %v", err)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("Windows preparation did not contact its host: %v", err)
 	}
 	current, err := store.LoadSessionRecord(session.ID)
 	if err != nil || current == nil || current.State != core.SessionStateRunning {
@@ -277,7 +277,7 @@ func TestWorkspaceCloseRefusesWindowsMemberWithoutHostContact(t *testing.T) {
 	}
 }
 
-func TestPhoneSuspendWindowsRefusesWithoutHostContact(t *testing.T) {
+func TestPhoneSuspendWindowsPreparationFailure(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -314,14 +314,14 @@ func TestPhoneSuspendWindowsRefusesWithoutHostContact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := result.(server.ActionOutcomeRefused); !ok {
+	if _, ok := result.(server.ActionOutcomeFailed); !ok {
 		t.Fatalf("phone suspend = %#v", result)
 	}
 	if _, ok := done.Recv(waitCtx); !ok {
 		t.Fatal("phone suspend did not finish")
 	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("refused phone suspend contacted its host: %v", err)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("phone preparation did not contact its host: %v", err)
 	}
 }
 
@@ -330,6 +330,6 @@ func TestPhoneSuspendWindowsRefusesWithoutHostContact(t *testing.T) {
 func TestWindowsCleanupPreparationAcrossAdmissionEntryPoints(t *testing.T) {
 	t.Run("startup_create", TestInterruptedWindowsCreatePreparesAfterStartupAndCleansUp)
 	t.Run("startup_cleanup", TestWindowsFailedCreateCleanupPreparesOnceAndLeavesDurableRetryOnHandoff)
-	t.Run("workspace_close", TestWorkspaceCloseRefusesWindowsMemberWithoutHostContact)
-	t.Run("phone_suspend", TestPhoneSuspendWindowsRefusesWithoutHostContact)
+	t.Run("workspace_close", TestWorkspaceCloseReportsWindowsPreparationFailure)
+	t.Run("phone_suspend", TestPhoneSuspendWindowsPreparationFailure)
 }

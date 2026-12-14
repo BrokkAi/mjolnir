@@ -1530,3 +1530,69 @@ func TestIdleParkedBackoffReportsChangedFailure(t *testing.T) {
 		t.Fatalf("warnings = %d, want 3: %s", got, logs.String())
 	}
 }
+
+func TestIdleParkedWindowsRefusalNotifiesOnce(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Windows idle refusal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const parentID = "11111111111111111111111111111111"
+	const childID = "22222222222222222222222222222222"
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession(childID, workspace.ID, core.SessionStateParked)
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + childID}
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+	child.TargetRuntime = &settings
+	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
+	relation := runtimeTestSubagent(childID, parentID)
+	relation.Orchestrator = true
+	resumeRegisterSubagent(t, &child, relation, true)
+	if err := store.SaveParkedSubagentSession(&child, child.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	cfg := idleParkedSuspendConfig{now: time.Now, threshold: 24 * time.Hour}
+	for range 2 {
+		s := idleParkedSuspender{state: state, cfg: cfg}
+		if err := s.runOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		key := core.SubagentAutoSuspendBlockedKey(parentID, childID, child.UpdatedAt)
+		exists, err := store.MailboxEventExists(key)
+		if err != nil || !exists {
+			t.Fatalf("notice=%v err=%v", exists, err)
+		}
+		saved := resumeDurableRecord(t, childID)
+		if saved.State != core.SessionStateParked {
+			t.Fatalf("state=%v", saved.State)
+		}
+		meta, err := store.LoadSubagent(childID)
+		if err != nil || meta == nil {
+			t.Fatalf("load subagent: %v", err)
+		}
+		_, episode, ok := core.ParkedSince(saved, meta.ParkedAt)
+		if !ok || episode != child.UpdatedAt {
+			t.Fatalf("episode=%q", episode)
+		}
+	}
+	if _, err := store.SaveIdleParkedSuspensionIntentWithCommit(&child, &core.SuspendConsent{}, nil, child.UpdatedAt, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.recoverSuspension(t.Context(), childID); err == nil {
+		t.Fatal("expected recovery refusal")
+	}
+	saved := resumeDurableRecord(t, childID)
+	meta, err := store.LoadSubagent(childID)
+	if err != nil || meta == nil {
+		t.Fatalf("load subagent: %v", err)
+	}
+	_, episode, ok := core.ParkedSince(saved, meta.ParkedAt)
+	if saved.State != core.SessionStateParked || !ok || episode != child.UpdatedAt {
+		t.Fatalf("rollback state=%v episode=%q", saved.State, episode)
+	}
+
+}
