@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { HighlightedFile, Token } from './diffHighlight';
+import { DiffHighlightRequests } from './diffHighlightRequests';
 import './diffHighlight.css';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { t } from '@/l10n';
@@ -14,35 +15,31 @@ const STATUS_LABEL: Record<DiffFile['status'], (() => string) | null> = {
   binary: () => t('binary'),
 };
 
-let nextRequest = 0;
-
 function HighlightedLine({ tokens, fallback }: { tokens: Token[] | undefined; fallback: string }) {
   if (!tokens?.length) return fallback || ' ';
   return tokens.map((token, i) => <span key={i} className={token.classes.join(' ')}>{token.text}</span>);
 }
 
-function FileBlock({ file, worker }: { file: DiffFile; worker: Worker | null }) {
+function FileBlock({ file, requests }: { file: DiffFile; requests: DiffHighlightRequests | null }) {
   const section = useRef<HTMLElement>(null);
   const [highlighted, setHighlighted] = useState<{ file: DiffFile; lines: HighlightedFile | null } | null>(null);
   const [open, setOpen] = useState(true);
   const label = STATUS_LABEL[file.status]?.() ?? null;
   useEffect(() => {
     setHighlighted(null);
-    if (!worker || !open || !section.current || file.status === 'binary') return;
-    const id = ++nextRequest;
-    const receive = (event: MessageEvent<{ id: number; lines: HighlightedFile | null }>) => {
-      if (event.data.id === id) setHighlighted({ file, lines: event.data.lines });
-    };
-    worker.addEventListener('message', receive);
+    if (!requests || !open || !section.current || file.status === 'binary') return;
+    let cancel = () => {};
+    let active = true;
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) {
+      if (active && entries.some(entry => entry.isIntersecting)) {
+        active = false;
         observer.disconnect();
-        worker.postMessage({ id, file });
+        cancel = requests.request(file, lines => setHighlighted({ file, lines }));
       }
     });
     observer.observe(section.current);
-    return () => { observer.disconnect(); worker.removeEventListener('message', receive); };
-  }, [file, open, worker]);
+    return () => { active = false; observer.disconnect(); cancel(); };
+  }, [file, open, requests]);
   return (
     <section ref={section} className="border-b border-line" aria-label={file.path}>
       <button
@@ -93,13 +90,13 @@ function FileBlock({ file, worker }: { file: DiffFile; worker: Worker | null }) 
 /** A unified diff with line numbers, one foldable block per file. */
 export function DiffView({ text }: { text: string }) {
   const files = useMemo(() => parseUnifiedDiff(text), [text]);
-  const [worker, setWorker] = useState<Worker | null>(null);
+  const [requests, setRequests] = useState<DiffHighlightRequests | null>(null);
   useEffect(() => {
     try {
       const next = new Worker(new URL('./diffHighlight.worker.ts', import.meta.url), { type: 'module' });
-      next.addEventListener('error', event => console.error('Diff highlighting worker failed', event.message));
-      setWorker(next);
-      return () => { next.terminate(); };
+      const coordinator = new DiffHighlightRequests(next);
+      setRequests(coordinator);
+      return () => { coordinator.dispose(); };
     } catch (error) {
       console.error('Could not start diff highlighting worker', error);
     }
@@ -110,7 +107,7 @@ export function DiffView({ text }: { text: string }) {
   }
   return (
     <div className="select-text" data-testid="diff-view">
-      {files.map((file, index) => <FileBlock key={`${index}:${file.path}`} file={file} worker={worker} />)}
+      {files.map((file, index) => <FileBlock key={`${index}:${file.path}`} file={file} requests={requests} />)}
     </div>
   );
 }
