@@ -48,12 +48,29 @@ func configChoice(value string) core.SessionConfigChoice {
 	return core.SessionConfigChoice{Value: value, Name: value}
 }
 
-func configChoiceValues(choices []core.SessionConfigChoice) []string {
-	values := make([]string, len(choices))
-	for index, choice := range choices {
-		values[index] = choice.Value
+func configChoiceValues(choices any) []string {
+	var values []string
+	switch choices := choices.(type) {
+	case []core.SessionConfigChoice:
+		for _, choice := range choices {
+			values = append(values, choice.Value)
+		}
+	case []core.ModelOption:
+		for _, choice := range choices {
+			values = append(values, choice.Value)
+		}
+	default:
+		panic("unknown choice list")
 	}
 	return values
+}
+
+func configSessionChoices(choices []core.ModelOption) []core.SessionConfigChoice {
+	models := make([]core.SessionConfigChoice, 0, len(choices))
+	for _, choice := range choices {
+		models = append(models, choice.SessionConfigChoice)
+	}
+	return models
 }
 
 // configRefusal is Rust's `Refusal::of(&error).unwrap()`.
@@ -126,7 +143,7 @@ func TestSubagentOptionsPreserveVersionsSharingTheSameLaunchAlias(t *testing.T) 
 	}
 	var mu sync.Mutex
 	calls := []call{}
-	options, err := SubagentOptionsWith(context.Background(), &config, "newer", configStringPointer("claude-sonnet-5-5"),
+	options, err := SubagentOptionsWith(context.Background(), &config, "newer", ModelSelectionKey{Model: "claude-sonnet-5-5"},
 		func(_ context.Context, id string, model *string) (core.ProfileConfig, error) {
 			mu.Lock()
 			calls = append(calls, call{id: id, model: model})
@@ -161,7 +178,7 @@ func TestSubagentOptionsPreserveVersionsSharingTheSameLaunchAlias(t *testing.T) 
 	if err := options.Validate(&core.SubagentChoice{Model: "claude-sonnet-5-5", Effort: configStringPointer("high")}); err != nil {
 		t.Fatal(err)
 	}
-	if got := core.ModelID(options.Models, "sonnet"); got != "claude-sonnet-5-5" {
+	if got := core.ModelID(configSessionChoices(options.Models), "sonnet"); got != "claude-sonnet-5-5" {
 		t.Fatalf("model id %q, want claude-sonnet-5-5", got)
 	}
 	selected := 0
@@ -196,7 +213,7 @@ func TestSubagentOptionsOfferOnlyModelsTheProfileListAllows(t *testing.T) {
 		}, nil
 	}
 
-	hidden, err := SubagentOptionsWith(context.Background(), &config, "gateway", configStringPointer("hidden"), probe)
+	hidden, err := SubagentOptionsWith(context.Background(), &config, "gateway", ModelSelectionKey{Model: "hidden"}, probe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +224,7 @@ func TestSubagentOptionsOfferOnlyModelsTheProfileListAllows(t *testing.T) {
 		t.Fatal("a hidden model offers no efforts")
 	}
 
-	allowed, err := SubagentOptionsWith(context.Background(), &config, "gateway", configStringPointer("allowed"), probe)
+	allowed, err := SubagentOptionsWith(context.Background(), &config, "gateway", ModelSelectionKey{Model: "allowed"}, probe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,11 +503,11 @@ func TestUnsavedProfileDiscoveryReadsTheOwnedCacheWithoutSavingSettings(t *testi
 	if !strings.Contains(missing.Error(), "[subagents.straightforward]") {
 		t.Fatalf("subtle alone is never enough: %v", missing)
 	}
-	options, err := NewProfileCatalog(context.Background()).OptionsFor(ctx, &draft, "unsaved", configStringPointer("chosen"))
+	options, err := NewProfileCatalog(context.Background()).OptionsFor(ctx, &draft, "unsaved", ModelSelectionKey{Model: "chosen"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(options.Models, catalog.Models) {
+	if !reflect.DeepEqual(configSessionChoices(options.Models), catalog.Models) {
 		t.Fatalf("models %v, want %v", options.Models, catalog.Models)
 	}
 	if !reflect.DeepEqual(options.Efforts, catalog.Efforts) {
@@ -1170,5 +1187,107 @@ func TestDirectDiscoveryReportsReturnedAndCachedProbeFailuresOnce(t *testing.T) 
 	}
 	if got := strings.Count(events, "private bridge diagnostics"); got != 2 {
 		t.Fatalf("%d diagnostics, want 2:\n%s", got, events)
+	}
+}
+
+func TestAdmissionOptionsScopeIdenticalModelsAndIgnoreUnrelatedFailures(t *testing.T) {
+	config := TestConfig([]ProfileCandidate{
+		{ID: "parent", Kind: core.HarnessKindClaude},
+		{ID: "antigravity", Kind: core.HarnessKindAntigravity},
+		{ID: "broken", Kind: core.HarnessKindKimi},
+	})
+	var mu sync.Mutex
+	var defaults []string
+	probe := func(id string) ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			mu.Lock()
+			defaults = append(defaults, id)
+			mu.Unlock()
+			if id == "broken" {
+				return core.ProfileConfig{}, errors.New("unrelated profile failed")
+			}
+			effort := "high"
+			if config.Profiles[id].Kind == core.HarnessKindAntigravity {
+				effort = "max"
+			}
+			model := "shared"
+			return core.ProfileConfig{
+				Model:   &model,
+				Models:  []core.SessionConfigChoice{configChoice("shared")},
+				Efforts: []core.SessionConfigChoice{configChoice(effort)},
+			}, nil
+		}
+	}
+	modelProbe := func(id string, model string) ProbeRun {
+		return probe(id)
+	}
+	catalog := BuildProfileCatalog(context.Background(), probe, modelProbe)
+	claudeKey := ModelSelectionKey{Harness: core.HarnessKindClaude, Model: "shared"}
+	antigravityKey := ModelSelectionKey{Harness: core.HarnessKindAntigravity, Model: "shared"}
+	options, err := catalog.AdmissionOptions(context.Background(), &config, "parent", map[ModelSelectionKey]bool{
+		claudeKey: true, antigravityKey: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configChoiceValues(options[claudeKey].Efforts); !slices.Equal(got, []string{"high"}) {
+		t.Fatalf("Claude efforts = %v", got)
+	}
+	if got := configChoiceValues(options[antigravityKey].Efforts); !slices.Equal(got, []string{"max"}) {
+		t.Fatalf("Antigravity efforts = %v", got)
+	}
+	mu.Lock()
+	probed := slices.Clone(defaults)
+	mu.Unlock()
+	if slices.Contains(probed, "broken") {
+		t.Fatalf("unrelated profile was probed: %v", probed)
+	}
+	count := func(id string) int {
+		count := 0
+		for _, probedID := range probed {
+			if probedID == id {
+				count++
+			}
+		}
+		return count
+	}
+	if count("parent") != 1 || count("antigravity") != 1 {
+		t.Fatalf("default probes were not shared across selections: %v", probed)
+	}
+
+	claude, antigravity := core.HarnessKindClaude, core.HarnessKindAntigravity
+	high, max := "high", "max"
+	straightforward := core.SubagentChoice{Harness: &claude, Model: "shared", Effort: &high}
+	subtle := core.SubagentChoice{Harness: &antigravity, Model: "shared", Effort: &max}
+	claudeOptions := options[claudeKey]
+	if err := claudeOptions.Validate(&subtle); err == nil {
+		t.Fatal("Claude options fell back to an Antigravity model")
+	}
+	if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent",
+		configMjolnirPolicy(&straightforward, &subtle), "localhost"); err != nil {
+		t.Fatal(err)
+	}
+	subtle.Effort = &high
+	if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent",
+		configMjolnirPolicy(&straightforward, &subtle), "localhost"); err == nil {
+		t.Fatal("Antigravity accepted Claude's effort")
+	}
+}
+
+func TestSubagentOptionsAggregateAndUnknownParent(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["anti"] = configProfile(core.HarnessKindAntigravity, t.TempDir())
+	model := "claude-opus-5-5"
+	probe := func(context.Context, string, *string) (core.ProfileConfig, error) {
+		return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{configChoice(model)}, Efforts: []core.SessionConfigChoice{configChoice("high")}}, nil
+	}
+	for _, parent := range []string{"", " \t"} {
+		options, err := SubagentOptionsWith(t.Context(), &config, parent, ModelSelectionKey{Harness: core.HarnessKindAntigravity, Model: model}, probe)
+		if err != nil || len(options.Models) != 1 || len(options.Efforts) != 1 {
+			t.Fatalf("parent %q: options %+v, error %v", parent, options, err)
+		}
+	}
+	if _, err := SubagentOptionsWith(t.Context(), &config, "missing", ModelSelectionKey{}, probe); err == nil {
+		t.Fatal("unknown parent was accepted")
 	}
 }

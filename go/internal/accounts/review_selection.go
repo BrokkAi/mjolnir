@@ -21,7 +21,14 @@ import (
 // (Rust: a `(String, ProfileConfig)` pair).
 type AvailableProfile struct {
 	ID      string
+	Harness core.HarnessKind
 	Choices core.ProfileConfig
+}
+
+// ReviewModelKey identifies one model within one harness's catalog.
+type ReviewModelKey struct {
+	Harness core.HarnessKind
+	Model   string
 }
 
 // ReviewerProbe discovers a profile's choices with model selected. Rust:
@@ -53,15 +60,15 @@ func UnclassifiedInDraft(legacy *core.LegacyReview, available []AvailableProfile
 	if len(unclassified) == 0 || reviewPinnedProfile(legacy, available) != nil {
 		return []string{}
 	}
-	offers := reviewModelOffers(available, usagePriced)
-	draft, ok := core.Autoconfigure(offers, func(string) ([]core.SessionConfigChoice, bool) { return nil, false })
+	profileModels := reviewProfileModels(available, usagePriced)
+	offers := core.ModelOffers(profileModels)
+	draft, ok := core.Autoconfigure(offers, func(core.HarnessKind, string) ([]core.SessionConfigChoice, bool) { return nil, false })
 	if !ok {
 		return []string{}
 	}
-	all := reviewAllModels(available)
 	blocked := []string{}
-	for _, profile := range available {
-		if unclassified[profile.ID] && core.OffersDraftedFamily(profile.Choices.Models, all, draft.Reviewers) {
+	for index, profile := range available {
+		if unclassified[profile.ID] && core.OffersDraftedFamily(profileModels[index], profileModels, draft.Reviewers) {
 			blocked = append(blocked, profile.ID)
 		}
 	}
@@ -81,26 +88,26 @@ func reviewPinnedProfile(legacy *core.LegacyReview, available []AvailableProfile
 	return nil
 }
 
-// reviewModelOffers is the offers of every available profile, flagged
-// usage-priced or not.
-func reviewModelOffers(available []AvailableProfile, usagePriced map[string]bool) []core.AutoconfigureModelOffer {
+func reviewProfileModels(available []AvailableProfile, usagePriced map[string]bool) []core.AutoconfigureProfileModels {
 	profiles := make([]core.AutoconfigureProfileModels, 0, len(available))
 	for _, profile := range available {
 		profiles = append(profiles, core.AutoconfigureProfileModels{
+			Harness:     profile.Harness,
 			Models:      profile.Choices.Models,
 			UsagePriced: usagePriced[profile.ID],
 		})
 	}
-	return core.ModelOffers(profiles)
+	return profiles
 }
 
-// reviewAllModels is every available profile's models, in order.
-func reviewAllModels(available []AvailableProfile) []core.SessionConfigChoice {
-	all := []core.SessionConfigChoice{}
-	for _, profile := range available {
-		all = append(all, profile.Choices.Models...)
+func reviewHarnessModels(profiles []core.AutoconfigureProfileModels, harness core.HarnessKind) []core.SessionConfigChoice {
+	var models []core.SessionConfigChoice
+	for _, profile := range profiles {
+		if profile.Harness == harness {
+			models = append(models, profile.Models...)
+		}
 	}
-	return all
+	return models
 }
 
 // UpgradeReviewers is the reviewers a legacy `[review]` section upgrades
@@ -140,6 +147,7 @@ func UpgradeReviewers(ctx context.Context, legacy *core.LegacyReview, available 
 			adjustments := []core.EffortAdjustment{}
 			if legacy.Effort != nil && (effort == nil || *effort != *legacy.Effort) {
 				adjustments = append(adjustments, core.EffortAdjustment{
+					Harness:   core.CloneHarness(&pinned.Harness),
 					Model:     model,
 					Requested: *legacy.Effort,
 					Used:      cloneOptionalString(effort),
@@ -152,7 +160,7 @@ func UpgradeReviewers(ctx context.Context, legacy *core.LegacyReview, available 
 			count = min(max(count, 1), core.MaxReviewers)
 			reviewers := make([]core.SubagentChoice, count)
 			for index := range reviewers {
-				reviewers[index] = core.SubagentChoice{Model: model, Effort: cloneOptionalString(effort)}
+				reviewers[index] = core.SubagentChoice{Harness: core.CloneHarness(&pinned.Harness), Model: model, Effort: cloneOptionalString(effort)}
 			}
 			return reviewers, known, adjustments
 		}
@@ -202,33 +210,40 @@ func reviewRunProbe(ctx context.Context, probe ReviewerProbe, profileID, model s
 // same model and effort discovery for the daemon upgrade and the startup
 // review fallback. The map records, per drafted model, whether its efforts
 // are known.
-func AutoconfigureWithEfforts(ctx context.Context, available []AvailableProfile, usagePriced map[string]bool, probe ReviewerProbe) (core.Autoconfigured, map[string]bool) {
-	offers := reviewModelOffers(available, usagePriced)
-	drafted, _ := core.Autoconfigure(offers, func(string) ([]core.SessionConfigChoice, bool) { return nil, false })
+func AutoconfigureWithEfforts(ctx context.Context, available []AvailableProfile, usagePriced map[string]bool, probe ReviewerProbe) (core.Autoconfigured, map[ReviewModelKey]bool) {
+	profileModels := reviewProfileModels(available, usagePriced)
+	offers := core.ModelOffers(profileModels)
+	drafted, _ := core.Autoconfigure(offers, func(core.HarnessKind, string) ([]core.SessionConfigChoice, bool) { return nil, false })
 	draft := drafted.Reviewers
 	probeCtx, cancel := context.WithDeadline(ctx, time.Now().Add(10*time.Second))
 	defer cancel()
-	all := reviewAllModels(available)
 	type pair struct {
-		model   string
+		key     ReviewModelKey
 		profile string
 		offered *core.ProfileConfig
 		value   string
 	}
-	models := []string{}
+	models := []ReviewModelKey{}
 	for _, choice := range draft {
-		if !slices.Contains(models, choice.Model) {
-			models = append(models, choice.Model)
+		key := ReviewModelKey{Harness: *choice.Harness, Model: choice.Model}
+		if !slices.Contains(models, key) {
+			models = append(models, key)
 		}
 	}
-	sort.Strings(models)
+	sort.Slice(models, func(i, j int) bool {
+		return core.HarnessKindOrdinal(models[i].Harness) < core.HarnessKindOrdinal(models[j].Harness) ||
+			(models[i].Harness == models[j].Harness && models[i].Model < models[j].Model)
+	})
 	pairs := []pair{}
-	for _, model := range models {
-		identity := core.ModelID(all, model)
+	for _, key := range models {
+		identity := core.ModelID(reviewHarnessModels(profileModels, key.Harness), key.Model)
 		for index := range available {
+			if available[index].Harness != key.Harness {
+				continue
+			}
 			offered := &available[index].Choices
-			if offer, ok := core.Offer(offered.Models, identity, model); ok {
-				pairs = append(pairs, pair{model: model, profile: available[index].ID, offered: offered, value: offer.Value})
+			if offer, ok := core.Offer(offered.Models, identity, key.Model); ok {
+				pairs = append(pairs, pair{key: key, profile: available[index].ID, offered: offered, value: offer.Value})
 			}
 		}
 	}
@@ -248,31 +263,31 @@ func AutoconfigureWithEfforts(ctx context.Context, available []AvailableProfile,
 			switch {
 			case err == errReviewProbeTimedOut && probeCtx.Err() != nil:
 				slog.Warn("reviewer effort discovery timed out during legacy Auto configuration",
-					"profile_id", candidate.profile, "model", candidate.model)
+					"profile_id", candidate.profile, "harness", candidate.key.Harness, "model", candidate.key.Model)
 			case err != nil:
 				slog.Warn("reviewer effort discovery failed during legacy Auto configuration",
-					"profile_id", candidate.profile, "model", candidate.model, "error", err)
+					"profile_id", candidate.profile, "harness", candidate.key.Harness, "model", candidate.key.Model, "error", err)
 			case !slices.ContainsFunc(choices.Models, func(choice core.SessionConfigChoice) bool { return choice.Value == candidate.value }):
 				slog.Warn("model-specific reviewer discovery omitted the requested model",
-					"profile_id", candidate.profile, "model", candidate.model)
+					"profile_id", candidate.profile, "harness", candidate.key.Harness, "model", candidate.key.Model)
 			default:
 				discovered[index] = discovery{efforts: choices.Efforts, known: true}
 			}
 		})
 	}
 	wait.Wait()
-	efforts := map[string][]core.SessionConfigChoice{}
-	known := map[string]bool{}
+	efforts := map[ReviewModelKey][]core.SessionConfigChoice{}
+	known := map[ReviewModelKey]bool{}
 	for index, candidate := range pairs {
-		if _, seen := known[candidate.model]; !seen {
-			known[candidate.model] = true
+		if _, seen := known[candidate.key]; !seen {
+			known[candidate.key] = true
 		}
 		result := discovered[index]
 		if !result.known {
-			known[candidate.model] = false
+			known[candidate.key] = false
 			continue
 		}
-		union := efforts[candidate.model]
+		union := efforts[candidate.key]
 		if union == nil {
 			union = []core.SessionConfigChoice{}
 		}
@@ -281,11 +296,12 @@ func AutoconfigureWithEfforts(ctx context.Context, available []AvailableProfile,
 				union = append(union, item)
 			}
 		}
-		efforts[candidate.model] = union
+		efforts[candidate.key] = union
 	}
-	choices, _ := core.Autoconfigure(offers, func(model string) ([]core.SessionConfigChoice, bool) {
-		offered, hasOffered := efforts[model]
-		if known[model] {
+	choices, _ := core.Autoconfigure(offers, func(harness core.HarnessKind, model string) ([]core.SessionConfigChoice, bool) {
+		key := ReviewModelKey{Harness: harness, Model: model}
+		offered, hasOffered := efforts[key]
+		if known[key] {
 			if !hasOffered {
 				return []core.SessionConfigChoice{}, true
 			}
@@ -295,7 +311,7 @@ func AutoconfigureWithEfforts(ctx context.Context, available []AvailableProfile,
 			return nil, false
 		}
 		for _, choice := range draft {
-			if choice.Model != model {
+			if choice.Harness == nil || *choice.Harness != harness || choice.Model != model {
 				continue
 			}
 			if choice.Effort == nil || !slices.ContainsFunc(offered, func(item core.SessionConfigChoice) bool { return item.Value == *choice.Effort }) {
@@ -305,15 +321,20 @@ func AutoconfigureWithEfforts(ctx context.Context, available []AvailableProfile,
 		return slices.Clone(offered), true
 	})
 	for _, adjustment := range choices.Adjusted {
+		harness := core.HarnessKind("")
+		if adjustment.Harness != nil {
+			harness = *adjustment.Harness
+		}
 		slog.Warn("legacy reviewer preset effort adjusted",
-			"model", adjustment.Model, "requested", adjustment.Requested, "used", adjustment.Used)
+			"harness", harness, "model", adjustment.Model, "requested", adjustment.Requested, "used", adjustment.Used)
 	}
 	for _, choice := range choices.Reviewers {
 		if choice.Effort == nil {
 			continue
 		}
-		if items, ok := efforts[choice.Model]; ok && slices.ContainsFunc(items, func(item core.SessionConfigChoice) bool { return item.Value == *choice.Effort }) {
-			known[choice.Model] = true
+		key := ReviewModelKey{Harness: *choice.Harness, Model: choice.Model}
+		if items, ok := efforts[key]; ok && slices.ContainsFunc(items, func(item core.SessionConfigChoice) bool { return item.Value == *choice.Effort }) {
+			known[key] = true
 		}
 	}
 	return choices, known

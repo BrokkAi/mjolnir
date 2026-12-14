@@ -269,6 +269,7 @@ func (c *ControllerEnvironment) registerChild(sessionID string, reviewer *review
 		ParentSessionID:     sessionID,
 		TaskName:            "review",
 		ProfileID:           reviewer.Profile,
+		ExpectedHarness:     core.CloneHarness(reviewer.Harness),
 		Model:               reviewer.Main.Model,
 		Effort:              reviewer.Main.Effort,
 		FastMode:            reviewer.Main.FastMode,

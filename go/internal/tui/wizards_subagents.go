@@ -162,9 +162,9 @@ func (d *SubagentDraft) policies() []string {
 			return "", false
 		}
 		if choice.Effort != nil {
-			return l10n.F("%s: %s, %s", name, choice.Model, *choice.Effort), true
+			return l10n.F("%s: %s, %s", name, core.FormatHarnessModelLabel(choice.Model, choice.Harness), *choice.Effort), true
 		}
-		return l10n.F("%s: %s", name, choice.Model), true
+		return l10n.F("%s: %s", name, core.FormatHarnessModelLabel(choice.Model, choice.Harness)), true
 	}
 	var overrides []string
 	if text, ok := label(l10n.T("straightforward"), remembered.OverrideChoice(core.SubagentTaskTypeStraightforward)); ok {

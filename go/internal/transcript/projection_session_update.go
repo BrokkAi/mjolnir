@@ -83,6 +83,7 @@ func projectSessionUpdate(
 			return err
 		}
 		configuration.Values = values
+		configuration.ModelIdentity = core.ModelIdentityFromConfigOptions(update.ConfigOptionUpdate.ConfigOptions, nil)
 		mutation.Configuration = &configuration
 	case update.CurrentModeUpdate != nil:
 		configuration := cloneSessionConfiguration(current.Configuration)
@@ -636,7 +637,7 @@ func upsert(mutation *core.MaterializedSessionMutation, item core.TranscriptItem
 // jsonvalue form core.SessionConfiguration.Values holds.
 func ConfigurationValues(options []schema.SessionConfigOption) (map[string]any, error) {
 	for i := range options {
-		if string(options[i].ID) == core.ProjectionKey {
+		if string(options[i].ID) == core.ProjectionKey || string(options[i].ID) == core.ModelIdentityProjectionKey {
 			return nil, errors.New("adapter configuration uses reserved goal state key")
 		}
 	}
@@ -669,5 +670,26 @@ func ConfigurationValues(options []schema.SessionConfigOption) (map[string]any, 
 		}
 		values[id] = current
 	}
+	applyCanonicalConfigSelectors(values, options, nil)
 	return values, nil
+}
+
+func applyCanonicalConfigSelectors(values map[string]any, options []schema.SessionConfigOption, overrides map[string]*string) {
+	for _, canonical := range []string{"model", "effort"} {
+		option := core.FindSessionConfigOption(options, canonical)
+		if option == nil {
+			continue
+		}
+		if override, ok := overrides[canonical]; ok && option.Select != nil {
+			if override == nil {
+				delete(values, string(option.ID))
+				delete(values, canonical)
+			} else {
+				values[string(option.ID)] = *override
+				values[canonical] = *override
+			}
+		} else if value, ok := values[string(option.ID)]; ok {
+			values[canonical] = value
+		}
+	}
 }

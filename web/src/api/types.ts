@@ -71,6 +71,7 @@ export type PermissionMode = string;
 /* -------------------------------------------------------------------------- */
 
 export interface SubagentChoice {
+  harness?: string;
   model: string;
   effort?: string;
 }
@@ -1695,8 +1696,15 @@ export interface PreflightNew {
   review_notice?: string;
 }
 
+export interface ModelOption extends SessionConfigChoice {
+  harness?: string;
+  harness_name?: string;
+}
+
 export interface SubagentOptions {
-  models: SessionConfigChoice[];
+  models: ModelOption[];
+  pending?: string[];
+  failed?: string[];
   efforts: SessionConfigChoice[];
   unavailable: string[];
 }

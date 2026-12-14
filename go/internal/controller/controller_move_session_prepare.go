@@ -826,8 +826,7 @@ func prepareCloneChoice(value *core.SubagentChoice) *core.SubagentChoice {
 	if value == nil {
 		return nil
 	}
-	cloned := *value
-	cloned.Effort = prepareCloneString(value.Effort)
+	cloned := value.Clone()
 	return &cloned
 }
 
@@ -865,8 +864,8 @@ func preparePolicyEqual(left core.SubagentPolicy, right core.SubagentPolicy) boo
 		return true
 	}
 	return left.Orchestrators == right.Orchestrators &&
-		reflect.DeepEqual(left.Straightforward, right.Straightforward) &&
-		reflect.DeepEqual(left.Subtle, right.Subtle)
+		prepareChoiceEqual(left.Straightforward, right.Straightforward) &&
+		prepareChoiceEqual(left.Subtle, right.Subtle)
 }
 
 // `Option<SubagentPolicy>` equality.
@@ -882,7 +881,7 @@ func prepareChoiceEqual(left *core.SubagentChoice, right *core.SubagentChoice) b
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return reflect.DeepEqual(*left, *right)
+	return left.Equal(*right)
 }
 
 // The route preview's local half: a bare, Podman, Docker or Apple container

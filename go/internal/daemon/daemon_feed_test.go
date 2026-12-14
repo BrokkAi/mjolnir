@@ -1174,7 +1174,7 @@ func TestDraftHydrationPublishesSharedCapabilitiesWithoutAdoptingTheDraft(t *tes
 			if err := state.WarmProfileCapabilities(t.Context(), client.WarmProfileCapabilitiesRequest{Config: config}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := catalog.OptionsFor(t.Context(), &config, "draft", nil); err != nil {
+			if _, err := catalog.OptionsFor(t.Context(), &config, "draft", profilecatalog.ModelSelectionKey{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -2332,7 +2332,7 @@ func TestDraftCapabilityKeysResolveDaemonEnvironment(t *testing.T) {
 	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 	metadata := &replica.Projection.Metadata
 	view := core.ProfileCapabilitiesView{Snapshot: metadata.ProfileCapabilities.Get(), Config: metadata.Config.Get(), Keys: metadata.ProfileCapabilityKeys}
-	if view.Options(nil) != nil {
+	if view.Options(nil, nil) != nil {
 		t.Fatal("unsynced catalog should be pending")
 	}
 	cursor := feedCursor(&replica)
@@ -2359,13 +2359,13 @@ func TestDraftCapabilityKeysResolveDaemonEnvironment(t *testing.T) {
 	if _, ok := catalog.Snapshot().Get().Profiles[key]; !ok {
 		t.Fatalf("returned key %q did not find catalog entry", key)
 	}
-	if _, err := catalog.OptionsFor(t.Context(), &config, "draft", nil); err != nil {
+	if _, err := catalog.OptionsFor(t.Context(), &config, "draft", profilecatalog.ModelSelectionKey{}); err != nil {
 		t.Fatal(err)
 	}
 	feedApply(t, &replica, feedMustChanges(t, state, cursor, false))
 	metadata = &replica.Projection.Metadata
 	view = core.ProfileCapabilitiesView{Snapshot: metadata.ProfileCapabilities.Get(), Config: metadata.Config.Get(), Keys: metadata.ProfileCapabilityKeys}
-	if view.Options(nil) == nil {
+	if view.Options(nil, nil) == nil {
 		t.Fatal("catalog catch-up did not fill captured config keys")
 	}
 }

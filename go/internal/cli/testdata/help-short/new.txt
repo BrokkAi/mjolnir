@@ -32,6 +32,8 @@ Options:
           Title shown in session lists. Defaults to the project and profile
       --model <MODEL>
           Load balance across usable profiles for this model and optional effort
+      --harness <HARNESS>
+          Harness for the selected model
       --effort <EFFORT>
           Harness reasoning effort to select before the first prompt
       --subagents <SUBAGENTS>
@@ -42,15 +44,21 @@ Options:
           Override the configured model for straightforward Mjolnir sub-agents
       --subagent-straightforward-effort <SUBAGENT_STRAIGHTFORWARD_EFFORT>
           Override straightforward sub-agent effort (requires --subagent-straightforward)
+      --subagent-straightforward-harness <SUBAGENT_STRAIGHTFORWARD_HARNESS>
+          Harness for the straightforward sub-agent
       --subagent-subtle <SUBAGENT_SUBTLE>
           Override the configured model for subtle Mjolnir sub-agents
       --subagent-subtle-effort <SUBAGENT_SUBTLE_EFFORT>
           Override subtle sub-agent effort (requires --subagent-subtle)
+      --subagent-subtle-harness <SUBAGENT_SUBTLE_HARNESS>
+          Harness for the subtle sub-agent
       --subagent-oracle <SUBAGENT_ORACLE>
           Oracle model for this session, independent of delegation
       --subagent-oracle-effort <SUBAGENT_ORACLE_EFFORT>
           Oracle effort; requires --subagent-oracle
-      --reviewer <MODEL[:EFFORT]>
+      --subagent-oracle-harness <SUBAGENT_ORACLE_HARNESS>
+          Harness for the oracle sub-agent
+      --reviewer <[HARNESS:]MODEL[:EFFORT]>
           Reviewer model and optional effort; final colon suffix is effort only when a known effort (minimal, low, medium, high, xhigh, max); trailing colon escapes it. Repeat up to three times
       --review <off|push>
           Whether this session is reviewed before push (`push`) or not (`off`). Omitted follows `[review]`: review runs when reviewers are configured

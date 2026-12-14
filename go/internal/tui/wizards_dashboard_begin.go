@@ -591,6 +591,6 @@ func wizardClonedChoice(choice *core.SubagentChoice) *core.SubagentChoice {
 	if choice == nil {
 		return nil
 	}
-	copied := *choice
+	copied := choice.Clone()
 	return &copied
 }

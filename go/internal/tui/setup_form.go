@@ -229,6 +229,9 @@ func (d *SetupDialog) choicePosition(path []string, values []any) int {
 	if !ok {
 		return 0
 	}
+	if len(path) == 4 && path[0] == "subagents" && path[3] == "model" {
+		current = client.ReadModelSelection(d.draft, path[:3])
+	}
 	for index, value := range values {
 		if setupValueEqual(current, value) {
 			return index
@@ -519,7 +522,7 @@ func (d *SetupDialog) reconcileControls() {
 			case client.RowKindChoices:
 				choices := slices.Clone(rowKind.Value)
 				if current, isText := setupValueString(value); isSubagentCategoryPage(d.path) && isText &&
-					strings.TrimSpace(current) != "" &&
+					strings.TrimSpace(current) != "" && path[len(path)-1] != "model" &&
 					!slices.ContainsFunc(choices, func(choice any) bool { return setupValueEqual(choice, value) }) {
 					insertAt := 0
 					if path[len(path)-1] == "effort" && len(choices) > 0 && jsonvalue.IsNull(choices[0]) {
@@ -560,6 +563,9 @@ func (d *SetupDialog) reconcileControls() {
 				target := openValue.value
 				if openValue.oldLen == 1 {
 					target, _ = setupLookup(d.draft, path)
+					if len(path) == 4 && path[0] == "subagents" && path[3] == "model" {
+						target = client.ReadModelSelection(d.draft, path[:3])
+					}
 				}
 				position := slices.IndexFunc(choices.values, func(choice any) bool { return setupValueEqual(choice, target) })
 				d.combo.Open(id, max(position, 0))

@@ -1713,10 +1713,10 @@ func (d *DashboardState) predictedAutoPrimaryProfile() (string, bool) {
 	}
 	identities := make([]string, len(choices))
 	for index, choice := range choices {
-		identities[index] = view.ModelID(choice.Model)
+		identities[index] = view.ModelID(choice.Harness, choice.Model)
 	}
 	candidates := []string{}
-	for id := range config.EnabledProfiles() {
+	for id, profile := range config.EnabledProfiles() {
 		if _, missing := d.profileMissing(id); missing {
 			continue
 		}
@@ -1731,6 +1731,9 @@ func (d *DashboardState) predictedAutoPrimaryProfile() (string, bool) {
 		models := entry.Choices.Value.Models
 		matchesPrimary := false
 		for index, choice := range choices {
+			if choice.Harness != nil && profile.Kind != *choice.Harness {
+				continue
+			}
 			offer, ok := core.Offer(models, identities[index], choice.Model)
 			if !ok {
 				continue

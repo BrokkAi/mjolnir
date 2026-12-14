@@ -55,6 +55,8 @@ The next review found two gaps in separate confirmation validation. Browser queu
 
 Review of daemon admission found that a Settings change during preflight could invalidate the controller's loaded profile configuration. The acceptance check must read current configuration under the lock that Settings uses and hold it through durable acceptance. A browser Prepare refusal also needs to refresh provider discovery so the new group becomes available in the same Move wizard.
 
+The provider check reads harness-owned configuration at admission. Mjolnir Settings changes share the acceptance lock. Direct edits to Codex or OpenCode configuration by other processes are independent of that lock.
+
 ## Decision Log
 
 - Keep automatic selection scoped to a chosen provider. Create's Auto (Primary) operates across configured primary models. A Move starts from an existing session and defaults to its current profile when available. This keeps the default predictable and lets users opt into automatic selection by choosing a provider. 2026-12-14, Codex.
@@ -112,7 +114,7 @@ Canceling or retrying a provider lookup leaves the session intact. The lookup on
 
 Focused terminal tests passed with `go/scripts/go-dev test ./internal/tui -run 'Test.*(Move|Wizard|ProfilePicker)' -count=1`. The focused browser and Create/Move React suites passed with two and twenty tests respectively. The browser test uses Chromium against the fixture server and checks the concrete destination through the preparation handed to confirmation.
 
-The final web suite passed 493 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, eligibility propagation into viewer session detail, and preserving the destination through Add machine. Controller tests change a file-backed provider, disable the prepared account, or replace its home after confirmation preflight begins and verify that the Move refuses admission without a durable operation, a changed session, or a source stop. Transport tests verify that both clients receive the provider refusal code. The focused Go suites and `mj` compile passed on the final tree. Broader Go validation is in progress.
+After merging upstream's harness-scoped model choices and Windows lifecycle changes, the web suite passed 495 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, eligibility propagation into viewer session detail, and preserving the destination through Add machine. Controller tests change a file-backed provider, disable the prepared account, or replace its home after confirmation preflight begins and verify that the Move refuses admission without a durable operation, a changed session, or a source stop. Transport tests verify that both clients receive the provider refusal code. The merged `mj` binary compiled. Broader Go validation is in progress.
 
 ## Interfaces and Dependencies
 

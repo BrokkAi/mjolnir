@@ -37,7 +37,7 @@ The writer is off by default because its effect depends on the codebase. On Mjol
 
 ### Per-session settings
 
-`mj new` and `mj import <harness>` accept `--review off|push` and repeatable `--reviewer MODEL[:EFFORT]` (up to three). `--review off` disables review for that session. `--review push` enables it. `--review turn` is refused. A session-level reviewer choice replaces the global reviewer list. API `review.mode` accepts `off` or `push`; `turn` is refused.
+`mj new` and `mj import <harness>` accept `--review off|push` and repeatable `--reviewer [HARNESS:]MODEL[:EFFORT]` (up to three). `--review off` disables review for that session. `--review push` enables it. `--review turn` is refused. A leading `:` escapes a literal model beginning with a harness prefix: `:claude:private`. Reviewer and brief writer config choices accept an optional `harness` alongside `model` and `effort`. A session-level reviewer choice replaces the global reviewer list. API `review.mode` accepts `off` or `push`; `turn` is refused.
 
 Review requires a committed Git checkout. Tracked changes must be committed before review; untracked files are ignored.
 
