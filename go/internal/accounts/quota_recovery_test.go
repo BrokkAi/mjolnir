@@ -96,6 +96,10 @@ func recoveryText(value *int64) any {
 func TestWaitsForEveryExhaustedWindowAndNeverReusesAReset(t *testing.T) {
 	windows := []wiretypes.QuotaWindow{recoveryWindow("5H", 0, recoveryAt(500)), recoveryWindow("Week", 0, recoveryAt(900))}
 	recoveryResetIs(t, RecoveryReset(windows, nil, 100, nil), recoveryAt(900))
+	recoveryResetIs(t, RecoveryReset(windows, recoveryAt(50), 100, nil), recoveryAt(900))
+	recoveryResetIs(t, RecoveryReset(windows, recoveryAt(400), 100, nil), recoveryAt(400))
+	recoveryResetIs(t, RecoveryReset(windows, recoveryAt(700), 100, nil), recoveryAt(700))
+	recoveryResetIs(t, RecoveryReset(windows, recoveryAt(400), 100, recoveryAt(400)), recoveryAt(900))
 	recoveryResetIs(t, RecoveryReset(windows, nil, 600, recoveryAt(500)), recoveryAt(900))
 	windows[1].RemainingPercent = func() *uint8 { value := uint8(50); return &value }()
 	recoveryResetIs(t, RecoveryReset(windows, nil, 100, nil), recoveryAt(500))

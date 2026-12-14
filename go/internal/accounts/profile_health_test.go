@@ -4,6 +4,7 @@ package accounts
 
 import (
 	"math"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -252,6 +253,43 @@ func TestClockResetTextSetsTheMarkEnd(t *testing.T) {
 	health.Record("codex2", "sol", ProfileFaultRateLimited, &failure, now)
 	if until := healthUntil(t, health, "codex2", "sol", now); !until.Equal(expected) {
 		t.Fatalf("until %v, want %v", until, expected)
+	}
+}
+
+func TestProviderRecoveryTimeOutranksExhaustedQuotaWindows(t *testing.T) {
+	now := healthEpoch(1_000_000)
+	shortReset := int64(1_020_000)
+	planReset := int64(1_010_000)
+	explicit := now.Unix() + 60
+	health := &ProfileHealth{}
+	health.ObserveQuota("codex2", []wiretypes.QuotaWindow{
+		healthQuotaWindow("5h", 0, &shortReset),
+		healthQuotaWindow("Week", 0, &planReset),
+	}, now)
+	failure := healthDiagnostic("Project spending cap reached", schedulerText("quota_exceeded"), nil)
+	failure.ResetAt = schedulerText(strconv.FormatInt(explicit, 10))
+	health.Record("codex2", "sol", ProfileFaultQuotaExhausted, &failure, now)
+	if until := healthUntil(t, health, "codex2", "sol", now); !until.Equal(healthEpoch(explicit)) {
+		t.Fatalf("until %v, want provider recovery %v", until, healthEpoch(explicit))
+	}
+	// A quota report with a later reset does not override the provider's
+	// stated recovery time.
+	longer := explicit + 5000
+	health.ObserveQuota("codex2", []wiretypes.QuotaWindow{healthQuotaWindow("Week", 0, &longer)}, now)
+	if until := healthUntil(t, health, "codex2", "sol", now); !until.Equal(healthEpoch(explicit)) {
+		t.Fatalf("until after report %v, want provider recovery %v", until, healthEpoch(explicit))
+	}
+}
+
+func TestMessageStatedQuotaResetOutranksExhaustedQuotaWindows(t *testing.T) {
+	now := healthEpoch(1_000_000)
+	weeklyReset := now.Unix() + 6*86_400
+	health := &ProfileHealth{}
+	health.ObserveQuota("antigravity", []wiretypes.QuotaWindow{healthQuotaWindow("Week", 0, &weeklyReset)}, now)
+	failure := healthDiagnostic("Quota reached. Resets in 40s.", nil, nil)
+	health.Record("antigravity", "gemini", ProfileFaultQuotaExhausted, &failure, now)
+	if until := healthUntil(t, health, "antigravity", "gemini", now); !until.Equal(now.Add(40 * time.Second)) {
+		t.Fatalf("until %v, want now+40s", until)
 	}
 }
 

@@ -219,10 +219,16 @@ func LongWindowStop(windows []wiretypes.QuotaWindow, model string, explicit *int
 }
 
 // RecoveryReset: a reset already used for an unsuccessful retry cannot
-// schedule another retry.
+// schedule another retry. A provider's explicit reset is the recovery time
+// for the refusal itself, so it decides over exhausted windows; the windows
+// decide when the provider stated none.
 func RecoveryReset(windows []wiretypes.QuotaWindow, explicit *int64, nowSeconds int64, consumed *int64) *int64 {
 	usable := func(time *int64) bool {
 		return time != nil && *time > nowSeconds && (consumed == nil || *time > *consumed)
+	}
+	if usable(explicit) {
+		reset := *explicit
+		return &reset
 	}
 	anyExhausted := false
 	var furthest int64
@@ -231,17 +237,12 @@ func RecoveryReset(windows []wiretypes.QuotaWindow, explicit *int64, nowSeconds 
 		if !Exhausted(window, nowSeconds) {
 			continue
 		}
-		// Unknown exhausted windows must not be silently ignored. A
-		// provider's explicit reset can supply the missing bound.
-		var reset int64
-		switch {
-		case usable(window.ResetsAtEpochSeconds):
-			reset = *window.ResetsAtEpochSeconds
-		case usable(explicit):
-			reset = *explicit
-		default:
+		// Unknown exhausted windows must not be silently ignored; without a
+		// stated deadline there is no bound to wait for.
+		if !usable(window.ResetsAtEpochSeconds) {
 			return nil
 		}
+		reset := *window.ResetsAtEpochSeconds
 		if !anyExhausted || reset > furthest {
 			furthest = reset
 		}
@@ -249,10 +250,6 @@ func RecoveryReset(windows []wiretypes.QuotaWindow, explicit *int64, nowSeconds 
 	}
 	if anyExhausted {
 		return &furthest
-	}
-	if usable(explicit) {
-		reset := *explicit
-		return &reset
 	}
 	var earliest *int64
 	for i := range windows {
