@@ -37,7 +37,11 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 
 - [x] At the twelfth check-in, the owner chose to finish a dispatched presence write before applying a newer choice. This refines the earlier cancellation rule. Unlock cancels unsent retries immediately, including the wait after an explicit upgrade refusal. A dispatched request stays pending for its response.
 
+- [x] The pending write chooses the latest valid presence request once. An intervening lock that ends while waiting leaves the queued manual choice intact. A lock that remains active can still take effect after a manual request fails.
+
 ## Surprises & Discoveries
+
+An input request can outlast the terminal stream that started it. The Electron test held a keystroke across wake and reattachment. Refusing the old request left the character queued until another key was pressed. Successful delivery must still consume that character exactly once.
 
 The daemon keeps admitted writes alive after the caller disconnects. In the Electron reproduction two lock writes arrived 21 ms apart while the first response was held. Waiting for the first write prevents a late Away change from overtaking an explicit return.
 

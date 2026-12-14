@@ -47,6 +47,11 @@ const INPUT_CHUNK = 16 * 1024;
 /** Waits between attempts to attach again, in milliseconds; the last one repeats. */
 const REATTACH_DELAYS = [250, 500, 1000, 2000, 5000];
 
+interface Shell {
+  id: string;
+  next: number;
+}
+
 const sessionId = decodeURIComponent(location.hash.slice(1));
 const host = document.getElementById('terminal');
 if (!host || !sessionId) throw new Error('The terminal frame needs a session id and its #terminal element.');
@@ -98,7 +103,7 @@ function tell(event: TerminalFrameEvent): void {
 }
 
 /** The shell this page shows: its id, and the offset of the first output byte the page lacks. */
-let shell: { id: string; next: number } | null = null;
+let shell: Shell | null = null;
 /**
  * attached: the stream is open. attaching: it is being opened, again after a
  * cut. ended: there is no shell to show until the person asks for one.
@@ -126,6 +131,7 @@ let replaying = 0;
 const encoder = new TextEncoder();
 let typed: number[] = [];
 let resized = false;
+let resizeVersion = 0;
 let sending = false;
 
 function decode(base64: string): Uint8Array {
@@ -135,29 +141,46 @@ function decode(base64: string): Uint8Array {
   return bytes;
 }
 
-/** Send what was typed and the newest size, in order, one request at a time. What cannot be sent now stays queued. */
-async function pump(): Promise<void> {
-  if (sending) return;
+/** Send what was typed and the newest size in order, retaining work across attachments. */
+function pump(): void {
+  if (sending || phase !== 'attached' || !attempt || !shell) return;
+  const owner = attempt;
+  const ownerShell = shell;
   sending = true;
+  void pumpAttempt(owner, ownerShell).finally(() => {
+    sending = false;
+    if (phase === 'attached' && attempt && attempt !== owner && shell && (resized || typed.length > 0)) pump();
+  });
+}
+
+async function pumpAttempt(owner: AbortController, ownerShell: Shell): Promise<void> {
   try {
-    while (phase === 'attached' && shell && (resized || typed.length > 0)) {
+    while (attempt === owner && phase === 'attached' && shell === ownerShell && (resized || typed.length > 0)) {
       const sizing = resized;
-      const chunk = sizing ? [] : typed.slice(0, INPUT_CHUNK);
+      const requestQueue = typed;
+      const requestResizeVersion = resizeVersion;
+      const chunk = sizing ? [] : requestQueue.slice(0, INPUT_CHUNK);
       const input = sizing ? { Resize: { cols: terminal.cols, rows: terminal.rows } } : { Bytes: chunk };
-      const response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(shell.id)}/input`, { method: 'POST', json: input });
+      const response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ownerShell.id)}/input`, { method: 'POST', json: input });
       await response.arrayBuffer().catch(() => undefined);
       // 410: the shell ended while this was on its way; the stream says so.
       // Anything else that is not success is the daemon or the worker being
       // away: the input stays queued for the next attachment.
-      if (response.status === 410) typed = [];
+      if (response.status === 410) {
+        if (shell === ownerShell && typed === requestQueue) typed = [];
+        break;
+      }
       if (!response.ok) break;
-      if (sizing) resized = false;
-      else typed = typed.slice(chunk.length);
+      if (sizing) {
+        if (shell === ownerShell && resizeVersion === requestResizeVersion) resized = false;
+      } else {
+        // An accepted write consumes only its original shell's original queue;
+        // a result arriving after shell replacement cannot remove new input.
+        if (shell === ownerShell && typed === requestQueue) typed = requestQueue.slice(chunk.length);
+      }
     }
   } catch {
     // The request was not sent; what was typed is still queued.
-  } finally {
-    sending = false;
   }
 }
 
@@ -258,6 +281,7 @@ async function attachAttempt(controller: AbortController): Promise<void> {
   phase = 'attached';
   // The size may have changed while this was attaching.
   resized = true;
+  resizeVersion += 1;
   void pump();
 
   const reader = response.body.getReader();
@@ -345,7 +369,8 @@ terminal.onBinary(data => {
 });
 terminal.onResize(() => {
   resized = true;
-  void pump();
+  resizeVersion += 1;
+  pump();
 });
 
 terminal.attachCustomKeyEventHandler(event => {

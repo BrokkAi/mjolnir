@@ -74,6 +74,50 @@ describe('operator presence', () => {
     expect(result.current.away).toBe(false);
   });
 
+  it('retains a manual return when a later relock is cancelled', async () => {
+    signIn({ operator_away: false, operator_away_revision: 300 });
+    const answers: ((status: number) => void)[] = [];
+    const fetchMock = mockFetch({ '/api/v1/operator/away': () => new Promise<Response>(resolve => {
+      answers.push(status => resolve(new Response(null, { status })));
+    }) });
+    const firstLock = new AbortController();
+    const secondLock = new AbortController();
+    const first = setOperatorAway(true, { signal: firstLock.signal, optimistic: false });
+    publish({ operator_away: true, operator_away_revision: 301 });
+    firstLock.abort();
+    const back = setOperatorAway(false);
+    const second = setOperatorAway(true, { signal: secondLock.signal, optimistic: false });
+    secondLock.abort();
+    expect(answers).toHaveLength(1);
+    answers[0](204);
+    await first;
+    await second;
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    expect(fetchMock.calls.map(call => JSON.parse(String(call.init?.body)).away)).toEqual([true, false]);
+    answers[1](204);
+    await back;
+    publish({ operator_away: false, operator_away_revision: 302 });
+  });
+
+  it('sends an active lock after an earlier manual Away fails', async () => {
+    signIn({ operator_away: false, operator_away_revision: 310 });
+    const answers: ((status: number) => void)[] = [];
+    const fetchMock = mockFetch({ '/api/v1/operator/away': () => new Promise<Response>(resolve => {
+      answers.push(status => resolve(new Response(null, { status })));
+    }) });
+    const manual = setOperatorAway(true);
+    const lock = new AbortController();
+    const automatic = setOperatorAway(true, { signal: lock.signal, optimistic: false });
+    expect(answers).toHaveLength(1);
+    answers[0](500);
+    expect(await manual).toBeTruthy();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    expect(fetchMock.calls.map(call => JSON.parse(String(call.init?.body)).away)).toEqual([true, true]);
+    answers[1](204);
+    expect(await automatic).toBeNull();
+    publish({ operator_away: true, operator_away_revision: 311 });
+  });
+
   it('cancels a refused lock retry and sends only the current lock', async () => {
     signIn({ operator_away: false, operator_away_revision: 5 });
     const lockA = new AbortController();
@@ -104,8 +148,9 @@ describe('operator presence', () => {
     });
     const first = setOperatorAway(true);
     const back = setOperatorAway(false);
-    expect(await setOperatorAway(true)).toBeNull();
+    const repeated = setOperatorAway(true);
     answer();
+    expect(await repeated).toBeNull();
     expect(await first).toBeNull();
     expect(await back).toBeNull();
     expect(fetchMock.calls).toHaveLength(1);

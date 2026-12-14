@@ -56,9 +56,19 @@ export function shownAway(meta: Presence, request: PresenceRequest | null): bool
   return meta?.operator_away === true;
 }
 
-/** The request in flight, so a contrary one can wait for it to settle. */
-let inFlight: Promise<boolean> | null = null;
-let intent = 0;
+interface QueuedIntent {
+  signal?: AbortSignal;
+  currentSignIn: () => boolean;
+}
+
+interface PresenceFlight {
+  settled: Promise<{ accepted: boolean; winner?: QueuedIntent }>;
+  manual?: QueuedIntent;
+  automatic?: QueuedIntent;
+}
+
+/** The in-flight request chooses the latest still-valid queued intent. */
+let inFlight: PresenceFlight | null = null;
 
 /**
  * Ask the daemon to set presence. Resolves with what went wrong, or null.
@@ -68,17 +78,18 @@ let intent = 0;
  */
 export async function setOperatorAway(away: boolean, options?: ActionOptions & { optimistic?: boolean }): Promise<string | null> {
   if (options?.signal?.aborted) return null;
-  const currentIntent = ++intent;
   const { request } = usePresenceRequest.getState();
-  if (request && !request.accepted) {
-    const same = request.away === away;
-    if (same && request.optimistic !== false) return null;
-    // An accepted request needs no duplicate; a contrary press must follow it.
-    // If it fails, decide again from the displayed presence.
-    const currentSignIn = currentApiSignIn();
-    const accepted = await (inFlight ?? Promise.resolve(false));
-    if (options?.signal?.aborted || currentIntent !== intent || !currentSignIn()) return null;
-    if (accepted) return same ? null : send(away, options);
+  if (request && !request.accepted && inFlight) {
+    const flight = inFlight;
+    const queued: QueuedIntent = { signal: options?.signal, currentSignIn: currentApiSignIn() };
+    if (options?.optimistic === false) flight.automatic = queued;
+    else {
+      flight.manual = queued;
+      flight.automatic = undefined;
+    }
+    const { accepted, winner } = await flight.settled;
+    if (winner !== queued || options?.signal?.aborted || !queued.currentSignIn()) return null;
+    if (accepted) return request.away === away ? null : send(away, options);
   }
   if (shownAway(useSessionStore.getState().meta, usePresenceRequest.getState().request) === away) return null;
   return send(away, options);
@@ -96,7 +107,15 @@ async function send(away: boolean, options?: ActionOptions & { optimistic?: bool
     if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: previous, error: null });
   };
   const dispatched = putOperatorAway(away, options);
-  inFlight = dispatched.then(() => true, () => false);
+  const flight = {} as PresenceFlight;
+  const finish = (accepted: boolean) => {
+    const valid = (intent: QueuedIntent | undefined) => intent && !intent.signal?.aborted && intent.currentSignIn();
+    const winner = valid(flight.automatic) ? flight.automatic : valid(flight.manual) ? flight.manual : undefined;
+    if (inFlight === flight) inFlight = null;
+    return { accepted, winner };
+  };
+  flight.settled = dispatched.then(() => finish(true), () => finish(false));
+  inFlight = flight;
   try {
     await dispatched;
     if (usePresenceRequest.getState().request === sent) {
