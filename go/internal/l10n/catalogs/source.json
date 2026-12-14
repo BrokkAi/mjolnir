@@ -24887,6 +24887,7 @@
     },
     "this machine": {
       "in": [
+        "internal/client/target.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_github.go"
       ]

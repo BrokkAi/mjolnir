@@ -316,11 +316,12 @@ func workspaceToRawCompatibility(session *core.SessionRecord, config *core.Confi
 	return ResumePlanWorkspaceToRaw, nil
 }
 
-// managedWorktreeLocation is where a managed worktree's checkout physically
-// lives, in words a user reads.
-func managedWorktreeLocation(target core.ManagedWorktreeTarget) string {
+// managedWorktreeLocation is the location argument for a managed worktree
+// refusal. A local location is a message so the reader's language can word it;
+// an SSH destination is literal data.
+func managedWorktreeLocation(target core.ManagedWorktreeTarget) any {
 	if ssh, ok := target.(core.ManagedWorktreeTargetSsh); ok {
 		return ssh.Destination
 	}
-	return "this machine"
+	return l10n.Msg("this machine")
 }

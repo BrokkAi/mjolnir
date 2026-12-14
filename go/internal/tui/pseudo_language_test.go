@@ -61,6 +61,19 @@ func TestDashboardInPseudoLanguageGolden(t *testing.T) {
 	resumePicker.HandleKey(key(tea.KeyEnter))
 	show("resume target refusal", 140, 40, capturedDrawn(resumePicker, 140, 40))
 
+	managed := legacyManagedSession(stoppedSession())
+	managed.TargetTemplateID = "machine"
+	managedPicker := dashboardWithSession(managed)
+	managedPicker.config.Set(standardLocalTargetsConfig())
+	managedPicker.config.Mut().Targets["machine"] = bareSshTarget()
+	pseudo(managedPicker)
+	managedAction := managedPicker.BeginResumeFor("session-1")
+	captureAction(managedAction)
+	wzAction(t, managedAction, DashboardActionNone{})
+	answerTargetChecks(managedPicker, nil)
+	managedPicker.HandleKey(key(tea.KeyEnter))
+	show("managed worktree resume target refusal", 140, 40, capturedDrawn(managedPicker, 140, 40))
+
 	welcome := welcomeDashboard()
 	pseudo(welcome)
 	welcome.BeginWelcome()
