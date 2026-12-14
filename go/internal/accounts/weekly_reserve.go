@@ -2065,7 +2065,11 @@ func BuildCrossRoleReservePlan(
 		attribute := func(key ProtectedGroupKey, target *reserveTarget, bucket store.HourlyRoleDemandBucket) {
 			scale := 1.0
 			if scaleHarness != nil {
-				scale = benchmarkScale(powerRanking, target, bucket.Model, *scaleHarness)
+				scaleModel := bucket.Model
+				if bucket.ModelIdentity != nil {
+					scaleModel = bucket.ModelIdentity
+				}
+				scale = benchmarkScale(powerRanking, target, scaleModel, *scaleHarness)
 			}
 			scaled := bucket
 			scaled.PricedUsd = float64(scaled.PricedUsd * scale)
@@ -2103,7 +2107,12 @@ func BuildCrossRoleReservePlan(
 			var matchedTargets GroupMap[*reserveTarget]
 			if len(reviewerLegs) > 0 {
 				var bucketIdentity *string
-				if bucket.Model != nil {
+				if bucket.ModelIdentity != nil {
+					identity := strings.TrimSpace(*bucket.ModelIdentity)
+					if identity != "" {
+						bucketIdentity = &identity
+					}
+				} else if bucket.Model != nil {
 					catalogs := allChoices
 					if knownHarness != nil {
 						catalogs = modelsByHarness[*knownHarness]
@@ -2124,7 +2133,7 @@ func BuildCrossRoleReservePlan(
 					identity, target := *bucketIdentity, *leg.targetModel
 					return target == identity ||
 						core.NormalizeModel(target) == core.NormalizeModel(identity) ||
-						(bucket.Model != nil && reserveEqualIgnoreASCIICase(target, *bucket.Model))
+						(bucket.ModelIdentity == nil && bucket.Model != nil && reserveEqualIgnoreASCIICase(target, *bucket.Model))
 				}
 				var matching []*roleResolution
 				for _, leg := range reviewerLegs {
@@ -2139,10 +2148,14 @@ func BuildCrossRoleReservePlan(
 						}
 					}
 				}
-				if len(matching) == 0 && bucket.Model != nil {
+				modelForProvider := bucket.Model
+				if bucketIdentity != nil {
+					modelForProvider = bucketIdentity
+				}
+				if len(matching) == 0 && modelForProvider != nil {
 					// No leg matched by model: split by provider, across
 					// paid and protected legs alike, within the turn's harness.
-					if provider := core.ModelProvider(*bucket.Model); provider != nil {
+					if provider := core.ModelProvider(*modelForProvider); provider != nil {
 						for _, leg := range reviewerLegs {
 							if harnessMatches(leg) && effortMatches(leg) && leg.targetModel != nil && core.ModelProvider(*leg.targetModel) == provider {
 								matching = append(matching, leg)

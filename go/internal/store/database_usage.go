@@ -1277,7 +1277,12 @@ type HourlyRoleDemandBucket struct {
 	Harness   *core.HarnessKind
 	Role      string
 	Model     *string
-	Effort    *string
+	// ModelIdentity is the immutable turn-start model identity snapshotted
+	// from session_turn_selections.model_identity, or nil for pre-upgrade and
+	// unresolved turns. When set, callers must treat it as authoritative
+	// rather than re-resolving it through live model discovery catalogs.
+	ModelIdentity *string
+	Effort        *string
 	// PinnedSessionID is populated only for `primary` and `orchestrator`
 	// turns so active legacy-pinned sessions can be partitioned at solve time
 	// without inflating ephemeral child bucket cardinality.
@@ -1343,18 +1348,20 @@ func LoadHourlyRoleDemandBucketsFrom(path string, sinceMs, untilMs int64, catalo
 // hourlyDemandKey is the (hour, profile, harness, role, model, effort,
 // pinned session) tuple key; the Has fields false are Rust's `None`.
 type hourlyDemandKey struct {
-	hourStartMs int64
-	profileID   string
-	hasProfile  bool
-	harness     core.HarnessKind
-	hasHarness  bool
-	role        string
-	model       string
-	hasModel    bool
-	effort      string
-	hasEffort   bool
-	pinned      string
-	hasPinned   bool
+	hourStartMs      int64
+	profileID        string
+	hasProfile       bool
+	harness          core.HarnessKind
+	hasHarness       bool
+	role             string
+	model            string
+	hasModel         bool
+	modelIdentity    string
+	hasModelIdentity bool
+	effort           string
+	hasEffort        bool
+	pinned           string
+	hasPinned        bool
 }
 
 func usageOptionalKey(value *string) (string, bool) {
@@ -1389,6 +1396,8 @@ func (k hourlyDemandKey) compare(other hourlyDemandKey) int {
 		cmp.Compare(k.role, other.role),
 		usageCompareBool(k.hasModel, other.hasModel),
 		cmp.Compare(k.model, other.model),
+		usageCompareBool(k.hasModelIdentity, other.hasModelIdentity),
+		cmp.Compare(k.modelIdentity, other.modelIdentity),
 		usageCompareBool(k.hasEffort, other.hasEffort),
 		cmp.Compare(k.effort, other.effort),
 		usageCompareBool(k.hasPinned, other.hasPinned),
@@ -1443,9 +1452,11 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 			}
 		}
 		hasSnapshot := row.modelIdentity != nil && strings.TrimSpace(*row.modelIdentity) != ""
-		resolved := row.selection.Model
+		var resolved *string
 		if hasSnapshot {
-			resolved = row.modelIdentity
+			trimmed := strings.TrimSpace(*row.modelIdentity)
+			resolved = &trimmed
+			key.modelIdentity, key.hasModelIdentity = trimmed, true
 		} else {
 			resolved = pricedModel(row.profileID, row.selection.Model)
 		}
@@ -1514,6 +1525,7 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 			Harness:         usageOptionalHarnessValue(key.harness, key.hasHarness),
 			Role:            key.role,
 			Model:           usageOptionalValue(key.model, key.hasModel),
+			ModelIdentity:   usageOptionalValue(key.modelIdentity, key.hasModelIdentity),
 			Effort:          usageOptionalValue(key.effort, key.hasEffort),
 			PinnedSessionID: usageOptionalValue(key.pinned, key.hasPinned),
 			PricedUsd:       float64(bucket.pricedTicks) / float64(core.UsdTicksPerDollar),

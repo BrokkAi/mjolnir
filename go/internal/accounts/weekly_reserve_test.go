@@ -1331,3 +1331,51 @@ func TestLegacyReviewerDemandIgnoresReusedProfileHarness(t *testing.T) {
 		t.Fatalf("unrelated Codex reserve = %v", got)
 	}
 }
+
+func TestReviewerSnapshotIdentityIsAuthoritativeAcrossDiscoveryRefresh(t *testing.T) {
+	reset := reserveTestNow + 144*3600
+	// Two separate reviewer legs: an unversioned "opus" leg backed by a paid
+	// API profile, and a subscription "claude-opus-5-6" leg backed by Claude
+	// whose live catalog now advertises {Value: "opus", Name: "Opus 5.6"}.
+	paidOriginal := apiProfile("paid-opus", core.HarnessKindOpenCode, nil)
+	paidOriginal.Models = []core.SessionConfigChoice{reserveChoiceOf("opus", "Opus")}
+	claudeNew := subProfile("claude-new", core.HarnessKindClaude, nil,
+		[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reset), nil)},
+		schedulerText("hash-claude-new"), reservePrice(200))
+	claudeNew.Models = []core.SessionConfigChoice{reserveChoiceOf("opus", "Opus 5.6")}
+	profiles := []ReserveProfileInput{paidOriginal, claudeNew}
+	roles := []ReserveRoleInput{reserveRole("reviewer",
+		reserveChoiceSpec{"opus", core.HarnessKindOpenCode},
+		reserveChoiceSpec{"claude-opus-5-6", core.HarnessKindClaude},
+	)}
+
+	// A turn whose turn-start snapshot recorded unversioned "opus" (without
+	// a version in its label) must NOT be reinterpreted as "claude-opus-5-6"
+	// by today's live catalog and must NOT inflate claude-new's reserve.
+	snapshotBuckets := spreadBuckets("reviewer", "paid-opus", "opus", 100.0, 168, nil)
+	for index := range snapshotBuckets {
+		id := "opus"
+		snapshotBuckets[index].ModelIdentity = &id
+	}
+	snapshotPlan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), snapshotBuckets,
+		map[ProfilePoolKey]map[int64]bool{}, reserveBudgets(reserveBudgetSpec{"Anthropic", reservePrice(200), 1000}),
+		map[string]PinnedSession{}, 0.5, reserveTestNow)
+	claudeNewPool := PoolIdentity{AccountKey: "acct:hash-claude-new"}
+	if got := snapshotPlan.Pools[claudeNewPool].TotalReservedPct; got != 0 {
+		t.Fatalf("authoritative snapshot 'opus' shifted demand to claude-opus-5-6 leg: reserved=%v", got)
+	}
+
+	// By contrast, a pre-upgrade legacy bucket (ModelIdentity == nil) on Claude
+	// still resolves through live catalog alias resolution onto claude-opus-5-6.
+	claude := core.HarnessKindClaude
+	legacyBuckets := spreadBuckets("reviewer", "claude-new", "opus", 100.0, 168, nil)
+	for index := range legacyBuckets {
+		legacyBuckets[index].Harness = &claude
+	}
+	legacyPlan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), legacyBuckets,
+		map[ProfilePoolKey]map[int64]bool{}, reserveBudgets(reserveBudgetSpec{"Anthropic", reservePrice(200), 1000}),
+		map[string]PinnedSession{}, 0.5, reserveTestNow)
+	if got := legacyPlan.Pools[claudeNewPool].TotalReservedPct; got <= 0 {
+		t.Fatalf("legacy pre-upgrade bucket should still resolve via live catalog: reserved=%v", got)
+	}
+}

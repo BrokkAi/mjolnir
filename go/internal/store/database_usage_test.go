@@ -1252,14 +1252,17 @@ func TestCellCostObservationsCanonicalizeWithinHarnessAndRejectMixedHistory(t *t
 	catalogs := core.ModelCatalogs{"profile": {{Value: "opus", Name: "Opus 5.6"}}}
 	buckets, err := LoadHourlyRoleDemandBucketsFrom(path, 0, 700_000, catalogs)
 	usageMust(t, err)
-	found := false
+	foundSnapshot, foundLegacy := false, false
 	for _, bucket := range buckets {
-		if bucket.Model != nil && *bucket.Model == "claude-opus-5-5" && bucket.Harness != nil && *bucket.Harness == core.HarnessKindClaude {
-			found = true
+		if bucket.ModelIdentity != nil && *bucket.ModelIdentity == "claude-opus-5-5" && bucket.Harness != nil && *bucket.Harness == core.HarnessKindClaude {
+			foundSnapshot = true
+		}
+		if bucket.ModelIdentity == nil && bucket.Model != nil && *bucket.Model == "opus" && bucket.Harness != nil && *bucket.Harness == core.HarnessKindClaude {
+			foundLegacy = true
 		}
 	}
-	if !found {
-		t.Fatalf("snapshot missing from hourly buckets: %+v", buckets)
+	if !foundSnapshot || !foundLegacy {
+		t.Fatalf("hourly buckets missing snapshot=%v or legacy=%v: %+v", foundSnapshot, foundLegacy, buckets)
 	}
 	placements, err := LoadRecentPlacementsSinceFrom(path, 0)
 	usageMust(t, err)
