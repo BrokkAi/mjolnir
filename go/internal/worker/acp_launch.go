@@ -432,6 +432,9 @@ func sessionRequestMeta(spec *LaunchSpec, includeHistoryTools bool, reopening bo
 		}
 		return meta
 	}
+	if spec.Harness == core.HarnessKindAntigravity {
+		return antigravityEagerServers(sessionMCP(spec, includeHistoryTools))
+	}
 	if spec.Harness != core.HarnessKindClaude {
 		return nil
 	}
@@ -494,6 +497,25 @@ func sessionRequestMeta(spec *LaunchSpec, includeHistoryTools bool, reopening bo
 	}
 	claudeCode.Set("options", options)
 	return schema.Meta{{Key: "claudeCode", Value: claudeCode}}
+}
+
+// antigravityEagerServers asks agy to offer the tools of these servers, the
+// ones the same request registers, to the model directly. Since 1.5.26
+// `agy acp` otherwise offers an ACP client's MCP tools only through its own
+// `call_mcp_tool`, so a call by the tool's name is refused as unknown. agy does
+// not keep the choice with the conversation: every request that opens a
+// session asks again.
+func antigravityEagerServers(servers []schema.McpServer) schema.Meta {
+	names := []any{}
+	for _, server := range servers {
+		if server.Stdio != nil {
+			names = append(names, server.Stdio.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return schema.Meta{{Key: "antigravity", Value: jsonvalue.Object{{Key: "eagerMcpServers", Value: names}}}}
 }
 
 // extraMCP is the reviewer's configured MCP servers, for harnesses that

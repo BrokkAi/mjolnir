@@ -601,6 +601,17 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 						result = map[string]any{"configOptions": options}
 					}
 					if method == "session/new" || method == "session/resume" || method == "session/load" {
+						if harness == core.HarnessKindAntigravity {
+							// agy offers a client's MCP tools by name only to a
+							// request that lists their servers.
+							names := []any{}
+							for _, server := range acpTestsArray(acpTestsGet(request, "params", "mcpServers")) {
+								names = append(names, acpTestsGet(server, "name"))
+							}
+							if eager := acpTestsGet(request, "params", "_meta", "antigravity", "eagerMcpServers"); len(names) == 0 || !acpTestsJSONEqual(t, eager, names) {
+								t.Errorf("%v %s: eager MCP servers %v, registered %v", harness, method, eager, names)
+							}
+						}
 						systemPrompt := acpTestsGet(request, "params", "systemPrompt")
 						antigravityPrompt := acpTestsGet(request, "params", "_meta", "antigravity", "systemPrompt")
 						switch {
