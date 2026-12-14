@@ -152,12 +152,12 @@ type SubagentBackend interface {
 	// `unavailable` with its reason, and not tried again. It fails when no
 	// further profile does and none could be checked, or when no profile
 	// returned a capability list (DefaultReviewerCandidatesForModel).
-	ReviewerCandidatesForModel(ctx context.Context, model string, tried []string) (accounts.SubagentCandidates, error)
+	ReviewerCandidatesForModel(ctx context.Context, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error)
 	ReviewerAutoconfigureCandidates(ctx context.Context) (accounts.SubagentCandidates, error)
 	// CachedModelEfforts are the efforts profile offers for model from
 	// completed discovery, without starting a probe; nil is unknown.
 	CachedModelEfforts(profile, model string) *[]core.SessionConfigChoice
-	ReviewerReadyCandidates(ctx context.Context, model string) (accounts.SubagentCandidates, error)
+	ReviewerReadyCandidates(ctx context.Context, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error)
 	// SessionProfileCandidates is every enabled profile usable for a
 	// user-created session, with its discovered choices and remaining quota.
 	// This is independent of the enabled profile set available for sub-agent
@@ -614,7 +614,7 @@ func DefaultUnrestrictedProfileConfig(ctx context.Context, backend SubagentBacke
 
 // DefaultReviewerCandidatesForModel is the default of
 // ReviewerCandidatesForModel: ReviewerCandidates.
-func DefaultReviewerCandidatesForModel(ctx context.Context, backend SubagentBackend, model string, tried []string) (accounts.SubagentCandidates, error) {
+func DefaultReviewerCandidatesForModel(ctx context.Context, backend SubagentBackend, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
 	return backend.ReviewerCandidates(ctx)
 }
 
@@ -626,7 +626,7 @@ func DefaultReviewerAutoconfigureCandidates(ctx context.Context, backend Subagen
 
 // DefaultReviewerReadyCandidates is the default of ReviewerReadyCandidates:
 // ReviewerCandidates.
-func DefaultReviewerReadyCandidates(ctx context.Context, backend SubagentBackend, model string) (accounts.SubagentCandidates, error) {
+func DefaultReviewerReadyCandidates(ctx context.Context, backend SubagentBackend, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error) {
 	return backend.ReviewerCandidates(ctx)
 }
 

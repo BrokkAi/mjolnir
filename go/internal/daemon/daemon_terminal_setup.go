@@ -216,6 +216,9 @@ func (r *RuntimeState) SubagentOptions(ctx context.Context, request client.Subag
 		return core.SubagentOptions{}, errors.New("profile catalogue unavailable")
 	}
 	selection := profilecatalog.ModelSelectionKey{}
+	if request.Harness != nil {
+		selection.Harness = *request.Harness
+	}
 	if request.Model != nil {
 		selection.Model = *request.Model
 	}

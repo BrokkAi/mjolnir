@@ -200,6 +200,7 @@ func router(state *serverState) *Router {
 		Route(get, "/profiles/login-errors", profileLoginErrors).
 		Route(get, "/profiles/{profile_id}/config", profileConfig).
 		Route(get, "/profiles/{profile_id}/subagent-options", subagentOptions).
+		Route(get, "/subagent-options", subagentOptions).
 		Route(get, "/options", options).
 		Route(get, "/usage/report", usageReport).
 		Route(get, "/guardian/stats", guardianStats).
@@ -420,6 +421,11 @@ func (SessionListQuery) DefaultQuery() SessionListQuery { return DefaultSessionL
 
 // profileConfigQuery is the query of the profile configuration routes. Rust:
 // deny_unknown_fields.
+type subagentOptionsQuery struct {
+	Model   *string `json:"model"`
+	Harness *string `json:"harness"`
+}
+
 type profileConfigQuery struct {
 	Model *string `json:"model"`
 	// Unrestricted returns the catalogue the harness advertises, before the

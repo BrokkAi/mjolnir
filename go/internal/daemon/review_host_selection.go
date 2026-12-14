@@ -144,7 +144,7 @@ func configuredChoices(ctx context.Context, settings core.ReviewConfig, config *
 				pinned = settings.Legacy.Profile
 			}
 		}
-		ready, err := backend.ReviewerReadyCandidates(ctx, "")
+		ready, err := backend.ReviewerReadyCandidates(ctx, "", nil)
 		if err != nil {
 			return nil, false, err
 		}

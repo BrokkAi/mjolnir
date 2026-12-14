@@ -2621,12 +2621,12 @@ func (c *DaemonClient) WebAccess(ctx context.Context) (WebViewerAccess, error) {
 	return api.WebAccess(ctx)
 }
 
-func (c *DaemonClient) SubagentOptions(ctx context.Context, profile string, model *string, config *core.Config) (core.SubagentOptions, error) {
+func (c *DaemonClient) SubagentOptions(ctx context.Context, profile string, model *string, harness *core.HarnessKind, config *core.Config) (core.SubagentOptions, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return core.SubagentOptions{}, err
 	}
-	return api.SubagentOptions(ctx, profile, model, config)
+	return api.SubagentOptions(ctx, profile, model, harness, config)
 }
 
 func (c *DaemonClient) WarmProfileCapabilities(ctx context.Context, config core.Config) error {

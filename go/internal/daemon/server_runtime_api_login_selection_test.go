@@ -83,7 +83,7 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	}{{"spawn", func() (accounts.SubagentCandidates, error) {
 		return backend.SubagentCandidates(t.Context(), "codex-healthy")
 	}}, {"parked/quota", func() (accounts.SubagentCandidates, error) { return backend.SessionProfileCandidates(t.Context()) }}, {"reviewer-ready", func() (accounts.SubagentCandidates, error) {
-		return backend.ReviewerReadyCandidates(t.Context(), "luna")
+		return backend.ReviewerReadyCandidates(t.Context(), "luna", nil)
 	}}}
 	for _, check := range checks {
 		c, err := check.call()

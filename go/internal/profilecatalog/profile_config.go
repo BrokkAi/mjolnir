@@ -163,8 +163,10 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 // selected (nil for the profile's default). Rust's generic `F: Fn(String,
 // Option<String>) -> Future<Output = Result<ProfileConfig>>`.
 func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string, selection ModelSelectionKey, probe func(ctx context.Context, id string, model *string) (core.ProfileConfig, error)) (core.SubagentOptions, error) {
-	if _, err := config.NamedProfile(parent); err != nil {
-		return core.SubagentOptions{}, err
+	if strings.TrimSpace(parent) != "" {
+		if _, err := config.NamedProfile(parent); err != nil {
+			return core.SubagentOptions{}, err
+		}
 	}
 	harness := selectionHarness(selection)
 	candidates := []string{}

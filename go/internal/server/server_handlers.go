@@ -934,6 +934,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 				return nil, selectionFailure
 			}
 			created.ProfileID = selection.ProfileID
+			created.ExpectedHarness = &selection.SelectedHarness
 			autoPrimarySelection = &selection
 		}
 		decoded = created

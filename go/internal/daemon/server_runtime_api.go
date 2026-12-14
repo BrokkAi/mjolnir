@@ -5713,13 +5713,13 @@ func (a *ApiBackend) ReviewerCandidates(ctx context.Context) (accounts.SubagentC
 }
 
 // Rust: `SubagentBackend::reviewer_candidates_for_model`.
-func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
 	candidates, err := a.profileCatalogField.Candidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
 	candidates = slices.DeleteFunc(candidates, func(candidate profilecatalog.ProfileCandidate) bool {
-		return slices.Contains(tried, candidate.ID)
+		return slices.Contains(tried, candidate.ID) || (choice != nil && choice.Harness != nil && candidate.Kind != *choice.Harness)
 	})
 	config, err := a.profileCatalogField.Live()
 	if err != nil {
@@ -5748,12 +5748,16 @@ func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, model strin
 			return offered
 		}):
 			stop()
-			ready, err := a.ReviewerReadyCandidates(ctx, model)
+			var harness *core.HarnessKind
+			if choice != nil {
+				harness = choice.Harness
+			}
+			ready, err := a.ReviewerReadyCandidates(ctx, model, harness)
 			if err != nil {
 				return accounts.SubagentCandidates{}, err
 			}
 			ready.Offered = slices.DeleteFunc(ready.Offered, func(candidate accounts.SubagentCandidate) bool {
-				return slices.Contains(tried, candidate.ProfileID)
+				return slices.Contains(tried, candidate.ProfileID) || (choice != nil && choice.Harness != nil && candidate.Harness != *choice.Harness)
 			})
 			ready.Unavailable = slices.DeleteFunc(ready.Unavailable, func(entry [2]string) bool {
 				return slices.Contains(tried, entry[0])
@@ -5870,7 +5874,7 @@ func (a *ApiBackend) CachedModelEfforts(profile string, model string) *[]core.Se
 }
 
 // Rust: `SubagentBackend::reviewer_ready_candidates`.
-func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error) {
 	// Remove refused logins and missing native login files before the
 	// shared selector resolves the requested alias once over the
 	// remaining ready profiles.
@@ -5878,6 +5882,9 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string) 
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
+	candidates = slices.DeleteFunc(candidates, func(candidate profilecatalog.ProfileCandidate) bool {
+		return harness != nil && candidate.Kind != *harness
+	})
 	config, err := a.profileCatalogField.Live()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err

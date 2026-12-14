@@ -934,3 +934,69 @@ func TestStartExplainsASavedDefaultThatNamesAMissingProfile(t *testing.T) {
 		t.Fatal("a refused start reached the controller")
 	}
 }
+
+func TestStartRejectsInvalidHarnessSelectors(t *testing.T) {
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	for _, body := range []string{
+		`{"profile_id":"codex","harness":"claude","model":"opus"}`,
+		`{"harness":"claude"}`,
+		`{"harness":"claude","model":" "}`,
+	} {
+		response := startRequest(app, body)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d: %s", body, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestSubagentOptionsRejectsUnknownHarness(t *testing.T) {
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	response := getWith(app, "/api/v1/subagent-options?harness=bogus", apiBearer)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status %d: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestAggregateSubagentOptionsScopesHarness(t *testing.T) {
+	if !inIsolatedStore(t, "TestAggregateSubagentOptionsScopesHarness") {
+		return
+	}
+	writeConfig(t, core.ConfigPath(), fmt.Sprintf("version = %d\n[profiles.anti]\nkind = \"antigravity\"\nhome = %q\n[profiles.claude]\nkind = \"claude\"\nhome = %q\n", core.ConfigVersion, t.TempDir(), t.TempDir()))
+	app, _ := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		snapshot.Profiles = append(snapshot.Profiles, ViewerProfile{ID: "anti", HarnessKind: "antigravity"}, ViewerProfile{ID: "claude", HarnessKind: "claude"}, ViewerProfile{ID: "ghost", HarnessKind: "claude"})
+	})
+	response := getWith(app, "/api/v1/subagent-options?harness=antigravity&model=kimi-code%2Fk3", apiBearer)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", response.Code, response.Body.String())
+	}
+	var options core.SubagentOptions
+	if err := json.Unmarshal(response.Body.Bytes(), &options); err != nil {
+		t.Fatal(err)
+	}
+	if len(options.Models) != 1 || options.Models[0].Harness != core.HarnessKindAntigravity || len(options.Efforts) != 1 || options.Efforts[0].Value != "high" {
+		t.Fatalf("options = %+v", options)
+	}
+	response = getWith(app, "/api/v1/profiles/ghost/subagent-options?harness=antigravity", apiBearer)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "unknown profile") {
+		t.Fatalf("unknown profile: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestStartHarnessModelRoutesToMatchingProfile(t *testing.T) {
+	codex := candidateOffering("codex-1", 80, "shared")
+	anti := candidateOffering("anti", 80, "shared")
+	anti.Harness = core.HarnessKindAntigravity
+	backend := &FakeBackend{sessionModelCandidates: &accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{codex, anti}}}
+	app, srv := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+		snapshot.Profiles = append(snapshot.Profiles, ViewerProfile{ID: "anti", HarnessKind: "antigravity"})
+	})
+	response, request := startSessionAwaitingAction(t, app, srv, `{"bundle_id":"hel","target_id":"podman","harness":"antigravity","model":"shared"}`)
+	action := requireNewAction(t, request)
+	if action.ProfileID != "anti" || action.ExpectedHarness == nil || *action.ExpectedHarness != core.HarnessKindAntigravity {
+		t.Fatalf("action = %+v", action)
+	}
+	request.Reply.Send(acceptedSession("session-anti"))
+	if got := response.Await(t); got.Code != http.StatusCreated {
+		t.Fatalf("status %d: %s", got.Code, got.Body.String())
+	}
+}

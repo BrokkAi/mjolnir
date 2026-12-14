@@ -349,7 +349,7 @@ func TestReviewerModelSelectionReportsProfilesThatFailDiscovery(t *testing.T) {
 
 	// Every enabled profile fails discovery.
 	backend, _ := selectionBackend(t, map[string][]string{})
-	_, err := backend.ReviewerCandidatesForModel(t.Context(), "luna", nil)
+	_, err := backend.ReviewerCandidatesForModel(t.Context(), "luna", nil, nil)
 	if err == nil {
 		t.Fatal("no profile could be discovered, and the model was offered")
 	}
@@ -375,7 +375,7 @@ func TestReviewerModelSelectionReportsProfilesThatFailDiscovery(t *testing.T) {
 
 	// Two profiles answer without the model; one fails discovery.
 	backend, _ = selectionBackend(t, map[string][]string{"parent": {"flash"}, "deepseek": {"flash"}})
-	candidates, err := backend.ReviewerCandidatesForModel(t.Context(), "luna", nil)
+	candidates, err := backend.ReviewerCandidatesForModel(t.Context(), "luna", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +473,7 @@ func TestReviewerReadyCandidatesDoNotTriggerStalledMuseRefresh(t *testing.T) {
 	backend = backend.WithProfileCatalog(catalog)
 	bounded, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	result, err := backend.ReviewerReadyCandidates(bounded, "muse-model")
+	result, err := backend.ReviewerReadyCandidates(bounded, "muse-model", nil)
 	if err != nil {
 		t.Fatalf("ready pass must not wait on the Muse refresh: %v", err)
 	}
@@ -482,5 +482,96 @@ func TestReviewerReadyCandidatesDoNotTriggerStalledMuseRefresh(t *testing.T) {
 	}
 	if calls.Load() != before {
 		t.Errorf("the ready pass probed a profile: %d calls, was %d", calls.Load(), before)
+	}
+}
+
+func TestReviewerDiscoveryWaitsForRequestedHarness(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, _ := selectionBackend(t, map[string][]string{})
+	config := selectionConfig()
+	delete(config.Profiles, "codex-high")
+	delete(config.Profiles, "deepseek")
+	config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindAntigravity, t.TempDir())
+	started := make(chan struct{}, 1)
+	otherReady := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	probe := func(id string) profilecatalog.ProbeRun {
+		return func(ctx context.Context) (core.ProfileConfig, error) {
+			if id == "parent" {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return core.ProfileConfig{}, ctx.Err()
+				}
+			}
+			if id == "other" {
+				select {
+				case otherReady <- struct{}{}:
+				default:
+				}
+			}
+			model := "shared"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: 1}, nil
+		}
+	}
+	catalog := profilecatalog.NewProfileCatalogWithProbe(probe)
+	catalog.Sync(&config)
+	backend.profileCatalogField = catalog
+	select {
+	case <-otherReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("unrelated harness did not become ready")
+	}
+	key := config.Profiles["other"].CapabilitiesKey("other")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		entry, found := catalog.Snapshot().Get().Profiles[key]
+		if found && entry.Choices.Kind == core.CapabilityStateReady {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("unrelated harness choices were not published")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	harness := core.HarnessKindCodex
+	choice := core.SubagentChoice{Model: "shared", Harness: &harness}
+	result := make(chan accounts.SubagentCandidates, 1)
+	errs := make(chan error, 1)
+	go func() {
+		candidates, err := backend.ReviewerCandidatesForModel(t.Context(), "shared", nil, &choice)
+		result <- candidates
+		errs <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("requested harness was not probed")
+	}
+	select {
+	case <-result:
+		t.Fatal("unrelated harness stopped discovery")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	candidates := <-result
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates.Offered) != 1 || candidates.Offered[0].ProfileID != "parent" {
+		t.Fatalf("candidates = %+v", candidates)
 	}
 }

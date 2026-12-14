@@ -740,16 +740,16 @@ func (b *FakeBackend) UnrestrictedProfileConfig(ctx context.Context, profile str
 	return DefaultUnrestrictedProfileConfig(ctx, b, profile)
 }
 
-func (b *FakeBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string) (accounts.SubagentCandidates, error) {
-	return DefaultReviewerCandidatesForModel(ctx, b, model, tried)
+func (b *FakeBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string, choice *core.SubagentChoice) (accounts.SubagentCandidates, error) {
+	return DefaultReviewerCandidatesForModel(ctx, b, model, tried, choice)
 }
 
 func (b *FakeBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
 	return DefaultReviewerAutoconfigureCandidates(ctx, b)
 }
 
-func (b *FakeBackend) ReviewerReadyCandidates(ctx context.Context, model string) (accounts.SubagentCandidates, error) {
-	return DefaultReviewerReadyCandidates(ctx, b, model)
+func (b *FakeBackend) ReviewerReadyCandidates(ctx context.Context, model string, harness *core.HarnessKind) (accounts.SubagentCandidates, error) {
+	return DefaultReviewerReadyCandidates(ctx, b, model, harness)
 }
 
 func (b *FakeBackend) ReadContextFile(ctx context.Context, sessionID, path string) ([]byte, error) {

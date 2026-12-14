@@ -1633,11 +1633,15 @@
           "0": {
             "models": [
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "opus",
                 "name": "Opus",
                 "description": null
               },
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "sonnet",
                 "name": "Sonnet",
                 "description": null
@@ -1697,11 +1701,15 @@
           "0": {
             "models": [
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "opus",
                 "name": "Opus",
                 "description": null
               },
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "sonnet",
                 "name": "Sonnet",
                 "description": null
@@ -2106,11 +2114,15 @@
           "0": {
             "models": [
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "opus",
                 "name": "Opus",
                 "description": null
               },
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "sonnet",
                 "name": "Sonnet",
                 "description": null
@@ -2135,11 +2147,15 @@
           "0": {
             "models": [
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "opus",
                 "name": "Opus",
                 "description": null
               },
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "sonnet",
                 "name": "Sonnet",
                 "description": null
@@ -2514,11 +2530,15 @@
           "0": {
             "models": [
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "opus",
                 "name": "Opus",
                 "description": null
               },
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "sonnet",
                 "name": "Sonnet",
                 "description": null
@@ -2543,11 +2563,15 @@
           "0": {
             "models": [
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "opus",
                 "name": "Opus",
                 "description": null
               },
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "sonnet",
                 "name": "Sonnet",
                 "description": null
@@ -3019,11 +3043,15 @@
           "0": {
             "models": [
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "opus",
                 "name": "Opus",
                 "description": null
               },
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "sonnet",
                 "name": "Sonnet",
                 "description": null
@@ -3048,11 +3076,15 @@
           "0": {
             "models": [
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "opus",
                 "name": "Opus",
                 "description": null
               },
               {
+                "harness": "claude",
+                "harness_name": "Claude Code",
                 "value": "sonnet",
                 "name": "Sonnet",
                 "description": null

@@ -1273,3 +1273,21 @@ func TestAdmissionOptionsScopeIdenticalModelsAndIgnoreUnrelatedFailures(t *testi
 		t.Fatal("Antigravity accepted Claude's effort")
 	}
 }
+
+func TestSubagentOptionsAggregateAndUnknownParent(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["anti"] = configProfile(core.HarnessKindAntigravity, t.TempDir())
+	model := "claude-opus-5-5"
+	probe := func(context.Context, string, *string) (core.ProfileConfig, error) {
+		return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{configChoice(model)}, Efforts: []core.SessionConfigChoice{configChoice("high")}}, nil
+	}
+	for _, parent := range []string{"", " \t"} {
+		options, err := SubagentOptionsWith(t.Context(), &config, parent, ModelSelectionKey{Harness: core.HarnessKindAntigravity, Model: model}, probe)
+		if err != nil || len(options.Models) != 1 || len(options.Efforts) != 1 {
+			t.Fatalf("parent %q: options %+v, error %v", parent, options, err)
+		}
+	}
+	if _, err := SubagentOptionsWith(t.Context(), &config, "missing", ModelSelectionKey{}, probe); err == nil {
+		t.Fatal("unknown parent was accepted")
+	}
+}

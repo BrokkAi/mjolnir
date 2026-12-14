@@ -78,7 +78,7 @@ esac
 	defer publisher.Drop()
 	result := make(chan error, 1)
 	go func() {
-		_, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication)
+		_, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil)
 		result <- err
 	}()
 	pollDaemonTest(t, daemonTestWait, "blocked Windows upload", func() bool { _, err := os.Stat(marker); return err == nil })
