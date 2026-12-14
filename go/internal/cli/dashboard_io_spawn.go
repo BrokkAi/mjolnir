@@ -1979,29 +1979,6 @@ func awaitDaemonCreation(ctx context.Context, sessionID string, cancelled *atomi
 // after a lost connection before the wait is asked again.
 const followCreateWaitRetryDelay = 250 * time.Millisecond
 
-// cancellationContext is a context that ends with ctx or once cancelled is
-// set, which the flag's pollers see within 50 ms (Rust's `cancellation()`
-// future).
-func cancellationContext(ctx context.Context, cancelled *atomic.Bool) (context.Context, context.CancelFunc) {
-	derived, cancel := context.WithCancel(ctx)
-	go func() {
-		ticker := time.NewTicker(50 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			if cancelled.Load() {
-				cancel()
-				return
-			}
-			select {
-			case <-derived.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-	return derived, cancel
-}
-
 // followCreateWait is the loop of awaitDaemonCreation, with the way it
 // reaches a daemon given, so a test can answer it from a fake daemon.
 func followCreateWait(
@@ -2012,7 +1989,7 @@ func followCreateWait(
 ) (daemonfeed.LifecycleSuccess, error) {
 	// Every wait below, including the connection and the backoff, is watched
 	// beside this, so a cancel ends the follow promptly.
-	watched, stop := cancellationContext(ctx, cancelled)
+	watched, stop := core.ContextCancelledWhen(ctx, cancelled.Load)
 	defer stop()
 	for {
 		// One attempt, with no reconnect inside the client: a daemon that

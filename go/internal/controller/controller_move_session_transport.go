@@ -450,7 +450,7 @@ func NewProcessStreamPipe(executor core.CommandExecutor) ProcessStreamPipe {
 // directory. As in Rust, `env_remove` comes before `env`, so a variable the
 // spec both removes and sets is set, and a `PATH` the spec sets is also where
 // the program is looked up.
-func buildStdCommand(spec *core.CommandSpec) *exec.Cmd {
+func buildStdCommand(spec *core.CommandSpec, cancelled func() bool) *exec.Cmd {
 	spec = spec.OnThisHost()
 	program := spec.Program
 	if path, ok := spec.Env["PATH"]; ok && !strings.ContainsAny(program, `/\`) {
@@ -494,7 +494,7 @@ func buildStdCommand(spec *core.CommandSpec) *exec.Cmd {
 	if spec.Cwd != nil {
 		cmd.Dir = *spec.Cwd
 	}
-	core.ApplyLocalPodmanConnection(cmd, spec)
+	core.ApplyLocalPodmanConnection(cmd, spec, cancelled)
 	return cmd
 }
 
@@ -580,7 +580,7 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 		return nil, fmt.Errorf("destination stderr pipe missing: %w", err)
 	}
 
-	srcCmd := buildStdCommand(srcSession.Command())
+	srcCmd := buildStdCommand(srcSession.Command(), p.executor.CancellationRequested)
 	srcCmd.Stdin = nil
 	srcCmd.Stdout = srcStdoutWrite
 	srcCmd.Stderr = srcStderrWrite
@@ -592,7 +592,7 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 	_ = srcStdoutWrite.Close()
 	_ = srcStderrWrite.Close()
 
-	dstCmd := buildStdCommand(dstSession.Command())
+	dstCmd := buildStdCommand(dstSession.Command(), p.executor.CancellationRequested)
 	dstCmd.Stdin = dstStdinRead
 	dstCmd.Stdout = dstStdoutWrite
 	dstCmd.Stderr = dstStderrWrite

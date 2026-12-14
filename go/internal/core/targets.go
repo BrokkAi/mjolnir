@@ -1976,7 +1976,8 @@ func (e ProcessExecutor) ExecuteWithStdin(command *CommandSpec, input io.Reader)
 	// session is retried with the same stream. Plain process execution is not
 	// cancellable, so a transfer only ends when the child does.
 	return withSSHRefusalRetry(command, e, nil, func(command *CommandSpec, gate *StartGate) (CommandOutput, error) {
-		return streamCommandWithStdin(cancellableCommand(command), command, input, func() bool { return false }, nil, gate, nil)
+		never := func() bool { return false }
+		return streamCommandWithStdin(cancellableCommand(command, never), command, input, never, nil, gate, nil)
 	})
 }
 
@@ -2678,7 +2679,6 @@ func configuredCommand(command *CommandSpec) *exec.Cmd {
 	if command.Cwd != nil {
 		process.Dir = *command.Cwd
 	}
-	ApplyLocalPodmanConnection(process, command)
 	return process
 }
 
@@ -2757,8 +2757,11 @@ func targetsLookPathIn(program, path string) (string, bool) {
 	return "", false
 }
 
-func cancellableCommand(command *CommandSpec) *exec.Cmd {
+// cancellableCommand is command as the executors start it. cancelled ends what
+// preparing the start has to run first.
+func cancellableCommand(command *CommandSpec, cancelled func() bool) *exec.Cmd {
 	process := configuredCommand(command)
+	ApplyLocalPodmanConnection(process, command, cancelled)
 	targetsSetProcessGroup(process)
 	return process
 }
@@ -3113,7 +3116,7 @@ func (e CancellableProcessExecutor) ExecuteToFile(command *CommandSpec, output *
 // withProcess keeps terminal ownership through child cleanup on every
 // execution path.
 func (e CancellableProcessExecutor) withProcess(command *CommandSpec, run func(*exec.Cmd) (CommandOutput, error)) (CommandOutput, error) {
-	process := cancellableCommand(command)
+	process := cancellableCommand(command, e.IsCancelled)
 	if e.foregroundTerminal && runtime.GOOS != "windows" {
 		foreground, err := foregroundGroupPrepare(process)
 		if err != nil {
