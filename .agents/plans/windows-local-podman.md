@@ -16,10 +16,13 @@ A person running `mj` natively on Windows with Podman Desktop (a Podman machine)
 - [x] (2026-12-14) Milestone 3: Git clone cache in Go, in process for local hosts.
 - [x] (2026-12-14) Milestone 4: the same Go cache on SSH hosts through the worker binary; delete the shell cache.
 - [x] (2026-12-14) Moves between containers on a Windows computer run each end inside its container.
-- [ ] Milestone 5: docs (done), real session test, push, CI.
+- [x] (2026-12-14) Milestone 5: docs; a real session on Windows was created, prompted, suspended, resumed, moved between two Podman targets and destroyed, leaving no container or volume.
 
 
 ## Surprises & Discoveries
+
+- The keep directory of a container checkout was joined with `\` on a Windows controller, so suspend failed.
+- A move to another target never released the source connection's permit and session hold, so `destroy` waited until the daemon restarted. This was not specific to Windows.
 
 - The user's machine was rootful, so the default connection is the root one. The sibling connection without `-root` is rootless and passes every preflight condition except `serviceIsRemote`.
   Evidence: `CONTAINER_CONNECTION=podman-machine-default podman info` reports `rootless=true`, `serviceIsRemote=true`.
@@ -61,7 +64,7 @@ A person running `mj` natively on Windows with Podman Desktop (a Podman machine)
 
 ## Outcomes & Retrospective
 
-Not finished.
+The built-in `podman` target works on native Windows with a Podman machine. The session lifecycle was checked on one Windows 11 computer with Podman 6.2.0; SSH hosts using the Go clone cache are covered by tests, not by a live host.
 
 
 ## Context and Orientation
