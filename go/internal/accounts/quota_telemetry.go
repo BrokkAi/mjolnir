@@ -1811,8 +1811,8 @@ func DrawAndReserveForReviewer[T ScheduledCandidateRef](s *QuotaTelemetryStore, 
 
 // DrawAndReserveForSession draws and reserves for a known session, so a
 // pinned session's own synthetic reserve group applies to its quota Move.
-func DrawAndReserveForSession[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID string) (*PlacementReservation, error) {
-	return drawAndReserveInner(s, candidates, placement, category, rankingAnchor, powerRanking, nowSeconds, &sessionID, nil)
+func DrawAndReserveForSession[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID string, reviewerChoice *core.SubagentChoice) (*PlacementReservation, error) {
+	return drawAndReserveInner(s, candidates, placement, category, rankingAnchor, powerRanking, nowSeconds, &sessionID, reviewerChoice)
 }
 
 func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID *string, reviewerChoice *core.SubagentChoice) (*PlacementReservation, error) {

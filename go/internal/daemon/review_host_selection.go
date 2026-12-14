@@ -90,10 +90,12 @@ func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choic
 			return nil, fmt.Errorf("reviewer model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(selectErr))
 		}
 		model := selected.Model
+		requested := choice.Clone()
 		selections = append(selections, core.ResolvedReviewSettings{
-			Reservation: core.NewReviewReservation(selected.Reservation),
-			Profile:     selected.ProfileID,
-			Harness:     core.CloneHarness(&selected.SelectedHarness),
+			RequestedChoice: &requested,
+			Reservation:     core.NewReviewReservation(selected.Reservation),
+			Profile:         selected.ProfileID,
+			Harness:         core.CloneHarness(&selected.SelectedHarness),
 			Main: core.ReviewModelSettings{
 				Model:    &model,
 				Effort:   selected.Effort,
@@ -123,10 +125,12 @@ func resolveChoice(ctx context.Context, backend server.SubagentBackend, choice c
 		return core.ResolvedReviewSettings{}, fmt.Errorf("model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(err))
 	}
 	model := selected.Model
+	requested := choice.Clone()
 	return core.ResolvedReviewSettings{
-		Reservation: core.NewReviewReservation(selected.Reservation),
-		Profile:     selected.ProfileID,
-		Harness:     core.CloneHarness(&selected.SelectedHarness),
+		RequestedChoice: &requested,
+		Reservation:     core.NewReviewReservation(selected.Reservation),
+		Profile:         selected.ProfileID,
+		Harness:         core.CloneHarness(&selected.SelectedHarness),
 		Main: core.ReviewModelSettings{
 			Model:    &model,
 			Effort:   selected.Effort,

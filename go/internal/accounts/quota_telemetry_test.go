@@ -1951,3 +1951,43 @@ func TestSameCategoryPendingAndStoredIdentityHaveTheSameMargins(t *testing.T) {
 		})
 	}
 }
+
+func TestDrawAndReserveForSessionReviewerLegAndPinnedPrecedence(t *testing.T) {
+	now := int64(1_700_000_000)
+	pool := PoolIdentity{AccountKey: "acct:codex"}
+	group := NewProtectedGroupKey(pool)
+	h := core.HarnessKindCodex
+	protected := core.SubagentChoice{Harness: &h, Model: "gpt-6.1-terra"}
+	flexible := core.SubagentChoice{Model: "gpt-6.1-terra"}
+	for _, tc := range []struct {
+		name         string
+		choice       *core.SubagentChoice
+		pinned       RoleReserveMembership
+		hasPinned    bool
+		expectUnsafe uint64
+	}{
+		{"protected leg", &protected, RoleReserveProtected(group), false, 0},
+		{"pinned overrides protected leg", &protected, RoleReserveFlexible, true, 1},
+		{"pinned overrides flexible leg", &flexible, RoleReserveProtected(group), true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			telemetry := NewQuotaTelemetryStore()
+			plan := reservePlanForSharedPool([]string{"codex"}, pool, 100)
+			plan.ReviewerLegMembership = map[ReviewerLegKey]RoleReserveMembership{NewReviewerLegKey(&protected): RoleReserveProtected(group), NewReviewerLegKey(&flexible): RoleReserveFlexible}
+			if tc.hasPinned {
+				plan.PinnedSessionMembership = map[string]RoleReserveMembership{"child": tc.pinned}
+			}
+			installReservePlan(telemetry, plan)
+			reset := now + 86400
+			candidates := []*ScheduledCandidate{drawCandidate("codex", h, protected.Model, CandidateQuota{Kind: CandidateQuotaSubscription, MonthlyPriceUsd: schedulerU32(100), Windows: []wiretypes.QuotaWindow{subscriptionWeek(30, &reset)}, RefreshedAtEpochSeconds: uint64(now)})}
+			reservation, err := DrawAndReserveForSession(telemetry, &candidates, PlacementChild, schedulerText("reviewer"), nil, PowerRankingSnapshotBaseline(), now, "child", tc.choice)
+			if err != nil || reservation == nil {
+				t.Fatalf("reservation=%v err=%v", reservation, err)
+			}
+			reservation.Commit(nil)
+			if got := telemetry.Snapshot().PaidSpillCounters.UnsafeSubFallback; got != tc.expectUnsafe {
+				t.Fatalf("unsafe=%v want %v", got, tc.expectUnsafe)
+			}
+		})
+	}
+}

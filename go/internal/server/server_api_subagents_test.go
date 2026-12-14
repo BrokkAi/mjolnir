@@ -1728,6 +1728,13 @@ func TestSelectionDiscoveryHarnessFilter(t *testing.T) {
 		{"session pinned", candidateSourceSession, []core.SubagentChoice{{Model: "luna", Harness: &codex}}, "primary", []core.HarnessKind{codex}, 1},
 		{"child pinned", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna", Harness: &codex}}, "worker", []core.HarnessKind{codex}, 1},
 		{"unconstrained union", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna", Harness: &codex}, {Model: "nova"}}, "worker", nil, 1},
+		{"unqualified orchestrator", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna"}}, "orchestrator", delegationCapableHarnesses(), 1},
+		{"unqualified supervisor", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna"}}, "supervisor", delegationCapableHarnesses(), 1},
+		{"mixed kimi orchestrator", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna", Harness: &kimi}, {Model: "luna"}}, "orchestrator", delegationCapableHarnesses(), 1},
+		{"mixed codex supervisor", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna", Harness: &codex}, {Model: "luna"}}, "supervisor", delegationCapableHarnesses(), 1},
+		{"mixed kimi supervisor", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna", Harness: &kimi}, {Model: "luna"}}, "supervisor", delegationCapableHarnesses(), 1},
+		{"mixed codex orchestrator", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna", Harness: &codex}, {Model: "luna"}}, "orchestrator", delegationCapableHarnesses(), 1},
+		{"incapable supervisor", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna", Harness: &kimi}}, "supervisor", nil, 0},
 		{"incapable orchestrator", candidateSourceSubagents, []core.SubagentChoice{{Model: "luna", Harness: &kimi}}, "orchestrator", nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

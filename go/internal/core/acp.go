@@ -1781,18 +1781,29 @@ func agentDecodeInto[T any, I any](data []byte) (I, error) {
 
 // ModelIdentityFromConfigOptions resolves the selected value using the advertised choices.
 func ModelIdentityFromConfigOptions(options []schema.SessionConfigOption, selectedValue *string) *SessionModelIdentity {
-	if FindSessionConfigOption(options, "model") == nil {
+	option := FindSessionConfigOption(options, "model")
+	if option == nil {
+		return nil
+	}
+	optionID := string(option.ID)
+	if optionID == "model" {
+		optionID = ""
+	}
+	unresolved := func() *SessionModelIdentity {
+		if optionID != "" {
+			return &SessionModelIdentity{OptionID: optionID}
+		}
 		return nil
 	}
 	if selectedValue == nil {
 		selectedValue = ConfigCurrentValue(options, "model")
 	}
 	if selectedValue == nil {
-		return nil
+		return unresolved()
 	}
 	target := strings.TrimSpace(*selectedValue)
 	if target == "" {
-		return nil
+		return unresolved()
 	}
 	choices := SessionConfigChoices(options, "model")
 	for _, exact := range []bool{true, false} {
@@ -1800,11 +1811,11 @@ func ModelIdentityFromConfigOptions(options []schema.SessionConfigOption, select
 			if (exact && choice.Value == target) || (!exact && modelCatalogEqualFold(choice.Value, target)) {
 				identity := strings.TrimSpace(ChoiceModelID(&choice))
 				if identity == "" {
-					return nil
+					return unresolved()
 				}
-				return &SessionModelIdentity{Value: target, Identity: identity}
+				return &SessionModelIdentity{OptionID: optionID, Value: target, Identity: identity}
 			}
 		}
 	}
-	return nil
+	return unresolved()
 }

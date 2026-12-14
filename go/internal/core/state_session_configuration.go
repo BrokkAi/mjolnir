@@ -16,6 +16,7 @@ import (
 const ModelIdentityProjectionKey = "mj_model_identity"
 
 type SessionModelIdentity struct {
+	OptionID string `json:"option_id,omitempty"`
 	Value    string `json:"value"`
 	Identity string `json:"identity"`
 }

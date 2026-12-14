@@ -99,3 +99,31 @@ func TestModelIdentityProjection(t *testing.T) {
 		t.Fatal("resolved a different selector")
 	}
 }
+
+func TestCustomModelIdentityOptionID(t *testing.T) {
+	var options []schema.SessionConfigOption
+	if err := json.Unmarshal([]byte(`[{"id":"llm_model","name":"Model","category":"model","type":"select","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.5"}]}]`), &options); err != nil {
+		t.Fatal(err)
+	}
+	identity := ModelIdentityFromConfigOptions(options, nil)
+	if identity == nil || identity.OptionID != "llm_model" || identity.Identity != "claude-opus-5-5" {
+		t.Fatalf("identity: %+v", identity)
+	}
+	unknown := "missing"
+	unresolved := ModelIdentityFromConfigOptions(options, &unknown)
+	if unresolved == nil || unresolved.OptionID != "llm_model" || unresolved.Identity != "" {
+		t.Fatalf("unresolved: %+v", unresolved)
+	}
+	configuration := SessionConfiguration{ModelIdentity: identity, Values: map[string]any{"model": "opus"}}
+	encoded, err := json.Marshal(configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored SessionConfiguration
+	if err := json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.ModelIdentity == nil || *restored.ModelIdentity != *identity {
+		t.Fatalf("restored: %+v", restored.ModelIdentity)
+	}
+}

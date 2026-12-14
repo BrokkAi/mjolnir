@@ -351,11 +351,26 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 		configuration := cloneSessionConfiguration(current.Configuration)
 		configuration.Values[observation.Key] = observation.Value
-		if configuration.ModelIdentity != nil {
-			surface := core.AcpSessionSurfaceFromConfiguration(configuration.Values)
-			current, ok := surface.CurrentModel()
-			if !ok || strings.TrimSpace(current) != strings.TrimSpace(configuration.ModelIdentity.Value) {
-				configuration.ModelIdentity = nil
+		if identity := configuration.ModelIdentity; identity != nil {
+			optionID := identity.OptionID
+			if optionID != "" && optionID != "model" {
+				if observation.Key == optionID {
+					configuration.Values["model"] = observation.Value
+				}
+				if observation.Key == "model" {
+					configuration.Values[optionID] = observation.Value
+				}
+			}
+			if identity.Identity != "" {
+				surface := core.AcpSessionSurfaceFromConfiguration(configuration.Values)
+				current, ok := surface.CurrentModel()
+				if !ok || strings.TrimSpace(current) != strings.TrimSpace(identity.Value) {
+					if optionID != "" && optionID != "model" {
+						configuration.ModelIdentity = &core.SessionModelIdentity{OptionID: optionID}
+					} else {
+						configuration.ModelIdentity = nil
+					}
+				}
 			}
 		}
 		mutation.Configuration = &configuration

@@ -640,15 +640,33 @@ type choiceKey struct {
 	hasEffort                bool
 }
 
-// selectionHarnesses narrows discovery only when every choice pins a harness.
+func categoryRequiresDelegationTools(category *string) bool {
+	return category != nil && (*category == "orchestrator" || *category == "supervisor")
+}
+func delegationCapableHarnesses() []core.HarnessKind {
+	var result []core.HarnessKind
+	for _, h := range core.HarnessKindAll {
+		if h.SupportsDelegationTools() {
+			result = append(result, h)
+		}
+	}
+	return result
+}
+
+// selectionHarnesses narrows discovery when every choice pins a harness, or
+// to delegation-capable harnesses for orchestrator/supervisor spawns.
 func selectionHarnesses(choices []core.SubagentChoice, category *string) ([]core.HarnessKind, bool) {
 	var harnesses []core.HarnessKind
 	for _, choice := range choices {
 		if choice.Harness == nil {
+			if categoryRequiresDelegationTools(category) {
+				delegating := delegationCapableHarnesses()
+				return delegating, len(delegating) > 0
+			}
 			return nil, true
 		}
 		h := *choice.Harness
-		if category != nil && *category == "orchestrator" && !h.SupportsDelegationTools() {
+		if categoryRequiresDelegationTools(category) && !h.SupportsDelegationTools() {
 			continue
 		}
 		if !slices.Contains(harnesses, h) {
@@ -873,7 +891,7 @@ func (s modelProfileCandidateSource) anchorAndPlacement(category *string) (*stri
 	case candidateSourceSubagents:
 		anchor := s.parentProfile
 		placement := accounts.PlacementChild
-		if category != nil && (*category == "supervisor" || *category == "orchestrator") {
+		if categoryRequiresDelegationTools(category) {
 			placement = accounts.PlacementOrchestrator
 		}
 		return &anchor, placement
@@ -1656,6 +1674,6 @@ func subagentSourceLines(text string) []string {
 // filterSelectionCandidates scopes identity resolution to eligible harnesses.
 func filterSelectionCandidates(offered []accounts.SubagentCandidate, harness *core.HarnessKind, category *string) []accounts.SubagentCandidate {
 	return slices.DeleteFunc(slices.Clone(offered), func(candidate accounts.SubagentCandidate) bool {
-		return (harness != nil && candidate.Harness != *harness) || (category != nil && (*category == "orchestrator" || *category == "supervisor") && !candidate.Harness.SupportsDelegationTools())
+		return (harness != nil && candidate.Harness != *harness) || (categoryRequiresDelegationTools(category) && !candidate.Harness.SupportsDelegationTools())
 	})
 }

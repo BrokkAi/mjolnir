@@ -87,6 +87,9 @@ func TestReviewChoicesRetainSelectedHarness(t *testing.T) {
 	}
 	defer brief.Reservation.Release()
 	for _, selection := range []core.ResolvedReviewSettings{reviewers[0], brief} {
+		if selection.RequestedChoice == nil || selection.RequestedChoice.Model != choice.Model || selection.RequestedChoice.Effort != nil {
+			t.Fatalf("requested choice = %+v", selection.RequestedChoice)
+		}
 		if selection.Harness == nil || *selection.Harness != core.HarnessKindCodex {
 			t.Fatalf("selection %s harness = %v, want Codex", selection.Profile, selection.Harness)
 		}

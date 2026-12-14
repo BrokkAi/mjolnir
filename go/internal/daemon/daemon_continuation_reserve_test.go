@@ -6,6 +6,8 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/review"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -105,5 +107,81 @@ func TestQuotaMoveUsesAPinnedSessionsOwnReserve(t *testing.T) {
 	ids, tier = continuationReserveOrder(t, config, cs, core.HarnessKindAntigravity, model, telemetry, accounts.PlacementOrchestrator, "orchestrator", nil)
 	if !slices.Equal(ids, []string{"gemini-pinned", "gemini-paid"}) || tier != 4 {
 		t.Fatalf("ordinary order = %v, tier %d", ids, tier)
+	}
+}
+
+func TestQuotaMoveReviewerChoiceLegacyInference(t *testing.T) {
+	h := core.HarnessKindClaude
+	candidates := []accounts.SubagentCandidate{{Harness: h, Choices: core.ProfileConfig{Models: []core.SessionConfigChoice{{Value: "opus", Name: "Claude Opus 5.5"}}}}}
+	pinned := core.SubagentChoice{Harness: &h, Model: "Claude Opus 5.5"}
+	if got := inferQuotaMoveReviewerChoice([]core.SubagentChoice{pinned}, h, "opus", nil, candidates); got == nil || got.Model != pinned.Model {
+		t.Fatalf("unambiguous = %+v", got)
+	}
+	flexible := core.SubagentChoice{Model: "opus"}
+	if got := inferQuotaMoveReviewerChoice([]core.SubagentChoice{pinned, flexible}, h, "opus", nil, candidates); got != nil {
+		t.Fatalf("ambiguous = %+v", got)
+	}
+}
+
+func TestQuotaMoveReviewRegistrationRecoversRequestedChoice(t *testing.T) {
+	if !isolatedTestStore(t, quotaTestsModule) {
+		return
+	}
+	parent := runtimeTestSession("quota-parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	h := core.HarnessKindClaude
+	protected := core.SubagentChoice{Harness: &h, Model: "Claude Opus 5.5"}
+	flexible := core.SubagentChoice{Model: "opus"}
+	id := "child"
+	driver, _ := review.TurnReviewDriverStart(core.TurnReviewSeed{Task: "review", UserMessages: []core.UserMessage{}, Declined: []core.ReviewOverride{}}, "review-id", 2)
+	driver.DeltaCaptured([]core.RepoDelta{{Root: t.TempDir(), CurrentTree: "new", Patch: "+change", ChangedLines: 1}})
+	state := core.TurnReviewState{OpenReviews: []core.OpenReview{{ActiveGroup: &core.ActiveReviewGroup{Driver: driver.Snapshot(), Reviewers: []core.ResolvedReviewSettings{{RequestedChoice: &flexible}, {RequestedChoice: &protected}}, Registrations: []core.ReviewerRegistration{{Role: "reviewer-1", RequestKey: "first"}, {Role: core.BriefWriterRole, RequestKey: "brief"}, {Role: "reviewer-2", RequestKey: "second", ChildSessionID: &id}}}}}}
+	if err := store.SaveTurnReviewState(parent.ID, &state); err != nil {
+		t.Fatal(err)
+	}
+	settings, brief := quotaMoveReviewSettings(t.Context(), id, &core.SubagentRecord{ParentSessionID: parent.ID})
+	if brief || settings == nil || settings.RequestedChoice == nil || settings.RequestedChoice.Harness == nil || settings.RequestedChoice.Model != protected.Model {
+		t.Fatalf("settings=%+v brief=%v", settings, brief)
+	}
+	pool := accounts.NewPoolIdentity("profile:destination", nil)
+	group := accounts.NewProtectedGroupKey(pool)
+	allocation := accounts.PoolReserveAllocation{TotalReservedPct: 100}
+	allocation.ByGroupPct.Insert(group, 100)
+	reservePlan := accounts.CrossRoleReservePlan{
+		ReviewerLegMembership: map[accounts.ReviewerLegKey]accounts.RoleReserveMembership{accounts.NewReviewerLegKey(&protected): accounts.RoleReserveProtected(group), accounts.NewReviewerLegKey(&flexible): accounts.RoleReserveFlexible},
+		ProfileToPool:         map[accounts.ProfilePoolKey]accounts.PoolIdentity{accounts.NewProfilePoolKey("destination", nil): pool},
+		Pools:                 map[accounts.PoolIdentity]accounts.PoolReserveAllocation{pool: allocation},
+	}
+	telemetry := &accounts.QuotaTelemetrySnapshot{WeeklyReserves: &reservePlan}
+	checkTier := func(choice *core.SubagentChoice, want uint8) {
+		t.Helper()
+		config, candidates := continuationReserveCandidates(h, "claude-opus-5-5", map[string]accounts.CandidateQuota{"destination": continuationReserveSubscription(1_000_000, 50, 1_000_000+86400)})
+		wrapped := wrapDestinations(eligibleDestinations(config, "source", h, "claude-opus-5-5", candidates, 1_000_000), "claude-opus-5-5")
+		category := "reviewer"
+		decision, err := accounts.DrawScheduledCandidatesWithDecision(&wrapped, &accounts.SchedulingContext{Placement: accounts.PlacementChild, Category: &category, ReviewerChoice: choice, Telemetry: telemetry, PowerRanking: accounts.PowerRankingSnapshotBaseline(), NowSeconds: 1_000_000})
+		if err != nil || decision == nil || decision.ChosenTier != want {
+			t.Fatalf("choice=%+v decision=%+v err=%v want tier %d", choice, decision, err, want)
+		}
+	}
+	checkTier(settings.RequestedChoice, 0)
+	flexibleSettings, _ := quotaMoveReviewSettings(t.Context(), "other", &core.SubagentRecord{ParentSessionID: parent.ID, RequestKey: "first"})
+	if flexibleSettings == nil {
+		t.Fatal("flexible reviewer missing")
+	}
+	checkTier(flexibleSettings.RequestedChoice, 4)
+	// Old groups recover the leg only when the model/harness match is unique.
+	advertised := []accounts.SubagentCandidate{{Harness: h, Choices: core.ProfileConfig{Models: []core.SessionConfigChoice{{Value: "opus", Name: "Claude Opus 5.5"}}}}}
+	checkTier(inferQuotaMoveReviewerChoice([]core.SubagentChoice{protected}, h, "opus", nil, advertised), 0)
+	checkTier(inferQuotaMoveReviewerChoice([]core.SubagentChoice{protected, flexible}, h, "opus", nil, advertised), 4)
+	high := "high"
+	flexibleHigh := core.SubagentChoice{Model: "opus", Effort: &high}
+	if got := inferQuotaMoveReviewerChoice([]core.SubagentChoice{protected, flexibleHigh}, h, "opus", nil, advertised); got != nil {
+		t.Fatalf("unknown effort must stay ambiguous when explicit-effort leg also matches: %+v", got)
+	}
+	_, brief = quotaMoveReviewSettings(t.Context(), "other", &core.SubagentRecord{ParentSessionID: parent.ID, RequestKey: "brief"})
+	if !brief {
+		t.Fatal("brief writer registration not recognized")
 	}
 }

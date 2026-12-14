@@ -12,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // usageCompleted is a completed turn that reported input tokens.
@@ -1381,5 +1383,29 @@ func TestHourlyRoleDemandSnapshotPricesAliasKeyedBreakdownAndKeepsOtherModels(t 
 	cell, ok := cells[cellKey]
 	if !ok || cell.SampleCount != 1 || math.Abs(cell.TotalAPIUsd-wantUsd) > 1e-6 {
 		t.Fatalf("cell = %+v (ok=%v), want sample=1 usd=%g (all=%+v)", cell, ok, wantUsd, cells)
+	}
+}
+
+func TestTurnSelectionCustomModelIdentityAfterReload(t *testing.T) {
+	var options []schema.SessionConfigOption
+	usageMust(t, json.Unmarshal([]byte(`[{"id":"llm_model","name":"Model","category":"model","type":"select","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.5"}]}]`), &options))
+	values, err := transcript.ConfigurationValues(options)
+	usageMust(t, err)
+	original := core.SessionConfiguration{Values: values, ModelIdentity: core.ModelIdentityFromConfigOptions(options, nil)}
+	encoded, err := json.Marshal(original)
+	usageMust(t, err)
+	var restored core.SessionConfiguration
+	usageMust(t, json.Unmarshal(encoded, &restored))
+	path := filepath.Join(t.TempDir(), "usage.sqlite")
+	record := session("root", "project")
+	usageMust(t, SaveSessionTo(path, &record))
+	conn, err := open(path)
+	usageMust(t, err)
+	defer conn.Close()
+	usageMust(t, recordTurnSelection(conn, "root", "turn", &restored))
+	var model, identity string
+	usageMust(t, conn.QueryRow(`SELECT model, model_identity FROM session_turn_selections WHERE session_id='root' AND command_id='turn'`).Scan(&model, &identity))
+	if model != "opus" || identity != "claude-opus-5-5" {
+		t.Fatalf("selection: %q %q", model, identity)
 	}
 }

@@ -670,5 +670,26 @@ func ConfigurationValues(options []schema.SessionConfigOption) (map[string]any, 
 		}
 		values[id] = current
 	}
+	applyCanonicalConfigSelectors(values, options, nil)
 	return values, nil
+}
+
+func applyCanonicalConfigSelectors(values map[string]any, options []schema.SessionConfigOption, overrides map[string]*string) {
+	for _, canonical := range []string{"model", "effort"} {
+		option := core.FindSessionConfigOption(options, canonical)
+		if option == nil {
+			continue
+		}
+		if override, ok := overrides[canonical]; ok && option.Select != nil {
+			if override == nil {
+				delete(values, string(option.ID))
+				delete(values, canonical)
+			} else {
+				values[string(option.ID)] = *override
+				values[canonical] = *override
+			}
+		} else if value, ok := values[string(option.ID)]; ok {
+			values[canonical] = value
+		}
+	}
 }
