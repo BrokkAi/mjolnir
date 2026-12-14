@@ -160,6 +160,17 @@ esac
 						t.Fatalf("intents=%+v err=%v", intents, err)
 					}
 					state := testRuntimeStateLoadingTheStore(t)
+					// Startup create recovery runs in the background and writes
+					// under root during rollback. Let it settle before t.TempDir
+					// removal, which runs after cleanup functions.
+					t.Cleanup(func() {
+						pollDaemonTest(t, 10*time.Second, "startup create recovery to settle", func() bool {
+							return withOwner(state, func(owner *runtimeStateOwner) bool {
+								active := owner.lifecycle[session.ID]
+								return active == nil || !active.isRunning()
+							})
+						})
+					})
 					ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 					defer cancel()
 					retryDone := make(chan error, 1)
