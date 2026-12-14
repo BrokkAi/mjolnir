@@ -8880,6 +8880,29 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Harness for the oracle sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Harness for the selected model": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Harness for the straightforward sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Harness for the subtle sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
     "Harness home discovery": {
       "in": [
         "internal/setup/doctor.go"

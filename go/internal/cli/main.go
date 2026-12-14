@@ -355,17 +355,20 @@ type moveArgs struct {
 	subagentStraightforward *string
 	// subagentStraightforwardEffort overrides straightforward sub-agent
 	// effort (requires --subagent-straightforward).
-	subagentStraightforwardEffort *string
+	subagentStraightforwardEffort  *string
+	subagentStraightforwardHarness *string
 	// subagentSubtle overrides the configured model for subtle Mjolnir
 	// sub-agents.
 	subagentSubtle *string
 	// subagentSubtleEffort overrides subtle sub-agent effort (requires
 	// --subagent-subtle).
-	subagentSubtleEffort *string
+	subagentSubtleEffort  *string
+	subagentSubtleHarness *string
 	// subagentOracle overrides the oracle model for this session.
 	subagentOracle *string
 	// subagentOracleEffort is the oracle effort; requires --subagent-oracle.
-	subagentOracleEffort *string
+	subagentOracleEffort  *string
+	subagentOracleHarness *string
 	// subagentModel is retired (hidden); use the four per-type sub-agent
 	// flags.
 	subagentModel *string
@@ -423,10 +426,13 @@ func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.flag(&args.orchestrators, "orchestrators", "Enable orchestrators (requires Mjolnir delegation)")
 	meta.option("subagent_straightforward", "Override the configured model for straightforward Mjolnir sub-agents", storeOptional(&args.subagentStraightforward))
 	meta.option("subagent_straightforward_effort", "Override straightforward sub-agent effort (requires --subagent-straightforward)", storeOptional(&args.subagentStraightforwardEffort))
+	meta.option("subagent_straightforward_harness", "Harness for the straightforward sub-agent", storeOptional(&args.subagentStraightforwardHarness), requires("subagent_straightforward"))
 	meta.option("subagent_subtle", "Override the configured model for subtle Mjolnir sub-agents", storeOptional(&args.subagentSubtle))
 	meta.option("subagent_subtle_effort", "Override subtle sub-agent effort (requires --subagent-subtle)", storeOptional(&args.subagentSubtleEffort))
+	meta.option("subagent_subtle_harness", "Harness for the subtle sub-agent", storeOptional(&args.subagentSubtleHarness), requires("subagent_subtle"))
 	meta.option("subagent_oracle", "Override the oracle model for this session", storeOptional(&args.subagentOracle))
 	meta.option("subagent_oracle_effort", "Oracle effort; requires --subagent-oracle", storeOptional(&args.subagentOracleEffort), requires("subagent_oracle"))
+	meta.option("subagent_oracle_harness", "Harness for the oracle sub-agent", storeOptional(&args.subagentOracleHarness), requires("subagent_oracle"))
 	meta.option("subagent_model", "Retired; use the four per-type sub-agent flags", storeOptional(&args.subagentModel), hidden())
 	meta.flag(&args.discardUntracked, "discard_untracked", "Discard untracked files, nested repositories, and untracked stashes on cross-target Move")
 	meta.flag(&args.abortOperation, "abort_operation", "Abort any in-progress Git operation before moving")
@@ -1549,12 +1555,12 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	if args.target == nil && args.profile == nil && args.cpus == nil {
 		return l10n.Errorf("name a destination with --target, --profile, or --cpus/--memory-gib; or pass --cancel to cancel a dormant Move")
 	}
-	subagents, err := subagentPolicy(args.subagents, args.subagentStraightforward, args.subagentStraightforwardEffort,
-		args.subagentSubtle, args.subagentSubtleEffort, args.subagentModel, args.subagentEffort, args.orchestrators)
+	subagents, err := subagentPolicy(args.subagents, args.subagentStraightforward, args.subagentStraightforwardEffort, args.subagentStraightforwardHarness,
+		args.subagentSubtle, args.subagentSubtleEffort, args.subagentSubtleHarness, args.subagentModel, args.subagentEffort, args.orchestrators)
 	if err != nil {
 		return err
 	}
-	oracleChoice, err := oracleOverride(args.subagentOracle, args.subagentOracleEffort)
+	oracleChoice, err := oracleOverride(args.subagentOracle, args.subagentOracleEffort, args.subagentOracleHarness)
 	if err != nil {
 		return err
 	}
