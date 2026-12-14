@@ -2198,7 +2198,7 @@
     },
     "Could not go AFK: %s": {
       "in": [
-        "desktop/electron/main.ts",
+        "desktop/src/app/App.tsx",
         "desktop/src/app/Away.tsx"
       ]
     },
@@ -6177,7 +6177,6 @@
     },
     "The Mjolnir daemon is not reachable.": {
       "in": [
-        "desktop/electron/lockAfk.ts",
         "desktop/electron/proxy.ts"
       ]
     },

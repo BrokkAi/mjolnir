@@ -32,8 +32,6 @@ import { t, tf } from '../l10n';
 import {
   isSummaryRow,
   resolveSessionInterned,
-  type ActionResult,
-  type ControllerAction,
   type ConversationVersion,
   type DecisionCard,
   type InternedTable,
@@ -114,7 +112,7 @@ interface SessionState {
   applyFrame: (frame: ViewerFrame) => boolean;
   /** Fetch detail for a summary row or a stale detail row; resolves with the fresh row. */
   ensureSessionDetail: (id: string, options?: { force?: boolean }) => Promise<SessionRow | undefined>;
-  dispatchAction: (action: ControllerAction) => Promise<ActionResult>;
+  dispatchAction: typeof postAction;
   dismissLaunchFailure: (id: string) => void;
   noteDestroyRequested: (id: string) => void;
   /** Record a conversation version seen outside the stream; never lowers a known `latest_seq`. */
@@ -819,8 +817,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     return selectSessionRow(get(), id);
   },
 
-  dispatchAction: async action => {
-    const result = await postAction(action);
+  dispatchAction: async (action, options) => {
+    const result = await postAction(action, options);
     if ('session_id' in action && get().details[action.session_id]?.row) {
       void get().ensureSessionDetail(action.session_id, { force: true }).catch(error => console.warn('Could not refresh session detail', error));
     }

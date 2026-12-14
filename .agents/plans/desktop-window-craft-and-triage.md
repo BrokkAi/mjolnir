@@ -20,10 +20,13 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 - [x] (2026-12-14 20:50Z) Milestone 1 implemented and focused checks/builds passed (l10n, web+desktop typecheck, 29/29 desktop unit tests, 6/6 events unit tests, web+desktop builds); pending full web suite, pre-push review, and push.
 - [ ] Milestone 2: Implement macOS template + raster tray icons, `TrayController`, `GlobalShortcutManager`, connection-scoped actionable `NotificationManager` (#2138), Windows taskbar overlay badge, Desktop Settings UI card, dictation no-session toast fallback, unit tests, l10n updates, validation, review, and push.
 
-- [x] Addressed window review findings. Native controls share the Window Controls Overlay insets across platforms. Restored windows fit the display with greatest overlap. Desktop streaming stays active in the background. Wake reconnects only known terminal IDs. Main sends lock AFK through the proxy, checking connection selection on each attempt and displaying failures.
+- [x] Addressed window review findings. Native controls share the Window Controls Overlay insets across platforms. Restored windows fit the display with greatest overlap. Desktop streaming stays active in the background. Wake reconnects only known terminal IDs. The signed-in renderer sends lock AFK through the same presence action as its manual control. The proxy checks the lock and selected connection on each attempt.
 - [x] Added syntax highlighting to the desktop Changes panel. A worker tokenizes each visible hunk's old and new sides independently using lowlight. The renderer paints plain text immediately, then applies token colors with React spans. Unknown file types keep their plain text.
 - [x] At the third review check-in, the owner selected recovery fixes and syntax highlighting together. The stream now keeps a fresh snapshot requirement until a snapshot succeeds. Renderer recovery uses the active page. Scoped actions retry only on explicit refusal.
 - [x] Shared the viewer's upgrade wait with lock-to-AFK. A marked 503 allows another attempt after a read-only readiness probe. Switching connections invalidates the pending request even if the user switches back.
+
+- [x] At the sixth review check-in the owner chose one Mac window that hides on Close or ⌘W and quits on ⌘Q. The Dock, a second launch or a deep link restores the same window. Hidden windows keep their feed and drafts in memory. Startup, crash recovery and signed-out windows skip screen locks.
+- [x] Replaced per-file worker listeners with one listener and a map of pending visible files. A 1,000-request test covers cancellation, duplicate results and late replies.
 
 ## Surprises & Discoveries
 
@@ -54,7 +57,7 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 - Decision: Route all tray and OS notification actions back through the renderer (`mj:notification-action`) to validate live store state before calling `dispatchAction`. For cross-daemon notifications (#2138), body clicks confirm and switch+reload via `pendingTarget`; cross-daemon actions/replies are refused with a localized notice instead of mutating the wrong daemon.
   Rationale: Keeps the renderer store as the single owner of pending/suspended/review-checkin guards and prevents cross-daemon mutations or ID collisions.
   Date/Author: 2026-12-14 / Antigravity
-- Decision: Never intercept window close for minimize-to-tray unless `!quitting && prefs.showTray && prefs.minimizeToTray && tray.isActive()`.
+- Decision: On Windows, intercept window close for minimize-to-tray only when `!quitting && prefs.showTray && prefs.minimizeToTray && tray.isActive()`.
   Rationale: On Linux environments without a StatusNotifierHost, hiding the window with no reachable tray icon would strand the user.
   Date/Author: 2026-12-14 / Antigravity
 
@@ -96,7 +99,7 @@ Wire these into `desktop/electron/main.ts`, `desktop/electron/preload.ts`, and `
   - Use CSS Window Controls Overlay `env(titlebar-area-x, 0px)` and `env(titlebar-area-width, 100vw)` on Windows/Linux Electron windows so `TitleBar` reserves exact safe space for native window controls on either side.
   - Add a top `.drag-region` strip to the signed-out `LoginView` wrapper in `App.tsx`.
   - Sync the resolved `'dark' | 'light'` theme to `bridge.setTheme(...)` on mount, theme changes, and `prefers-color-scheme` changes.
-  - Subscribe to `bridge.onResume` to reconnect the runtime stream and mounted terminals. Main handles lock independently of the window.
+  - Subscribe to `bridge.onResume` to reconnect the runtime stream and mounted terminals. Use `bridge.onScreenLock` to request AFK for a loaded signed-in session. Unlock cancels any unaccepted retry. Never send a return action on unlock.
 - Add `desktop/src/app/DesktopSettings.tsx` (initially showing the macOS/Windows `Go AFK when screen locks` toggle; Milestone 2 adds tray, hotkey, and notification controls to the same card) and mount it in `desktop/src/app/Pages.tsx` when `route.name === 'settings' && route.path.length === 0 && bridge`.
 - Add pure unit tests in `desktop/test/windowState.test.ts`, `desktop/test/contextMenu.test.ts`, `desktop/test/crashRecovery.test.ts`, and `desktop/test/prefs.test.ts`, plus a focused Vitest test for `ViewerEventStream.reconnectNow` in `web/src/`. Update l10n catalogs (`source`, `es`, `fr`, `pt-BR`) and rebuild `go/internal/server/data/web/dist`.
 
@@ -154,6 +157,7 @@ Preload bridge additions (`desktop/electron/preload.ts` and `desktop/src/app/bri
     setDesktopPrefs(patch: Partial<DesktopPrefs>): Promise<DesktopPrefsSnapshot>;
     onDesktopPrefs(listener: (snapshot: DesktopPrefsSnapshot) => void): () => void;
     onResume(listener: () => void): () => void;
+    onScreenLock(listener: (lockId: string | null) => void): () => void;
     setAttention(count: number, badgeImage?: string | null): void;
     setTrayState(state: TrayState): void;
     onNotificationAction(listener: (action: NotificationActionPayload) => void): () => void;

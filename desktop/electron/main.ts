@@ -4,6 +4,7 @@
 
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { Connections, type Persisted, type StoredConnection } from './connections.ts';
@@ -17,7 +18,6 @@ import { DesktopPrefsStore } from './prefs.ts';
 import { WindowStateStore, resolveInitialBounds, clampZoomLevel, windowAppearanceFor, ZOOM_STEP } from './windowState.ts';
 import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
 import { CrashRecoveryTracker } from './crashRecovery.ts';
-import { setOperatorAway } from './lockAfk.ts';
 
 const SCHEME = 'mj';
 const APP_ORIGIN = `${SCHEME}://app`;
@@ -30,6 +30,7 @@ let quitting = false;
 let flushedBeforeQuit = false;
 app.on('before-quit', event => {
   quitting = true;
+  invalidateScreenLock();
   if (flushedBeforeQuit || !windowState.hasPendingWork()) return;
   event.preventDefault();
   flushedBeforeQuit = true;
@@ -203,7 +204,13 @@ async function serveRenderer(pathname: string): Promise<Response> {
 function handleProtocol(request: Request): Promise<Response> {
   const url = new URL(request.url);
   if (url.host !== 'app') return Promise.resolve(new Response('Not found', { status: 404 }));
-  if (isDaemonPath(url.pathname)) return forward(request, connections, daemonFetch);
+  if (isDaemonPath(url.pathname)) {
+    const lockId = request.headers.get('x-mj-desktop-lock');
+    const lock = screenLock;
+    return forward(request, connections, daemonFetch, lockId === null ? undefined : {
+      current: () => lock !== null && screenLock === lock && lock.id === lockId && lock.current(),
+    });
+  }
   // The shared client asks the daemon's root whether an upgrade handoff has
   // ended. A page load of `/` wants the app; that probe wants the daemon.
   if (url.pathname === '/' && request.headers.get('sec-fetch-dest') === 'empty') {
@@ -216,6 +223,13 @@ let window: BrowserWindow | null = null;
 let ready = false;
 let rendererReady = false;
 let pendingTarget: DeepLinkTarget | null = null;
+let screenLock: { id: string; current: () => boolean } | null = null;
+
+function invalidateScreenLock(): void {
+  if (!screenLock) return;
+  screenLock = null;
+  if (rendererReady && window && !window.isDestroyed()) send('mj:screen-lock', null);
+}
 
 function send(channel: string, value: unknown): void {
   window?.webContents.send(channel, value);
@@ -429,7 +443,12 @@ function createWindow(): void {
   created.on('resize', recordBounds);
   created.on('maximize', () => windowState.update({ maximized: true }));
   created.on('unmaximize', () => { windowState.update({ maximized: false }); recordBounds(); });
-  created.on('close', () => { cancelHang(); void windowState.flush(); });
+  created.on('close', event => {
+    if (process.platform === 'darwin' && !quitting) { event.preventDefault(); created.hide(); return; }
+    invalidateScreenLock();
+    cancelHang();
+    void windowState.flush();
+  });
   created.on('closed', () => {
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
     cancelHang();
@@ -453,6 +472,7 @@ function createWindow(): void {
   });
   created.webContents.on('render-process-gone', (_event, details) => {
     if (quitting || created.isDestroyed() || window !== created) return;
+    invalidateScreenLock();
     rendererReady = false;
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
     cancelHang();
@@ -466,6 +486,8 @@ function createWindow(): void {
       }, decision.delayMs);
     } else if (!crashPromptOpen) {
       crashPromptOpen = true;
+      created.show();
+      created.focus();
       void dialog.showMessageBox(created, { type: 'error', title: t('Mjolnir stopped unexpectedly'), message: t('The Mjolnir window stopped unexpectedly.'), detail: tf('Reason: %s (exit code %d).', details.reason, details.exitCode), buttons: [t('Reload'), t('Quit')], defaultId: 0, cancelId: 1 }).then(({ response }) => {
         crashPromptOpen = false;
         if (response === 0 && !created.isDestroyed()) { crashRecovery.reset(); reloadRenderer(); }
@@ -480,6 +502,8 @@ function createWindow(): void {
     unresponsiveTimer = setTimeout(() => {
       unresponsiveTimer = undefined;
       if (controller.signal.aborted || quitting || created.isDestroyed()) return;
+      created.show();
+      created.focus();
       void dialog.showMessageBox(created, { type: 'warning', title: t('Mjolnir is not responding'), message: t('The Mjolnir window is not responding.'), detail: t('You can wait for it to recover, or reload the window (unsent local UI state may be lost).'), buttons: [t('Wait'), t('Reload')], defaultId: 0, cancelId: 0, signal: controller.signal }).then(({ response }) => {
         if (hang !== controller || controller.signal.aborted) return;
         hang = undefined;
@@ -502,7 +526,7 @@ function createWindow(): void {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) { cancelHang(); rendererReady = false; }
+    if (isMainFrame && !isInPlace) { cancelHang(); invalidateScreenLock(); rendererReady = false; }
   });
   void window.loadURL(APP_ORIGIN + '/');
 }
@@ -511,6 +535,7 @@ function registerIpc(): void {
   ipcMain.on('mj:theme', (_event, value: unknown) => { if (value === 'dark' || value === 'light') applyWindowTheme(value); });
   ipcMain.handle('mj:prefs-get', () => desktopPrefs.get());
   ipcMain.handle('mj:prefs-set', async (_event, patch: unknown) => {
+    if (patch && typeof patch === 'object' && (patch as { afkOnLock?: unknown }).afkOnLock === false) invalidateScreenLock();
     const next = await desktopPrefs.update(patch);
     send('mj:prefs-changed', next);
     return next;
@@ -526,6 +551,8 @@ function registerIpc(): void {
   ipcMain.handle('mj:state-now', () => connections.state());
   ipcMain.handle('mj:select', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
+    invalidateScreenLock();
+    rendererReady = false;
     await connections.select(id);
     window?.webContents.reload();
   });
@@ -537,18 +564,23 @@ function registerIpc(): void {
   ipcMain.handle('mj:remove', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
     const wasActive = connections.selectedId === id;
+    if (wasActive) { invalidateScreenLock(); rendererReady = false; }
     await connections.remove(id);
     if (wasActive) window?.webContents.reload();
   });
   ipcMain.handle('mj:install', async () => {
     const failure = await runInstaller();
     if (failure === null) {
+      invalidateScreenLock();
+      rendererReady = false;
       await connections.select('local');
       window?.webContents.reload();
     }
     return failure;
   });
   ipcMain.handle('mj:retry-local', async () => {
+    invalidateScreenLock();
+    rendererReady = false;
     await connections.select('local');
     window?.webContents.reload();
   });
@@ -585,7 +617,7 @@ function registerIpc(): void {
   });
   ipcMain.on('mj:restart-to-update', () => {
     // Without a question, and opening the app again afterwards.
-    if (appUpdate !== null) autoUpdater.quitAndInstall(true, true);
+    if (appUpdate !== null) { quitting = true; invalidateScreenLock(); autoUpdater.quitAndInstall(true, true); }
   });
   ipcMain.on('mj:notify', (_event, input: unknown) => {
     const { title, body, sessionId, decisionId } = (input ?? {}) as { title?: unknown; body?: unknown; sessionId?: unknown; decisionId?: unknown };
@@ -667,28 +699,6 @@ function keepUpdated(): void {
   setInterval(check, UPDATE_CHECK_INTERVAL_MS);
 }
 
-async function setOperatorAwayFromMain(lock: AbortSignal): Promise<void> {
-  // Capture before discovery, so a later selection cannot inherit this lock.
-  const selected = connections.selectionScope();
-  const current = () => !lock.aborted && selected();
-  try {
-    const response = await setOperatorAway(APP_ORIGIN, connections, daemonFetch, current);
-    if (!response) return;
-    if (response.ok) {
-      await response.body?.cancel();
-      return;
-    }
-    const result = await response.json().catch(() => null) as { error?: string } | null;
-    throw new Error(result?.error || `HTTP ${response.status}`);
-  } catch (error) {
-    if (!current()) return;
-    console.warn('Could not mark daemon AFK on screen lock:', error);
-    const text = tf('Could not go AFK: %s', error instanceof Error ? error.message : String(error));
-    // A toast could expire before the operator unlocks the screen.
-    await dialog.showMessageBox({ type: 'warning', message: text });
-  }
-}
-
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -698,6 +708,7 @@ if (!app.requestSingleInstanceLock()) {
     if (target) openTarget(target);
     else if (window) {
       if (window.isMinimized()) window.restore();
+      window.show();
       window.focus();
     }
   });
@@ -711,19 +722,21 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
   app.on('activate', () => {
-    if (ready && !window) createWindow();
+    if (!ready) return;
+    if (!window) createWindow();
+    else { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
   });
 
   void app.whenReady().then(async () => {
     await Promise.all([windowState.load(), desktopPrefs.load()]);
     powerMonitor.on('resume', () => send('mj:resume', undefined));
-    let lock: AbortController | undefined;
     powerMonitor.on('lock-screen', () => {
-      lock?.abort();
-      lock = new AbortController();
-      if (desktopPrefs.get().afkOnLock) void setOperatorAwayFromMain(lock.signal);
+      invalidateScreenLock();
+      if (!desktopPrefs.get().afkOnLock || !rendererReady || !window || window.isDestroyed()) return;
+      screenLock = { id: randomUUID(), current: connections.selectionScope() };
+      send('mj:screen-lock', screenLock.id);
     });
-    powerMonitor.on('unlock-screen', () => { lock?.abort(); lock = undefined; });
+    powerMonitor.on('unlock-screen', invalidateScreenLock);
     protocol.handle(SCHEME, handleProtocol);
     // The renderer needs the clipboard, notifications and, for voice input,
     // the microphone. Everything else a page could ask for is refused.

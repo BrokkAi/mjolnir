@@ -10,7 +10,7 @@ import type { Fetch } from './daemon.ts';
 import { t, tf } from './l10n.ts';
 
 /** Request headers that describe the renderer's own origin and must not reach the daemon. */
-const DROPPED_REQUEST_HEADERS = ['host', 'origin', 'referer', 'cookie', 'connection', 'content-length'];
+const DROPPED_REQUEST_HEADERS = ['host', 'origin', 'referer', 'cookie', 'connection', 'content-length', 'x-mj-desktop-lock'];
 /** Response headers the renderer must not see, or that no longer describe the body it gets. */
 const DROPPED_RESPONSE_HEADERS = ['set-cookie', 'content-encoding', 'content-length', 'transfer-encoding', 'connection'];
 

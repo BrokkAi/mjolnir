@@ -6,6 +6,7 @@
 
 import { useEffect } from 'react';
 import { create } from 'zustand';
+import type { ActionOptions } from '../../api/client';
 import type { SnapshotMetadata } from '../../api/types';
 import { t } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
@@ -61,11 +62,12 @@ let inFlight: Promise<unknown> | null = null;
  * contradicts a request still in flight, such as "I'm back" pressed while
  * going AFK, waits for that one to settle (see `afterInFlight`).
  */
-export async function setOperatorAway(away: boolean): Promise<string | null> {
+export async function setOperatorAway(away: boolean, options?: ActionOptions): Promise<string | null> {
+  if (options?.signal?.aborted) return null;
   const { request } = usePresenceRequest.getState();
-  if (request && !request.accepted) return request.away === away ? null : afterInFlight(away);
+  if (request && !request.accepted) return request.away === away ? null : afterInFlight(away, options);
   if (shownAway(useSessionStore.getState().meta, request) === away) return null;
-  return send(away);
+  return send(away, options);
 }
 
 /**
@@ -74,24 +76,25 @@ export async function setOperatorAway(away: boolean): Promise<string | null> {
  * goes out; if it was refused, the request is decided again from what is
  * shown.
  */
-async function afterInFlight(away: boolean): Promise<string | null> {
+async function afterInFlight(away: boolean, options?: ActionOptions): Promise<string | null> {
   const accepted = await (inFlight ?? Promise.resolve()).then(
     () => true,
     () => false,
   );
   const { request } = usePresenceRequest.getState();
   // Another press already queued the same request.
-  if (request && !request.accepted) return request.away === away ? null : afterInFlight(away);
-  return accepted ? send(away) : setOperatorAway(away);
+  if (options?.signal?.aborted) return null;
+  if (request && !request.accepted) return request.away === away ? null : afterInFlight(away, options);
+  return accepted ? send(away, options) : setOperatorAway(away, options);
 }
 
-async function send(away: boolean): Promise<string | null> {
+async function send(away: boolean, options?: ActionOptions): Promise<string | null> {
   // An older daemon publishes no revision: the request then shows only
   // until the daemon answers, as before revisions existed.
   const revision = useSessionStore.getState().meta?.operator_away_revision;
   const sent: PresenceRequest = { away, from: revision ?? 0, accepted: false };
   usePresenceRequest.setState({ request: sent, error: null });
-  const dispatched = useSessionStore.getState().dispatchAction({ action: 'set-operator-away', away });
+  const dispatched = useSessionStore.getState().dispatchAction({ action: 'set-operator-away', away }, options);
   inFlight = dispatched;
   try {
     await dispatched;
@@ -100,6 +103,10 @@ async function send(away: boolean): Promise<string | null> {
     }
     return null;
   } catch (error) {
+    if (options?.signal?.aborted) {
+      if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: null, error: null });
+      return null;
+    }
     const message = error instanceof Error ? error.message : String(error);
     if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: null, error: { away, message, from: sent.from } });
     return message;

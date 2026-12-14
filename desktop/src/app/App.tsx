@@ -11,7 +11,7 @@ import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, usePendingDecisionInputGuard, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
 import { DICTATE_EVENT } from '@/features/conversation/dictation';
-import { operatorAwayShown, useOperatorActivity } from '@/features/notifications/operatorPresence';
+import { operatorAwayShown, setOperatorAway, useOperatorActivity } from '@/features/notifications/operatorPresence';
 import { AUTO, configureLanguage, t, tf, useLanguage } from '@/l10n';
 import { AwayScreen, goAfk } from './Away';
 import { bridge, type ConnectionState } from './bridge';
@@ -22,6 +22,7 @@ import { ConnectionsDialog, isPageRoute, Page } from './Pages';
 import { PhoneDialog } from './PhoneDialog';
 import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
 import { Sidebar, visibleSessionIds } from './Sidebar';
+import { screenLockHandler } from './screenLock';
 import { SidePanel } from './SidePanel';
 import { openPriority, useDesktop, useFocusedSessionId } from './store';
 import { TerminalDrawer, notifyTerminalsResume } from './TerminalDrawer';
@@ -458,10 +459,23 @@ function useDesktopThemeSync(): void {
 function usePowerEvents(): void {
   useEffect(() => {
     if (!bridge) return;
-    return bridge.onResume(() => {
+    const offResume = bridge.onResume(() => {
       useSessionStore.getState().reconnectAfterResume();
       notifyTerminalsResume();
     });
+    const lock = screenLockHandler({
+      eligible: () => {
+        const state = useSessionStore.getState();
+        return state.auth === 'signed_in' && state.meta !== null && !operatorAwayShown();
+      },
+      signedIn: () => useSessionStore.getState().auth === 'signed_in',
+      request: (lockId, signal) => setOperatorAway(true, {
+        signal, headers: { 'x-mj-desktop-lock': lockId },
+      }),
+      report: error => useUiStore.getState().pushToast('error', tf('Could not go AFK: %s', error)),
+    });
+    const offLock = bridge.onScreenLock(lock.onLock);
+    return () => { offResume(); offLock(); lock.dispose(); };
   }, []);
 }
 

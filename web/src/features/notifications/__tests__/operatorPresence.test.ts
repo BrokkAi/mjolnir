@@ -24,6 +24,24 @@ afterEach(() => {
 });
 
 describe('operator presence', () => {
+  it('cancels a refused presence request on unlock without sending a return', async () => {
+    signIn({ operator_away: false, operator_away_revision: 2 });
+    const lock = new AbortController();
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Response(null, { status: 503, headers: { 'x-mj-upgrade': 'pending' } }),
+    });
+    const { result } = renderHook(() => useOperatorAway());
+    await act(async () => {
+      const request = setOperatorAway(true, { signal: lock.signal, headers: { 'x-mj-desktop-lock': 'lock' } });
+      await vi.waitFor(() => expect(fetchMock.calls).toHaveLength(1));
+      lock.abort();
+      expect(await request).toBeNull();
+    });
+    expect(fetchMock.calls).toHaveLength(1);
+    expect(new Headers(fetchMock.calls[0]?.init?.headers).get('x-mj-desktop-lock')).toBe('lock');
+    expect(result.current).toEqual({ away: false, pending: null, error: null });
+  });
+
   it('keeps a snapshot from before the return from reopening AFK, and opens the next period', async () => {
     signIn({ operator_away: true, operator_away_revision: 4 });
     mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
