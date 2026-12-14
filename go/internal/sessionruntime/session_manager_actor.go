@@ -476,6 +476,7 @@ type sessionActor struct {
 	memory              syncTask
 	memoryPending       bool
 	livePending         *string
+	lastKeepS3Error     string
 	liveFailures        uint32
 	liveRetryAt         time.Time
 	finalPending        []pendingFinalSync
@@ -747,7 +748,7 @@ func (a *sessionActor) beginPass() bool {
 				// The receipt carries the exclusion on; every other end releases
 				// it here, as dropping the guard does.
 				// Record the outcome while this sync still owns the exclusion.
-				a.liveLastError.report(target.SessionID, err, coversLive)
+				a.reportLiveSyncOutcome(target.SessionID, err, coversLive)
 				sent := resultTx.Send(async.Result[*FinalSyncReceipt]{Value: receipt, Err: err})
 				if receipt == nil || !sent {
 					guard.Release()
@@ -1227,6 +1228,14 @@ func (a *sessionActor) deliver(submission DeferredSubmit) {
 	DeliverSubmit(a.ctx, &a.target, &a.connection, submission, a.viewTx, a.updates, &a.repairWaiting)
 }
 
+func (a *sessionActor) reportLiveSyncOutcome(sessionID string, err error, coversLive bool) {
+	var keepErr *keepS3SyncError
+	if errors.As(err, &keepErr) {
+		err = nil
+	}
+	a.liveLastError.report(sessionID, err, coversLive)
+}
+
 func (a *sessionActor) handleMemoryDone(taskErr error) {
 	a.memory.task = nil
 	if result := a.liveResult; result != nil {
@@ -1242,12 +1251,28 @@ func (a *sessionActor) handleMemoryDone(taskErr error) {
 		a.finalCoversLive = false
 		a.finalCoveredPending = nil
 		if answer.Err == nil {
+			a.lastKeepS3Error = ""
 			if reply == nil || coversLive {
 				a.liveFailures = 0
 				a.liveRetryAt = time.Time{}
 			}
 			if reply != nil && coveredPending != nil && a.livePending == coveredPending {
 				a.livePending = nil
+			}
+		} else if keepErr := (*keepS3SyncError)(nil); errors.As(answer.Err, &keepErr) {
+			if msg := keepErr.Error(); msg != a.lastKeepS3Error {
+				slog.Warn("EC2 keep S3 sync failed; retrying with backoff while the published live mirror remains intact", "session_id", a.target.SessionID, "error", msg)
+				a.lastKeepS3Error = msg
+			}
+			if reply == nil && !isSyncCancelled(answer.Err) {
+				if a.liveFailures < ^uint32(0) {
+					a.liveFailures++
+				}
+				if a.livePending == nil {
+					trigger := "keep_s3_retry"
+					a.livePending = &trigger
+					a.liveRetryAt = time.Now().Add(reconnectDelay(a.reconnectDelayBase(), a.liveFailures))
+				}
 			}
 		} else if reply == nil && !isSyncCancelled(answer.Err) {
 			if a.liveFailures < ^uint32(0) {
@@ -1277,7 +1302,8 @@ func (a *sessionActor) handleMemoryDone(taskErr error) {
 		a.memory.cancel()
 		a.memory.cancel = nil
 	}
-	if taskErr != nil {
+	var keepErr *keepS3SyncError
+	if taskErr != nil && !errors.As(taskErr, &keepErr) {
 		slog.Warn("project-memory synchronization task failed", "session_id", a.target.SessionID, "error", taskErr)
 	}
 }

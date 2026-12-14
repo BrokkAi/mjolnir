@@ -95,14 +95,21 @@ func s3query(q url.Values) string {
 	sort.Strings(entries)
 	return strings.Join(entries, "&")
 }
+func s3Domain(region string) string {
+	if strings.HasPrefix(region, "cn-") {
+		return "amazonaws.com.cn"
+	}
+	return "amazonaws.com"
+}
+
 func (c *S3Client) objectURL(bucket, key string) (*url.URL, error) {
 	var endpoint string
 	if c.Endpoint != "" {
 		endpoint = c.Endpoint
 	} else if strings.Contains(bucket, ".") {
-		endpoint = "https://s3." + c.Region + ".amazonaws.com"
+		endpoint = "https://s3." + c.Region + "." + s3Domain(c.Region)
 	} else {
-		endpoint = "https://" + bucket + ".s3." + c.Region + ".amazonaws.com"
+		endpoint = "https://" + bucket + ".s3." + c.Region + "." + s3Domain(c.Region)
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme == "" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {

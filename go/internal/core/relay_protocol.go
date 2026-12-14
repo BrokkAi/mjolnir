@@ -5626,6 +5626,7 @@ func (v SuspendBusyReasonActiveCheckpointBarrier) String() string { //l10n:ignor
 const KeepS3MaxFramePayloadBytes = MaxFrameBytes / 4
 
 type KeepS3KnownFile struct {
+	Unstable   bool   `json:"unstable,omitempty"`
 	Path       string `json:"path"`
 	Size       uint64 `json:"size"`
 	MtimeNs    int64  `json:"mtime_ns"`

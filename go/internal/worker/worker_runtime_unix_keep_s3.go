@@ -90,6 +90,7 @@ func keepS3SameRoot(root *os.File, dir string) bool {
 }
 
 var keepS3MaxScanResponseBytes = core.KeepS3MaxFramePayloadBytes
+var keepS3ScanBeforeHash func(string)
 var errKeepS3ScanPageFull = errors.New("keep scan page full")
 
 func keepS3Scan(ctx context.Context, dir string, known []core.KeepS3KnownFile) ([]core.KeepS3ScannedFile, uint64, error) {
@@ -208,37 +209,45 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 			if ctimeOK && cached.CtimeNs != 0 && cached.SHA256 != "" && cached.Size == item.Size && cached.MtimeNs == item.MtimeNs && cached.CtimeNs == item.CtimeNs && cached.Inode == item.Inode {
 				item.SHA256 = cached.SHA256
 			} else {
+				if keepS3ScanBeforeHash != nil {
+					keepS3ScanBeforeHash(name)
+				}
 				h := sha256.New()
-				_, err = io.Copy(h, &keepS3ContextReader{ctx: ctx, r: f})
+				if info.Size() < 0 || info.Size() == math.MaxInt64 {
+					_ = f.Close()
+					return errors.New("keep file size is invalid")
+				}
+				n, err := io.Copy(h, &keepS3ContextReader{ctx: ctx, r: io.LimitReader(f, info.Size()+1)})
 				if err != nil {
 					_ = f.Close()
 					return err
 				}
-				after, err := f.Stat()
-				if err != nil {
+				after, statErr := f.Stat()
+				if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
 					_ = f.Close()
-					return err
+					return statErr
 				}
-				current, err := keepS3Open(root, name)
-				if err != nil {
+				current, openErr := keepS3Open(root, name)
+				if errors.Is(openErr, syscall.ELOOP) || errors.Is(openErr, syscall.EMLINK) {
 					_ = f.Close()
-					if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
-						pendingSkipped++
-						continue
-					}
-					return err
+					pendingSkipped++
+					continue
 				}
-				currentInfo, err := current.Stat()
-				_ = current.Close()
-				if err != nil {
+				var currentInfo fs.FileInfo
+				if openErr == nil {
+					currentInfo, openErr = current.Stat()
+					_ = current.Close()
+				}
+				if openErr != nil && !errors.Is(openErr, fs.ErrNotExist) {
 					_ = f.Close()
-					return err
+					return openErr
 				}
-				if !keepS3SameMetadata(info, currentInfo) || !keepS3SameMetadata(info, after) {
-					_ = f.Close()
-					return errors.New("keep file changed during scan")
+				if uint64(n) != item.Size || statErr != nil || openErr != nil || !keepS3SameMetadata(info, currentInfo) || !keepS3SameMetadata(info, after) {
+					item.Unstable = true
+				} else {
+					item.SHA256 = hex.EncodeToString(h.Sum(nil))
 				}
-				item.SHA256 = hex.EncodeToString(h.Sum(nil))
+
 			}
 			_ = f.Close()
 			encoded, err := json.Marshal(item)

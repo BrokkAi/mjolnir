@@ -347,3 +347,24 @@ func TestS3SigV4Versions(t *testing.T) {
 		t.Fatal(deleted)
 	}
 }
+
+func TestS3SigV4ChinaEndpoints(t *testing.T) {
+	for _, region := range []string{"cn-north-1", "cn-northwest-1"} {
+		for _, bucket := range []string{"plain-bucket", "dotted.bucket"} {
+			t.Run(region+"/"+bucket, func(t *testing.T) {
+				c := S3Client{Region: region}
+				u, err := c.objectURL(bucket, "key")
+				if err != nil {
+					t.Fatal(err)
+				}
+				host := bucket + ".s3." + region + ".amazonaws.com.cn"
+				if strings.Contains(bucket, ".") {
+					host = "s3." + region + ".amazonaws.com.cn"
+				}
+				if u.Host != host {
+					t.Fatalf("host %s want %s", u.Host, host)
+				}
+			})
+		}
+	}
+}

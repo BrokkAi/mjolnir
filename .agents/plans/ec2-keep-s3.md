@@ -87,6 +87,10 @@ To complete the user's request cleanly, this plan also tracks wiring `.mj/keep` 
   Rationale: Prevents in-flight syncs from overwriting or deleting blobs referenced by the last committed manifest, preserves runnable scripts and invalidates hash caches across mtime-preserving overwrites, handles cross-region custom buckets without following redirects, preserves live `.mj/keep` during in-place harness swaps, and prevents large keep directories or slow links from exceeding the 8 MiB relay frame cap or the 10-minute presigned URL TTL.
   Date/Author: 2026-12-14, parent.
 
+- Decision: Unify all S3 blob pruning (incremental obsolete-blob GC and full prefix purge on Suspend/Destroy/Move-off/empty) into one `pruneKeepS3Destination` helper gated by a `PrunePending` flag in `manifest_json`, filtering every list/version/multipart entry strictly to `<prefix>blobs/<64-hex-sha256>`, preserving explicit version IDs (including `"null"`) and failing visibly when bucket versioning cannot be verified, and surfacing keep-S3 sync/unstable-file failures to the session actor for backoff retry without overriding urgent Spot triggers or polluting mirror errors.
+  Rationale: Eliminates duplicated obsolete-blob GC paths and the double-403/`null`-version fallback, prevents cross-session deletion under nested custom prefixes, guarantees obsolete blobs and transient keep failures retry automatically on quiet sessions, and keeps clean unchanged syncs at zero AWS calls.
+  Date/Author: 2026-12-14, parent.
+
 ## Outcomes & Retrospective
 
 Pending implementation. Will be updated after Milestone 7 validation and review complete.

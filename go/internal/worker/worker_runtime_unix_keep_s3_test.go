@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -455,5 +456,34 @@ func TestKeepS3MultipartWindows(t *testing.T) {
 	result, err = keepS3Upload(t.Context(), dir, []core.KeepS3UploadItem{item})
 	if err != nil || !result[0].Changed {
 		t.Fatalf("mutation: %+v %v", result, err)
+	}
+}
+
+func TestKeepS3ScanGrowingFileIsUnstable(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("abc"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := keepS3ScanBeforeHash
+	keepS3ScanBeforeHash = func(name string) {
+		if name == "a" {
+			f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.Write(bytes.Repeat([]byte("x"), 70000)); err != nil {
+				t.Fatal(err)
+			}
+			if err = f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	defer func() { keepS3ScanBeforeHash = old }()
+	files, _, err := keepS3Scan(t.Context(), dir, nil)
+	if err != nil || len(files) != 2 || !files[0].Unstable || files[0].SHA256 != "" || files[1].Unstable || files[1].SHA256 == "" {
+		t.Fatalf("scan %+v %v", files, err)
 	}
 }

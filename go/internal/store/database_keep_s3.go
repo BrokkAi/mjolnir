@@ -27,6 +27,7 @@ type KeepS3Destination struct {
 }
 
 type KeepS3Manifest struct {
+	PrunePending   bool                 `json:"prune_pending,omitempty"`
 	PendingCleanup []KeepS3Destination  `json:"pending_cleanup,omitempty"`
 	Files          []KeepS3ManifestFile `json:"files"`
 }

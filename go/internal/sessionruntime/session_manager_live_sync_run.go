@@ -375,7 +375,9 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		if releaseErr != nil {
 			slog.Warn("live sync staging cleanup failed", "session_id", sessionID, "error", releaseErr.Error())
 		}
-		syncKeepS3AfterPublication(ctx, sessionID, client, isFinal, receipt, nil, keepS3Provider)
+		if err := syncKeepS3AfterPublication(ctx, sessionID, client, isFinal, receipt, nil, keepS3Provider); err != nil {
+			return receipt, err
+		}
 		return receipt, nil
 	case releaseErr == nil:
 		return nil, resultErr
@@ -384,13 +386,19 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	}
 }
 
-func syncKeepS3AfterPublication(ctx context.Context, sessionID string, client *RelayClient, isFinal bool, receipt *SyncPublication, resultErr error, provider KeepS3SyncProvider) {
+type keepS3SyncError struct{ err error }
+
+func (e *keepS3SyncError) Error() string { return e.err.Error() }
+func (e *keepS3SyncError) Unwrap() error { return e.err }
+
+func syncKeepS3AfterPublication(ctx context.Context, sessionID string, client *RelayClient, isFinal bool, receipt *SyncPublication, resultErr error, provider KeepS3SyncProvider) error {
 	if isFinal || resultErr != nil || receipt == nil || provider == nil || client.ProtocolVersion() < core.RelayKeepS3Protocol {
-		return
+		return nil
 	}
 	if err := provider(ctx, sessionID, client); err != nil && ctx.Err() == nil {
-		slog.Warn("EC2 keep S3 sync failed; the published live mirror is intact and a later live sync will retry", "session_id", sessionID, "error", err)
+		return &keepS3SyncError{err: err}
 	}
+	return nil
 }
 
 func awaitProjectionRendezvous(ctx context.Context, projection *async.Unbounded[ProjectionRequest], ordinal uint64) error {
