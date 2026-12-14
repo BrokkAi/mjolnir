@@ -472,7 +472,7 @@ func promoteIntoHostCache(promotion *HostCachePromotion, executor core.CommandEx
 // corrupted file on the host (and remove its DB row once confirmed gone) and
 // fall back to returning `Ok(false)` so the caller uploads from the daemon.
 func TryStageHostSnapshotCache(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, expectedSHA256 string, remoteArchive string) (bool, error) {
-	if _, ok := targets.WindowsTargetOf(locator); ok {
+	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
 		return false, nil
 	}
 	hostKey := HostCacheKey(locator)
@@ -832,7 +832,7 @@ func LoadSnapshotPackIntoCloneCacheBestEffort(locator *core.TargetsTargetLocator
 }
 
 func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archivePath string, manifest *core.ArchiveManifest, executor core.CommandExecutor) (int, error) {
-	if _, ok := targets.WindowsTargetOf(locator); ok {
+	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
 		return 0, nil
 	}
 	if manifest == nil {
@@ -860,7 +860,7 @@ func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archiveP
 	var hostHome string
 	switch host := hostTarget.(type) {
 	case hostCacheTargetLocal:
-		home, ok := os.LookupEnv("HOME")
+		home, ok := core.UserHome()
 		if !ok {
 			return 0, fmt.Errorf("resolve local HOME for clone cache: %w", errors.New("environment variable not found"))
 		}
@@ -880,7 +880,7 @@ func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archiveP
 	loaded := 0
 	for _, entry := range packEntries {
 		relativeMirror := buildcache.MirrorRepoRelativePath(entry.origin)
-		cacheRepo := hostHome + "/" + relativeMirror
+		cacheRepo := hostCacheMirrorPath(hostTarget, hostHome, relativeMirror)
 		// Check whether the target clone-cache mirror exists FIRST, before
 		// opening or decompressing any pack entry from the archive.
 		exists, err := hostDirExists(hostTarget, cacheRepo, executor)
@@ -916,6 +916,14 @@ func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archiveP
 		}
 	}
 	return loaded, nil
+}
+
+// hostCacheMirrorPath joins a local filesystem path with local path rules.
+func hostCacheMirrorPath(host hostCacheTarget, home, relative string) string {
+	if _, local := host.(hostCacheTargetLocal); local {
+		return filepath.Join(home, filepath.FromSlash(relative))
+	}
+	return home + "/" + relative
 }
 
 // loadZipPackIntoBareRepo spools one zip pack entry to a temporary file and

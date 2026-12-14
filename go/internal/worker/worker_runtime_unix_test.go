@@ -936,8 +936,12 @@ func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 			if _, err := preparationStep(ctx, root, status, "harness-resolve", localPreparationStepTimeout); err != nil {
 				return struct{}{}, err
 			}
-			child := exec.Command("sh", "-c", "printf '%s\\n' \"$$\" > \"$FAKE_PID_FILE\"; exec sleep 60")
-			child.Env = append(os.Environ(), "FAKE_PID_FILE="+pidPath)
+			executable, err := os.Executable()
+			if err != nil {
+				return struct{}{}, err
+			}
+			child := exec.Command(executable)
+			child.Env = append(os.Environ(), fakeHarnessPidFile+"="+pidPath)
 			output, err := core.RunBounded(ctx, child, 1024, 120*time.Second)
 			if err != nil {
 				return struct{}{}, err
@@ -946,16 +950,6 @@ func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 		})
 		return supervised{stop}
 	})
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if _, err := os.Stat(pidPath); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("fake harness process started")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	var pid int
 	testSupportWaitFor("the fake harness pid", func() struct{} {
 		for {

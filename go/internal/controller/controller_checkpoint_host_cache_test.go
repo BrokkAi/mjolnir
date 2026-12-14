@@ -793,7 +793,20 @@ func TestLoadPackBytesIntoBareCloneCacheAddsObjects(t *testing.T) {
 	if !strings.HasPrefix(relativeMirror, ".cache/mjolnir/git/mirrors/") || !strings.HasSuffix(relativeMirror, "/repo.git") {
 		t.Fatalf("unexpected mirror layout: %s", relativeMirror)
 	}
-	cache := filepath.Join(temp, relativeMirror)
+	home := temp
+	if runtime.GOOS == "windows" {
+		home = `\\?\` + temp
+		t.Setenv("USERPROFILE", home)
+		resolved, ok := core.UserHome()
+		if !ok || resolved != home {
+			t.Fatalf("home=%q ok=%v", resolved, ok)
+		}
+		home = resolved
+	}
+	cache := hostCacheMirrorPath(hostCacheTargetLocal{}, home, relativeMirror)
+	if runtime.GOOS == "windows" && strings.Contains(cache, "/") {
+		t.Fatalf("verbatim path contains slash: %q", cache)
+	}
 	requireNoError(t, os.MkdirAll(cache, 0o777))
 	git(cache, "init", "--bare")
 	loaded, err := loadPackReaderIntoBareRepo(hostCacheTargetLocal{}, cache, bytes.NewReader(packOutput.Stdout), core.ProcessExecutor{})
