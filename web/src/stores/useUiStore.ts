@@ -6,6 +6,7 @@
 // the parsed route. Hash formats match the previous viewer so bookmarks and
 // push-notification links keep working.
 
+import { useEffect } from 'react';
 import { create } from 'zustand';
 
 /* -------------------------------------------------------------------------- */
@@ -572,4 +573,57 @@ export function installUiListeners(): () => void {
     document.removeEventListener('keydown', onKeyDown);
     navigator.serviceWorker?.removeEventListener('message', onServiceWorkerMessage);
   };
+}
+
+let pendingDecisionGuards = 0;
+let removePendingDecisionListeners: (() => void) | null = null;
+
+function syncPendingDecisionListeners(): void {
+  if (typeof window === 'undefined') return;
+  const { route, priorityTab, pendingDecisionId } = useUiStore.getState();
+  const shouldListen =
+    pendingDecisionGuards > 0 &&
+    route.name === 'priority' &&
+    priorityTab === 'decisions' &&
+    pendingDecisionId !== null;
+  if (shouldListen && !removePendingDecisionListeners) {
+    const cancel = () => useUiStore.getState().setPendingDecisionId(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Shift' || event.key === 'Control' || event.key === 'Alt' || event.key === 'Meta') return;
+      cancel();
+    };
+    window.addEventListener('wheel', cancel, { capture: true, passive: true });
+    window.addEventListener('pointerdown', cancel, { capture: true, passive: true });
+    window.addEventListener('touchstart', cancel, { capture: true, passive: true });
+    window.addEventListener('keydown', onKeyDown, true);
+    removePendingDecisionListeners = () => {
+      window.removeEventListener('wheel', cancel, true);
+      window.removeEventListener('pointerdown', cancel, true);
+      window.removeEventListener('touchstart', cancel, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  } else if (!shouldListen && removePendingDecisionListeners) {
+    removePendingDecisionListeners();
+    removePendingDecisionListeners = null;
+  }
+}
+
+useUiStore.subscribe(syncPendingDecisionListeners);
+
+/**
+ * Cancel an armed `pendingDecisionId` jump on explicit user input anywhere in
+ * the window, including while the Priority route is still lazy-loading. Only
+ * enabled in signed-in shells (and standalone Priority mounts) so signing in
+ * on a 401 prompt does not discard an incoming decision deep link.
+ */
+export function usePendingDecisionInputGuard(enabled = true): void {
+  useEffect(() => {
+    if (!enabled) return;
+    pendingDecisionGuards += 1;
+    syncPendingDecisionListeners();
+    return () => {
+      pendingDecisionGuards -= 1;
+      syncPendingDecisionListeners();
+    };
+  }, [enabled]);
 }

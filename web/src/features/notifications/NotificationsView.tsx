@@ -12,7 +12,7 @@ import { LaunchFailureAlerts } from '../../components/LaunchFailureAlerts';
 import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
+import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
 import { InlineElicitationCard } from './InlineElicitationCard';
 import { NotificationItem } from './NotificationItem';
@@ -234,26 +234,9 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   }, [tab, orderedDecisionKey, pendingDecisionId, setActive, scrollToDecision, setPendingDecisionId]);
 
   // Explicit user input anywhere in the window cancels a pending jump so a
-  // late card never hijacks scroll or focus (including in surrounding shell
-  // controls); programmatic scroll restoration is ignored.
-  useEffect(() => {
-    if (tab !== 'decisions' || !pendingDecisionId) return;
-    const cancel = () => setPendingDecisionId(null);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Shift' || event.key === 'Control' || event.key === 'Alt' || event.key === 'Meta') return;
-      cancel();
-    };
-    window.addEventListener('wheel', cancel, { capture: true, passive: true });
-    window.addEventListener('pointerdown', cancel, { capture: true, passive: true });
-    window.addEventListener('touchstart', cancel, { capture: true, passive: true });
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('wheel', cancel, true);
-      window.removeEventListener('pointerdown', cancel, true);
-      window.removeEventListener('touchstart', cancel, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [tab, pendingDecisionId, setPendingDecisionId]);
+  // late card never hijacks scroll or focus; programmatic scroll restoration
+  // is ignored.
+  usePendingDecisionInputGuard(tab === 'decisions');
 
   // Scrolling by hand past the active card makes the topmost visible one active.
   useEffect(() => {

@@ -1464,6 +1464,40 @@ describe('Decisions tab', () => {
     } finally { restore(); }
   });
 
+  it('cancels a pending decision target on input while Priority is still loading', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW - 1_000), decision('d3', 's1', NOW - 3_000)]);
+      useUiStore.setState({ route: { name: 'priority' }, priorityTab: 'decisions', pendingDecisionId: 'd3' });
+      const { rerender } = render(
+        <div>
+          <aside>
+            <input aria-label="Sidebar filter" />
+          </aside>
+          <AppShell>
+            <div role="status">Loading…</div>
+          </AppShell>
+        </div>,
+      );
+      const filter = screen.getByLabelText('Sidebar filter');
+      filter.focus();
+      fireEvent.keyDown(filter, { key: 'a' });
+      expect(useUiStore.getState().pendingDecisionId).toBeNull();
+
+      rerender(
+        <div>
+          <aside>
+            <input aria-label="Sidebar filter" />
+          </aside>
+          <AppShell>
+            <NotificationsView />
+          </AppShell>
+        </div>,
+      );
+      expect(document.activeElement).toBe(filter);
+    } finally { restore(); }
+  });
+
   it('preserves topmost-visible recovery when the active card resolves while a pending target is absent', () => {
     const restore = fakeLayout({ stack: true });
     try {

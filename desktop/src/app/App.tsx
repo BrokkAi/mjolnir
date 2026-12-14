@@ -8,7 +8,7 @@ import { useAttentionCount } from '@/components/shell/useSessionSelectors';
 import { attentionSessions, countsDecisionCard } from '@/stores/selectors';
 import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { startTranscriptSync } from '@/stores/useTranscriptStore';
-import { installUiListeners, useUiStore } from '@/stores/useUiStore';
+import { installUiListeners, usePendingDecisionInputGuard, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
 import { DICTATE_EVENT } from '@/features/conversation/dictation';
 import { operatorAwayShown, useOperatorActivity } from '@/features/notifications/operatorPresence';
@@ -540,6 +540,12 @@ export function App() {
   useSystemAttention();
   // Input anywhere in the window counts as presence for auto-AFK.
   useOperatorActivity();
+  usePendingDecisionInputGuard(loaded);
+  useEffect(() => {
+    if (loaded && (paletteOpen || phoneOpen || shortcutsOpen || connectionsOpen)) {
+      useUiStore.getState().setPendingDecisionId(null);
+    }
+  }, [loaded, paletteOpen, phoneOpen, shortcutsOpen, connectionsOpen]);
 
   const back = () => {
     const ui = useUiStore.getState();
