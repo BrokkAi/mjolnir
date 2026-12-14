@@ -575,7 +575,10 @@ func TestShortProfileAppendRepairsOnlyItsOwnTailOnRetry(t *testing.T) {
 	if err := os.WriteFile(target, original, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	symlink(t, target, profile)
+	symbolic, err := core.InstallFileLink(target, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// The host's paths, as its shell spells them.
 	hostHome := installShellPath(t, home)
 	hostProfile := hostHome + "/.profile"
@@ -634,8 +637,16 @@ func TestShortProfileAppendRepairsOnlyItsOwnTailOnRetry(t *testing.T) {
 	if repaired.Status != 0 {
 		t.Fatal(lossy(repaired.Stderr))
 	}
-	if info, err := os.Lstat(profile); err != nil || info.Mode()&os.ModeSymlink == 0 {
+	// The update must write through the link, not put a new file in its place.
+	if info, err := os.Lstat(profile); err != nil || symbolic && info.Mode()&os.ModeSymlink == 0 {
 		t.Fatal("the profile is no longer a symlink")
+	}
+	linked, err := os.Stat(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own, err := os.Stat(target); err != nil || !os.SameFile(linked, own) {
+		t.Fatal("the profile is no longer a link to its target")
 	}
 	body := readText(t, target)
 	if !strings.HasPrefix(body, string(original)) {

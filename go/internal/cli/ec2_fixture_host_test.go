@@ -47,8 +47,10 @@ var ec2SSHFixture = ec2ScriptLines(
 	`unset XDG_CONFIG_HOME XDG_DATA_HOME`,
 	`for remote_command do :; done`,
 	// The host's boot ID lives in a fixture file that a reboot replaces.
+	// The command names it through the variable, quoted: the path can hold
+	// a space.
 	`[ -e "$MJ_EC2_FIXTURE_SHELL_DIR/boot_id" ] || echo boot-1 > "$MJ_EC2_FIXTURE_SHELL_DIR/boot_id"`,
-	`remote_command=$(printf '%s' "$remote_command" | sed "s#/proc/sys/kernel/random/boot_id#$MJ_EC2_FIXTURE_SHELL_DIR/boot_id#g")`,
+	`remote_command=$(printf '%s' "$remote_command" | sed "s#/proc/sys/kernel/random/boot_id#\"\$MJ_EC2_FIXTURE_SHELL_DIR/boot_id\"#g")`,
 	`case "$remote_command" in`,
 	`*worker-binaries/.upload-*mkdir*|*mkdir*worker-binaries/.upload-*) if [ -e "$MJ_EC2_FIXTURE_SHELL_DIR/parallel-podman" ]; then touch "$HOME/worker-started"; tries=0; while [ ! -e "$HOME/pull-started" ]; do tries=$((tries+1)); [ "$tries" -lt 500 ] || exit 99; sleep 0.01; done; fi; exec sh -c "$remote_command" ;;`,
 	`*hel-mbx-stage*) if [ -e "$MJ_EC2_FIXTURE_SHELL_DIR/fail-mbx-upload" ]; then sh -c "$remote_command"; exit 1; fi; exec sh -c "$remote_command" ;;`,

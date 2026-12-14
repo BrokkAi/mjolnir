@@ -98,13 +98,13 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 		// a remotely seeded `--no-checkout` clone has not checked out any
 		// subdirectory yet when `ensure_room_for` and `restore_checkpoint`
 		// validate `workspace_root`.
-		parent, ok := core.HostPathParent(worktree.WorktreeRoot)
+		parent, ok := restoreWorkspaceParent(&backend, worktree.WorktreeRoot)
 		if !ok {
 			return core.MaterializedSession{}, errors.New("managed worktree has no parent")
 		}
 		workspaceRoot = parent
 	} else if restore.ResumedProjectDirectory != nil {
-		parent, ok := core.HostPathParent(*restore.ResumedProjectDirectory)
+		parent, ok := restoreWorkspaceParent(&backend, *restore.ResumedProjectDirectory)
 		if !ok {
 			return core.MaterializedSession{}, errors.New("bare project directory has no parent")
 		}
@@ -113,7 +113,7 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 		workspaceRoot = targets.WorkspaceRoot(&backend, restore.ResumedContainerWorkspace, sessionID)
 	}
 	targetPath := func(path string) string { return restoreTargetPath(&backend, path) }
-	remoteArchive := workerRoot + "/restore.hel.zip"
+	remoteArchive := core.JoinForSSH(backend.HostOS(), workerRoot, "restore.hel.zip")
 	legacyMoveTransfer := moveTransfer != nil && moveTransfer.Operation.SourceSnapshot != nil
 	loaded, err := store.LoadMoveOperation(sessionID)
 	if err != nil {
@@ -148,9 +148,9 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 	queuePolicy := restoreQueuePolicy(suppressMoveQueue, restore.NativeContinuity, restore.DiscardQueuedPrompts, restore.ReplayQueue)
 	var reportRoot string
 	if restore.ResumedProjectDirectory != nil {
-		reportRoot = core.Join(*restore.ResumedProjectDirectory, core.ProjectReportRootDir)
+		reportRoot = core.JoinForSSH(backend.HostOS(), *restore.ResumedProjectDirectory, core.ProjectReportRootDir)
 	} else {
-		reportRoot = core.Join(workspaceRoot, core.ReportRootDir)
+		reportRoot = core.JoinForSSH(backend.HostOS(), workspaceRoot, core.ReportRootDir)
 	}
 	reportRootTarget := targetPath(reportRoot)
 	archivePath := targetPath(remoteArchive)
@@ -174,7 +174,7 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 		primaryRepositoryRoot = &root
 	} else if session.Project != nil {
 		if primary := session.Project.Bundle.Primary(); primary != nil {
-			root := core.Join(targetPath(workspaceRoot), primary.Destination)
+			root := core.JoinForSSH(backend.HostOS(), targetPath(workspaceRoot), primary.Destination)
 			primaryRepositoryRoot = &root
 		}
 	}
@@ -356,17 +356,32 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 	return snapshot.Materialized, nil
 }
 
+// restoreWorkspaceParent applies the target's path rules to a checkout.
+func restoreWorkspaceParent(backend *core.TargetsTargetLocator, path string) (string, bool) {
+	os := backend.HostOS()
+	if path == "" {
+		return "", false
+	}
+	parent := core.ParentForSSH(os, path)
+	if core.IsAbsoluteIncludingUNCForSSH(os, path) && parent == core.TextForSSH(os, path) {
+		return "", false
+	}
+	return parent, true
+}
+
 // The target's spelling of a path the restore names: SSH and EC2 targets
 // resolve a relative path against the target user's home.
 func restoreTargetPath(backend *core.TargetsTargetLocator, path string) string {
+	os := backend.HostOS()
 	switch backend.Kind {
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
-		if !strings.HasPrefix(path, "/") {
-			return "~/" + path
+		components := core.ComponentsForSSH(os, path)
+		if !core.IsAbsoluteIncludingUNCForSSH(os, path) && (len(components) == 0 || components[0] != "~") {
+			path = core.JoinForSSH(os, "~", path)
 		}
 	default:
 	}
-	return path
+	return core.TextForSSH(os, path)
 }
 
 // Stop the worker and reset its root under the launch lock.
@@ -457,7 +472,7 @@ func (c *Controller) stageRetainedNativeRestore(ctx context.Context, sessionID s
 	if err := core.AtomicWrite(localSeed, body); err != nil {
 		return nil, err
 	}
-	remoteSeed := core.Text(core.RestoredRelaySeedPath(workerRoot))
+	remoteSeed := core.JoinForSSH(backend.HostOS(), workerRoot, core.RestoredRelaySeedFile)
 	if err := uploadCheckpointSpec(&syncing, backend, sessionID, localSeed, remoteSeed); err != nil {
 		return nil, err
 	}
@@ -496,7 +511,7 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 				repoRoot = fresh.workspaceRoot
 				if bundle := session.ProjectBundle(&c.Config); bundle != nil {
 					if primary := bundle.Primary(); primary != nil {
-						repoRoot = core.Join(fresh.workspaceRoot, primary.Destination)
+						repoRoot = core.JoinForSSH(backend.HostOS(), fresh.workspaceRoot, primary.Destination)
 					}
 				}
 			} else {
@@ -672,7 +687,7 @@ func (c *Controller) runRestoreCommand(sessionID string, backend *core.TargetsTa
 	// precedes the restore. Both branches above install this
 	// build's worker first; an older one would read `-` as a
 	// file name.
-	command, err := sessionruntime.RestoreStdinCommand(backend, sessionID)
+	command, err := targets.OperationsFor(backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, "hel", "restore-checkpoint", true)
 	if err != nil {
 		return err
 	}

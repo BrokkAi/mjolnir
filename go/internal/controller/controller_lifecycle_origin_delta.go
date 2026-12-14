@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
 	"slices"
@@ -23,8 +22,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
-
-const missingWireExitStatus int32 = 44
 
 // One poll of the original worker during a stop.
 //
@@ -132,10 +129,6 @@ func quiescenceHandedOff() error {
 	return withLifecycleFailureReason(errors.New("cut-checked quiescence was handed off"), sessiontypes.LifecycleFailureReasonSuspendPending)
 }
 
-// Shell function the batched wire reads probe through: print the file, or
-// exit [`MISSING_WIRE_EXIT_STATUS`] when it does not exist.
-const readFileSh = "read_file() { if [ -e \"$1\" ]; then exec cat -- \"$1\"; fi; exit 44; }\n"
-
 // Read `names` under `root` at the worker's target, one `Option` per name:
 // `None` when the file does not exist. Everything one decision needs is read
 // in one command (a local worker reads the files directly), so callers read
@@ -143,68 +136,7 @@ const readFileSh = "read_file() { if [ -e \"$1\" ]; then exec cat -- \"$1\"; fi;
 // across a worker upgrade, a delivery readback, a wait, or a start would be
 // stale.
 func readWireBatch(backend *core.TargetsTargetLocator, sessionID string, root string, names []string, purpose string, executor core.CommandExecutor) ([]*[]byte, error) {
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
-		answers := make([]*[]byte, 0, len(names))
-		for _, name := range names {
-			path := core.Join(root, name)
-			bytes, err := os.ReadFile(path)
-			switch {
-			case err == nil:
-				answers = append(answers, &bytes)
-			case errors.Is(err, fs.ErrNotExist):
-				answers = append(answers, nil)
-			default:
-				return nil, fmt.Errorf("read %s: %w", path, err)
-			}
-		}
-		return answers, nil
-	}
-	script := targets.ProbeHelperSh + readFileSh +
-		"root=$1; shift\nfor file in \"$@\"; do probe \"$file\" read_file \"$root/$file\"; done\nexit 0\n"
-	args := []string{"sh", "-c", script, "mj-read-suspend-records", root}
-	args = append(args, names...)
-	command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, args, purpose)
-	if err != nil {
-		return nil, err
-	}
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return nil, err
-	}
-	if output.Status != 0 {
-		return nil, fmt.Errorf("%s failed (status %d): %s", purpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-	}
-	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
-	answers := make([]*[]byte, 0, len(names))
-	for _, name := range names {
-		frame, present, err := wireFrame(probes, name)
-		if err != nil {
-			return nil, err
-		}
-		if present {
-			answers = append(answers, &frame)
-		} else {
-			answers = append(answers, nil)
-		}
-	}
-	return answers, nil
-}
-
-// The probe's answer for `name`: its bytes, absent when the file does not
-// exist. The frame leaves `probes`.
-func wireFrame(probes map[string]core.CommandOutput, name string) ([]byte, bool, error) {
-	frame, ok := probes[name]
-	if !ok {
-		return nil, false, fmt.Errorf("the suspend record probe returned no answer for %s", name)
-	}
-	delete(probes, name)
-	switch frame.Status {
-	case 0:
-		return frame.Stdout, true, nil
-	case int(missingWireExitStatus):
-		return nil, false, nil
-	}
-	return nil, false, fmt.Errorf("read suspend record %s failed (status %d): %s", name, frame.Status, strings.TrimSpace(core.LossyUTF8(frame.Stderr)))
+	return targets.OperationsFor(backend, workerstaging.ControlWorker{}).ReadSuspendRecords(executor, sessionID, root, names, purpose)
 }
 
 func decodeWire[T any](root string, name string, bytesArg *[]byte) (T, bool, error) {
@@ -233,54 +165,11 @@ func readWire[T any](backend *core.TargetsTargetLocator, sessionID string, root 
 }
 
 func writeWire(backend *core.TargetsTargetLocator, sessionID string, root string, name string, value any, executor core.CommandExecutor) error {
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
-		return core.WorkerSuspendWrite(root, name, value)
-	}
-	path := root + "/" + name
-	tmp := path + ".tmp.$$"
-	script := fmt.Sprintf(
-		"path=%s; tmp=%s; mkdir -p -- \"$(dirname -- \"$path\")\" && cat > \"$tmp\" && mv -f -- \"$tmp\" \"$path\"",
-		core.PosixQuote(path),
-		core.PosixQuote(tmp),
-	)
-	command, err := core.CommandOnLocator(
-		core.SshTrafficClassControl,
-		backend,
-		sessionID,
-		[]string{"sh", "-c", script},
-		"write suspend record "+name,
-	)
-	if err != nil {
-		return err
-	}
-	body, err := core.SerdeJSON(value)
-	if err != nil {
-		return err
-	}
-	_, err = targets.ExecuteChecked(executor, command.WithSensitiveStdin(body))
-	return err
+	return targets.OperationsFor(backend, workerstaging.ControlWorker{}).WriteSuspendRecord(executor, sessionID, root, name, value)
 }
 
 func removeWireFiles(backend *core.TargetsTargetLocator, sessionID string, root string, names []string, executor core.CommandExecutor) error {
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
-		for _, name := range names {
-			err := os.Remove(core.Join(root, name))
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("remove suspend record %s: %w", name, err)
-			}
-		}
-		return nil
-	}
-	args := []string{"rm", "-f", "--"}
-	for _, name := range names {
-		args = append(args, root+"/"+name)
-	}
-	command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, args, "clear worker suspend records")
-	if err != nil {
-		return err
-	}
-	_, err = targets.ExecuteChecked(executor, command)
-	return err
+	return targets.OperationsFor(backend, workerstaging.ControlWorker{}).ClearSuspendRecords(executor, sessionID, root, names)
 }
 
 func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root string, executor core.CommandExecutor) (core.WorkerLaunchConfig, []byte, error) {
@@ -313,44 +202,7 @@ func readLaunchConfig(backend *core.TargetsTargetLocator, sessionID string, root
 }
 
 func workerIdentityIsAlive(backend *core.TargetsTargetLocator, sessionID string, root string, worker core.WorkerIdentity, executor core.CommandExecutor, allowUnsupported bool) (bool, error) {
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
-		return worker.IsAlive()
-	}
-	command, err := core.CommandOnLocator(
-		core.SshTrafficClassControl,
-		backend,
-		sessionID,
-		[]string{
-			root + "/hel",
-			"worker",
-			"identity-alive",
-			"--pid",
-			strconv.FormatUint(uint64(worker.Pid), 10),
-			"--start",
-			strconv.FormatUint(worker.Start, 10),
-		},
-		"check suspend worker liveness",
-	)
-	if err != nil {
-		return false, err
-	}
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return false, err
-	}
-	if output.Status != 0 {
-		if allowUnsupported {
-			return false, nil
-		}
-		return false, fmt.Errorf("check suspend worker liveness failed (status %d): %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-	}
-	switch string(output.Stdout) {
-	case "alive\n":
-		return true, nil
-	case "dead\n":
-		return false, nil
-	}
-	return false, fmt.Errorf("unexpected worker identity-alive output: %s", core.RustDebugString(core.LossyUTF8(output.Stdout)))
+	return targets.OperationsFor(backend, workerstaging.ControlWorker{}).SuspendIdentityAlive(executor, sessionID, root, worker, allowUnsupported)
 }
 
 func checkoutHasOriginRemote(git checkpoint.GitCommandRunner, repository string) (bool, error) {
@@ -493,43 +345,8 @@ func originPlanDecide(self originPlan, origins []bool) (bool, error) {
 // Read whether a suspend was accepted and, if not, which `repositories` have
 // an `origin` remote, in one command. `None` means it was accepted.
 func readAcceptedAndOrigins(backend *core.TargetsTargetLocator, sessionID string, root string, repositories []string, executor core.CommandExecutor) ([]bool, bool, error) {
-	script := targets.ProbeHelperSh + readFileSh +
-		"root=$1; shift\nprobe accepted read_file \"$root/" + core.WorkerSuspendAccepted + "\" && exit 0\ni=0\nfor repository in \"$@\"; do probe \"origin$i\" git -C \"$repository\" config --get remote.origin.url; i=$((i + 1)); done\nexit 0\n"
-	args := []string{"sh", "-c", script, "mj-read-suspend-origins", root}
-	args = append(args, repositories...)
-	command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, args, readAcceptedAndOriginsPurpose)
-	if err != nil {
-		return nil, false, err
-	}
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return nil, false, err
-	}
-	if output.Status != 0 {
-		return nil, false, fmt.Errorf("%s failed (status %d): %s", readAcceptedAndOriginsPurpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-	}
-	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
-	_, accepted, err := wireFrame(probes, "accepted")
-	if err != nil {
-		return nil, false, err
-	}
-	if accepted {
-		return nil, false, nil
-	}
-	origins := make([]bool, 0, len(repositories))
-	for index := range repositories {
-		origin, ok := probes[fmt.Sprintf("origin%d", index)]
-		if !ok {
-			return nil, false, fmt.Errorf("the origin probe returned no answer for repository %d", index)
-		}
-		delete(probes, fmt.Sprintf("origin%d", index))
-		origins = append(origins, origin.Status == 0 && len(originTrimASCII(origin.Stdout)) != 0)
-	}
-	return origins, true, nil
+	return targets.OperationsFor(backend, workerstaging.ControlWorker{}).ReadSuspendOrigins(executor, sessionID, root, repositories)
 }
-
-// Nested in `read_accepted_and_origins` in Rust.
-const readAcceptedAndOriginsPurpose = "read suspend acceptance and checkout origins"
 
 // Whether this suspend captures OriginDelta. An accepted suspend keeps
 // the capture it started with, even after its worker has exited. A new
@@ -545,7 +362,7 @@ func originDeltaSuspendApplies(controller *Controller, sessionID string, executo
 	}
 	// The checkout lookup can fail; an accepted suspend still applies.
 	plan, planErr := originPlanForSession(controller, sessionID, &backend)
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
+	if backend.Kind == core.TargetsTargetLocatorLocalBare && backend.HostOS() != core.SshHostOsWindows {
 		_, accepted, err := readWire[core.AcceptedSuspend](&backend, sessionID, root, core.WorkerSuspendAccepted, executor)
 		if err != nil {
 			return false, err
@@ -1063,88 +880,15 @@ func (o *originDeltaSuspend) requestAndRestart(executor core.CommandExecutor) (*
 // A target in another namespace answers from one bounded remote loop
 // instead of one round trip per poll.
 func (o *originDeltaSuspend) pollWorker(worker core.WorkerIdentity, executor core.CommandExecutor) (workerPoll, error) {
-	if o.backend.Kind == core.TargetsTargetLocatorLocalBare {
-		alive, err := workerIdentityIsAlive(&o.backend, o.sessionID, o.root, worker, executor, false)
-		if err != nil {
-			return nil, err
-		}
-		if !alive {
-			return workerPollExited{}, nil
-		}
-		progress, present, err := readWire[core.SuspendProgress](&o.backend, o.sessionID, o.root, core.WorkerSuspendProgress, executor)
-		if err != nil {
-			return nil, err
-		}
-		if !present {
-			return workerPollAlive{}, nil
-		}
-		return workerPollAlive{value: &progress}, nil
-	}
-	// Each pass polls at the worker's old 100 ms cadence, so one command
-	// holds the connection about two seconds. A worker that is still alive
-	// then reports its progress and the caller asks again.
-	script := targets.ProbeHelperSh + readFileSh +
-		"root=$1; pid=$2; start=$3\nn=0\nwhile [ \"$n\" -lt 20 ]; do\n    probe alive \"$root/hel\" worker identity-alive --pid \"$pid\" --start \"$start\" || exit 0\n    [ \"$out\" = alive ] || exit 0\n    n=$((n + 1))\n    sleep 0.1 2>/dev/null || sleep 1\ndone\nprobe progress read_file \"$root/" + core.WorkerSuspendProgress + "\"\nexit 0\n"
-	command, err := core.CommandOnLocator(
-		core.SshTrafficClassControl,
-		&o.backend,
-		o.sessionID,
-		[]string{
-			"sh",
-			"-c",
-			script,
-			"mj-wait-suspend-worker",
-			o.root,
-			strconv.FormatUint(uint64(worker.Pid), 10),
-			strconv.FormatUint(worker.Start, 10),
-		},
-		pollWorkerPurpose,
-	)
+	result, err := targets.OperationsFor(&o.backend, workerstaging.ControlWorker{}).PollSuspendWorker(executor, o.sessionID, o.root, worker)
 	if err != nil {
 		return nil, err
 	}
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return nil, err
-	}
-	if output.Status != 0 {
-		return nil, fmt.Errorf("%s failed (status %d): %s", pollWorkerPurpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-	}
-	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
-	alive, ok := probes["alive"]
-	if !ok {
-		return nil, errors.New("the suspend worker probe returned no liveness answer")
-	}
-	delete(probes, "alive")
-	if alive.Status != 0 {
-		return nil, fmt.Errorf("check suspend worker liveness failed (status %d): %s", alive.Status, strings.TrimSpace(core.LossyUTF8(alive.Stderr)))
-	}
-	switch string(alive.Stdout) {
-	case "dead":
+	if !result.Alive {
 		return workerPollExited{}, nil
-	case "alive":
-	default:
-		return nil, fmt.Errorf("unexpected worker identity-alive output: %s", core.RustDebugString(core.LossyUTF8(alive.Stdout)))
 	}
-	frame, present, err := wireFrame(probes, "progress")
-	if err != nil {
-		return nil, err
-	}
-	if !present {
-		return workerPollAlive{}, nil
-	}
-	progress, hasProgress, err := decodeWire[core.SuspendProgress](o.root, core.WorkerSuspendProgress, &frame)
-	if err != nil {
-		return nil, err
-	}
-	if !hasProgress {
-		return workerPollAlive{}, nil
-	}
-	return workerPollAlive{value: &progress}, nil
+	return workerPollAlive{value: result.Progress}, nil
 }
-
-// Nested in `poll_worker` in Rust.
-const pollWorkerPurpose = "wait for suspend worker exit"
 
 // Wait for the original worker to finish the accepted stop. After a
 // person cancels, the wait still has to read and write the stop's

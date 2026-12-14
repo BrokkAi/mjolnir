@@ -55,6 +55,9 @@ const TurnInterruptedItemPrefix = "system:turn-interrupted:"
 const HarnessTurnText = "Agent continued on its own"
 const HarnessTurnItemPrefix = "harness-turn:"
 
+const UserShellItemPrefix = "shell:"
+const ClearContextQueuedItemPrefix = "clear-queued:"
+
 // MailboxEventsItemPrefix keys the row listing one mailbox delivery's events
 // other than messages, with an event key. Sessions projected before delivery
 // rows existed keep one accumulated row under `system:mailbox:external-events`,

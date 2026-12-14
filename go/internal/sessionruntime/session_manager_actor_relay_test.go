@@ -139,33 +139,34 @@ func smRegisterWithRecoveryTarget(t *testing.T) {
 // smMissingWorkspaceTarget is the relay target of the missing workspace
 // tests: its worker is unreachable, its workspace is missing, and restarting
 // it touches restarted.
+// smWriteFenceWorker installs a stand-in worker that answers the launch fence
+// and touches restarted when it runs. A local Windows worker starts through
+// `worker launch` rather than `worker run`.
 func smWriteFenceWorker(t *testing.T, root, restarted string) {
 	t.Helper()
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The launch record is JSON, where a Windows path's backslashes would be
-	// escapes; a Windows worker is started with launch, any other with run.
+	// Forward slashes are valid to Windows, to its POSIX shell and in JSON.
+	shellRoot := core.PosixQuote(filepath.ToSlash(root))
 	script := fmt.Sprintf(`#!/bin/sh
-root=%[1]s
-build=%[2]s
 case "$2" in
- build-id) printf '%%s\n' "$build" ;;
- read-launch) if [ -f "$root/worker-launch-state.json" ]; then cat "$root/worker-launch-state.json"; else printf '{}'; fi ;;
+ build-id) printf '%%s\n' %s ;;
+ read-launch) if [ -f %s/worker-launch-state.json ]; then cat %s/worker-launch-state.json; else printf '{}'; fi ;;
  publish-launch)
   while [ "$#" -gt 0 ]; do case "$1" in --operation-id) op="$2"; shift ;; --settings-digest) digest="$2"; shift ;; esac; shift; done
-  cat > "$root/settings"
-  actual=$(if command -v sha256sum >/dev/null 2>&1; then sha256sum <"$root/settings"; else shasum -a 256 <"$root/settings"; fi | cut -d' ' -f1)
-  [ "$actual" = "$digest" ] || exit 1
-  printf '{"revision":1,"operation_id":"%%s","state":"pending","build_id":"%%s","boot_inputs":"%%s/boot"}' "$op" "$build" "$root" > "$root/worker-launch-state.json"
+  cat > %s/settings
+  if command -v sha256sum >/dev/null; then sum=sha256sum; else sum='shasum -a 256'; fi
+  [ "$($sum < %s/settings | cut -d' ' -f1)" = "$digest" ] || exit 1
+  printf '{"revision":1,"operation_id":"%%s","state":"pending","build_id":"%%s","boot_inputs":"%%s/boot"}' "$op" %s %s > %s/worker-launch-state.json
   printf published ;;
  revoke-launch) printf already-accepted ;;
  finish-cutover) printf published ;;
- run|launch) sed 's/"state":"pending"/"state":"accepted"/' "$root/worker-launch-state.json" > "$root/accepted" && mv "$root/accepted" "$root/worker-launch-state.json" && touch %[3]s ;;
+ run | launch) sed 's/"state":"pending"/"state":"accepted"/' %s/worker-launch-state.json > %s/accepted && mv %s/accepted %s/worker-launch-state.json && touch %s ;;
  *) exit 1 ;;
 esac
-`, core.PosixQuote(filepath.ToSlash(root)), core.PosixQuote(core.WorkerBuildID()), core.PosixQuote(filepath.ToSlash(restarted)))
-	core.InstallScriptOnlyFake(root, "hel", script)
+`, core.PosixQuote(core.WorkerBuildID()), shellRoot, shellRoot, shellRoot, shellRoot, core.PosixQuote(core.WorkerBuildID()), shellRoot, shellRoot, shellRoot, shellRoot, shellRoot, shellRoot, core.PosixQuote(filepath.ToSlash(restarted)))
+	core.InstallFakeWorker(root, "hel", script)
 }
 
 func smMissingWorkspaceTarget(t *testing.T, missing, restarted string) sessiontypes.RelaySessionTarget {

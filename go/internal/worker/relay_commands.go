@@ -1126,33 +1126,19 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	}
 	// Normalize context commands for identity without rejecting a retry: its
 	// original acceptance predates today's validation rules.
-	var normalized core.RelayCommand
 	invalidContext := false
 	if prompt, ok := command.(core.RelayCommandPrompt); ok {
 		if maintenance, args, isContext := core.ContextCommandOf(prompt.Prompt); isContext {
 			invalidContext = len(prompt.Prompt) != 1 ||
 				(maintenance == core.ContextCommandClear && args != "") ||
-				(maintenance == core.ContextCommandCompact && args != "" &&
-					r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindCodex)
-			var candidate core.RelayCommand
-			if maintenance == core.ContextCommandClear {
-				candidate = core.RelayCommandClearContext{}
-			} else {
-				text := "/compact"
-				if args != "" {
-					text = "/compact " + args
-				}
-				candidate = core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{relayTextBlock(text)}}
-			}
-			if !invalidContext {
-				normalized = candidate
-			}
+				(maintenance == core.ContextCommandCompact && args != "" && r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindCodex)
 		}
 	}
 	submitted := command
-	if normalized != nil {
-		submitted = normalized
+	if !invalidContext {
+		submitted = core.NormalizeRelayCommand(command)
 	}
+
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
 	reply, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventSubmit{CommandID: commandID, Command: submitted})).(core.DispatchEffectReply)
 	if !ok {

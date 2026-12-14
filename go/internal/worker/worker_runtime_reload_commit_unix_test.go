@@ -578,6 +578,9 @@ func TestConfiguredLaunchRetryAfterReloadBeforeRecord(t *testing.T) {
 }
 
 func TestIncludedReloadMarkerRemovedBeforeCandidateRetirement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows workers do not roll forward reloads at startup")
+	}
 	root := t.TempDir()
 	marker, err := core.SerdeJSON(core.PendingInPlaceReload{OperationID: "reload", CandidateID: "candidate"})
 	if err != nil {

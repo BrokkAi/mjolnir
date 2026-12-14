@@ -1,6 +1,6 @@
 // Port of mj-core/src/worker_suspend.rs: WorkerIdentity::is_alive elsewhere.
 
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package core
 

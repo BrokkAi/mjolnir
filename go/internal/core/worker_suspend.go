@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 )
 
@@ -264,7 +263,7 @@ func (p SuspendProgress) MarshalJSON() ([]byte, error) {
 func WorkerSuspendRead[T any](root, name string) (T, bool, error) {
 	var value T
 	path := filepath.Join(root, name)
-	body, err := os.ReadFile(path)
+	body, err := ReadSharedFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return value, false, nil
 	}

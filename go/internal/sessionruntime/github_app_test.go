@@ -171,10 +171,10 @@ func TestSessionPatInstallationRotatesAtomicallyWithoutExposingTheSecret(t *test
 		t.Fatal(err)
 	}
 	if err := workerstaging.InstallConfiguredSessionGithubToken(&github, observed, locator, root); err == nil {
-		t.Fatal("a symlinked destination was written")
+		t.Fatal("a linked destination was written")
 	}
 	if untouched, err := os.ReadFile(other); err != nil || string(untouched) != "unchanged" {
-		t.Fatalf("the symlink target = %q, %v", untouched, err)
+		t.Fatalf("the link's target = %q, %v", untouched, err)
 	}
 	// A wiped worker root names the real problem instead of mktemp's
 	// cryptic "No such file or directory".

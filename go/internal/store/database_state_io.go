@@ -901,9 +901,38 @@ func writeMaterializedSession(tx *Transaction, materialized *core.MaterializedSe
 			}
 		}
 	}
-	if !preserveQueue {
-		return replaceMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts)
+	if _, err := tx.Exec(`DELETE FROM api_config_results WHERE session_id = ?1 AND command_id IN (
+ SELECT command_id FROM materialized_accepted_commands WHERE session_id = ?1 AND discarded = 0 AND (accepted_ordinal > ?2 OR terminal_ordinal > ?2))`, sessionID, materialized.AppliedEventOrdinal); err != nil {
+		return err
 	}
+	if _, err := tx.Exec("DELETE FROM materialized_accepted_commands WHERE session_id = ?1 AND discarded = 0 AND accepted_ordinal > ?2", sessionID, materialized.AppliedEventOrdinal); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE materialized_accepted_commands SET terminal_ordinal = NULL WHERE session_id = ?1 AND discarded = 0 AND terminal_ordinal > ?2", sessionID, materialized.AppliedEventOrdinal); err != nil {
+		return err
+	}
+	if !preserveQueue {
+		for i := range materialized.QueuedPrompts {
+			if _, isConfig := materialized.QueuedPrompts[i].Kind.(core.QueuedCommandKindSetConfig); isConfig {
+				if _, err := tx.Exec("DELETE FROM api_config_results WHERE session_id = ?1 AND command_id = ?2", sessionID, materialized.QueuedPrompts[i].CommandID); err != nil {
+					return err
+				}
+			}
+		}
+		if err := replaceMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts); err != nil {
+			return err
+		}
+	}
+	// Retain obsolete usage for accounting without masking restored live input.
+	if _, err := tx.Exec(`INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded)
+ SELECT u.session_id, u.command_id, max(u.completed_ordinal, 1), '', NULL, 1 FROM session_turn_usage u
+ WHERE u.session_id = ?1 AND u.completed_ordinal > ?2 AND (json_extract(u.body, '$.accepted_ordinal') IS NULL OR json_extract(u.body, '$.accepted_ordinal') > ?2)
+ AND NOT EXISTS (SELECT 1 FROM materialized_queued_prompts q WHERE q.session_id = u.session_id AND q.command_id = u.command_id)
+ AND NOT EXISTS (SELECT 1 FROM materialized_transcript_items t WHERE t.session_id = u.session_id AND (t.stable_id IN ('user:' || u.command_id, 'context-cleared:' || u.command_id) OR (t.stable_id = 'harness-turn:' || u.command_id AND t.stable_id <> 'harness-turn:' || CAST(t.position AS TEXT))))
+ ON CONFLICT(session_id, command_id) DO NOTHING`, sessionID, materialized.AppliedEventOrdinal); err != nil {
+		return err
+	}
+
 	return nil
 }
 

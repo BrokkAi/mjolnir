@@ -6138,6 +6138,34 @@ PRAGMA user_version=%[1]d;`, phoneEligibleRevision)); err != nil {
 		}
 	}
 
+	// Compatible: old builds ignore the additional projection table.
+	if version < acceptedCommandsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS materialized_accepted_commands (
+                session_id TEXT NOT NULL REFERENCES materialized_sessions(session_id) ON DELETE CASCADE,
+                command_id TEXT NOT NULL CHECK(length(trim(command_id)) > 0),
+                accepted_ordinal INTEGER NOT NULL CHECK(accepted_ordinal > 0),
+                command_digest TEXT NOT NULL,
+                terminal_ordinal INTEGER CHECK(terminal_ordinal IS NULL OR terminal_ordinal > 0),
+                discarded INTEGER NOT NULL DEFAULT 0 CHECK(discarded IN (0, 1)),
+                PRIMARY KEY(session_id, command_id)
+            ) STRICT;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, acceptedCommandsRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
