@@ -9,6 +9,32 @@ import { useUiStore } from '@/stores/useUiStore';
 export type GroupBy = 'attention' | 'project' | 'target';
 export type PanelMode = 'changes' | 'review' | 'agents' | 'info';
 
+export function openPriority(target?: { tab?: 'activity' | 'decisions' | null; decisionId?: string | null }): void {
+  const desktop = useDesktop.getState();
+  if (desktop.paletteOpen || desktop.shortcutsOpen) desktop.set({ paletteOpen: false, shortcutsOpen: false });
+  const ui = useUiStore.getState();
+  const decisionId = target?.decisionId;
+  if (decisionId) ui.setPriorityTab('decisions');
+  else if (target?.tab) ui.setPriorityTab(target.tab);
+  if (decisionId) {
+    ui.setActiveDecisionId(decisionId);
+    ui.setPriorityAnchor('decisions', { key: `decision:${decisionId}`, offset: 64 });
+  }
+  ui.navigate({ name: 'priority' });
+  if (!decisionId) return;
+  requestAnimationFrame(() => {
+    const main = document.querySelector('main');
+    const card = Array.from(document.querySelectorAll<HTMLElement>('[data-decision-id]'))
+      .find(element => element.dataset.decisionId === decisionId);
+    if (!main || !card || !main.contains(card)) return;
+    const group = card.closest('[data-decision-session-group]');
+    const anchor = group?.querySelector('[data-decision-id]') === card && group ? group : card;
+    const barHeight = main.querySelector('[role="navigation"]')?.getBoundingClientRect().height ?? 0;
+    main.scrollTop += anchor.getBoundingClientRect().top - main.getBoundingClientRect().top - barHeight;
+    card.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
+  });
+}
+
 interface Saved {
   groupBy: GroupBy;
   sidebarOpen: boolean;

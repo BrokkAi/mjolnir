@@ -32,7 +32,9 @@ import {
 } from './notificationsLogic';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
-export type NotificationsViewProps = Record<string, never>;
+export interface NotificationsViewProps {
+  emptyAction?: { label: string; onClick: () => void };
+}
 
 const ENTRY = '[data-priority-entry]';
 /** The least of a restored entry that must stay inside the scrollport. */
@@ -103,7 +105,7 @@ function useRememberedScroll(ref: RefObject<HTMLElement | null>, tab: PriorityTa
   }, [ref, tab, barRef]);
 }
 
-export default function NotificationsView(_props: NotificationsViewProps) {
+export default function NotificationsView({ emptyAction }: NotificationsViewProps) {
   const workspaces = useSessionStore(state => state.meta?.workspaces);
   const serverTime = useSessionStore(state => state.meta?.server_time_ms);
   const sessionsById = useSessionStore(state => state.sessionsById);
@@ -365,10 +367,10 @@ export default function NotificationsView(_props: NotificationsViewProps) {
           </p>
           <button
             type="button"
-            onClick={() => navigate({ name: 'workspace' })}
+            onClick={() => emptyAction ? emptyAction.onClick() : navigate({ name: 'workspace' })}
             className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg"
           >
-            {t('Open Workspaces')}
+            {emptyAction?.label ?? t('Open Workspaces')}
           </button>
         </section>
       ) : tab === 'decisions' ? (

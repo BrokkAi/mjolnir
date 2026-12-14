@@ -145,6 +145,15 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     assert.equal(await settings.isVisible(), true);
     await page.keyboard.press('Escape');
     await page.getByText('No sessions yet', { exact: true }).waitFor();
+    // Priority opens from its shortcut inside a `<main>` scrollport, hides browser
+    // Web Push prompts, and offers New session instead of the browser Workspaces CTA.
+    await page.keyboard.press('ControlOrMeta+p');
+    const priority = page.locator('main');
+    await priority.getByRole('heading', { name: 'Priority', exact: true }).waitFor();
+    assert.equal(await priority.getByLabel('Push notifications').count(), 0);
+    await priority.getByRole('button', { name: 'New session', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByText('No sessions yet', { exact: true }).waitFor();
     await page.keyboard.press('ControlOrMeta+,');
     await settings.waitFor();
 

@@ -127,6 +127,20 @@ afterEach(() => {
 });
 
 describe('Priority feed', () => {
+  it('overrides the empty-state action for desktop and keeps workspace navigation by default', () => {
+    hydrate([], []);
+    const emptyAction = { label: 'Create desktop session', onClick: vi.fn() };
+    render(<NotificationsView emptyAction={emptyAction} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Create desktop session' }));
+    expect(emptyAction.onClick).toHaveBeenCalledTimes(1);
+    expect(useUiStore.getState().route).toEqual({ name: 'priority' });
+
+    cleanup();
+    render(<NotificationsView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open Workspaces' }));
+    expect(useUiStore.getState().route).toEqual({ name: 'workspace' });
+  });
+
   it('interleaves cards and notifications newest first, decisions before notifications on a tie', () => {
     const rows = [
       liveRow('s1', { title: 'Old failure', attention: 'failed', last_message_at_ms: NOW - 5_000 }),

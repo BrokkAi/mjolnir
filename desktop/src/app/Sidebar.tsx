@@ -5,11 +5,11 @@ import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { shortcutKeys } from './Chrome';
-import { buildTree, lastActivityMs, projectOf, rank, relativeAge, snippet, targetKind, type Tree } from './model';
+import { buildTree, effectiveAttention, lastActivityMs, newestDecisionForSession, projectOf, rank, relativeAge, snippet, targetKind, visibleDecisionCounts, type Tree } from './model';
 import { openNewSession } from './newSession';
 import { WhereSessionsRun } from './Runtimes';
 import { openSessionMenuAt, SessionMenuButton, useSessionMenuOpen } from './SessionMenu';
-import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
+import { openPriority, useDesktop, useFocusedSessionId, type GroupBy } from './store';
 import { AttentionGlyph, TargetIcon } from './ui';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 
@@ -99,10 +99,10 @@ function isForcedOpenByFilter(tree: Tree, row: SessionRow, filter: string, serve
 }
 
 /** Whether a row's children are folded: the person's choice, else folded unless a child needs them. */
-function isFolded(tree: Tree, collapsed: Record<string, boolean>, row: SessionRow): boolean {
+function isFolded(tree: Tree, collapsed: Record<string, boolean>, row: SessionRow, decisionCounts: ReadonlyMap<string, number>): boolean {
   const chosen = collapsed[row.id];
   if (chosen !== undefined) return chosen;
-  return rank(tree.treeAttention(row)) > 2 || rank(row.attention) <= 2;
+  return rank(tree.treeAttention(row)) > 2 || rank(effectiveAttention(row, decisionCounts)) <= 2;
 }
 
 function isGroupFolded(collapsed: Record<string, boolean>, key: string): boolean {
@@ -111,16 +111,17 @@ function isGroupFolded(collapsed: Record<string, boolean>, key: string): boolean
 
 /** The rows the sidebar shows, in order; keyboard navigation walks this list. */
 export function visibleSessionIds(): string[] {
-  const { sessionsById, meta } = useSessionStore.getState();
+  const { sessionsById, decisionCards, meta } = useSessionStore.getState();
   const { groupBy, filter, collapsed } = useDesktop.getState();
   const suspendedQuery = filter.trim() || undefined;
   const matchedSuspended = mountedStoppedQuery === suspendedQuery ? mountedStoppedRows : [];
-  const tree = buildTree({ ...Object.fromEntries(matchedSuspended.map(row => [row.id, row])), ...sessionsById });
+  const decisionCounts = visibleDecisionCounts(decisionCards, sessionsById);
+  const tree = buildTree({ ...Object.fromEntries(matchedSuspended.map(row => [row.id, row])), ...sessionsById }, decisionCounts);
   const ids: string[] = [];
   const serverMatched = new Set(matchedSuspended.map(row => row.id));
   const walk = (row: SessionRow) => {
     ids.push(row.id);
-    if (isForcedOpenByFilter(tree, row, filter, serverMatched) || !isFolded(tree, collapsed, row)) {
+    if (isForcedOpenByFilter(tree, row, filter, serverMatched) || !isFolded(tree, collapsed, row, decisionCounts)) {
       tree.childrenOf(row.id).forEach(walk);
     }
   };
@@ -138,9 +139,10 @@ interface RowProps {
   now: number;
   meta: SnapshotMetadata | null;
   serverMatched: ReadonlySet<string>;
+  decisionCounts: ReadonlyMap<string, number>;
 }
 
-function Row({ row, parentRow, tree, depth, now, meta, serverMatched }: RowProps) {
+function Row({ row, parentRow, tree, depth, now, meta, serverMatched, decisionCounts }: RowProps) {
   const collapsed = useDesktop(state => state.collapsed);
   const filter = useDesktop(state => state.filter);
   const groupBy = useDesktop(state => state.groupBy);
@@ -151,10 +153,11 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched }: RowProps
   const { open, setCollapsed } = useDesktop.getState();
   const kids = tree.childrenOf(row.id);
   const forcedOpen = isForcedOpenByFilter(tree, row, filter, serverMatched);
-  const folded = !forcedOpen && isFolded(tree, collapsed, row);
+  const folded = !forcedOpen && isFolded(tree, collapsed, row, decisionCounts);
   const selected = focusedId === row.id;
   const shown = row.id === mainId || row.id === splitId;
-  const urgent = rank(row.attention) <= 2;
+  const decisions = decisionCounts.get(row.id) ?? 0;
+  const urgent = rank(effectiveAttention(row, decisionCounts)) <= 2;
   const waitingKids = kids.filter(kid => rank(tree.treeAttention(kid)) <= 2).length;
   const child = depth > 0;
   const isReviewer = child && Boolean(meta) && row.subagent_parent_id !== undefined &&
@@ -226,6 +229,24 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched }: RowProps
                 )}
               </>
             )}
+            {decisions > 0 && (
+              <button
+                type="button"
+                tabIndex={-1}
+                title={t('Open priority')}
+                onClick={event => {
+                  event.stopPropagation();
+                  const state = useSessionStore.getState();
+                  openPriority({
+                    tab: 'decisions',
+                    decisionId: newestDecisionForSession(state.decisionCards, state.sessionsById, row.id)?.decision_id ?? null,
+                  });
+                }}
+                className="shrink-0 text-accent hover:underline"
+              >
+                · {tn(decisions, '%d decision', '%d decisions', decisions)}
+              </button>
+            )}
             {kids.length > 0 && <span>· {tn(kids.length, '%d agent', '%d agents', kids.length)}</span>}
             {folded && waitingKids > 0 && <span className="text-warn">· {tn(waitingKids, '%d waiting', '%d waiting', waitingKids)}</span>}
             {row.verdict.review_working && <span>· {t('in review')}</span>}
@@ -251,7 +272,7 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched }: RowProps
           <SessionMenuButton sessionId={row.id} row={row} from="row" size={13} tabStop={false} className="rounded p-0.5 hover:text-fg" />
         </div>
       </div>
-      {!folded && kids.map(kid => <Row key={kid.id} row={kid} parentRow={row} tree={tree} depth={depth + 1} now={now} meta={meta} serverMatched={serverMatched} />)}
+      {!folded && kids.map(kid => <Row key={kid.id} row={kid} parentRow={row} tree={tree} depth={depth + 1} now={now} meta={meta} serverMatched={serverMatched} decisionCounts={decisionCounts} />)}
     </>
   );
 }
@@ -267,6 +288,7 @@ function useNow(intervalMs: number): number {
 
 export function Sidebar({ onConnections }: { onConnections: () => void }) {
   const rows = useSessionStore(state => state.sessionsById);
+  const decisionCards = useSessionStore(state => state.decisionCards);
   const meta = useSessionStore(state => state.meta);
   const groupBy = useDesktop(state => state.groupBy);
   const filter = useDesktop(state => state.filter);
@@ -290,7 +312,8 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
   const { set, setCollapsed } = useDesktop.getState();
   const now = useNow(30_000);
   const serverMatched = useMemo(() => new Set(suspended.rows.map(row => row.id)), [suspended.rows]);
-  const tree = useMemo(() => buildTree({ ...Object.fromEntries(suspended.rows.map(row => [row.id, row])), ...rows }), [rows, suspended.rows]);
+  const decisionCounts = useMemo(() => visibleDecisionCounts(decisionCards, rows), [decisionCards, rows]);
+  const tree = useMemo(() => buildTree({ ...Object.fromEntries(suspended.rows.map(row => [row.id, row])), ...rows }, decisionCounts), [rows, suspended.rows, decisionCounts]);
   const groups = useMemo(
     () => {
       const matched = buildGroups(tree, groupBy, filter, meta, serverMatched).filter(group => group.rows.length > 0);
@@ -375,7 +398,7 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
                 {countLabel !== null && <span className="font-normal">{countLabel}</span>}
                 {group.note && <span className="ml-auto font-normal normal-case tracking-normal">{group.note}</span>}
               </button>
-              {!folded && group.rows.map(row => <Row key={row.id} row={row} tree={tree} depth={0} now={now} meta={meta} serverMatched={serverMatched} />)}
+              {!folded && group.rows.map(row => <Row key={row.id} row={row} tree={tree} depth={0} now={now} meta={meta} serverMatched={serverMatched} decisionCounts={decisionCounts} />)}
               {group.key === 'suspended' && suspended.error && <button type="button" onClick={suspended.retry} className="px-3 text-danger" role="alert">{suspended.error}</button>}
               {group.key === 'suspended' && !folded && suspended.hasMore && <button type="button" disabled={suspended.loading} onClick={suspended.loadMore} className="px-3 py-2 text-accent">{t('Load more')}</button>}
             </section>

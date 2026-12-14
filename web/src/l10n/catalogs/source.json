@@ -495,6 +495,7 @@
     },
     "%d decision": {
       "in": [
+        "desktop/src/app/Sidebar.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
       ],
       "other": "%d decisions"
@@ -3886,6 +3887,7 @@
       "in": [
         "desktop/src/app/App.tsx",
         "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/Pages.tsx",
         "web/src/components/shell/routeMeta.ts",
         "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/new-session/NewSessionView.tsx"
@@ -4336,7 +4338,8 @@
     },
     "Open priority": {
       "in": [
-        "desktop/src/app/Chrome.tsx"
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/Sidebar.tsx"
       ]
     },
     "Open quota": {
@@ -4536,10 +4539,16 @@
     },
     "Priority": {
       "in": [
-        "desktop/src/app/Chrome.tsx",
+        "desktop/electron/main.ts",
+        "desktop/src/app/Conversation.tsx",
         "web/src/components/shell/NavContent.tsx",
         "web/src/components/shell/routeMeta.ts",
         "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Priority (%s)": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
       ]
     },
     "Priority views": {
