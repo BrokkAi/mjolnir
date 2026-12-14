@@ -507,7 +507,7 @@ func TestTerminalRecoveryDestroyHoldsBoundedAdmissionAfterDisconnect(t *testing.
 	go func() {
 		destroy <- api.HTTP.DestroyRecovery(destroyCtx, sessionID, "bare", sessionID, false)
 	}()
-	for deadline := time.Now().Add(httpDrainBound); !slices.Contains(gate.ActiveLabels(), "session destroy"); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(httpDrainBound); !slices.Contains(gate.ActiveLabels(), core.DestroyLabel); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the HTTP destroy must acquire admission")
 		}

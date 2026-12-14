@@ -314,10 +314,6 @@ func (b *profileBackend) DestroyRecovery(ctx context.Context, request client.Des
 	panic("not implemented")
 }
 
-func (b *profileBackend) PrepareDestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error {
-	panic("not implemented")
-}
-
 func (b *profileBackend) ResumeRepositoryPreflight(ctx context.Context, request client.ResumeRepositoryPreflightRequest) (core.ResumeRepositorySourcePreflight, error) {
 	panic("not implemented")
 }

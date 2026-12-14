@@ -8,6 +8,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,13 +24,7 @@ import (
 
 type cancelledRecoveryBackend struct {
 	*profileBackend
-	cancel    context.CancelFunc
 	destroyed chan struct{}
-}
-
-func (b *cancelledRecoveryBackend) PrepareDestroyRecovery(context.Context, client.DestroyRecoveryRequest) error {
-	b.cancel()
-	return nil // A POSIX orphan needs no helper preparation.
 }
 
 func (b *cancelledRecoveryBackend) DestroyRecovery(context.Context, client.DestroyRecoveryRequest) error {
@@ -39,14 +34,17 @@ func (b *cancelledRecoveryBackend) DestroyRecovery(context.Context, client.Destr
 
 func TestRecoveryDestroyCancelledBeforeAdmissionDoesNotStart(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	backend := &cancelledRecoveryBackend{profileBackend: &profileBackend{}, cancel: cancel, destroyed: make(chan struct{})}
+	cancel()
+	backend := &cancelledRecoveryBackend{profileBackend: &profileBackend{}, destroyed: make(chan struct{})}
 	fixture := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: backend}, nil, absentPreferencesPath(t), nil)
 	fixture.options.SetLoopbackToken("terminal-token")
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/recovery/destroy", strings.NewReader(`{"session_id":"orphan01","target_id":"local","confirmation":"orphan01"}`)).WithContext(ctx)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/recovery/destroy", strings.NewReader(`{"session_id":"orphan01","target_id":"local","confirmation":"orphan01","all_instances":false}`)).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer terminal-token")
 	req.Header.Set("Content-Type", "application/json")
-	serve(fixture.options).ServeHTTP(httptest.NewRecorder(), req)
+	_, err := destroyRecovery(ctx, newServerState(fixture.options), req)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled recovery: %v", err)
+	}
 	select {
 	case <-backend.destroyed:
 		t.Fatal("cancelled recovery destroy started")

@@ -73,13 +73,6 @@ func (r *RuntimeState) ScanRecovery(ctx context.Context, request client.ScanReco
 	})
 }
 
-func (r *RuntimeState) PrepareDestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error {
-	if err := ensureNoActiveLifecycle(r); err != nil {
-		return err
-	}
-	return prepareOrphanWindowsCleanupUnlessDraining(ctx, request.SessionID, request.TargetID)
-}
-
 // Rust: `RepositoriesOperations::destroy_recovery`.
 func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error {
 	if err := ensureNoActiveLifecycle(r); err != nil {
