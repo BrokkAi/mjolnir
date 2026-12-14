@@ -94,6 +94,9 @@ func (d *DashboardState) beginStagedSettings(edits []wiretypes.SettingEdit, noti
 		dialog.openPage(setupPageForPath(first))
 		dialog.focusPath(first)
 		dialog.notice = &notice
+		// Anchor now, so the first paint already starts a new notice at its
+		// first line instead of wherever the previous one was scrolled to.
+		dialog.expireNotice()
 	}
 	// An open Settings stays open either way; a new one opens only with the
 	// edits in it.
@@ -555,6 +558,67 @@ func (d *DashboardState) handleSetupEvent(event tea.Msg, dialog *SetupDialog) Da
 				if input := field.input.pathInput(); input != nil {
 					_, pending := input.CompletionPending()
 					popupOpen = input.IsCompleting() || pending
+				}
+			}
+		}
+	}
+	// A notice taller than the dialog scrolls in place: PgUp/PgDn/Home/End
+	// move its window, and a wheel step over the notice does the same
+	// without stealing the page's wheel elsewhere. Arrows stay navigation.
+	// The editor keeps its keys for its field, but its wheel still scrolls
+	// the notice it draws.
+	if dialog.notice != nil && dialog.noticeMaxScroll > 0 && dialog.report == nil &&
+		dialog.managedSetup == nil && dialog.search == nil && !popupOpen &&
+		!dialog.form.ConfirmationOpen() {
+		noticeScroll := func(step int) {
+			dialog.scrollNoticeBy(step)
+			d.lastEventConsumed = true
+			d.mode = ModeSetup{dialog}
+		}
+		if wheel, ok := event.(tea.MouseWheelMsg); ok {
+			mouse := wheel.Mouse()
+			area := dialog.noticeArea
+			if mouse.X >= area.Min.X && mouse.X < area.Max.X && mouse.Y >= area.Min.Y && mouse.Y < area.Max.Y {
+				switch mouse.Button {
+				case tea.MouseWheelDown:
+					if dialog.noticeScroll < dialog.noticeMaxScroll {
+						noticeScroll(3)
+						return DashboardActionNone{}
+					}
+				case tea.MouseWheelUp:
+					if dialog.noticeScroll > 0 {
+						noticeScroll(-3)
+						return DashboardActionNone{}
+					}
+				default:
+				}
+			}
+		}
+		if isPress && !fieldFocused && dialog.editor == nil && setupKeyMods(press.Key()) == 0 {
+			// At a boundary the key falls through to the form, so paging
+			// a long page still works once the notice is fully shown.
+			switch setupKeyCode(press.Key()) {
+			case tea.KeyPgDown:
+				if dialog.noticeScroll < dialog.noticeMaxScroll {
+					noticeScroll(10)
+					return DashboardActionNone{}
+				}
+			case tea.KeyPgUp:
+				if dialog.noticeScroll > 0 {
+					noticeScroll(-10)
+					return DashboardActionNone{}
+				}
+			case tea.KeyHome:
+				if dialog.noticeScroll > 0 {
+					dialog.noticeScroll = 0
+					noticeScroll(0)
+					return DashboardActionNone{}
+				}
+			case tea.KeyEnd:
+				if dialog.noticeScroll < dialog.noticeMaxScroll {
+					dialog.noticeScroll = dialog.noticeMaxScroll
+					noticeScroll(0)
+					return DashboardActionNone{}
 				}
 			}
 		}

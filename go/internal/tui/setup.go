@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -416,6 +417,15 @@ type SetupDialog struct {
 	// API-key profiles.
 	loginStatuses map[string]core.LoginStatus
 	notice        *string
+	// noticeScroll is how far a notice taller than the dialog is scrolled;
+	// noticeMaxScroll is the last rendered maximum, written by the renderer
+	// like the report view's, so PgDn/End (and wheel steps over the notice)
+	// can clamp without knowing the frame size.
+	noticeScroll    int
+	noticeMaxScroll int
+	// noticeArea is the last drawn notice rect, so a wheel step over the
+	// notice scrolls it rather than the page behind it.
+	noticeArea uv.Rectangle
 	// discoveryNotice is the last capability discovery report the subagent
 	// pages showed as the notice, so a newer report replaces it and leaves
 	// any other notice alone.

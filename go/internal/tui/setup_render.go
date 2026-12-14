@@ -92,6 +92,20 @@ func setupWarning() chat.Style {
 	return chat.Style{}.Foreground(chat.ThemePalette().Warning)
 }
 
+// setupNoticeIndicator is the last row of a notice that outgrew the dialog:
+// how many of its lines sit above and below the window, and the keys that
+// move the window.
+func setupNoticeIndicator(above, below int) string {
+	switch {
+	case above == 0:
+		return l10n.Count(below, "%d more line below · PgDn scrolls", "%d more lines below · PgDn scrolls", below)
+	case below == 0:
+		return l10n.Count(above, "%d line above · PgUp scrolls", "%d lines above · PgUp scrolls", above)
+	default:
+		return l10n.F("%d above · %d below · PgUp/PgDn scroll", above, below)
+	}
+}
+
 // renderSetup draws the Settings dialog.
 func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *SetupDialog, surfaces *chat.FrameSurfaces) {
 	popup := centeredModalFixed(frame, surfaces, dialog.preferredWidth, dialog.preferredHeight, area)
@@ -136,9 +150,28 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 	top += helpRows + 1
 	footerRow := chat.DialogShellLayout(inner, 0).Actions
 	noticeRows := 0
+	noticeTextRows := 0
 	if dialog.notice != nil {
 		count := chat.NewParagraph(chat.RawText(*dialog.notice)).WithWrap(chat.Wrap{Trim: false}).LineCount(inner.Dx())
 		noticeRows = max(min(min(count, math.MaxUint16), max(max(footerRow.Min.Y-top, 0)-2, 0)), 1)
+		// A notice taller than the rows it gets scrolls in place: its last
+		// row is the hidden-lines indicator, so the text takes one row less.
+		noticeTextRows = noticeRows
+		if count > noticeRows {
+			noticeTextRows = max(noticeRows-1, 0)
+			// Never leave a truncated notice with no text row at all: at a
+			// tiny height the indicator alone would scroll forever over
+			// nothing. Take one of the gap rows instead.
+			if noticeTextRows == 0 && footerRow.Min.Y-top >= 2 {
+				noticeRows = 2
+				noticeTextRows = 1
+			}
+		}
+		dialog.noticeMaxScroll = max(count-noticeTextRows, 0)
+		dialog.noticeScroll = min(max(dialog.noticeScroll, 0), dialog.noticeMaxScroll)
+	} else {
+		dialog.noticeMaxScroll = 0
+		dialog.noticeArea = uv.Rectangle{}
 	}
 	band := uv.Rect(inner.Min.X, top, inner.Dx(), max(footerRow.Min.Y-(top+noticeRows), 0))
 	pageActions := dialog.pageActions()
@@ -177,10 +210,19 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 		form.RenderActions(frame, footerRow, dialog.footerActions())
 	}
 	if dialog.notice != nil {
+		noticeRect := uv.Rect(inner.Min.X, max(footerRow.Min.Y-noticeRows, 0), inner.Dx(), noticeRows)
+		dialog.noticeArea = noticeRect
 		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText(*dialog.notice)).WithWrap(chat.Wrap{Trim: false}),
-			uv.Rect(inner.Min.X, max(footerRow.Min.Y-noticeRows, 0), inner.Dx(), noticeRows),
+			chat.NewParagraph(chat.RawText(*dialog.notice)).WithWrap(chat.Wrap{Trim: false}).WithScroll(dialog.noticeScroll, 0),
+			uv.Rect(noticeRect.Min.X, noticeRect.Min.Y, noticeRect.Dx(), noticeTextRows),
 		)
+		if dialog.noticeMaxScroll > 0 {
+			indicate := setupNoticeIndicator(dialog.noticeScroll, dialog.noticeMaxScroll-dialog.noticeScroll)
+			frame.RenderWidget(
+				chat.StyledLine(indicate, chat.Muted()),
+				uv.Rect(noticeRect.Min.X, footerRow.Min.Y-1, noticeRect.Dx(), 1),
+			)
+		}
 	}
 	// Popups draw last, above both the page controls and its action column.
 	if openID, ok := dialog.combo.OpenID(); ok {

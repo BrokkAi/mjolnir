@@ -191,6 +191,7 @@ func (d *SetupDialog) noticeView() setupNoticeView {
 func (d *SetupDialog) expireNotice() {
 	if d.notice == nil {
 		d.noticeAnchor = nil
+		d.noticeScroll = 0
 		return
 	}
 	text := *d.notice
@@ -199,10 +200,20 @@ func (d *SetupDialog) expireNotice() {
 		if !d.noticeAnchor.view.equal(view) {
 			d.notice = nil
 			d.noticeAnchor = nil
+			d.noticeScroll = 0
 		}
 		return
 	}
 	d.noticeAnchor = &NoticeAnchor{text: text, view: view}
+	// A new notice starts at its first line, not wherever the last one was
+	// scrolled to.
+	d.noticeScroll = 0
+}
+
+// scrollNoticeBy moves a taller-than-the-dialog notice by step lines,
+// clamped to what the renderer last computed.
+func (d *SetupDialog) scrollNoticeBy(step int) {
+	d.noticeScroll = min(max(d.noticeScroll+step, 0), d.noticeMaxScroll)
 }
 
 // choicePosition is the index of the draft's value at path among values,
