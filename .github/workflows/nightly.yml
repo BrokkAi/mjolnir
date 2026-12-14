@@ -1,14 +1,14 @@
 name: Nightly
 
 # Nightly and manual runs of the Go build's macOS and Windows lanes
-# (go-macos.yml and go-windows.yml). Check-ins run Linux only; release.yml
-# also runs both lanes for the commit it releases. A failing lane opens or
-# reopens its own tracking issue ("Nightly macOS CI is failing" or "Nightly
-# Windows CI is failing"), and that lane's next passing run closes it. Only
-# the report jobs can write issues. When both lanes pass on a scheduled run,
-# the release job releases the tested commit. A manual run can test one lane
-# alone (`gh workflow run nightly.yml -f lanes=windows`); the other lane is
-# skipped and its tracking issue left as it is.
+# (go-macos.yml and go-windows.yml). Check-ins run go.yml and go-windows.yml;
+# release.yml also runs both lanes for the commit it releases. A failing lane
+# opens or reopens its own tracking issue ("Nightly macOS CI is failing" or
+# "Nightly Windows CI is failing"), and that lane's next passing run closes it.
+# Only the report jobs can write issues. When both lanes pass on a scheduled
+# run, the release job releases the tested commit. A manual run can test one
+# lane alone (`gh workflow run nightly.yml -f lanes=windows`); the other lane
+# is skipped and its tracking issue left as it is.
 
 on:
   schedule:
@@ -131,9 +131,10 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         # Every check-in workflow that must have passed, by file name: the Go
-        # build's own checks, and the checks of everything else a release
-        # uses (scripts, workflows, npm packaging, the web viewer).
-        GATES: go.yml checks.yml
+        # build's checks on Linux and Windows, and the checks of everything
+        # else a release uses (scripts, workflows, npm packaging, the web
+        # viewer).
+        GATES: go.yml go-windows.yml checks.yml
       run: |
         set -euo pipefail
         if git log -1 --format=%B HEAD | grep -Fq '[release-preflight]'; then
