@@ -559,6 +559,59 @@ func (d *DashboardState) handleSetupEvent(event tea.Msg, dialog *SetupDialog) Da
 			}
 		}
 	}
+	// A notice taller than the dialog scrolls in place: PgUp/PgDn/Home/End
+	// move its window, and a wheel step over the notice does the same
+	// without stealing the page's wheel elsewhere. Arrows stay navigation.
+	if dialog.notice != nil && dialog.noticeMaxScroll > 0 && dialog.report == nil &&
+		dialog.managedSetup == nil && dialog.search == nil && dialog.editor == nil && !popupOpen {
+		noticeScroll := func(step int) {
+			dialog.scrollNoticeBy(step)
+			d.lastEventConsumed = true
+			d.mode = ModeSetup{dialog}
+		}
+		if wheel, ok := event.(tea.MouseWheelMsg); ok {
+			mouse := wheel.Mouse()
+			area := dialog.noticeArea
+			if mouse.X >= area.Min.X && mouse.X < area.Max.X && mouse.Y >= area.Min.Y && mouse.Y < area.Max.Y {
+				switch mouse.Button {
+				case tea.MouseWheelDown:
+					noticeScroll(3)
+					return DashboardActionNone{}
+				case tea.MouseWheelUp:
+					noticeScroll(-3)
+					return DashboardActionNone{}
+				}
+			}
+		}
+		if isPress && !fieldFocused && setupKeyMods(press.Key()) == 0 {
+			// At a boundary the key falls through to the form, so paging
+			// a long page still works once the notice is fully shown.
+			switch setupKeyCode(press.Key()) {
+			case tea.KeyPgDown:
+				if dialog.noticeScroll < dialog.noticeMaxScroll {
+					noticeScroll(10)
+					return DashboardActionNone{}
+				}
+			case tea.KeyPgUp:
+				if dialog.noticeScroll > 0 {
+					noticeScroll(-10)
+					return DashboardActionNone{}
+				}
+			case tea.KeyHome:
+				if dialog.noticeScroll > 0 {
+					dialog.noticeScroll = 0
+					noticeScroll(0)
+					return DashboardActionNone{}
+				}
+			case tea.KeyEnd:
+				if dialog.noticeScroll < dialog.noticeMaxScroll {
+					dialog.noticeScroll = dialog.noticeMaxScroll
+					noticeScroll(0)
+					return DashboardActionNone{}
+				}
+			}
+		}
+	}
 	var shortcut chat.Interaction[SetupControl]
 	if isPress && !dialog.form.ConfirmationOpen() {
 		key := press.Key()

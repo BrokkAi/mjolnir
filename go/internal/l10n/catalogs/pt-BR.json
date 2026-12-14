@@ -474,6 +474,7 @@
       "one": "%d VM",
       "other": "%d VMs"
     },
+    "%d above · %d below · PgUp/PgDn scroll": "%d acima · %d abaixo · PgUp/PgDn rolar",
     "%d attached client": {
       "one": "%d cliente conectado",
       "other": "%d clientes conectados"
@@ -547,6 +548,10 @@
       "one": "%d arquivo de índice temporário remanescente",
       "other": "%d arquivos de índice temporários remanescentes"
     },
+    "%d line above · PgUp scrolls": {
+      "one": "%d linha acima · PgUp rolar",
+      "other": "%d linhas acima · PgUp rolar"
+    },
     "%d match": {
       "one": "%d resultado",
       "other": "%d resultados"
@@ -564,6 +569,10 @@
       "other": "%d modelos anunciados, todos oferecidos."
     },
     "%d more": "mais %d",
+    "%d more line below · PgDn scrolls": {
+      "one": "%d linha mais abaixo · PgDn rolar",
+      "other": "%d linhas mais abaixo · PgDn rolar"
+    },
     "%d mount": {
       "one": "%d montagem",
       "other": "%d montagens"
