@@ -5,6 +5,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -335,4 +336,153 @@ func TestHomeAliasesContendWithoutReplacingAuthSymlinks(t *testing.T) {
 			t.Fatal("the link stays")
 		}
 	}
+}
+
+// codexLoginAt is a Codex login whose access and refresh tokens are named after
+// refresh, last refreshed at lastRefresh.
+func codexLoginAt(refresh, lastRefresh string) []byte {
+	return []byte(fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":"access-%s","refresh_token":%q},"last_refresh":%q}`,
+		refresh, refresh, lastRefresh))
+}
+
+// holdCodexCommitLock takes the commit lock beside the Codex login at path, the
+// way a native Codex commit does, and returns the function that gives it up.
+func holdCodexCommitLock(t *testing.T, path string) func() {
+	t.Helper()
+	file, err := openLockFile(filepath.Join(filepath.Dir(path), "auth.json.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, err := tryLockFile(file)
+	if err != nil || !locked {
+		_ = file.Close()
+		t.Fatalf("take the commit lock: locked=%v err=%v", locked, err)
+	}
+	return NewFileLock(file).Drop
+}
+
+// assertCommitLockFree fails when a holder still has the commit lock beside path.
+func assertCommitLockFree(t *testing.T, path string) {
+	t.Helper()
+	file, err := openLockFile(filepath.Join(filepath.Dir(path), "auth.json.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, err := tryLockFile(file)
+	if err != nil || !locked {
+		_ = file.Close()
+		t.Fatalf("the commit lock is still held: locked=%v err=%v", locked, err)
+	}
+	NewFileLock(file).Drop()
+}
+
+// assertNoStagedLogin fails when a staged replacement of the login is left
+// beside path.
+func assertNoStagedLogin(t *testing.T, path string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".auth.json.") && strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("a staged login was left behind: %s", entry.Name())
+		}
+	}
+}
+
+// A native Codex commit that lands while an adopt waits for the commit lock is
+// kept: the adopt decides on the login as it is under the lock. Before Mjolnir
+// took the lock, the adopt read the older login, wrote the adopted copy over the
+// native commit, and dropped the refresh token the provider still accepts
+// (#1839).
+func TestCodexCommitLockKeepsANativeCommitThatLandsDuringAnAdopt(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "auth.json")
+	older := codexLoginAt("a", "2026-01-01T00:00:00Z")
+	adopted := codexLoginAt("b", "2026-01-02T00:00:00Z")
+	committed := codexLoginAt("c", "2026-01-03T00:00:00Z")
+	if err := os.WriteFile(path, older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release := holdCodexCommitLock(t, path)
+
+	type outcome struct {
+		install CredentialInstall
+		err     error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		install, err := InstallCredentialsIfNewer(ctx, HarnessKindCodex, path, adopted)
+		done <- outcome{install, err}
+	}()
+	// Give the adopt time to reach the commit lock. Without the lock it would
+	// read the older login and write the adopted one while the native commit
+	// is still in progress.
+	time.Sleep(100 * time.Millisecond)
+	if body, err := os.ReadFile(path); err != nil || string(body) != string(older) {
+		t.Fatalf("the login changed while the native commit held its lock: %s, %v", body, err)
+	}
+	// The native commit, under its own lock: the provider refreshed the grant.
+	if err := AtomicWrite(path, committed); err != nil {
+		t.Fatal(err)
+	}
+	release()
+
+	var got outcome
+	select {
+	case got = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the adopt did not finish after the commit lock was released")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if got.install.Installed {
+		t.Fatal("the adopt replaced the native commit")
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != string(committed) {
+		t.Fatalf("the login is %s, want the native commit", body)
+	}
+	if !got.install.Snapshot.Equal(CredentialSnapshotOf(HarnessKindCodex, committed)) {
+		t.Fatal("the adopt reports a login other than the one on disk")
+	}
+	assertNoStagedLogin(t, path)
+	assertCommitLockFree(t, path)
+}
+
+// A native commit that holds the lock past the adopt's bound fails the adopt
+// with an error and changes nothing. The adopt releases what it took, so the
+// native commit can still finish.
+func TestCodexCommitLockStuckHolderFailsTheAdoptAndLeavesTheLogin(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "auth.json")
+	older := codexLoginAt("a", "2026-01-01T00:00:00Z")
+	if err := os.WriteFile(path, older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release := holdCodexCommitLock(t, path)
+	commit := NativeLockingCommitOnly{
+		Lock: filepath.Join(filepath.Dir(path), "auth.json.lock"),
+		Wait: 150 * time.Millisecond,
+	}
+	_, err := commitCredentialFile(ctx, HarnessKindCodex, path, codexLoginAt("b", "2026-01-02T00:00:00Z"), commit,
+		func(CredentialSnapshot, []byte) bool { return true })
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("error %v, want a timeout waiting for the commit lock", err)
+	}
+	release()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != string(older) {
+		t.Fatalf("the login is %s after a failed adopt", body)
+	}
+	assertNoStagedLogin(t, path)
+	assertCommitLockFree(t, path)
 }

@@ -154,8 +154,8 @@ var rmMutantNames = [...]string{
 func (m rmMutant) String() string { return rmMutantNames[m] }
 
 // rmCommitLock is whether Mjolnir also takes the harness's own commit lock
-// (Codex's `auth.json.lock`), and for how long. Production takes none, and
-// rmCommitLockLocal is guidance for a design not taken (#1839): the property
+// (Codex's `auth.json.lock`), and for how long. Production takes it wherever
+// the lock table names one (rmCommitLockOf, #1839). The property
 // commit_lock_is_never_held_across_io and its mutants say what such a hold
 // must never include (another process's reply, a queue for a blocking
 // thread, a flush), because Codex gives up on its commit after 5 s and drops
@@ -163,6 +163,8 @@ func (m rmMutant) String() string { return rmMutantNames[m] }
 type rmCommitLock int
 
 const (
+	// rmCommitLockNotTaken: Mjolnir's writes take no commit lock. Production has
+	// this for Kimi, Muse and Claude, whose lost update is a known defect.
 	rmCommitLockNotTaken rmCommitLock = iota
 	// rmCommitLockLocal: one read-compare-write of the stored file.
 	rmCommitLockLocal
@@ -822,11 +824,12 @@ func rmScenario(kind HarnessKind, mutant rmMutant, actions func(*rmBudget)) rmLo
 	// so no scenario or test can turn one off.
 	budget := rmFaults()
 	actions(&budget)
+	env := rmNewEnv(kind, mutant)
 	model := rmLogin{
 		mutant:     mutant,
-		env:        rmNewEnv(kind, mutant),
+		env:        env,
 		enabled:    true,
-		commitLock: rmCommitLockNotTaken,
+		commitLock: rmCommitLockOf(env.native),
 		budget:     budget,
 		cache: &rmCache{
 			outcome:   map[rmOutcomeKey]bool{},
@@ -1156,8 +1159,17 @@ func (m rmLogin) harnessDue(w *rmWorld, grant rmGrant) bool {
 
 func rmLiveCopy(w *rmWorld) bool { return w.copy.ok }
 
-// withCommitLock is the same model with the design not taken: Mjolnir takes
-// the harness's commit lock around its install.
+// rmCommitLockOf is the commit lock Mjolnir's writes take for a slot, as the
+// production lock table names it: the harness's own commit lock where
+// NativeLockingCommitOnly records one (Codex, #1839), none otherwise.
+func rmCommitLockOf(native NativeLocking) rmCommitLock {
+	if _, only := native.(NativeLockingCommitOnly); only {
+		return rmCommitLockLocal
+	}
+	return rmCommitLockNotTaken
+}
+
+// withCommitLock is the same model with the commit lock set explicitly.
 func (m rmLogin) withCommitLock(lock rmCommitLock) rmLogin {
 	m.commitLock = lock
 	return m
@@ -3205,27 +3217,18 @@ func TestLoginRefreshMachineKnownDefectAnAccountSwitchIsUndoneByARefreshedCopy(t
 // person's own `login` writes outside every lock Mjolnir takes, so it can land
 // between, and the pull writes the old copy over the new login. The window is
 // microseconds. Known limit for every harness whose login takes no lock
-// Mjolnir holds: Codex (its commit lock, `auth.json.lock`, is not taken, see
-// #1839), Kimi, Muse and Claude.
-//
-// Taking Codex's commit lock closes it in the model, and a hold that queues,
-// flushes or waits on another process loses grants instead; see
-// TestLoginRefreshMachineCommitLockGuidance.
+// Mjolnir holds: Kimi, Muse and Claude, of which this test checks Kimi and
+// Muse. Codex is closed: Mjolnir holds its commit lock, `auth.json.lock`,
+// across each read, comparison and rename (#1839), so the model finds no lost
+// update for it. The hold's rule is commit_lock_is_never_held_across_io: a hold
+// that queues, flushes or waits on another process loses grants instead (its
+// mutants).
 func TestLoginRefreshMachineKnownDefectAnAdoptOverwritesALoginWrittenDuringIt(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []HarnessKind{HarnessKindCodex, HarnessKindKimi, HarnessKindMuse} {
+	for _, kind := range []HarnessKind{HarnessKindKimi, HarnessKindMuse} {
 		rmFinds(t, "switch", rmSwitch(kind, rmMutantNone), "canonical_never_regresses")
 	}
-}
-
-// Guidance for a design not taken (#1839): with a short hold of Codex's
-// commit lock the lost update above has no counterexample for Codex, and the
-// property that the hold covers no I/O, queue or flush is what a later attempt
-// must keep (its mutants are in rmMutants()).
-func TestLoginRefreshMachineCommitLockGuidance(t *testing.T) {
-	t.Parallel()
-	rmRun(t, rmSwitch(HarnessKindCodex, rmMutantNone).withCommitLock(rmCommitLockLocal)).
-		AssertNoDiscovery(t, "canonical_never_regresses")
+	rmRun(t, rmSwitch(HarnessKindCodex, rmMutantNone)).AssertNoDiscovery(t, "canonical_never_regresses")
 }
 
 // A renewal writes its new login without comparing it with what the file
@@ -3359,15 +3362,6 @@ func TestLoginRefreshMachineCommitLockHeldAcrossIoLosesAGrant(t *testing.T) {
 
 // -- coverage of the catalogue -----------------------------------------------
 
-// rmGuidance: properties that guide a design not taken. They are vacuous in
-// every scenario, because nothing takes Codex's commit lock, and are
-// exercised only by the scenarios that set rmCommitLockLocal explicitly.
-var rmGuidance = [][2]string{{
-	"commit_lock_is_never_held_across_io",
-	"guidance for a design not taken (#1839): a hold of Codex's auth.json.lock must cover one " +
-		"read, comparison and rename, and no reply, queue or flush",
-}}
-
 // rmNoMutant: the properties each mutant, a known defect or a reason covers.
 var rmNoMutant = [][2]string{{
 	"canonical_stays_on_the_signed_in_account",
@@ -3394,8 +3388,8 @@ func TestLoginRefreshMachineEveryPropertyHasAMutantOrAReason(t *testing.T) {
 			continue
 		}
 		name := property.Name
-		if !cuContains(covered, name) && !listed(rmNoMutant, name) && !listed(rmGuidance, name) {
-			t.Errorf("property %s has no mutant, listed reason or guidance note", name)
+		if !cuContains(covered, name) && !listed(rmNoMutant, name) {
+			t.Errorf("property %s has no mutant or listed reason", name)
 		}
 	}
 }
