@@ -2625,7 +2625,7 @@ func migrateTokenizer(conn store.Queryer) error {
 // hits for agent history; the resume list requires conversational matches.
 // userOnly restricts message matches to the user's own messages.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
-func QueryRows(query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool) ([]client.WikiRow, error) {
+func QueryRows(query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool) ([]client.WikiRow, error) {
 	limit = min(max(limit, 1), MaxWikiLimit)
 	connection, err := readableIndex()
 	if err != nil {
@@ -2645,7 +2645,7 @@ func QueryRows(query string, limit int, live map[string]struct{}, includeToolMat
 	cache := mjimport.NativeScanCacheShared()
 	// Rows skipped as unclassifiable are logged by the visibility; the
 	// listing itself has no place to carry notices.
-	return queryRowsFrom(connection, query, limit, live, includeToolMatches, userOnly, newQueryVisibility(&ownership, cache))
+	return queryRowsFrom(connection, query, limit, live, includeToolMatches, userOnly, recent, newQueryVisibility(&ownership, cache))
 }
 
 // MjolnirSessionIDs is the session ids SessionWiki has indexed under
@@ -2705,7 +2705,7 @@ func readSnapshot(conn store.Queryer) (store.Queryer, func(), error) {
 	}, nil
 }
 
-func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool, visibility *queryVisibility) ([]client.WikiRow, error) {
+func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, visibility *queryVisibility) ([]client.WikiRow, error) {
 	conn, release, err := readSnapshot(conn)
 	if err != nil {
 		return nil, err
@@ -2742,13 +2742,13 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	// session grouping. Native-child filtering still happens here, so
 	// over-fetch to keep children ranked first from shortening a page.
 	searchLimit := MaxWikiLimit
-	// One representative message per session, best rank first. The snippet is
-	// built later, only for the sessions that make the page, because building
-	// it for every duplicate message in the ranked scan is the expensive part.
+	// One representative message per session, in rank or activity order. The
+	// snippet is built later, only for the sessions that make the page, because
+	// building it for every duplicate message is the expensive part.
 	var hits []searchCandidate
 	var matchExpression *string
 	if fts, ok := compileFTSMatch(parseQuery(query).groups); ok {
-		candidates, err := searchCandidates(conn, fts, includeToolMatches, userOnly, searchLimit)
+		candidates, err := searchCandidates(conn, fts, includeToolMatches, userOnly, recent, searchLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -2828,28 +2828,39 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	return rows, nil
 }
 
-// searchCandidate is the best-ranked message of one session for a search.
+// searchCandidate is one session's representative message for a search.
 type searchCandidate struct {
 	messageID int64
 	row       brokksessionwiki.SessionRow
 }
 
-// searchCandidates is one representative message per session in rank order,
-// at most limit of them. userOnly keeps only the user's own messages.
-func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, userOnly bool, limit int) ([]searchCandidate, error) {
-	statement, err := conn.Prepare(`SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.msg_count, f.kind, f.archived_at IS NOT NULL
+// searchCandidates is one representative message per session, at most limit
+// of them, in rank order or session activity order. userOnly keeps only the
+// user's own messages.
+func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, userOnly bool, recent bool, limit int) ([]searchCandidate, error) {
+	query := `SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.ended, f.msg_count, f.kind, f.archived_at IS NOT NULL
              FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
              JOIN files f ON f.session_id = m.session_id
-             WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) AND (?3 = 0 OR m.role = 'user') ORDER BY rank`)
+             WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) AND (?3 = 0 OR m.role = 'user') ORDER BY rank`
+	args := []any{fts, int64(0), sqlFlag(userOnly)}
+	if includeToolMatches {
+		args[1] = int64(1)
+	}
+	if recent {
+		query = `SELECT MAX(m.id), f.session_id, f.tool, f.path, f.project, f.title, f.started, f.ended, f.msg_count, f.kind, f.archived_at IS NOT NULL
+             FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
+             JOIN files f ON f.session_id = m.session_id
+             WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) AND (?3 = 0 OR m.role = 'user')
+             GROUP BY f.session_id
+             ORDER BY COALESCE(f.ended, f.started) DESC, f.session_id LIMIT ?4`
+		args = append(args, limit)
+	}
+	statement, err := conn.Prepare(query)
 	if err != nil {
 		return nil, err
 	}
 	defer statement.Close()
-	includeTools := int64(0)
-	if includeToolMatches {
-		includeTools = 1
-	}
-	rows, err := statement.Query(fts, includeTools, sqlFlag(userOnly))
+	rows, err := statement.Query(args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2859,7 +2870,7 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 	for rows.Next() {
 		var candidate searchCandidate
 		row := &candidate.row
-		if err := rows.Scan(&candidate.messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
+		if err := rows.Scan(&candidate.messageID, &row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
 			return nil, err
 		}
 		if _, duplicate := seen[row.SessionID]; duplicate {
@@ -2877,18 +2888,12 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 	return hits, nil
 }
 
-// textSearchMessageLimit is how many matching message rows from live sessions
-// one text search reads before it stops. The limit applies before Go chooses
-// each session's best score, so a common enough term can miss a live session
-// whose matches sit past it; the person narrows the query.
-const textSearchMessageLimit int64 = 20_000
-
 // SessionTextMatches is the live Mjolnir sessions whose user or agent
 // messages contain every query term, ignoring case; quotes group phrases.
-// Matches are best match first, by each session's best-ranked message. User
-// matches take precedence over agent matches when classifying a session. Tool
-// messages never match. Runs SQLite work, so callers on an event loop run it
-// as blocking work.
+// Matches are best match first, by each session's best-ranked message across
+// every matching live message. User matches take precedence over agent matches
+// when classifying a session. Tool messages never match. Runs SQLite work, so
+// callers on an event loop run it as blocking work.
 func SessionTextMatches(query string, live map[string]struct{}, userOnly bool) ([]client.SessionTextMatch, error) {
 	query = strings.TrimSpace(query)
 	if query == "" || len(live) == 0 {
@@ -2932,13 +2937,13 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 	statement, err := conn.Prepare(`SELECT f.session_id, f.path, m.role, f.kind, bm25(msgs)
          FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
          JOIN files f ON f.session_id = m.session_id
-         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') AND (?4 = 0 OR m.role = 'user')
-           AND m.session_id IN (SELECT value FROM json_each(?5)) LIMIT ?3`)
+         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') AND (?3 = 0 OR m.role = 'user')
+           AND m.session_id IN (SELECT value FROM json_each(?4))`)
 	if err != nil {
 		return nil, err
 	}
 	defer statement.Close()
-	result, err := statement.Query(fulltext, mjolnirTool, textSearchMessageLimit, sqlFlag(userOnly), string(liveIDs))
+	result, err := statement.Query(fulltext, mjolnirTool, sqlFlag(userOnly), string(liveIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -3058,7 +3063,7 @@ func idLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, er
 // query, ignoring case.
 func namedLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow, error) {
 	needle := strToLowercase(query)
-	statement, err := conn.Prepare(fmt.Sprintf(`SELECT session_id, tool, path, project, title, started, msg_count, kind,
+	statement, err := conn.Prepare(fmt.Sprintf(`SELECT session_id, tool, path, project, title, started, ended, msg_count, kind,
                 archived_at IS NOT NULL
          FROM files ORDER BY started DESC LIMIT %d`, nameScanLimit))
 	if err != nil {
@@ -3073,7 +3078,7 @@ func namedLike(conn store.Queryer, query string) ([]brokksessionwiki.SessionRow,
 	var named []brokksessionwiki.SessionRow
 	for result.Next() {
 		var row brokksessionwiki.SessionRow
-		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
+		if err := result.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &row.Started, &row.Ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
 			return nil, fmt.Errorf("read recent SessionWiki metadata: %w", err)
 		}
 		if strings.Contains(strToLowercase(row.Title), needle) || strings.Contains(strToLowercase(row.Project), needle) {
@@ -3811,6 +3816,7 @@ func wikiRow(row brokksessionwiki.SessionRow, snippet *string, live map[string]s
 		Project:      row.Project,
 		Title:        row.Title,
 		Started:      row.Started,
+		Ended:        row.Ended,
 		Msgs:         row.MsgCount,
 		Preview:      row.Preview,
 		Archived:     row.Archived,

@@ -478,6 +478,7 @@ type WikiRow struct {
 	Project string  `json:"project"`
 	Title   string  `json:"title"`
 	Started *string `json:"started"`
+	Ended   *string `json:"ended"`
 	Msgs    int64   `json:"msgs"`
 	Preview *string `json:"preview"`
 	// Archived: the tool deleted its own copy and the history index kept the

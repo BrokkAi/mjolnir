@@ -124,7 +124,8 @@ empty tab message: "No matches here · 1 on Import"
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
-history sort action: None
+history sort action: SearchArchivedSessions { request_id: 2, query: "the phrase", user_only: false, most_recent: true }
+history sort started a new search: true
 === history search most recent (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
@@ -166,7 +167,6 @@ history sort action: None
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
-history sort kept search request: true
 === preview opens at first matching passage (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │

@@ -1209,9 +1209,13 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			title = hit.ID
 		}
 		var lastActivityMs int64
-		if hit.Started != nil {
-			if started, ok := timestampMs(*hit.Started); ok {
-				lastActivityMs = started
+		lastActive := hit.Ended
+		if lastActive == nil {
+			lastActive = hit.Started
+		}
+		if lastActive != nil {
+			if ended, ok := timestampMs(*lastActive); ok {
+				lastActivityMs = ended
 			}
 		}
 		id, place := hit.ID, rank
@@ -2236,23 +2240,23 @@ func (d *DashboardState) stepPreviewHit(step int) bool {
 	return d.focusPreviewHit(next)
 }
 
-// wikiSearchAction asks for a new search after the query changed. The
+// wikiSearchAction asks for a new search after its inputs changed. The
 // debounce and the dropping of stale answers live with the request id, not
 // with a timer here.
 func (d *DashboardState) wikiSearchAction() DashboardAction {
-	requestID, query, userOnly, ok := d.NextWikiSearch()
+	requestID, query, userOnly, mostRecent, ok := d.NextWikiSearch()
 	if !ok {
 		return DashboardActionNone{}
 	}
-	return DashboardActionSearchArchivedSessions{RequestID: requestID, Query: query, UserOnly: userOnly}
+	return DashboardActionSearchArchivedSessions{RequestID: requestID, Query: query, UserOnly: userOnly, MostRecent: mostRecent}
 }
 
 // NextWikiSearch claims the next search request id for the open dialog, with
 // the query it should run. ok is false when no dialog is open.
-func (d *DashboardState) NextWikiSearch() (requestID uint64, query string, userOnly bool, ok bool) {
+func (d *DashboardState) NextWikiSearch() (requestID uint64, query string, userOnly bool, mostRecent bool, ok bool) {
 	dialog := resumeDialogMut(&d.mode)
 	if dialog == nil {
-		return 0, "", false, false
+		return 0, "", false, false, false
 	}
 	d.wikiSearchGeneration++
 	dialog.wikiRequestID = d.wikiSearchGeneration
@@ -2263,17 +2267,17 @@ func (d *DashboardState) NextWikiSearch() (requestID uint64, query string, userO
 		dialog.liveSearch = LiveSearchStatePending{}
 	}
 	dialog.wiki = nil
-	requestID, query, userOnly = dialog.wikiRequestID, dialog.search.String(), dialog.userOnly
+	requestID, query, userOnly, mostRecent = dialog.wikiRequestID, dialog.search.String(), dialog.userOnly, dialog.mostRecent
 	d.RebuildResumeRows()
-	return requestID, query, userOnly, true
+	return requestID, query, userOnly, mostRecent, true
 }
 
 // RefreshWikiSearch refreshes the same query without removing the results
 // under the selection.
-func (d *DashboardState) RefreshWikiSearch() (requestID uint64, query string, userOnly bool, ok bool) {
+func (d *DashboardState) RefreshWikiSearch() (requestID uint64, query string, userOnly bool, mostRecent bool, ok bool) {
 	dialog := resumeDialogMut(&d.mode)
 	if dialog == nil {
-		return 0, "", false, false
+		return 0, "", false, false, false
 	}
 	d.wikiSearchGeneration++
 	dialog.wikiRequestID = d.wikiSearchGeneration
@@ -2287,7 +2291,7 @@ func (d *DashboardState) RefreshWikiSearch() (requestID uint64, query string, us
 	default:
 		dialog.liveSearch = LiveSearchStateRefreshing{Value: map[string]int{}}
 	}
-	return dialog.wikiRequestID, dialog.search.String(), dialog.userOnly, true
+	return dialog.wikiRequestID, dialog.search.String(), dialog.userOnly, dialog.mostRecent, true
 }
 
 // resyncResumeSelection keeps rowIndex pointed at the selected row after the
@@ -2736,12 +2740,10 @@ func (d *DashboardState) handleResumeDialogEvent(event tea.Msg) DashboardAction 
 				return DashboardActionCopyNativeSessionId{NativeSessionID: row.key.ID}
 			}
 		case ResumeFocusSort:
-			// Sorting reuses both search answers; unlike the checkbox, it
-			// must not start another search.
 			dialog.mostRecent = !dialog.mostRecent
-			d.RebuildResumeRows()
+			action := d.wikiSearchAction()
 			d.selectResumeRow(0)
-			return DashboardActionNone{}
+			return action
 		case ResumeFocusUserOnly:
 			// A checkbox reports InteractionToggle, handled above.
 		}
@@ -3047,12 +3049,12 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	} else {
 		chat.TextFieldRender(frame, fieldArea, &dialog.search, &form.Form, ResumeFocusSearch)
 	}
+	sortLabel := dialog.sortLabel()
+	sortWidth := min(chat.RawLine("  "+sortLabel+"  ").Width(), rows[2].Dx())
 	userOnlyLabel := l10n.T("User messages only")
-	userOnlyWidth := min(chat.RawLine(chat.CheckboxMarker(dialog.userOnly)+" "+userOnlyLabel).Width()+2, rows[2].Dx())
+	userOnlyWidth := min(chat.RawLine(chat.CheckboxMarker(dialog.userOnly)+" "+userOnlyLabel).Width()+2, max(rows[2].Dx()-sortWidth, 0))
 	userOnlyArea := uv.Rect(rows[2].Min.X, rows[2].Min.Y, userOnlyWidth, rows[2].Dy())
 	chat.CheckboxRender(frame, userOnlyArea, userOnlyLabel, dialog.userOnly, dialog.searchEnabled(), &form.Form, ResumeFocusUserOnly)
-	sortLabel := dialog.sortLabel()
-	sortWidth := min(chat.RawLine("  "+sortLabel+"  ").Width(), max(rows[2].Dx()-userOnlyWidth, 0))
 	sortArea := uv.Rect(rows[2].Min.X+userOnlyWidth, rows[2].Min.Y, sortWidth, rows[2].Dy())
 	chat.ButtonRender(frame, sortArea, sortLabel, dialog.sortEnabled(), &form.Form, ResumeFocusSort)
 	listRows := dashboard.resumeRows()

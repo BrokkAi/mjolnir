@@ -319,8 +319,34 @@ func (b *wikiFailureBackend) WikiSyncWatch(ctx context.Context, epoch string, af
 	return client.WikiSyncStatus{}, b.answer(ctx, epoch)
 }
 
-func (b *wikiFailureBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
+func (b *wikiFailureBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool) (client.WikiSearchPage, error) {
 	return client.WikiSearchPage{}, b.answer(ctx, query)
+}
+
+type wikiOrderBackend struct {
+	*FakeBackend
+	recent []bool
+}
+
+func (b *wikiOrderBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool) (client.WikiSearchPage, error) {
+	b.recent = append(b.recent, recent)
+	return client.WikiSearchPage{}, nil
+}
+
+func TestWikiSearchOrderIsRankUnlessRecentIsRequested(t *testing.T) {
+	backend := &wikiOrderBackend{FakeBackend: &FakeBackend{}}
+	state := &serverState{upgradeGate: core.NewGate(), subagent: backend, shutdown: context.Background()}
+	app := NewRouter().Route(http.MethodGet, "/wiki/search", wikiSearch).Serve(state)
+	for _, target := range []string{"/wiki/search?q=needle", "/wiki/search?q=needle&order=recent"} {
+		response := httptest.NewRecorder()
+		app.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d: %s", target, response.Code, response.Body.String())
+		}
+	}
+	if !reflect.DeepEqual(backend.recent, []bool{false, true}) {
+		t.Fatalf("recent flags = %v, want [false true]", backend.recent)
+	}
 }
 
 // A client that disconnects during a SessionWiki sync watch or search is not a

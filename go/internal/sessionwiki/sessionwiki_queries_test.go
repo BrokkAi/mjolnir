@@ -190,14 +190,14 @@ func TestListingSessionsWorksWhileTheTokenizerMigratesButSearchingAsksToRetry(t 
 	snapshot := topLevelSnapshot{}
 	cache := mjimport.NewNativeScanCache()
 	visibility := newQueryVisibility(&snapshot, cache)
-	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, true, false, visibility)
+	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, true, false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 {
 		t.Errorf("listed %d rows, want 1", len(rows))
 	}
-	_, err = queryRowsFrom(connection, "listed", 10, map[string]struct{}{}, true, false, visibility)
+	_, err = queryRowsFrom(connection, "listed", 10, map[string]struct{}{}, true, false, false, visibility)
 	if err == nil {
 		t.Fatal("searching while the tokenizer migrates must fail")
 	}
@@ -970,7 +970,7 @@ func TestRoleFilterKeepsAFullPageAfterMoreThan200ToolOnlyHits(t *testing.T) {
 	}
 }
 
-func TestFullTextSearchFillsItsResultLimitAfterSkippingSubAgents(t *testing.T) {
+func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	TagsTestingLock(t)
 	connection := TagsTestingIsolatedIndex(t)
 	defer skipWhileQueryDependenciesUnported(t)
@@ -993,6 +993,35 @@ func TestFullTextSearchFillsItsResultLimitAfterSkippingSubAgents(t *testing.T) {
 	}
 	if !slices.Equal(ids, []string{"main"}) {
 		t.Errorf("ids = %q, want [main]", ids)
+	}
+
+	for _, session := range []struct{ id, text, started, ended string }{
+		{"older-strong", "restic restic restic restic", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"},
+		{"newer-weak", "restic cleanup", "2025-01-01T00:00:00Z", "2026-03-01T00:00:00Z"},
+	} {
+		TagsTestingIndexRow(t, connection, session.id, "codex")
+		queryTestInsertMessage(t, connection, session.id, "user", session.text)
+		if _, err := connection.Exec("UPDATE files SET started = ?2, ended = ?3 WHERE session_id = ?1", session.id, session.started, session.ended); err != nil {
+			t.Fatal(err)
+		}
+	}
+	visibility := newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache())
+	ranked, err := queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, false, false, false, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ranked) != 1 || ranked[0].ID != "older-strong" {
+		t.Fatalf("ranked page = %+v, want the older strong match", ranked)
+	}
+	recent, err := queryRowsFrom(connection, "restic", 1, map[string]struct{}{}, false, false, true, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recent) != 1 || recent[0].ID != "newer-weak" {
+		t.Fatalf("recent page = %+v, want the newer-ended weak match", recent)
+	}
+	if recent[0].Ended == nil || *recent[0].Ended != "2026-03-01T00:00:00Z" {
+		t.Fatalf("recent row ended = %v", recent[0].Ended)
 	}
 }
 
@@ -1198,24 +1227,24 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	rows, err := queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, false, visibility)
+	rows, err := queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, true, visibility)
+	rows, err = queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, true, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "user-said")
 	// Both fixture sessions are titled "an indexed session", which no
 	// message says: a title match alone lists them, but not with the filter.
-	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, false, visibility)
+	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, true, visibility)
+	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, true, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}

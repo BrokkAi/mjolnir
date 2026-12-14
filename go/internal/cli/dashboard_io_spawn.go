@@ -2044,6 +2044,7 @@ func spawnWikiSearch(
 	requestID uint64,
 	query string,
 	userOnly bool,
+	mostRecent bool,
 	delay time.Duration,
 	updates *async.Unbounded[dashboardIoUpdate],
 ) context.CancelFunc {
@@ -2074,7 +2075,7 @@ func spawnWikiSearch(
 		})
 		result, err := supervisedWikiTask(ctx, "searching the session archive", func(ctx context.Context) (client.WikiSearchPage, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.WikiSearchPage, error) {
-				return api.WikiSearch(ctx, query, wikiSearchLimit, userOnly)
+				return api.WikiSearch(ctx, query, wikiSearchLimit, userOnly, mostRecent)
 			})
 		})
 		if ctx.Err() == nil {

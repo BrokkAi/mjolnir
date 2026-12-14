@@ -410,11 +410,11 @@ func (r *RuntimeState) Wiki() *sessionwiki.WikiIndexer {
 
 // Search the user's SessionWiki index, with this daemon's own live
 // sessions marked so a surface can resume them instead of restoring them.
-func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
+func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool) (client.WikiSearchPage, error) {
 	live := r.liveSessionIDs()
 	status := r.wiki.Status()
 	rows, err := blocking(ctx, func() ([]client.WikiRow, error) {
-		return sessionwiki.QueryRows(query, limit, live, false, userOnly)
+		return sessionwiki.QueryRows(query, limit, live, false, userOnly, recent)
 	})
 	if err != nil {
 		return client.WikiSearchPage{}, err

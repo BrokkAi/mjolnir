@@ -101,7 +101,7 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 		}
 	}
 	first := state.Wiki().State().Started
-	pending, err := state.WikiSearch(ctx, "swsyncquokka", 10, false)
+	pending, err := state.WikiSearch(ctx, "swsyncquokka", 10, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	if synced.Successful != next {
 		t.Fatalf("successful = %d, want %d: %+v", synced.Successful, next, synced.Outcome)
 	}
-	page, err := state.WikiSearch(ctx, "swsyncquokka", 10, false)
+	page, err := state.WikiSearch(ctx, "swsyncquokka", 10, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

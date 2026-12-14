@@ -927,7 +927,8 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	if query.Q != nil {
 		text = *query.Q
 	}
-	page, err := backend.WikiSearch(ctx, text, limit, query.UserOnly != nil && *query.UserOnly)
+	recent := query.Order != nil && *query.Order == "recent"
+	page, err := backend.WikiSearch(ctx, text, limit, query.UserOnly != nil && *query.UserOnly, recent)
 	if err != nil {
 		return nil, wikiInternalFailure(ctx, "session history search failed", err)
 	}

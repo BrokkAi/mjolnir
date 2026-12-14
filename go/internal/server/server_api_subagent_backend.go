@@ -259,7 +259,7 @@ type SubagentBackend interface {
 	Bundle(ctx context.Context, sessionID string) (BundleExport, error)
 	WikiSyncRequest() (client.WikiSyncStatus, error)
 	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
-	WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error)
+	WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool) (client.WikiSearchPage, error)
 	// RequestUI publishes a dashboard request (`mj ui`) to the attached
 	// dashboards; the refusal is nil on success.
 	RequestUI(body wiretypes.UiRequestBody) (wiretypes.UiRequestReceipt, wiretypes.UiRequestRefusal)
@@ -569,7 +569,7 @@ func (SubagentBackendDefaults) WikiSyncWatch(ctx context.Context, epoch string, 
 	return client.WikiSyncStatus{}, errors.New("session history sync is unavailable")
 }
 
-func (SubagentBackendDefaults) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
+func (SubagentBackendDefaults) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool) (client.WikiSearchPage, error) {
 	return client.WikiSearchPage{}, errors.New("session history search is unavailable")
 }
 

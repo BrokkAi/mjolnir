@@ -731,10 +731,10 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 focus Live search action: None
-search key m action: SearchArchivedSessions { request_id: 2, query: "m", user_only: false }
-search key a action: SearchArchivedSessions { request_id: 3, query: "ma", user_only: false }
-search key s action: SearchArchivedSessions { request_id: 4, query: "mas", user_only: false }
-search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user_only: false }
+search key m action: SearchArchivedSessions { request_id: 2, query: "m", user_only: false, most_recent: false }
+search key a action: SearchArchivedSessions { request_id: 3, query: "ma", user_only: false, most_recent: false }
+search key s action: SearchArchivedSessions { request_id: 4, query: "mas", user_only: false, most_recent: false }
+search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user_only: false, most_recent: false }
 === Live search result (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ Default  Other                     ≡ ││                                                                              │
@@ -899,7 +899,8 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast", user
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
-Live sort action: None
+Live sort action: SearchArchivedSessions { request_id: 8, query: "needle", user_only: false, most_recent: true }
+Live sort started a new search: true
 === Live search most recent (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
@@ -941,7 +942,37 @@ Live sort action: None
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
-Live sort kept search request: true
+=== Live search most recent narrow Portuguese (60x30) ===
+╭ E                                                      Z ╮
+│ d                                                      ≡ │
+╰──  ╭ × Sessões ─────────────────────────────────────╮  ──╯
+╭ S  │                                                │  ▄ ╮
+│ C  │  Ativas · 3   Suspensas · 0   Importação · 0   │    ▐
+│    │                                                │    ▐
+│he  │ Pesquisa: needle                               │  ──▐
+│    │ ☐ Somente mensagens  Ordenação: mais recente   │  ⋯ ▐
+│    │                                                │    │
+│    │ ╭ ? Sincronizando o índice de sessões… ──────╮ │  ⋯ │
+╰──  │ │  ESPAÇO…   ÚLTIMA…   SESSÃO                │ │  ──╯
+╭ C  │ │default   9 de ag…  ? Needle newest         │ │  ──╮
+│    │ │default   9 de ag…  ? Needle metadata       │ │    │
+│    │ │default   9 de ag…  ? Needle best           │ │    │
+│    │ │                                            │ │    │
+╰──  │ │                                            │ │  ──╯
+╭ N  │ │                                            │ │  ──╮
+│Ne  │ │                                            │ │    │
+│Pr  │ │                                            │ │    │
+╰──  │ │                                            │ │  ──╯
+╭ D  │ │                                            │ │  ▄ ╮
+│    │ ╰────────────────────────────────────────────╯ │  a │
+╰──  │                                                │  ──╯
+╭ P  │                                                │  ▄ ╮
+│AN  │        hel · Publication status unknown        │    │
+│ +  │                                                │    │
+│OP  │   Cancelar     Abrir                           │    │
+│ +  ╰────────────────────────────────────────────────╯    │
+╰──                                                      ──╯
+/ p                                                      eta
 === session index sync progress (140x34) ===
 ╭ Workspa                                                                                                                         ─────────╮
 │ default                                                                                                                                  │

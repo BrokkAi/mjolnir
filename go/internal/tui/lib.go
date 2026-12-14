@@ -741,9 +741,10 @@ type DashboardActionImportSession struct {
 // the resume dialog. Answers can arrive out of order, so the request id
 // decides which one the dialog keeps.
 type DashboardActionSearchArchivedSessions struct {
-	RequestID uint64
-	Query     string
-	UserOnly  bool
+	RequestID  uint64
+	Query      string
+	UserOnly   bool
+	MostRecent bool
 }
 
 // DashboardActionLoadResumeRecord fetches the whole record of the Mjolnir row

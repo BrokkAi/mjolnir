@@ -1034,6 +1034,7 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 			"POST /api/v1/wiki/sync HTTP/1.1",
 			"GET /api/v1/wiki/sync/watch?epoch=original&after=17 HTTP/1.1",
 			"GET /api/v1/wiki/search?q=words&limit=2 HTTP/1.1",
+			"GET /api/v1/wiki/search?q=words&limit=2&order=recent HTTP/1.1",
 			"GET /api/v1/events HTTP/1.1",
 		} {
 			request, err := httpTestReadRequest(initial)
@@ -1054,9 +1055,10 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 	defer cancel()
 	_, syncErr := client.WikiSyncRequest(ctx)
 	_, watchErr := client.WikiSyncWatch(ctx, "original", 17)
-	_, searchErr := client.WikiSearch(ctx, "words", 2, false)
+	_, searchErr := client.WikiSearch(ctx, "words", 2, false, false)
+	_, recentSearchErr := client.WikiSearch(ctx, "words", 2, false, true)
 	_, streamErr := client.GetStream(ctx, "/api/v1/events")
-	for _, err := range []error{syncErr, watchErr, searchErr, streamErr} {
+	for _, err := range []error{syncErr, watchErr, searchErr, recentSearchErr, streamErr} {
 		var failure *HttpApiError
 		if !errors.As(err, &failure) || !failure.IsHandoff() {
 			t.Fatalf("error %v is not a handoff refusal", err)
