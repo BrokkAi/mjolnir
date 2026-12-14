@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -227,9 +226,6 @@ func TestWindowsSuspendPreparesBeforeAdmission(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
-	if runtime.GOOS == "windows" {
-		t.Skip("fake SSH probe uses a POSIX test executable")
-	}
 	workspace, err := store.CreateWorkspace("Windows suspension")
 	if err != nil {
 		t.Fatal(err)
@@ -250,14 +246,10 @@ func TestWindowsSuspendPreparesBeforeAdmission(t *testing.T) {
 	}})
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "ssh-was-called")
-	script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsCleanupPreparationProbe(t, bin, marker)
 	state := testRuntimeStateLoadingTheStore(t)
-	// Parent and workspace invocations carry preparation in context. Exercise
-	// the admitted path with none to ensure it cannot commit a Windows close.
+	// Parent invocations carry preparation in context. Exercise the admitted
+	// path with none to ensure it cannot commit a Windows close.
 	started, err := state.startSuspendSessionOrigin(t.Context(), session.ID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationParent)
 	if err != nil {
 		t.Fatal(err)
@@ -828,9 +820,6 @@ func TestWindowsResumePreparesBeforeAdmission(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
-	if runtime.GOOS == "windows" {
-		t.Skip("fake SSH probe uses a POSIX test executable")
-	}
 	workspace, err := store.CreateWorkspace("Windows resume preparation")
 	if err != nil {
 		t.Fatal(err)
@@ -855,11 +844,7 @@ func TestWindowsResumePreparesBeforeAdmission(t *testing.T) {
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "ssh-was-called")
-	script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsCleanupPreparationProbe(t, bin, marker)
 	state := testRuntimeStateLoadingTheStore(t)
 	err = state.ResumeSession(t.Context(), client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: workspace.ID, ProfileID: session.LastProfile, TargetTemplateID: "winbox"})
 	if err == nil {
@@ -979,11 +964,7 @@ func TestWindowsSuspendPreparationUsesAdmittedParticipants(t *testing.T) {
 	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "ssh-called")
-	script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsCleanupPreparationProbe(t, bin, marker)
 	control := NewLifecycleControl()
 	prepared, err := prepareWindowsSuspendTree(t.Context(), parent.ID, true, &control, &windowsPreparationCache{})
 	if err != nil {

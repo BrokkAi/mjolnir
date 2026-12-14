@@ -709,9 +709,6 @@ func checkSuspendPreparation(ctx context.Context, sessionID string, cascadeOwned
 		}
 		return nil
 	}
-	if len(prepared) != len(current) {
-		return errWindowsCreateDestinationChanged
-	}
 	for id, hosts := range current {
 		entry, found := prepared[id]
 		if !found || !reflect.DeepEqual(entry.hosts, hosts) {
