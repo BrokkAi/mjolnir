@@ -23,7 +23,9 @@ func ShortTempDir(t testing.TB) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.RemoveAll(directory); err != nil {
+		// As t.TempDir's cleanup does: on Windows a program the test ran can
+		// stay locked for a moment after it has exited.
+		if err := RetryWhileBusy(func() error { return os.RemoveAll(directory) }); err != nil {
 			t.Errorf("remove the test's directory: %v", err)
 		}
 	})
