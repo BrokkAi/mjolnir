@@ -14,9 +14,9 @@ import (
 )
 
 func TestWindowsSuspendCommandsNative(t *testing.T) {
-	exe := os.Getenv("MJ_NATIVE_WORKER")
-	if exe == "" {
-		t.Skip("MJ_NATIVE_WORKER is not set")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
 	root := t.TempDir()
 	run := func(input []byte, args ...string) []byte {

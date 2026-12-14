@@ -20,7 +20,11 @@ func TestWindowsWorkerIdentityChild(t *testing.T) {
 		if err != nil {
 			panic(err)
 		}
-		if err := os.WriteFile(filepath.Join(root, "identity"), body, 0600); err != nil {
+		temporary := filepath.Join(root, "identity.tmp")
+		if err := os.WriteFile(temporary, body, 0600); err != nil {
+			panic(err)
+		}
+		if err := replaceFile(temporary, filepath.Join(root, "identity")); err != nil {
 			panic(err)
 		}
 		for {
