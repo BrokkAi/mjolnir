@@ -89,6 +89,28 @@ func TestDirectoryExistsWindowsProbe(t *testing.T) {
 	}
 }
 
+func TestWindowsRecoveryOwnershipUsesPinnedProbe(t *testing.T) {
+	locator := windowsLocator()
+	fixture := &windowsCleanupFixture{output: core.CommandOutput{Stdout: []byte(".local\\share\\hel\\workers\\abc\\ownership.json\r\n")}}
+	markers, err := OperationsFor(locator, fixture).ListWindowsWorkerOwnershipMarkers(&testExecutor{}, `.local\share\hel\workers`)
+	if err != nil || len(markers) != 1 || markers[0] != `.local\share\hel\workers\abc\ownership.json` {
+		t.Fatalf("markers = %q, err = %v", markers, err)
+	}
+	wantList := []string{"windows-probe", "--root", `.local\share\hel\workers`, "--mode", "recovery-markers"}
+	if !reflect.DeepEqual(fixture.args, wantList) {
+		t.Fatalf("list args = %q, want %q", fixture.args, wantList)
+	}
+	fixture.output = core.CommandOutput{Stdout: []byte(`{"version":1}`)}
+	data, err := OperationsFor(locator, fixture).ReadWindowsWorkerOwnership(&testExecutor{}, `.local\share\hel\workers\abc`)
+	if err != nil || string(data) != `{"version":1}` {
+		t.Fatalf("ownership = %q, err = %v", data, err)
+	}
+	wantRead := []string{"windows-probe", "--root", `.local\share\hel\workers\abc`, "--mode", "ownership"}
+	if !reflect.DeepEqual(fixture.args, wantRead) {
+		t.Fatalf("read args = %q, want %q", fixture.args, wantRead)
+	}
+}
+
 func TestWindowsCheckoutGitEncodesUserPath(t *testing.T) {
 	fixture := &windowsCleanupFixture{output: core.CommandOutput{Stdout: []byte("head\n")}}
 	args := []string{"-C", `C:\Projects\100% space`, "rev-parse", "HEAD"}

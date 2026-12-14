@@ -73,6 +73,20 @@ func (r *RuntimeState) ScanRecovery(ctx context.Context, request client.ScanReco
 	})
 }
 
+// PrepareDestroyRecovery checks the destructive confirmation and prepares the
+// cleanup helper for the Windows host of the orphan the destroy will remove.
+// It runs before the destroy admission; DestroyRecovery repeats the checks
+// once admitted.
+func (r *RuntimeState) PrepareDestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error {
+	if err := controller.ValidateRecoveryDestroyConfirmation(request.SessionID, request.Confirmation); err != nil {
+		return err
+	}
+	if err := ensureNoActiveLifecycle(r); err != nil {
+		return err
+	}
+	return prepareOrphanWindowsCleanupUnlessDraining(ctx, request.SessionID, request.TargetID)
+}
+
 // Rust: `RepositoriesOperations::destroy_recovery`.
 func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.DestroyRecoveryRequest) error {
 	if err := ensureNoActiveLifecycle(r); err != nil {

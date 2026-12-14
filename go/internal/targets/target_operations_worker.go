@@ -49,6 +49,61 @@ func (o Operations) WorkerStdinCommand(sessionID, binary, subcommand string, gzi
 	return command, nil
 }
 
+// ListWindowsWorkerOwnershipMarkers lists ownership.json markers under a
+// Windows target's workers root through the pinned read-only helper.
+func (o Operations) ListWindowsWorkerOwnershipMarkers(executor core.CommandExecutor, workersRoot string) ([]string, error) {
+	windows, ok := WindowsTargetOf(o.locator)
+	if !ok {
+		return nil, errors.New("listing worker ownership markers requires a Windows target")
+	}
+	if windows.Local() {
+		return core.WorkerOwnershipMarkers(workersRoot)
+	}
+	output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, []string{
+		"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, workersRoot), "--mode", "recovery-markers",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list worker ownership markers on %v: %w", windows.SSH.Destination, err)
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("list worker ownership markers failed (status %d): %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	}
+	text, err := utf8String(output.Stdout)
+	if err != nil {
+		return nil, fmt.Errorf("the worker ownership marker list is not UTF-8: %w", err)
+	}
+	markers := []string{}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			markers = append(markers, line)
+		}
+	}
+	return markers, nil
+}
+
+// ReadWindowsWorkerOwnership reads a worker root's ownership.json through the
+// pinned read-only helper.
+func (o Operations) ReadWindowsWorkerOwnership(executor core.CommandExecutor, workerRoot string) ([]byte, error) {
+	windows, ok := WindowsTargetOf(o.locator)
+	if !ok {
+		return nil, errors.New("reading worker ownership requires a Windows target")
+	}
+	if windows.Local() {
+		return os.ReadFile(filepath.Join(workerRoot, "ownership.json"))
+	}
+	output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, []string{
+		"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, workerRoot), "--mode", "ownership",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read worker ownership on %v: %w", windows.SSH.Destination, err)
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("read worker ownership failed (status %d): %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	}
+	return output.Stdout, nil
+}
+
 // DirectoryExists checks a target directory without installing a helper.
 func (o Operations) DirectoryExists(executor core.CommandExecutor, sessionID, directory string) (bool, error) {
 	if windows, ok := WindowsTargetOf(o.locator); ok {
