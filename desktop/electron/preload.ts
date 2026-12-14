@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld('mjDesktop', {
   getDesktopPrefs: () => ipcRenderer.invoke('mj:prefs-get'),
   setDesktopPrefs: (patch: Partial<DesktopPrefs>) => ipcRenderer.invoke('mj:prefs-set', patch),
   onDesktopPrefs: (listener: (prefs: DesktopPrefs) => void) => listen('mj:prefs-changed', listener),
-  onPowerEvent: (listener: (event: 'resume' | 'lock-screen') => void) => listen('mj:power-event', listener),
+  onResume: (listener: () => void) => listen('mj:resume', listener),
   appVersion: ipcRenderer.sendSync('mj:version') as string,
   state: () => ipcRenderer.invoke('mj:state'),
   stateNow: () => ipcRenderer.invoke('mj:state-now'),

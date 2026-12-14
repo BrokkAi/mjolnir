@@ -101,23 +101,29 @@ describe('ViewerEventStream.reconnectNow', () => {
     expect(TestEventSource.instances).toHaveLength(1);
   });
 
-  it.each(['hidden', 'offline'] as const)('closes the stale source and waits when %s', condition => {
+  it('reconnects immediately while hidden so minimized desktop windows keep receiving alerts', () => {
     stream.start();
     const previous = TestEventSource.instances[0];
-    if (condition === 'hidden') visible = false;
-    else online = false;
+    visible = false;
+    cursor = { incarnation: 'inc', sequence: 4 };
+
+    stream.reconnectNow();
+    expect(previous.closed).toBe(true);
+    expect(TestEventSource.instances).toHaveLength(2);
+    expect(TestEventSource.instances[1].url).toContain('since=inc%3A4');
+  });
+
+  it('closes the stale source and waits when offline', () => {
+    stream.start();
+    const previous = TestEventSource.instances[0];
+    online = false;
 
     stream.reconnectNow();
     expect(previous.closed).toBe(true);
     expect(TestEventSource.instances).toHaveLength(1);
 
-    if (condition === 'hidden') {
-      visible = true;
-      document.dispatchEvent(new Event('visibilitychange'));
-    } else {
-      online = true;
-      window.dispatchEvent(new Event('online'));
-    }
+    online = true;
+    window.dispatchEvent(new Event('online'));
 
     expect(TestEventSource.instances).toHaveLength(2);
     expect(TestEventSource.instances[1].url).toContain('since=inc%3A1');

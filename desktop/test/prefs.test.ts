@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_DESKTOP_PREFS, DesktopPrefsStore, normalizeDesktopPrefs, patchDesktopPrefs } from '../electron/prefs.ts';
@@ -29,12 +29,27 @@ test('concurrent updates retain both values and persist privately', async () => 
     const store = new DesktopPrefsStore(path);
     const first = store.update({ showTray: false });
     const second = store.update({ afkOnLock: true });
-    assert.equal(store.get().afkOnLock, true);
+    assert.deepEqual(store.get(), DEFAULT_DESKTOP_PREFS);
     assert.equal((await first).afkOnLock, false);
     assert.deepEqual(await second, { ...DEFAULT_DESKTOP_PREFS, showTray: false, afkOnLock: true });
     assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), store.get());
     assert.equal((await stat(path)).mode & 0o777, 0o600);
     const copy = store.get(); copy.showTray = true;
     assert.equal(store.get().showTray, false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('failed save leaves committed state unchanged and later updates recover', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'prefs-'));
+  try {
+    const path = join(dir, 'prefs.json');
+    await mkdir(path);
+    const store = new DesktopPrefsStore(path);
+    await assert.rejects(store.update({ showTray: false }));
+    assert.deepEqual(store.get(), DEFAULT_DESKTOP_PREFS);
+    assert.deepEqual(await readdir(dir), ['prefs.json']);
+    await rm(path, { recursive: true });
+    await store.update({ afkOnLock: true });
+    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { ...DEFAULT_DESKTOP_PREFS, afkOnLock: true });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

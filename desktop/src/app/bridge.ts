@@ -50,7 +50,7 @@ export interface DesktopBridge {
   getDesktopPrefs(): Promise<DesktopPrefs>;
   setDesktopPrefs(patch: Partial<DesktopPrefs>): Promise<DesktopPrefs>;
   onDesktopPrefs(listener: (prefs: DesktopPrefs) => void): () => void;
-  onPowerEvent(listener: (event: 'resume' | 'lock-screen') => void): () => void;
+  onResume(listener: () => void): () => void;
   platform: 'darwin' | 'win32' | 'linux';
   appVersion: string;
   /** The connection state once any discovery in flight has finished. */

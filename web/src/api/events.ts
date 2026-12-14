@@ -112,11 +112,9 @@ export class ViewerEventStream {
     this.clearTimer();
     this.closeSource();
     this.delay = MIN_BACKOFF_MS;
-    const online = this.env.isOnline();
-    const visible = this.env.isVisible();
-    if (!online || !visible) {
+    if (!this.env.isOnline()) {
       this.owed = { fresh };
-      this.setStatus(!online ? 'offline' : 'paused');
+      this.setStatus('offline');
       return;
     }
     this.connect(fresh);
@@ -138,7 +136,7 @@ export class ViewerEventStream {
     this.source = undefined;
     const listeners = this.sourceListeners;
     this.sourceListeners = undefined;
-    if (source && listeners?.source === source) {
+    if (source && listeners?.source === source && typeof source.removeEventListener === 'function') {
       source.removeEventListener('open', listeners.open);
       source.removeEventListener('runtime', listeners.runtime);
       source.removeEventListener('error', listeners.error);

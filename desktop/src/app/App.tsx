@@ -14,7 +14,7 @@ import { DICTATE_EVENT } from '@/features/conversation/dictation';
 import { operatorAwayShown, useOperatorActivity } from '@/features/notifications/operatorPresence';
 import { AUTO, configureLanguage, t, tf, useLanguage } from '@/l10n';
 import { AwayScreen, goAfk } from './Away';
-import { bridge, type ConnectionState, type DesktopPrefs } from './bridge';
+import { bridge, type ConnectionState } from './bridge';
 import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, TitleBar } from './Chrome';
 import { Conversation, useSplitConversation } from './Conversation';
 import { openNewSession } from './newSession';
@@ -456,22 +456,12 @@ function useDesktopThemeSync(): void {
 }
 
 function usePowerEvents(): void {
-  const prefsRef = useRef<DesktopPrefs | null>(null);
   useEffect(() => {
     if (!bridge) return;
-    let active = true;
-    let changed = false;
-    const offPrefs = bridge.onDesktopPrefs(prefs => { changed = true; prefsRef.current = prefs; });
-    void bridge.getDesktopPrefs().then(prefs => { if (active && !changed) prefsRef.current = prefs; }).catch((error: unknown) => console.error('Could not load desktop preferences:', error));
-    const offPower = bridge.onPowerEvent(event => {
-      if (event === 'resume') {
-        useSessionStore.getState().reconnectAfterResume();
-        notifyTerminalsResume();
-      } else if (prefsRef.current?.afkOnLock && useSessionStore.getState().meta !== null && !operatorAwayShown()) {
-        goAfk();
-      }
+    return bridge.onResume(() => {
+      useSessionStore.getState().reconnectAfterResume();
+      notifyTerminalsResume();
     });
-    return () => { active = false; offPrefs(); offPower(); };
   }, []);
 }
 

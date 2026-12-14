@@ -45,21 +45,21 @@ export class DesktopPrefsStore {
   get(): DesktopPrefs { return { ...this.state }; }
 
   async update(patch: unknown): Promise<DesktopPrefs> {
-    this.state = patchDesktopPrefs(this.state, patch);
-    const snapshot = this.get();
-    const write = this.writes.catch(() => {}).then(async () => {
+    const write = this.writes.then(async () => {
+      const next = patchDesktopPrefs(this.state, patch);
       await mkdir(dirname(this.filePath), { recursive: true });
       const temp = `${this.filePath}.${randomUUID()}.tmp`;
       try {
-        await writeFile(temp, JSON.stringify(snapshot, null, 2), { mode: 0o600 });
+        await writeFile(temp, JSON.stringify(next, null, 2), { mode: 0o600 });
         await rename(temp, this.filePath);
       } catch (error) {
         await unlink(temp).catch(() => undefined);
         throw error;
       }
+      this.state = next;
+      return { ...next };
     });
-    this.writes = write;
-    await write;
-    return snapshot;
+    this.writes = write.then(() => undefined, () => undefined);
+    return write;
   }
 }

@@ -26,7 +26,21 @@ const windowState = new WindowStateStore(join(app.getPath('userData'), 'window-s
 const desktopPrefs = new DesktopPrefsStore(join(app.getPath('userData'), 'desktop-prefs.json'));
 const crashRecovery = new CrashRecoveryTracker();
 let quitting = false;
-app.on('before-quit', () => { quitting = true; windowState.flushSync(); });
+let flushedBeforeQuit = false;
+app.on('before-quit', event => {
+  quitting = true;
+  if (flushedBeforeQuit || !windowState.hasPendingWork()) return;
+  event.preventDefault();
+  flushedBeforeQuit = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  void Promise.race([
+    windowState.flush(),
+    new Promise<void>(resolve => { timer = setTimeout(resolve, 1500); }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+    app.quit();
+  });
+});
 const rendererRoot = join(__dirname, '..', 'dist');
 
 // Must run before the app is ready. `standard` gives the scheme real origins
@@ -376,7 +390,7 @@ function createWindow(): void {
   const bounds = resolveInitialBounds(windowState.get().bounds, ordered);
   const created = new BrowserWindow({
     ...bounds,
-    minWidth: 900, minHeight: 600, show: false,
+    show: false,
     backgroundColor: appearance.backgroundColor,
     title: 'Mjolnir',
     ...(process.platform === 'darwin'
@@ -404,7 +418,7 @@ function createWindow(): void {
   created.on('resize', recordBounds);
   created.on('maximize', () => windowState.update({ maximized: true }));
   created.on('unmaximize', () => { windowState.update({ maximized: false }); recordBounds(); });
-  created.on('close', () => { if (!created.isMaximized()) recordBounds(); windowState.flushSync(); });
+  created.on('close', () => { void windowState.flush(); });
   created.on('closed', () => {
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
     if (unresponsiveTimer) clearTimeout(unresponsiveTimer);
@@ -428,6 +442,7 @@ function createWindow(): void {
   });
   created.webContents.on('render-process-gone', (_event, details) => {
     if (quitting || created.isDestroyed() || window !== created) return;
+    rendererReady = false;
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
     if (unresponsiveTimer) clearTimeout(unresponsiveTimer);
     unresponsiveTimer = undefined;
@@ -638,6 +653,25 @@ function keepUpdated(): void {
   setInterval(check, UPDATE_CHECK_INTERVAL_MS);
 }
 
+async function setOperatorAwayFromMain(): Promise<void> {
+  const target = connections.target();
+  if (!target?.cookie) return;
+  try {
+    // A screen lock belongs to the daemon selected when it happened.
+    const response = await daemonFetch(`${target.origin}/api/v1/actions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: target.cookie },
+      body: JSON.stringify({ action: 'set-operator-away', away: true }),
+      redirect: 'manual',
+    });
+    await connections.noteCookies(target.origin, response);
+    await response.arrayBuffer().catch(() => undefined);
+    if (!response.ok) console.warn('Could not mark daemon AFK on screen lock:', response.status);
+  } catch (error) {
+    console.warn('Could not mark daemon AFK on screen lock:', error);
+  }
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -665,8 +699,10 @@ if (!app.requestSingleInstanceLock()) {
 
   void app.whenReady().then(async () => {
     await Promise.all([windowState.load(), desktopPrefs.load()]);
-    powerMonitor.on('resume', () => send('mj:power-event', 'resume'));
-    powerMonitor.on('lock-screen', () => send('mj:power-event', 'lock-screen'));
+    powerMonitor.on('resume', () => send('mj:resume', undefined));
+    powerMonitor.on('lock-screen', () => {
+      if (desktopPrefs.get().afkOnLock) void setOperatorAwayFromMain();
+    });
     protocol.handle(SCHEME, handleProtocol);
     // The renderer needs the clipboard, notifications and, for voice input,
     // the microphone. Everything else a page could ask for is refused.
