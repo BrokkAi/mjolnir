@@ -127,6 +127,7 @@ func minimalConnection(client *RelayClient, state core.RelayOperationalState) *S
 		Operational:    core.NewSharedSnapshot(state),
 		historyJobs:    async.NewJoinSet[core.HistoryResult](),
 		historyActive:  map[string]async.AbortHandle{},
+		historyFailed:  map[string]struct{}{},
 		guardianJobs:   async.NewJoinSet[core.GuardianReviewResult](),
 		guardianActive: map[string]struct{}{},
 		lifetime:       lifetime,
