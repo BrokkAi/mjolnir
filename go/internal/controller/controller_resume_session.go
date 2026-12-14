@@ -1138,6 +1138,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// replaces `record.checkpoint`).
 	ephemeralConversionDirectory := ""
 	ephemeralConversionArchive := ""
+	restoredArchiveManifest := &verifiedArchive.Manifest
 	directAlreadyTransferred := false
 	remoteOriginDeltaCloneRestore := false
 	result, resultErr := func() (core.MaterializedSession, error) {
@@ -1393,10 +1394,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				}
 				ephemeralConversionDirectory = tempDirectory
 				ephemeralConversionArchive = filepath.Join(tempDirectory, "conversion.hel.zip")
-				ephemeralMetadata, err := conversionCheckpoint(archivePath, captured.repository, ephemeralConversionArchive)
+				ephemeralMetadata, ephemeralManifest, err := conversionCheckpoint(archivePath, captured.repository, ephemeralConversionArchive)
 				if err != nil {
 					return err
 				}
+				restoredArchiveManifest = &ephemeralManifest
 				c.State.Sessions.GetMut(sessionID).Checkpoint = &ephemeralMetadata
 				return nil
 			}(); err != nil {
@@ -1506,6 +1508,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				Profile:                   &profile,
 				Archive:                   &verifiedArchive,
 				RestoredArchive:           restoredArchive,
+				RestoredArchiveManifest:   restoredArchiveManifest,
 				ResumedProjectDirectory:   resumedProjectDirectory,
 				ResumedContainerWorkspace: resumedContainerWorkspace,
 				RestoreRepositories:       restoreRepositories,
