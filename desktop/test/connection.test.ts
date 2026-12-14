@@ -211,3 +211,101 @@ test('the installer script is fed on standard input while its output is read, an
   assert.match(failure ?? '', /exit 3\)\.\nrelease v9 is missing the checksum$/);
   assert.match((await installMjolnir(async () => new Response('gone', { status: 404 }), command, process.env, () => undefined)) ?? '', /HTTP 404/);
 });
+
+// Regression for #2047: wrapping `upstream.body` directly in `new Response(...)`
+// leaves the upstream stream unlocked, so Undici's Response finalizer can cancel
+// it before the caller reads the proxied response.
+test('forwarded responses own their upstream body stream and propagate cancellation and errors', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }),
+    env: process.env,
+    load: async () => ({
+      activeId: 'remote-1',
+      remotes: [{ id: 'remote-1', name: 'forge', origin: 'http://daemon.invalid', cookie: 'mj_session=ok' }],
+    }),
+    save: async () => undefined,
+    onChange: () => undefined,
+  });
+  await connections.start();
+
+  // 1. Upstream body must be locked before forward() returns so a finalizer
+  // that cancels unlocked streams cannot disturb it; stream >64 KiB across chunks.
+  const chunkA = new Uint8Array(64 * 1024).fill(0x61);
+  const chunkB = new Uint8Array(40 * 1024).fill(0x62);
+  let upstreamCancelled = false;
+  const upstreamStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(chunkA);
+      controller.enqueue(chunkB);
+      controller.close();
+    },
+    cancel() {
+      upstreamCancelled = true;
+    },
+  });
+  const forwarded = await forward(
+    new Request('mj://app/api/v1/echo'),
+    connections,
+    async () => new Response(upstreamStream, { status: 200 }),
+  );
+  // Simulate Undici's Response FinalizationRegistry cancelling unlocked bodies.
+  assert.equal(upstreamStream.locked, true);
+  if (!upstreamStream.locked) await upstreamStream.cancel('gc');
+  assert.equal(upstreamCancelled, false);
+  assert.equal(forwarded.bodyUsed, false);
+  const received = new Uint8Array(await forwarded.arrayBuffer());
+  assert.equal(received.length, chunkA.length + chunkB.length);
+  assert.deepEqual(received.subarray(0, chunkA.length), chunkA);
+  assert.deepEqual(received.subarray(chunkA.length), chunkB);
+
+  // 2. Downstream cancellation while a pull is in flight reaches the upstream source.
+  let cancelReason: unknown;
+  let releasePendingRead!: () => void;
+  const pendingReadStarted = new Promise<void>(resolve => {
+    releasePendingRead = resolve;
+  });
+  const hangingStream = new ReadableStream<Uint8Array>({
+    pull() {
+      releasePendingRead();
+      return new Promise(() => undefined);
+    },
+    cancel(reason) {
+      cancelReason = reason;
+    },
+  });
+  const streaming = await forward(
+    new Request('mj://app/api/v1/events'),
+    connections,
+    async () => new Response(hangingStream, { status: 200 }),
+  );
+  const reader = streaming.body!.getReader();
+  const readPromise = reader.read();
+  await pendingReadStarted;
+  await reader.cancel('client-closed');
+  await readPromise;
+  assert.equal(cancelReason, 'client-closed');
+
+  // 3. Upstream stream errors propagate to the downstream reader.
+  const boom = new Error('upstream reset');
+  const failingStream = new ReadableStream<Uint8Array>({
+    pull() {
+      return Promise.reject(boom);
+    },
+  });
+  const errored = await forward(
+    new Request('mj://app/api/v1/echo'),
+    connections,
+    async () => new Response(failingStream, { status: 200 }),
+  );
+  await assert.rejects(errored.arrayBuffer(), /upstream reset/);
+
+  // 4. 204/304 responses stay bodyless.
+  const noContent = await forward(
+    new Request('mj://app/api/v1/echo'),
+    connections,
+    async () => new Response(null, { status: 204 }),
+  );
+  assert.equal(noContent.status, 204);
+  assert.equal(noContent.body, null);
+});
