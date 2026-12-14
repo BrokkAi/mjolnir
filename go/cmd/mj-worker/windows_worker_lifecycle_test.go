@@ -51,15 +51,42 @@ func waitWithDeadline(t *testing.T, child *exec.Cmd, timeout time.Duration, labe
 	}
 }
 
+// publishLaunchWithoutConfig publishes a launch the worker accepts and then
+// removes its configuration, so the worker fails after taking over the root. A
+// launch that was never published is refused before it touches any record.
+func publishLaunchWithoutConfig(t *testing.T, root string) []string {
+	t.Helper()
+	config := filepath.Join(t.TempDir(), "launch.json")
+	windowsWriteJSON(t, config, map[string]any{
+		"session_id":       "test",
+		"harness":          "codex",
+		"bridge_command":   "codex-acp",
+		"bridge_args":      []string{},
+		"environment":      map[string]any{},
+		"cwd":              root,
+		"execution_policy": "configured_approvals",
+	})
+	arguments := publishTestLaunch(t, root, config)
+	record, err := worker.ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(record.BootInputs); err != nil {
+		t.Fatal(err)
+	}
+	return arguments
+}
+
 func TestFailedWorkerWritesExitRecordAndReturnsNonzero(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, core.WorkerExitFile), []byte("stale exit"), 0o666); err != nil {
+	arguments := publishLaunchWithoutConfig(t, root)
+	if err := os.WriteFile(filepath.Join(root, core.FencedWorkerExitFile), []byte("stale exit"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, core.WorkerStartupFile), []byte("stale startup"), 0o666); err != nil {
+	if err := os.WriteFile(filepath.Join(root, core.FencedWorkerStartupFile), []byte("stale startup"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(workerExecutable, "worker", "run", "--root", root, "--config", filepath.Join(root, "missing.json"))
+	command := exec.Command(workerExecutable, arguments...)
 	if err := core.SpawnChild(command); err != nil {
 		t.Fatal(err)
 	}
@@ -67,14 +94,14 @@ func TestFailedWorkerWritesExitRecordAndReturnsNonzero(t *testing.T) {
 	if err := waitWithDeadline(t, command, 20*time.Second, "worker"); err == nil {
 		t.Fatal("missing launch config unexpectedly succeeded")
 	}
-	exit, err := os.ReadFile(filepath.Join(root, core.WorkerExitFile))
+	exit, err := os.ReadFile(filepath.Join(root, core.FencedWorkerExitFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(exit) == "stale exit" {
 		t.Fatal("the stale exit record stayed")
 	}
-	startup, err := os.ReadFile(filepath.Join(root, core.WorkerStartupFile))
+	startup, err := os.ReadFile(filepath.Join(root, core.FencedWorkerStartupFile))
 	if err == nil && string(startup) == "stale startup" {
 		t.Fatal("the stale startup record stayed")
 	}
@@ -330,15 +357,16 @@ func TestAcpSupervisorStripsGithubCredentialsCaseInsensitively(t *testing.T) {
 
 func TestJobSetupFailureClearsStaleRecordsAndWritesExitRecord(t *testing.T) {
 	root := t.TempDir()
-	startup := filepath.Join(root, core.WorkerStartupFile)
-	exit := filepath.Join(root, core.WorkerExitFile)
+	arguments := publishLaunchWithoutConfig(t, root)
+	startup := filepath.Join(root, core.FencedWorkerStartupFile)
+	exit := filepath.Join(root, core.FencedWorkerExitFile)
 	if err := os.WriteFile(startup, []byte("stale startup"), 0o666); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(exit, []byte("stale exit"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(workerExecutable, "worker", "run", "--root", root, "--config", filepath.Join(root, "missing.json"))
+	command := exec.Command(workerExecutable, arguments...)
 	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
 	if err := core.SpawnChild(command); err != nil {
 		t.Fatal(err)

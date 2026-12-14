@@ -4039,8 +4039,8 @@ func removeWorktreeFile(path string) error {
 }
 
 // ensureNoSymlinkAncestors refuses a path whose already-existing
-// intermediate directories include a symlink, so a restore can never be
-// redirected out of `root`.
+// intermediate directories include a symlink or a Windows junction, so a
+// restore can never be redirected out of `root`.
 func ensureNoSymlinkAncestors(root string, relative string) error {
 	current := root
 	components := archivePathComponents(relative)
@@ -4053,7 +4053,7 @@ func ensureNoSymlinkAncestors(root string, relative string) error {
 		metadata, err := os.Lstat(current)
 		switch {
 		case err == nil:
-			if metadata.Mode()&fs.ModeSymlink != 0 {
+			if core.ModeIsLink(metadata.Mode()) {
 				return fmt.Errorf("path '%s' traverses a symlink", relative)
 			}
 		case errors.Is(err, fs.ErrNotExist):

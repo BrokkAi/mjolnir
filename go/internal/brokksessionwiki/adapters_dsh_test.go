@@ -6,10 +6,11 @@ package brokksessionwiki
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestBridgeMessagesToolsMetadataAndRedaction(t *testing.T) {
@@ -124,17 +125,14 @@ func TestMissingStoreIsNormalButNonDirectoryIsAListingError(t *testing.T) {
 }
 
 func TestDiscoveryDoesNotFollowBridgeSymlinks(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks need privileges on Windows")
-	}
 	home := t.TempDir()
 	root := filepath.Join(home, "sessions")
 	if err := os.Mkdir(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	external := filepath.Join(home, "external.json")
+	external := filepath.Join(t.TempDir(), "external.json")
 	cdaWriteFile(t, external, "{\"messages\":[]}")
-	if err := os.Symlink(external, filepath.Join(root, "link.json")); err != nil {
+	if _, err := core.InstallObstructingLink(external, filepath.Join(root, "link.json")); err != nil {
 		t.Fatal(err)
 	}
 	store := DshInHome(home).Store()

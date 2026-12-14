@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
@@ -31,7 +34,64 @@ type localRecoveryFixture struct {
 	responses       []string
 }
 
+// fenceCommand answers the launch control commands of a local worker with the
+// functions that worker runs, on the root itself.
+func fenceCommand(command *core.CommandSpec, input []byte) (core.CommandOutput, bool, error) {
+	if len(command.Args) < 2 || command.Args[0] != "worker" {
+		return core.CommandOutput{}, false, nil
+	}
+	flags := map[string]string{}
+	for i := 2; i+1 < len(command.Args); i += 2 {
+		flags[command.Args[i]] = command.Args[i+1]
+	}
+	revision := func() (uint64, error) { return strconv.ParseUint(flags["--expected-revision"], 10, 64) }
+	var result worker.LaunchResult
+	var err error
+	switch command.Args[1] {
+	case "build-id":
+		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, true, nil
+	case "read-launch":
+		record, err := worker.ReadLaunchRecord(flags["--root"])
+		if err != nil {
+			return core.CommandOutput{}, true, err
+		}
+		body, err := json.Marshal(record)
+		return core.CommandOutput{Stdout: body}, true, err
+	case "finish-cutover":
+		result, err = worker.FinishCutover(flags["--root"])
+	case "revoke-launch":
+		var expected uint64
+		if expected, err = revision(); err == nil {
+			result, err = worker.RevokeLaunch(flags["--root"], expected, worker.LaunchState(flags["--expected-state"]), flags["--operation-id"])
+		}
+	case "publish-launch":
+		var expected uint64
+		if expected, err = revision(); err == nil {
+			result, err = worker.PublishSettingsLaunch(flags["--root"], expected, worker.LaunchState(flags["--expected-state"]),
+				flags["--operation-id"], flags["--build-id"], input, flags["--settings-digest"])
+		}
+	default:
+		return core.CommandOutput{}, false, nil
+	}
+	return core.CommandOutput{Stdout: []byte(result)}, true, err
+}
+
+func (e *localRecoveryFixture) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	body, err := io.ReadAll(input)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	output, known, err := fenceCommand(command, body)
+	if !known {
+		return core.CommandOutput{}, fmt.Errorf("unexpected local recovery command with input %q", command.Args)
+	}
+	return output, err
+}
+
 func (e *localRecoveryFixture) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if output, known, err := fenceCommand(command, nil); known {
+		return output, err
+	}
 	switch command.Purpose {
 	case "probe Mjolnir worker daemon liveness":
 		e.probes++
@@ -63,7 +123,7 @@ func (e *localRecoveryFixture) Execute(command *core.CommandSpec) (core.CommandO
 		}
 		owner.Release()
 		return core.CommandOutput{Stdout: []byte("old")}, nil
-	case "test local restart":
+	case "start detached Mjolnir worker":
 		e.restarted = true
 		return core.CommandOutput{}, nil
 	default:
@@ -121,12 +181,19 @@ func TestLocalWindowsRecoveryPreparesOutsidePermit(t *testing.T) {
 	if err := os.WriteFile(launchPath, []byte(`{}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	launch := &core.WorkerLaunchConfig{WindowsWorkerStore: storeRoot}
+	launch := &core.WorkerLaunchConfig{
+		SessionID: id, WindowsWorkerStore: storeRoot,
+		CPUAccounting: core.CpuAccountingModeProcessTree,
+		Subagents:     core.SubagentPolicy{Mode: core.SubagentPolicyNative}, ReviewTrigger: core.ReviewTriggerOff,
+		RunMode: core.WorkerRunModeHarness, Harness: core.HarnessKindCodex, HarnessHome: root,
+		HarnessRuntime: core.HarnessRuntimePolicyAmbient, ExecutionPolicy: core.ExecutionPolicyUnconstrained,
+		ClaudePermissionMode: core.ClaudePermissionModeAuto,
+	}
 	launchRefresh, err := workerstaging.WorkerLaunchRefreshPlan(locator, id, launch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, LivenessProbe: liveness, ExitRecord: &exit, WindowsProbeRoot: root, BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}, LaunchRefresh: &launchRefresh, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test local restart"))}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, LivenessProbe: liveness, ExitRecord: &exit, WindowsProbeRoot: root, LaunchLocator: *locator, LaunchRoot: root, BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}, LaunchRefresh: &launchRefresh, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test local restart"))}
 	gate := core.NewRecoveryGate()
 	fixture := &localRecoveryFixture{gate: gate, session: id}
 	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
@@ -136,7 +203,7 @@ func TestLocalWindowsRecoveryPreparesOutsidePermit(t *testing.T) {
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || fixture.probes != 2 || fixture.digests != 0 || !fixture.restarted {
 		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
 	}
-	written, err := os.ReadFile(launchPath)
+	written, err := os.ReadFile(filepath.Join(root, core.FencedWorkerSettingsFile))
 	if err != nil {
 		t.Fatal(err)
 	}
