@@ -61,7 +61,7 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 	defer writer.Shutdown()
 	smFailIfTheActorStalls(t, "unresponsive live relay worker was never restarted")
 	smRegisterWithRecoveryTarget(t)
-	relayRoot := t.TempDir()
+	relayRoot := smRelayRoot(t)
 	restarted := filepath.Join(relayRoot, "worker-restarted")
 	target := smMissingWorkspaceTarget(t, "", restarted)
 	target.Spec = smRestartableRelaySpec(t, relayRoot, restarted)
@@ -81,9 +81,15 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	done := make(chan struct{})
 	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	go RunSessionActor(ctx, target, commandsRx, releases, retirementRx, viewTx, updates, recoveryRx)
+	// The actor drops its connection on the way out, so the wait for the relay
+	// proxy starts only once no new one can.
+	defer func() { stop(); <-done }()
+	go func() {
+		defer close(done)
+		RunSessionActor(ctx, target, commandsRx, releases, retirementRx, viewTx, updates, recoveryRx)
+	}()
 
 	waiting, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

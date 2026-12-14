@@ -301,29 +301,31 @@ func TestLivePinnedSpeechEngineTranscribesTheModelsOwnSample(t *testing.T) {
 // silent fails naming the silence, well before a whole-request limit would.
 func TestALargeDownloadIsBoundedByProgressNotByItsLength(t *testing.T) {
 	previous := artifactStallTimeout
-	artifactStallTimeout = 400 * time.Millisecond
+	artifactStallTimeout = 2 * time.Second
 	defer func() { artifactStallTimeout = previous }()
 
-	// More than a pipe buffer, sent in pieces 50 ms apart: about a second in
-	// all, more than twice the stall bound.
+	// More than a pipe buffer, sent in pieces 100 ms apart: over three
+	// seconds in all, longer than the stall bound, with enough pieces that a
+	// loaded runner would have to pause for twenty of them to look silent.
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 5*1024) // 80 KiB
 	sum := sha256.Sum256(payload)
 	digest := hex.EncodeToString(sum[:])
 	silent := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		flusher := w.(http.Flusher)
-		pieces := 20
+		const totalPieces = 32
+		pieces := totalPieces
 		if r.URL.Path == "/silent" {
 			// The first pieces, then nothing, with the connection held open.
 			pieces = 3
 		}
-		size := len(payload) / 20
+		size := len(payload) / totalPieces
 		for piece := 0; piece < pieces; piece++ {
 			if _, err := w.Write(payload[piece*size : (piece+1)*size]); err != nil {
 				return
 			}
 			flusher.Flush()
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
 		}
 		if r.URL.Path == "/silent" {
 			select {

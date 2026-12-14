@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -43,9 +44,14 @@ type Spool struct {
 	requests chan writeRequest
 }
 
+// SpoolPath is the spool directory under dataDir.
+func SpoolPath(dataDir string) string {
+	return filepath.Join(dataDir, "telemetry")
+}
+
 // OpenSpool creates the private spool directories.
 func OpenSpool(dataDir, consent string) (*Spool, error) {
-	root := filepath.Join(dataDir, "telemetry")
+	root := SpoolPath(dataDir)
 	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
 		return nil, err
 	}
@@ -392,14 +398,62 @@ func WriteActive(ctx context.Context, e Event, destination string) error {
 	}
 }
 
+// PendingCount counts event files waiting in pending/ without following
+// links. A missing spool or pending directory holds no events.
+func PendingCount(dataDir string) (int, error) {
+	root, err := core.ConfinedDirOpenRoot(SpoolPath(dataDir))
+	if err != nil || root == nil {
+		return 0, err
+	}
+	defer root.Close() //nolint:errcheck // read-only directory handle
+	pending, err := root.OpenDir(DestinationPending)
+	if err != nil || pending == nil {
+		return 0, err
+	}
+	defer pending.Close() //nolint:errcheck // read-only directory handle
+	entries, err := pending.Entries()
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, entry := range entries {
+		if entry.Kind != core.EntryKindDirectory || !ValidConsent(entry.Name) {
+			continue
+		}
+		generation, err := pending.OpenDir(entry.Name)
+		if err != nil {
+			return 0, err
+		}
+		if generation == nil {
+			continue
+		}
+		files, err := generation.Entries()
+		generation.Close() //nolint:errcheck // read-only directory handle
+		if err != nil {
+			return 0, err
+		}
+		for _, file := range files {
+			if file.Kind == core.EntryKindFile && isPendingEventFile(file.Name) {
+				count++
+			}
+		}
+	}
+	return count, nil
+}
+
+func isPendingEventFile(name string) bool {
+	id, ok := strings.CutSuffix(name, ".json")
+	return ok && eventIDPattern.MatchString(id)
+}
+
 // DiscardPendingExisting does not create a spool when collection is disabled.
 // PruneExisting prunes an existing spool by age without creating it, for a
 // start with collection turned off: events already collected still expire
 // with the daemon logs that govern their retention.
 func PruneExisting(dataDir string, cutoff time.Time) error {
-	return (&Spool{root: filepath.Join(dataDir, "telemetry")}).Prune(cutoff)
+	return (&Spool{root: SpoolPath(dataDir)}).Prune(cutoff)
 }
 
 func DiscardPendingExisting(dataDir, consent string) error {
-	return (&Spool{root: filepath.Join(dataDir, "telemetry"), consent: consent}).DiscardPending()
+	return (&Spool{root: SpoolPath(dataDir), consent: consent}).DiscardPending()
 }

@@ -23,7 +23,25 @@ if ($selected.Count -eq 0) {
     [Console]::Error.WriteLine("shard $shard of $shards has no tests in $package")
     exit 1
 }
-$run = '^(' + ($selected -join '|') + ')$'
-$runArgs = @('test') + $testArgs + @('-run', $run, $package)
-go @runArgs
-exit $LASTEXITCODE
+# Windows limits a process command line to 32767 characters, so a shard whose
+# names make a longer -run expression is split across go test invocations.
+$runs = @()
+$chunk = @()
+$chars = 0
+foreach ($name in $selected) {
+    if ($chunk.Count -gt 0 -and $chars + $name.Length + 1 -gt 24000) {
+        $runs += '^(' + ($chunk -join '|') + ')$'
+        $chunk = @()
+        $chars = 0
+    }
+    $chunk += $name
+    $chars += $name.Length + 1
+}
+$runs += '^(' + ($chunk -join '|') + ')$'
+$status = 0
+foreach ($run in $runs) {
+    $runArgs = @('test') + $testArgs + @('-run', $run, $package)
+    go @runArgs
+    if ($LASTEXITCODE -ne 0) { $status = $LASTEXITCODE }
+}
+exit $status

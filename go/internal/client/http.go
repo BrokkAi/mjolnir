@@ -187,6 +187,10 @@ func (e *endpointState) authorize(request *http.Request) {
 
 const missingEndpoint = "The daemon did not publish a loopback HTTP API endpoint. If it predates the loopback HTTP API, update and restart the daemon."
 
+// ErrMissingAPIEndpoint reports that the daemon published no loopback HTTP
+// API endpoint this client can reach, such as a daemon older than that API.
+var ErrMissingAPIEndpoint = errors.New(missingEndpoint)
+
 // HttpApiError is a non-success answer of the daemon's HTTP API.
 type HttpApiError struct {
 	Status        int
@@ -305,7 +309,7 @@ func HttpDaemonClientFromDaemonClient(ctx context.Context, client *DaemonClient)
 		return nil, err
 	}
 	if endpoint == nil {
-		return nil, errors.New(missingEndpoint)
+		return nil, ErrMissingAPIEndpoint
 	}
 	return httpDaemonClientWithEndpoint(*endpoint, client.Connector(), true), nil
 }
@@ -360,7 +364,7 @@ func (c *HttpDaemonClient) refreshDaemonEndpoint(ctx context.Context, stale *end
 			return endpointState{}, err
 		}
 		if endpoint == nil {
-			return endpointState{}, errors.New(missingEndpoint)
+			return endpointState{}, ErrMissingAPIEndpoint
 		}
 		return *endpoint, nil
 	}
