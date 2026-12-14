@@ -1123,6 +1123,89 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 	noAnswer(t, answers)
 }
 
+func TestNextPageChangeArmsBurstGuardForPriorityControls(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	request := question("session-1")
+	options := make([]core.ElicitationOption, 3)
+	for i := range options {
+		options[i] = core.ElicitationOption{Value: fmt.Sprintf("option-%d", i), Title: fmt.Sprintf("Option %d", i)}
+	}
+	request.Fields = []core.ElicitationField{
+		{ID: "first", Title: "First question", Kind: core.ElicitationFieldKindSingleSelect{Options: options}},
+		{ID: "second", Title: "Second question", Kind: core.ElicitationFieldKindText{}},
+		{ID: "third", Title: "Third question", Kind: core.ElicitationFieldKindText{}},
+	}
+	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "session-1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("session-1", request)
+	chats := map[string]*chat.ActiveChat{"session-1": active}
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("form is not shown")
+	}
+	nextX, nextY := -1, -1
+	for y, line := range lines {
+		if index := strings.Index(line, "Next"); index >= 0 {
+			nextX, nextY = len([]rune(line[:index])), y
+			break
+		}
+	}
+	if nextX < 0 {
+		t.Fatalf("no Next action:\n%s", strings.Join(lines, "\n"))
+	}
+	selection := chat.NewSelectionState()
+	route := func(kind tea.MouseMsg, at uv.Position) {
+		event := mouseAt(kind, at)
+		if handled, _ := dashboard.RoutePriorityPreviewGesture(event, &selection); handled {
+			return
+		}
+		if !selection.OwnsPointer() && dashboard.AbsorbsLiveFormBurstClick(chats, event) {
+			dashboard.CancelComponentPointer()
+			return
+		}
+		if _, routed := dashboard.HandleNotificationFormEvent(chats, event); !routed {
+			dashboard.HandleMouse(event)
+		}
+	}
+	next := uv.Pos(nextX, nextY)
+	route(leftButtonDown, next)
+	route(leftButtonUp, next)
+	lines = terminal.drawCombined(dashboard, chats)
+	if !anyLineContains(lines, "Second question") {
+		t.Fatalf("Next did not move to the shorter question:\n%s", strings.Join(lines, "\n"))
+	}
+	openArea, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "session-1"})
+	if !ok {
+		t.Fatal("no Go to Session button after reflow")
+	}
+	target := uv.Pos(nextX, openArea.Min.Y)
+	if !uv.Pos(target.X, target.Y).In(openArea) {
+		t.Fatalf("Go to Session %v does not cover the reflowed Next column %d", openArea, target.X)
+	}
+	if target.Y-nextY > 1 || nextY-target.Y > 1 {
+		t.Fatalf("Go to Session did not move beside the Next click: Next=(%d,%d), target=%v", nextX, nextY, target)
+	}
+	for range 2 {
+		route(leftButtonDown, target)
+		route(leftButtonUp, target)
+		terminal.drawCombined(dashboard, chats)
+	}
+	if !dashboard.ViewingPriority() || !active.HasElicitation() {
+		t.Fatal("quick second click activated the reflowed Go to Session control")
+	}
+	noAnswer(t, answers)
+	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	route(leftButtonDown, target)
+	route(leftButtonUp, target)
+	if dashboard.ViewingPriority() {
+		t.Fatal("later Go to Session click did not open the session")
+	}
+}
+
 func TestShortDecisionsQuestionKeepsItsTitleWhilePaging(t *testing.T) {
 	dashboard := priorityDashboard()
 	request := question("q1")

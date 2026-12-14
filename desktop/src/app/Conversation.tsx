@@ -33,6 +33,20 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
   );
 }
 
+function combineConversationErrors(...messages: Array<string | null | undefined>): string {
+  return [...new Set(messages.filter((message): message is string => Boolean(message)))].join(' · ');
+}
+
+function ConversationErrorBanner({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <p role="alert" className="flex items-center gap-2 border-b border-danger/40 bg-danger/10 px-3 py-1.5 text-[12px] text-danger">
+      <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+      <span className="min-w-0 flex-1 break-words">{message}</span>
+      <Button onClick={onRetry}>{t('Retry')}</Button>
+    </p>
+  );
+}
+
 function notLiveMessage(session: ViewerSession): string {
   switch (session.lifecycle) {
     case 'suspended':
@@ -144,8 +158,19 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   } else if (isSummaryRow(session)) {
     body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
   } else if (!cached) {
-    body = loading(t('Loading conversation…'));
+    body = (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {detailError && <ConversationErrorBanner message={detailError} onRetry={retry} />}
+        {loading(t('Loading conversation…'))}
+      </div>
+    );
   } else {
+    // Include a detail error even while the stream still holds a full row,
+    // including a session marked missing by a 404 while the row remains live.
+    // One banner carries both errors when the transcript failed too, so there
+    // is only one Retry action.
+    const combinedError = combineConversationErrors(detailError, cached.error);
+    const fullRowError = cached.hasLoaded ? combinedError : '';
     body = (
       <div className="flex min-h-0 flex-1 flex-col">
         {cached.blocked && (
@@ -155,13 +180,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
               : t('The daemon cannot serve this conversation right now. It recovers when the session is live.')}
           </p>
         )}
-        {cached.hasLoaded && cached.error && (
-          <p role="alert" className="flex items-center gap-2 border-b border-danger/40 bg-danger/10 px-3 py-1.5 text-[12px] text-danger">
-            <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 break-words">{cached.error}</span>
-            <Button onClick={retry}>{t('Retry')}</Button>
-          </p>
-        )}
+        {fullRowError && <ConversationErrorBanner message={fullRowError} onRetry={retry} />}
         {cached.hasLoaded ? (
           <TranscriptFeed
             sessionId={sessionId}
@@ -171,7 +190,9 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
             onLoadEarlier={() => void useTranscriptStore.getState().loadEarlierHistory(sessionId)}
           />
         ) : cached.error ? (
-          <ErrorCard message={cached.error} onRetry={retry} />
+          <ErrorCard message={combinedError} onRetry={retry} />
+        ) : detailError ? (
+          <ConversationErrorBanner message={detailError} onRetry={retry} />
         ) : (
           loading(cached.loading ? t('Loading conversation…') : t('Waiting for the transcript…'))
         )}

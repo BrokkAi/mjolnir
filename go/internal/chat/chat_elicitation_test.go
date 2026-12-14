@@ -1649,10 +1649,11 @@ func TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules(t *testin
 	dialog := newElicitationDialog(elPairedRequest(2, false))
 	elKey(dialog, tea.KeyEnd, 0)
 	dialog.paste(" ")
+	base := time.Unix(1_700_000_000, 0)
 	column, row := elLabelCell(t, dialog, "Alpha")
-	elClickCellAt(dialog, column, row, time.Now())
-	elAssertResponse(t, elClickQuestionButton(t, dialog, "Next"), nil)
-	elAssertResponse(t, elClickQuestionButton(t, dialog, "Confirm"), nil)
+	elClickCellAt(dialog, column, row, base)
+	elAssertResponse(t, elClickQuestionButtonAt(t, dialog, "Next", base.Add(DoubleClickInterval*2)), nil)
+	elAssertResponse(t, elClickQuestionButtonAt(t, dialog, "Confirm", base.Add(DoubleClickInterval*4)), nil)
 	if !dialog.confirmingUnanswered {
 		t.Fatal("the warning is not shown")
 	}
@@ -1666,7 +1667,7 @@ func TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules(t *testin
 	if !found {
 		t.Fatal("confirmation action remains visible")
 	}
-	elAssertResponse(t, elClickCellAt(dialog, column, row, time.Now()),
+	elAssertResponse(t, elClickCellAt(dialog, column, row, base.Add(DoubleClickInterval*6)),
 		elAccept(map[string]core.ElicitationValue{"question_0": core.ElicitationValueString("alpha")}))
 }
 
@@ -2055,6 +2056,116 @@ func TestCancelledOptionPressDoesNotRenewTheRepeatWindow(t *testing.T) {
 	elClickCellAt(dialog, column, row, start.Add(DoubleClickInterval*6/5))
 	if alphaPicked() {
 		t.Fatal("click after the pick's window was swallowed")
+	}
+}
+
+func TestFreeTextRowClickArmsBurstGuardForNearbyActions(t *testing.T) {
+	for _, multi := range []bool{false, true} {
+		name := "single-select alternative"
+		if multi {
+			name = "multi-select custom row"
+		}
+		t.Run(name, func(t *testing.T) {
+			request := elPairedRequest(1, multi)
+			request.Fields[1].Description = nil
+			if multi {
+				kind := request.Fields[0].Kind.(core.ElicitationFieldKindMultiSelect)
+				for i := range kind.Options {
+					kind.Options[i].Description = nil
+				}
+				request.Fields[0].Kind = kind
+			} else {
+				kind := request.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
+				for i := range kind.Options {
+					kind.Options[i].Description = nil
+				}
+				request.Fields[0].Kind = kind
+			}
+			dialog := newElicitationDialog(request)
+			base := time.Unix(1_700_000_000, 0)
+			buffer := elRenderedInPane(dialog, 40, 12)
+			otherX, otherY := -1, -1
+			confirmRow := -1
+			for row := range buffer.Height() {
+				line := elBufferRow(buffer, row, 0, buffer.Width())
+				if x, ok := elFind(line, "Other"); ok && otherY < 0 {
+					otherX, otherY = x, row
+				}
+				if _, ok := elFind(line, "Confirm"); ok && confirmRow < 0 {
+					confirmRow = row
+				}
+			}
+			if otherX < 0 || confirmRow < 0 {
+				t.Fatalf("Other or Confirm not rendered:\n%s", elBufferText(buffer))
+			}
+			if confirmRow-otherY > 1 || otherY-confirmRow > 1 {
+				t.Fatalf("Confirm row %d is not beside Other row %d:\n%s", confirmRow, otherY, elBufferText(buffer))
+			}
+			if response := elClickCellAt(dialog, otherX, otherY, base); response != nil {
+				t.Fatalf("Other click answered: %v", response)
+			}
+			if dialog.view.lastOptionClick == nil {
+				t.Fatal("free-text row click did not arm the burst guard")
+			}
+			elRenderedInPane(dialog, 40, 12)
+			// A quick second click on the action beside the reflowed row is
+			// absorbed; it must not open the unanswered-questions page.
+			actionX, actionY := otherX, confirmRow
+			if response := elClickCellAt(dialog, actionX, actionY, base.Add(DoubleClickInterval/2)); response != nil {
+				t.Fatalf("quick second click answered: %v", response)
+			}
+			if dialog.error != nil || dialog.confirmingUnanswered {
+				t.Fatalf("quick second click ran the action: error=%v confirming=%t", dialog.error, dialog.confirmingUnanswered)
+			}
+			if response := elClickCellAt(dialog, actionX, actionY, base.Add(DoubleClickInterval*2)); response != nil {
+				t.Fatalf("deliberate action answered: %v", response)
+			}
+			if !dialog.confirmingUnanswered {
+				t.Fatal("deliberate click on the action beside the free-text row did nothing")
+			}
+		})
+	}
+}
+
+func TestPageChangeClickArmsBurstGuardForReplacedControls(t *testing.T) {
+	dialog := newElicitationDialog(elPairedRequest(2, false))
+	base := time.Unix(1_700_000_000, 0)
+	nextX, nextY := elLabelCell(t, dialog, "Next")
+	if response := elClickCellAt(dialog, nextX, nextY, base); response != nil {
+		t.Fatalf("Next answered: %v", response)
+	}
+	if dialog.currentQuestion != 1 {
+		t.Fatalf("Next moved to question %d", dialog.currentQuestion)
+	}
+	if dialog.view.lastOptionClick == nil {
+		t.Fatal("Next click did not arm the burst guard")
+	}
+	elRenderedInPane(dialog, 110, 22)
+	// The action row is now question 2's Confirm; a quick double-click on the
+	// Next cell must not confirm it or show the unanswered-questions page.
+	if response := elClickCellAt(dialog, nextX, nextY, base.Add(DoubleClickInterval/2)); response != nil {
+		t.Fatalf("quick second click answered: %v", response)
+	}
+	if dialog.confirmingUnanswered || dialog.currentQuestion != 1 {
+		t.Fatal("quick second click activated the replaced action")
+	}
+	if response := elClickCellAt(dialog, nextX, nextY, base.Add(DoubleClickInterval*2)); response != nil {
+		t.Fatalf("Confirm answered: %v", response)
+	}
+	if !dialog.confirmingUnanswered {
+		t.Fatal("Confirm did not open the unanswered-questions page")
+	}
+	elRenderedInPane(dialog, 110, 22)
+	// The confirmation page replaced the action row too; a quick second click
+	// on the same cell must not submit the answer.
+	if response := elClickCellAt(dialog, nextX, nextY, base.Add(DoubleClickInterval*2+DoubleClickInterval/2)); response != nil {
+		t.Fatalf("quick click on the confirmation page answered: %v", response)
+	}
+	if !dialog.confirmingUnanswered {
+		t.Fatal("quick click left the unanswered-questions page")
+	}
+	if response := elClickCellAt(dialog, nextX, nextY, base.Add(DoubleClickInterval*4)); response == nil {
+		t.Fatal("deliberate click on the confirmation page did not answer")
 	}
 }
 

@@ -642,12 +642,13 @@ type elicitationView struct {
 	// option list is taller than the space left above the answer controls.
 	focusScroll int
 	// lastOptionClick coalesces repeat clicks and protects actions that move
-	// under the pointer when a choice reflows.
+	// under the pointer when a click changes the answer or the page.
 	lastOptionClick *optionClick
 }
 
-// optionClick is a click on an option: which option, the screen cell it
-// landed on, and when.
+// optionClick is a click that armed the burst guard: the field and row when it
+// hit a selectable field row (both -1 otherwise), the screen cell it landed
+// on, and when.
 type optionClick struct {
 	field  int
 	option int
@@ -656,8 +657,31 @@ type optionClick struct {
 	at     time.Time
 }
 
+// clickAnswerState is the answer and page state a completed click can change.
+type clickAnswerState struct {
+	values []fieldValue
+	custom indexSet
+	page   elicitationPage
+}
+
+func (d *elicitationDialog) captureClickAnswerState() clickAnswerState {
+	return clickAnswerState{
+		values: cloneFieldValues(d.values),
+		custom: d.activeCustomFields.clone(),
+		page:   d.currentPage(),
+	}
+}
+
+// changedBy reports whether the click changed the answer or moved to another
+// page. Either reflows the controls and arms the burst guard at the click cell.
+func (s clickAnswerState) changedBy(d *elicitationDialog) bool {
+	return !fieldValuesEqual(s.values, d.values) ||
+		!slices.Equal(s.custom, d.activeCustomFields) ||
+		s.page != d.currentPage()
+}
+
 // absorbsNearbyAction extends the guarded burst when reflow places another
-// target under or beside the option's last click.
+// target under or beside the guarded click.
 func (v *elicitationView) absorbsNearbyAction(x, y int, now time.Time) bool {
 	first := v.lastOptionClick
 	if first == nil || now.Sub(first.at) > DoubleClickInterval ||
@@ -1181,7 +1205,7 @@ func (d *elicitationDialog) handleMouseAt(mouse tea.MouseMsg, now time.Time) *co
 	return response
 }
 
-func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time) *core.ElicitationResponse {
+func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time) (response *core.ElicitationResponse) {
 	event := mouse.Mouse()
 	_, release := mouse.(tea.MouseReleaseMsg)
 	click := release && event.Button == tea.MouseLeft
@@ -1189,14 +1213,30 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 	if click {
 		decision = d.burstClick(d.surface, event.X, event.Y, now)
 	}
+	var before clickAnswerState
+	if click {
+		before = d.captureClickAnswerState()
+	}
+	// Choice-list mouse activations are picks, never submissions. Coalesce
+	// repeated clicks and absorb a nearby action exposed by a click reflow.
+	clickedIndex, clickedRow, clicked := 0, 0, false
+	defer func() {
+		if !click || response != nil || !before.changedBy(d) {
+			return
+		}
+		field, option := -1, -1
+		if clicked {
+			field, option = clickedIndex, clickedRow
+		}
+		// Record after the state change: a page-changing click reset the view
+		// and its guard before this point.
+		d.view.lastOptionClick = &optionClick{field: field, option: option, column: event.X, row: event.Y, at: now}
+	}()
 	result := d.view.form.HandleAt(mouse, now)
 	_, wheel := mouse.(tea.MouseWheelMsg)
 	if wheel {
 		d.view.lastOptionClick = nil
 	}
-	// Choice-list mouse activations are picks, never submissions. Coalesce
-	// repeated clicks and absorb a nearby action exposed by option reflow.
-	clickedIndex, clickedRow, clicked := 0, 0, false
 	if click {
 		switch interaction := result.Action.(type) {
 		case InteractionSelect[elicitationControl]:
@@ -1239,14 +1279,13 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 			display := d.displayFields[clickedIndex]
 			if _, selectable := selectOptionCount(&d.req.Fields[display.field]); selectable {
 				if d.picksOnPurpose(display) {
-					return d.clickOptionOnPurpose(clickedIndex, clickedRow, event, now)
+					return d.clickOptionOnPurpose(clickedIndex, clickedRow)
 				}
 				if _, multi := d.values[display.field].(*fieldValueMulti); multi {
 					d.focusControl(clickedIndex)
 					d.selectOption(clickedRow)
 					if option {
 						d.pickOption(display, clickedRow)
-						d.view.lastOptionClick = &optionClick{field: clickedIndex, option: clickedRow, column: event.X, row: event.Y, at: now}
 					} else if display.custom != nil && !display.alongside && !d.activeCustomFields.contains(*display.custom) {
 						d.pickOption(display, clickedRow)
 					}
@@ -1660,9 +1699,8 @@ func (d *elicitationDialog) scrollMessage(delta int) {
 
 // clickOptionOnPurpose is a single click on row of a page that picks on
 // purpose, the list's own activation included. On an option it toggles the
-// option as Space does and records the click for repeat-click detection.
-// On the text row it starts writing.
-func (d *elicitationDialog) clickOptionOnPurpose(index, row int, mouse tea.Mouse, now time.Time) *core.ElicitationResponse {
+// option as Space does. On the text row it starts writing.
+func (d *elicitationDialog) clickOptionOnPurpose(index, row int) *core.ElicitationResponse {
 	d.focusControl(index)
 	d.selectOption(row)
 	display := d.displayFields[index]
@@ -1678,7 +1716,6 @@ func (d *elicitationDialog) clickOptionOnPurpose(index, row int, mouse tea.Mouse
 		return nil
 	}
 	d.pickOption(display, row)
-	d.view.lastOptionClick = &optionClick{field: index, option: row, column: mouse.X, row: mouse.Y, at: now}
 	return nil
 }
 
