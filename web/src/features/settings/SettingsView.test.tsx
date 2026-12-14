@@ -39,10 +39,11 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 async function changeName(value: string) {
+  const previousCalls = api.editSettings.mock.calls.length;
   const input = screen.getByRole('textbox', { name: 'Name' });
   fireEvent.change(input, { target: { value } });
   fireEvent.blur(input);
-  await waitFor(() => expect(api.editSettings).toHaveBeenCalled());
+  await waitFor(() => expect(api.editSettings).toHaveBeenCalledTimes(previousCalls + 1));
 }
 
 describe('SettingsView live settings', () => {
