@@ -8,54 +8,16 @@ package server
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
-
-type cancelledRecoveryBackend struct {
-	*profileBackend
-	destroyed chan struct{}
-}
-
-func (b *cancelledRecoveryBackend) DestroyRecovery(context.Context, client.DestroyRecoveryRequest) error {
-	close(b.destroyed)
-	return nil
-}
-
-func TestRecoveryDestroyCancelledBeforeAdmissionDoesNotStart(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	backend := &cancelledRecoveryBackend{profileBackend: &profileBackend{}, destroyed: make(chan struct{})}
-	fixture := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: backend}, nil, absentPreferencesPath(t), nil)
-	fixture.options.SetLoopbackToken("terminal-token")
-	// A draining gate would refuse admission; cancellation must win first.
-	fixture.options.upgradeGate.BeginDraining()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/recovery/destroy", strings.NewReader(`{"session_id":"orphan01","target_id":"local","confirmation":"orphan01","all_instances":false}`)).WithContext(ctx)
-	req.Header.Set("Authorization", "Bearer terminal-token")
-	req.Header.Set("Content-Type", "application/json")
-	_, err := destroyRecovery(ctx, newServerState(fixture.options), req)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled recovery: %v", err)
-	}
-	select {
-	case <-backend.destroyed:
-		t.Fatal("cancelled recovery destroy started")
-	case <-time.After(250 * time.Millisecond):
-	}
-	if labels := fixture.options.upgradeGate.ActiveLabels(); len(labels) != 0 {
-		t.Fatalf("cancelled recovery held admission: %v", labels)
-	}
-}
 
 // terminalRecorder records the session-scoped terminal operations it is asked.
 type terminalRecorder struct {

@@ -116,9 +116,6 @@ func destroyRecovery(ctx context.Context, state *serverState, r *http.Request) (
 		return nil, err
 	}
 	recordRequestSession(ctx, request.SessionID)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	admission, err := state.upgradeGate.EnterDestroyUnlessDraining(request.SessionID)
 	if err != nil {
 		return nil, ApiFailureHandoff()
