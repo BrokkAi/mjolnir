@@ -412,9 +412,7 @@ func TestLifecycleInvalidPublishedMirrorRestartsRetainedWorker(t *testing.T) {
 	if childStopped.Load() {
 		t.Fatal("verification failure must not cascade to owned children")
 	}
-	if _, statErr := os.Stat(marker); statErr != nil {
-		t.Fatalf("retained worker was not restarted: %v", alternateErrorText(err))
-	}
+	requireDetachedWorkerStarted(t, marker)
 	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
 		t.Fatalf("state = %v", got)
 	}
