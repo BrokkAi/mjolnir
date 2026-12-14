@@ -1161,14 +1161,21 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
 		}
 	}
 	if len(cut.pending) > 0 {
-		// Events still pending in the mirror at S had not been cleared at S;
-		// clear any post-S /clear discard recorded in SQLite so delivery state
-		// agrees with the restored worker's live pending queue.
+		// Events still pending in the mirror at S had not been claimed,
+		// acknowledged, or cleared at S; roll back any post-S claim/ack or
+		// /clear discard recorded in SQLite so delivery state agrees with the
+		// restored worker's live pending queue.
 		encoded, err := json.Marshal(cut.pending)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE mailbox_delivery_state SET discarded_reason=NULL WHERE session_id=?1 AND discarded_reason=?2 AND event_key IN (SELECT value FROM json_each(?3))",
+		if _, err := tx.Exec(`UPDATE mailbox_delivery_state
+ SET delivery_path=NULL,
+     carrier_command_id=NULL,
+     explicitly_acknowledged=0,
+     claimed_ordinal=NULL,
+     discarded_reason=CASE WHEN discarded_reason=?2 THEN NULL ELSE discarded_reason END
+ WHERE session_id=?1 AND event_key IN (SELECT value FROM json_each(?3))`,
 			sessionID, MailboxClearedReason, string(encoded)); err != nil {
 			return err
 		}

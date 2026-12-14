@@ -2318,10 +2318,18 @@ func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup
 	mailboxTestEnqueuePeer(t, preStillPendingAtS, record.ID, true, "attempt-pre-still-pending")
 	mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(preStillPendingAtS.Key, core.MailboxCommandID(preStillPendingAtS.Key), 19, "attempt-pre-still-pending"))
 	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,19,0)", record.ID, preStillPendingAtS.Key)
+	prePendingClaimedAfterS := mailboxTestParentEvent("pre-s-pending-claimed-after-cut")
+	mailboxTestEnqueuePeer(t, prePendingClaimedAfterS, record.ID, true, "attempt-pre-pending-claimed")
+	mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(prePendingClaimedAfterS.Key, core.MailboxCommandID(prePendingClaimedAfterS.Key), 19, "attempt-pre-pending-claimed"))
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,carrier_command_id,accepted_ordinal,claimed_ordinal,updated_at_ms) VALUES (?1,?2,'wake','mailbox-wake-25',19,25,0)", record.ID, prePendingClaimedAfterS.Key)
+	prePendingAckedAfterS := mailboxTestParentEvent("pre-s-pending-acked-after-cut")
+	mailboxTestEnqueuePeer(t, prePendingAckedAfterS, record.ID, true, "attempt-pre-pending-acked")
+	mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(prePendingAckedAfterS.Key, core.MailboxCommandID(prePendingAckedAfterS.Key), 19, "attempt-pre-pending-acked"))
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,accepted_ordinal,claimed_ordinal,updated_at_ms) VALUES (?1,?2,'hook',1,19,26,0)", record.ID, prePendingAckedAfterS.Key)
 	mailboxTestMust(t, clearMailboxWith(connection, record.ID, 28))
 
 	mailboxTestMust(t, ReofferMirrorMailboxEvents(record.ID, &core.CanonicalMailbox{
-		PendingEvents: []core.MailboxEvent{preStillPendingAtS},
+		PendingEvents: []core.MailboxEvent{preStillPendingAtS, prePendingClaimedAfterS, prePendingAckedAfterS},
 	}, 20))
 	for _, tc := range []struct {
 		key  string
@@ -2331,10 +2339,36 @@ func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup
 		{postPending.Key, MailboxDeliveryStatePending{}},
 		{postUncertain.Key, MailboxDeliveryStatePending{}},
 		{preStillPendingAtS.Key, MailboxDeliveryStateAccepted{Value: 19}},
+		{prePendingClaimedAfterS.Key, MailboxDeliveryStateAccepted{Value: 19}},
+		{prePendingAckedAfterS.Key, MailboxDeliveryStateAccepted{Value: 19}},
 	} {
 		state, uncertainty := mailboxTestStateAndUncertainty(t, record.ID, tc.key)
 		if state != tc.want || uncertainty != nil {
 			t.Fatalf("%s: %#v %v; want %#v", tc.key, state, uncertainty, tc.want)
+		}
+	}
+	for _, key := range []string{prePendingClaimedAfterS.Key, prePendingAckedAfterS.Key} {
+		var deliveryPath, carrier, discarded *string
+		var acked int
+		var claimedOrdinal *int64
+		if err := connection.QueryRow(
+			"SELECT delivery_path, carrier_command_id, explicitly_acknowledged, claimed_ordinal, discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2",
+			record.ID, key,
+		).Scan(&deliveryPath, &carrier, &acked, &claimedOrdinal, &discarded); err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if deliveryPath != nil || carrier != nil || acked != 0 || claimedOrdinal != nil || discarded != nil {
+			t.Fatalf("%s: post-S claim fields survived restore: path=%v carrier=%v acked=%d claimed=%v discarded=%v",
+				key, deliveryPath, carrier, acked, claimedOrdinal, discarded)
+		}
+	}
+	// A subsequent /clear on the restored worker must now discard those restored
+	// pending events rather than treating them as already consumed.
+	mailboxTestMust(t, clearMailboxWith(connection, record.ID, 30))
+	for _, key := range []string{prePendingClaimedAfterS.Key, prePendingAckedAfterS.Key} {
+		state, uncertainty := mailboxTestStateAndUncertainty(t, record.ID, key)
+		if state != (MailboxDeliveryStateDiscarded{}) || uncertainty != nil {
+			t.Fatalf("%s after post-restore clear: %#v %v; want Discarded", key, state, uncertainty)
 		}
 	}
 }
