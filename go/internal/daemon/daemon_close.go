@@ -564,6 +564,15 @@ func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string) 
 	return err
 }
 
+func (r *RuntimeState) suspendWorkspaceMember(ctx context.Context, sessionID string) error {
+	started, err := r.startSuspendSessionOrigin(ctx, sessionID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationWorkspace)
+	if err != nil {
+		return err
+	}
+	_, err = waitStartedLifecycle(ctx, started)
+	return err
+}
+
 func (r *RuntimeState) startSuspendSessionOrigin(ctx context.Context, sessionID string, consent core.SuspendConsent, control LifecycleControl, invocation suspendInvocation) (startedLifecycle, error) {
 	return r.startSuspendSessionOriginEpisode(ctx, sessionID, consent, control, invocation, "")
 }
@@ -735,11 +744,13 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	if loaded.State.Sessions.GetShared(sessionID) == nil {
 		return nil, errors.New("unknown session")
 	}
-	if err := checkSuspendPreparation(ctx, sessionID); err != nil {
-		if errors.Is(err, errWindowsCreateDestinationChanged) {
-			return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
+	if invocation != suspendInvocationWorkspace {
+		if err := checkSuspendPreparation(ctx, sessionID); err != nil {
+			if errors.Is(err, errWindowsCreateDestinationChanged) {
+				return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
+			}
+			return nil, err
 		}
-		return nil, err
 	}
 	// Recheck the support decision against the admitted session snapshot.
 	if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {

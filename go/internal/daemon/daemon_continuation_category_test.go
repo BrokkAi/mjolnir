@@ -16,9 +16,6 @@ import (
 )
 
 func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
-	if (core.TargetTemplateLocalBare{}).HostOS().IsWindows() {
-		t.Skip("Windows Move is unsupported (#1791)")
-	}
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
 	}

@@ -242,36 +242,17 @@ func TestPhoneDestroyChildFailureSettlesParent(t *testing.T) {
 	}
 }
 
-func TestWorkspaceCloseReportsWindowsPreparationFailure(t *testing.T) {
+func TestWorkspaceCloseRefusesWindowsMemberWithoutHostContact(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "ssh-called")
-	release := filepath.Join(bin, "release")
-	exited := filepath.Join(bin, "exited")
-	pidPath := filepath.Join(bin, "pid")
-	t.Setenv("MJ_TEST_CLOSE_PROBE", marker)
-	t.Setenv("MJ_TEST_CLOSE_RELEASE", release)
-	t.Setenv("MJ_TEST_CLOSE_EXITED", exited)
-	t.Setenv("MJ_TEST_FAKE_SSH_PID", pidPath)
-	releaseFakeSSH(t, release, marker, exited, pidPath)
-	script := `#!/bin/sh
-printf 'MJOLNIR-SSH-SESSION-STARTED\n'
-case "$*" in
- *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done; exit 255;;
-esac
-`
+	script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	source := filepath.Join(bin, "hel.exe")
-	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
-		t.Fatal(err)
-	}
-	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
 	workspace, err := store.CreateWorkspace("Windows workspace member")
 	if err != nil {
 		t.Fatal(err)
@@ -283,193 +264,17 @@ esac
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
-	local := runtimeTestSession("workspace-local-member", workspace.ID, core.SessionStateRunning)
-	if err := store.SaveSession(&local); err != nil {
-		t.Fatal(err)
-	}
 	state := testRuntimeStateLoadingTheStore(t)
-	done := make(chan error, 1)
-	go func() { done <- state.CloseWorkspace(t.Context(), workspace.ID) }()
-	pollDaemonTest(t, daemonTestWait, "blocked Windows preparation", func() bool { _, err := os.Stat(marker); return err == nil })
-	currentLocal, err := store.LoadSessionRecord(local.ID)
-	if err != nil || currentLocal == nil || currentLocal.State != core.SessionStateRunning {
-		t.Fatalf("local root changed during preparation: %+v, %v", currentLocal, err)
-	}
-	select {
-	case err := <-done:
-		t.Fatalf("workspace close finished while Windows was blocked: %v", err)
-	default:
-	}
-	if err := os.WriteFile(release, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	err = <-done
-	if err == nil || !strings.Contains(err.Error(), "Workspace retained") {
+	err = state.CloseWorkspace(t.Context(), workspace.ID)
+	if err == nil || !strings.Contains(err.Error(), "suspend is not yet supported on Windows targets") {
 		t.Fatalf("workspace close = %v", err)
 	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("Windows preparation did not contact its host: %v", err)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("refused Windows member contacted its host: %v", err)
 	}
 	current, err := store.LoadSessionRecord(session.ID)
 	if err != nil || current == nil || current.State != core.SessionStateRunning {
 		t.Fatalf("refused member changed: %+v, %v", current, err)
-	}
-}
-
-func TestWorkspaceCloseRepreparesChangedInventory(t *testing.T) {
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
-	}
-	bin := t.TempDir()
-	marker := filepath.Join(bin, "ssh-called")
-	release := filepath.Join(bin, "release")
-	exited := filepath.Join(bin, "exited")
-	pidPath := filepath.Join(bin, "pid")
-	t.Setenv("MJ_TEST_CLOSE_PROBE", marker)
-	t.Setenv("MJ_TEST_CLOSE_RELEASE", release)
-	t.Setenv("MJ_TEST_CLOSE_EXITED", exited)
-	t.Setenv("MJ_TEST_FAKE_SSH_PID", pidPath)
-	releaseFakeSSH(t, release, marker, exited, pidPath)
-	script := `#!/bin/sh
-printf 'MJOLNIR-SSH-SESSION-STARTED\n'
-case "$*" in
- *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; printf '%s\n' "$*" >> "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done; exit 255;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	source := filepath.Join(bin, "hel.exe")
-	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
-		t.Fatal(err)
-	}
-	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
-	workspace, err := store.CreateWorkspace("Windows workspace member")
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := runtimeTestSession("workspace-windows-member", workspace.ID, core.SessionStateRunning)
-	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
-	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
-	session.TargetRuntime = &settings
-	if err := store.SaveSession(&session); err != nil {
-		t.Fatal(err)
-	}
-	local := runtimeTestSession("workspace-local-member", workspace.ID, core.SessionStateRunning)
-	if err := store.SaveSession(&local); err != nil {
-		t.Fatal(err)
-	}
-	state := testRuntimeStateLoadingTheStore(t)
-	done := make(chan error, 1)
-	go func() { done <- state.CloseWorkspace(t.Context(), workspace.ID) }()
-	pollDaemonTest(t, daemonTestWait, "blocked Windows preparation", func() bool { _, err := os.Stat(marker); return err == nil })
-	currentLocal, err := store.LoadSessionRecord(local.ID)
-	if err != nil || currentLocal == nil || currentLocal.State != core.SessionStateRunning {
-		t.Fatalf("local root changed during preparation: %+v, %v", currentLocal, err)
-	}
-	session.Target = core.TargetLocatorSshBare{Host: "other.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
-	changed := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
-	session.TargetRuntime = &changed
-	if err := store.SaveSession(&session); err != nil {
-		t.Fatal(err)
-	}
-
-	select {
-	case err := <-done:
-		t.Fatalf("workspace close finished while Windows was blocked: %v", err)
-	default:
-	}
-	if err := os.WriteFile(release, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	err = <-done
-	if err == nil || !strings.Contains(err.Error(), "Workspace retained") {
-		t.Fatalf("workspace close = %v", err)
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("Windows preparation did not contact its host: %v", err)
-	}
-	current, err := store.LoadSessionRecord(session.ID)
-	if err != nil || current == nil || current.State != core.SessionStateRunning {
-		t.Fatalf("refused member changed: %+v, %v", current, err)
-	}
-	calls, err := os.ReadFile(marker)
-	if err != nil || !strings.Contains(string(calls), "win.test") || !strings.Contains(string(calls), "other.test") {
-		t.Fatalf("preparation calls = %s, %v", calls, err)
-	}
-
-}
-
-func TestWorkspaceCloseHandoffDuringWindowsPreparation(t *testing.T) {
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
-	}
-	bin := t.TempDir()
-	marker := filepath.Join(bin, "ssh-called")
-	release := filepath.Join(bin, "release")
-	exited := filepath.Join(bin, "exited")
-	pidPath := filepath.Join(bin, "pid")
-	t.Setenv("MJ_TEST_CLOSE_PROBE", marker)
-	t.Setenv("MJ_TEST_CLOSE_RELEASE", release)
-	t.Setenv("MJ_TEST_CLOSE_EXITED", exited)
-	t.Setenv("MJ_TEST_FAKE_SSH_PID", pidPath)
-	releaseFakeSSH(t, release, marker, exited, pidPath)
-	script := `#!/bin/sh
-printf 'MJOLNIR-SSH-SESSION-STARTED\n'
-case "$*" in
- *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done; exit 255;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	source := filepath.Join(bin, "hel.exe")
-	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
-		t.Fatal(err)
-	}
-	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
-	workspace, err := store.CreateWorkspace("Windows workspace member")
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := runtimeTestSession("workspace-windows-member", workspace.ID, core.SessionStateRunning)
-	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
-	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
-	session.TargetRuntime = &settings
-	if err := store.SaveSession(&session); err != nil {
-		t.Fatal(err)
-	}
-	local := runtimeTestSession("workspace-local-member", workspace.ID, core.SessionStateRunning)
-	if err := store.SaveSession(&local); err != nil {
-		t.Fatal(err)
-	}
-	state := testRuntimeStateLoadingTheStore(t)
-	done := make(chan error, 1)
-	go func() { done <- state.CloseWorkspace(t.Context(), workspace.ID) }()
-	pollDaemonTest(t, daemonTestWait, "blocked Windows preparation", func() bool { _, err := os.Stat(marker); return err == nil })
-	currentLocal, err := store.LoadSessionRecord(local.ID)
-	if err != nil || currentLocal == nil || currentLocal.State != core.SessionStateRunning {
-		t.Fatalf("local root changed during preparation: %+v, %v", currentLocal, err)
-	}
-	core.UpgradeGate().BeginDraining()
-	defer core.UpgradeGate().ExpireDrainForTest()
-	select {
-	case err := <-done:
-		if !isUpgradeHandoffRefusal(err) {
-			t.Fatalf("close during handoff = %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("workspace close did not yield")
-	}
-	for _, id := range []string{session.ID, local.ID} {
-		current, err := store.LoadSessionRecord(id)
-		if err != nil || current == nil || current.State != core.SessionStateRunning {
-			t.Fatalf("session %s changed during handoff: %+v, %v", id, current, err)
-		}
 	}
 }
 
@@ -526,7 +331,7 @@ func TestPhoneSuspendWindowsPreparationFailure(t *testing.T) {
 func TestWindowsCleanupPreparationAcrossAdmissionEntryPoints(t *testing.T) {
 	t.Run("startup_create", TestInterruptedWindowsCreatePreparesAfterStartupAndCleansUp)
 	t.Run("startup_cleanup", TestWindowsFailedCreateCleanupPreparesOnceAndLeavesDurableRetryOnHandoff)
-	t.Run("workspace_close", TestWorkspaceCloseReportsWindowsPreparationFailure)
+	t.Run("workspace_close", TestWorkspaceCloseRefusesWindowsMemberWithoutHostContact)
 	t.Run("phone_suspend", TestPhoneSuspendWindowsPreparationFailure)
 }
 
