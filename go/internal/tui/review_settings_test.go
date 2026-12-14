@@ -567,7 +567,7 @@ func TestAutoconfigureTimeoutFinishesOnClockTickWithoutACatalogUpdate(t *testing
 			t.Fatalf("effort = %q, want the harness default", *choice.Effort)
 		}
 	}
-	want := "Reviewer effort discovery failed: claude-1 (timed out); codex-1 (timed out); codex-2 (timed out); using defaults."
+	want := "Reviewer effort discovery failed: codex-1 (timed out); codex-2 (timed out); using defaults."
 	if got := ingestText(editor.effortNotice); got != want {
 		t.Fatalf("notice = %q, want %q", got, want)
 	}
@@ -737,5 +737,36 @@ func TestAutoconfigureIgnoresAFailedProfileThatDoesNotOfferTheModel(t *testing.T
 	}
 	if strings.Contains(notice, "timed out") {
 		t.Fatalf("notice = %q", notice)
+	}
+}
+
+func TestReviewerModelChoicesKeepOfflineIndexAndHarness(t *testing.T) {
+	claude := core.HarnessKind("claude")
+	agy := core.HarnessKind("antigravity")
+	dialog := &ReviewSettingsDialog{review: core.ReviewConfig{Reviewers: []core.SubagentChoice{{Model: "offline"}}}, modelOptions: []core.ModelOption{
+		{Harness: claude, SessionConfigChoice: core.SessionConfigChoice{Value: "claude-opus-5-5"}},
+		{Harness: agy, SessionConfigChoice: core.SessionConfigChoice{Value: "claude-opus-5-5"}},
+	}}
+	choices, selected := dialog.reviewerModelChoices(0)
+	if selected != 0 || len(choices) != 3 || choices[0].model != "offline" || choices[1].harness == nil || *choices[1].harness != claude || choices[2].harness == nil || *choices[2].harness != agy || choices[1].label == choices[2].label {
+		t.Fatalf("choices = %#v, selected = %d", choices, selected)
+	}
+}
+
+func TestOfflineReviewerSelectionCommitsModelNotLabel(t *testing.T) {
+	cfg := config()
+	cfg.Review.Reviewers = []core.SubagentChoice{{Model: "offline"}}
+	dashboard := reviewTestSetupDashboard(cfg)
+	snapshot := reviewTestCatalog(dashboard.config.Get(), []string{"gpt-6-terra", "gpt-6-sol"})
+	dashboard.SetProfileCapabilities(snapshot)
+	editor := reviewTestEditor(t, dashboard)
+	editor.form.Focus(ReviewSettingsFocusModel(0))
+	drawn(dashboard, 100, 30)
+	dashboard.HandleKey(key(tea.KeyEnter))
+	dashboard.HandleKey(key(tea.KeyDown))
+	dashboard.HandleKey(key(tea.KeyEnter))
+	reviewer := reviewTestEditor(t, dashboard).review.Reviewers[0]
+	if reviewer.Model != "gpt-6-terra" || reviewer.Harness == nil {
+		t.Fatalf("reviewer = %#v", reviewer)
 	}
 }

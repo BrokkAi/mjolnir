@@ -2898,7 +2898,8 @@
     },
     "%s is not one of %s": {
       "in": [
-        "internal/client/settings_edit.go"
+        "internal/client/settings_edit.go",
+        "internal/client/settings_model_choice.go"
       ]
     },
     "%s is not yet supported on Windows targets": {
@@ -4018,7 +4019,7 @@
         "internal/setup/doctor_catalog.go"
       ]
     },
-    "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.": {
+    "Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -14689,6 +14690,7 @@
     },
     "Select a model": {
       "in": [
+        "internal/client/settings_model_choice.go",
         "internal/client/settings_schema.go"
       ]
     },
@@ -16562,6 +16564,7 @@
     },
     "That is not one of this setting's choices.": {
       "in": [
+        "internal/client/settings_model_choice.go",
         "internal/client/settings_view.go"
       ]
     },
@@ -20705,9 +20708,19 @@
         "internal/core/config.go"
       ]
     },
+    "harness conflicts with profile_id": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "harness default": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "harness requires a model": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "harness session started": {
@@ -23556,6 +23569,11 @@
     "select another session to switch": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "selected profile %s does not use harness %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "send": {

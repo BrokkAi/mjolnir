@@ -334,10 +334,10 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	if request.Harness != nil {
 		if request.ProfileID != nil {
-			return nil, ApiFailureBadRequest("harness conflicts with profile_id")
+			return nil, ApiFailureBadRequestf("harness conflicts with profile_id")
 		}
 		if request.Model == nil || strings.TrimSpace(*request.Model) == "" {
-			return nil, ApiFailureBadRequest("harness requires a model")
+			return nil, ApiFailureBadRequestf("harness requires a model")
 		}
 	}
 	backend, err := backend(state)

@@ -102,6 +102,12 @@ func cloneSubagentOptions(options *core.SubagentOptions) *core.SubagentOptions {
 		Pending:     slices.Clone(options.Pending),
 		Failed:      slices.Clone(options.Failed),
 	}
+	for i := range cloned.Models {
+		if cloned.Models[i].Description != nil {
+			description := *cloned.Models[i].Description
+			cloned.Models[i].Description = &description
+		}
+	}
 	return &cloned
 }
 
@@ -141,10 +147,7 @@ func FillReviewerOptionsForConfig(draft *any, capabilities *core.ProfileCapabili
 }
 
 func FillReviewerOptionsForView(draft *any, view core.ProfileCapabilitiesView) {
-	reviewers, ok := settingsArray(settingsPath(*draft, "review", "reviewers"))
-	if !ok {
-		return
-	}
+	reviewers, _ := settingsArray(settingsPath(*draft, "review", "reviewers"))
 	models := view.Options(nil, nil)
 	options := jsonvalue.Object{}
 	for index, reviewer := range reviewers {
@@ -170,6 +173,26 @@ func FillReviewerOptionsForView(draft *any, view core.ProfileCapabilitiesView) {
 			value = object
 		}
 		options.Set(strconv.Itoa(index), value)
+	}
+
+	if brief := settingsPath(*draft, "review", "brief_writer"); brief != nil {
+		current := cloneSubagentOptions(models)
+		if current != nil {
+			model, _ := settingsString(settingsGet(brief, "model"))
+			var selected *string
+			if model != "" {
+				selected = &model
+			}
+			efforts := view.Options(settingsDraftHarness(brief), selected)
+			value := subagentOptionsValue(current).(jsonvalue.Object)
+			if efforts != nil {
+				current.TakeEffortsFrom(efforts)
+				value = subagentOptionsValue(current).(jsonvalue.Object)
+			} else {
+				value.Set(EffortsPending, true)
+			}
+			options.Set("brief_writer", value)
+		}
 	}
 	settingsSet(draft, options, "_reviewer_options")
 }

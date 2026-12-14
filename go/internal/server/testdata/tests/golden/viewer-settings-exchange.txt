@@ -133,7 +133,7 @@
                   "subagents"
                 ],
                 "label": "Sub-agents",
-                "help": "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.",
+                "help": "Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents.",
                 "control": "page",
                 "summary": "Up to 8 at once"
               },
@@ -517,7 +517,7 @@
                   "subagents"
                 ],
                 "label": "Sub-agents",
-                "help": "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.",
+                "help": "Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents.",
                 "control": "page",
                 "summary": "Up to 8 at once"
               },
@@ -913,7 +913,7 @@
                   "subagents"
                 ],
                 "label": "Sub-agents",
-                "help": "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.",
+                "help": "Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents.",
                 "control": "page",
                 "summary": "Up to 8 at once"
               },
@@ -1042,7 +1042,7 @@
           "Settings",
           "Sub-agents"
         ],
-        "help": "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.",
+        "help": "Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents.",
         "groups": [
           {
             "rows": [
@@ -1178,7 +1178,7 @@
           "Settings",
           "Sub-agents"
         ],
-        "help": "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.",
+        "help": "Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents.",
         "groups": [
           {
             "rows": [
@@ -1369,12 +1369,18 @@
                     "label": "Select a model"
                   },
                   {
-                    "value": "opus",
-                    "label": "opus"
+                    "value": {
+                      "harness": "claude",
+                      "model": "opus"
+                    },
+                    "label": "opus [Claude Code]"
                   },
                   {
-                    "value": "sonnet",
-                    "label": "sonnet"
+                    "value": {
+                      "harness": "claude",
+                      "model": "sonnet"
+                    },
+                    "label": "sonnet [Claude Code]"
                   }
                 ]
               },
@@ -1418,7 +1424,10 @@
           "0",
           "model"
         ],
-        "choice": "opus"
+        "choice": {
+          "harness": "claude",
+          "model": "opus"
+        }
       }
     },
     "status": 200,
@@ -1471,15 +1480,24 @@
                 ],
                 "label": "Model",
                 "control": "choice",
-                "value": "opus",
+                "value": {
+                  "harness": "claude",
+                  "model": "opus"
+                },
                 "choices": [
                   {
-                    "value": "opus",
-                    "label": "opus"
+                    "value": {
+                      "harness": "claude",
+                      "model": "opus"
+                    },
+                    "label": "opus [Claude Code]"
                   },
                   {
-                    "value": "sonnet",
-                    "label": "sonnet"
+                    "value": {
+                      "harness": "claude",
+                      "model": "sonnet"
+                    },
+                    "label": "sonnet [Claude Code]"
                   }
                 ]
               },
@@ -1546,7 +1564,7 @@
           "Settings",
           "Sub-agents"
         ],
-        "help": "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.",
+        "help": "Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents.",
         "groups": [
           {
             "rows": [
@@ -1806,12 +1824,18 @@
                     "label": "Select a model"
                   },
                   {
-                    "value": "opus",
-                    "label": "opus"
+                    "value": {
+                      "harness": "claude",
+                      "model": "opus"
+                    },
+                    "label": "opus [Claude Code]"
                   },
                   {
-                    "value": "sonnet",
-                    "label": "sonnet"
+                    "value": {
+                      "harness": "claude",
+                      "model": "sonnet"
+                    },
+                    "label": "sonnet [Claude Code]"
                   }
                 ]
               },
@@ -1855,7 +1879,10 @@
           "0",
           "model"
         ],
-        "choice": "opus"
+        "choice": {
+          "harness": "claude",
+          "model": "opus"
+        }
       }
     },
     "status": 200,
@@ -1908,15 +1935,24 @@
                 ],
                 "label": "Model",
                 "control": "choice",
-                "value": "opus",
+                "value": {
+                  "harness": "claude",
+                  "model": "opus"
+                },
                 "choices": [
                   {
-                    "value": "opus",
-                    "label": "opus"
+                    "value": {
+                      "harness": "claude",
+                      "model": "opus"
+                    },
+                    "label": "opus [Claude Code]"
                   },
                   {
-                    "value": "sonnet",
-                    "label": "sonnet"
+                    "value": {
+                      "harness": "claude",
+                      "model": "sonnet"
+                    },
+                    "label": "sonnet [Claude Code]"
                   }
                 ]
               },
@@ -2021,15 +2057,24 @@
                 ],
                 "label": "Model",
                 "control": "choice",
-                "value": "opus",
+                "value": {
+                  "harness": "claude",
+                  "model": "opus"
+                },
                 "choices": [
                   {
-                    "value": "opus",
-                    "label": "opus"
+                    "value": {
+                      "harness": "claude",
+                      "model": "opus"
+                    },
+                    "label": "opus [Claude Code]"
                   },
                   {
-                    "value": "sonnet",
-                    "label": "sonnet"
+                    "value": {
+                      "harness": "claude",
+                      "model": "sonnet"
+                    },
+                    "label": "sonnet [Claude Code]"
                   }
                 ]
               },
@@ -2252,12 +2297,18 @@
                     "label": "Select a model"
                   },
                   {
-                    "value": "opus",
-                    "label": "opus"
+                    "value": {
+                      "harness": "claude",
+                      "model": "opus"
+                    },
+                    "label": "opus [Claude Code]"
                   },
                   {
-                    "value": "sonnet",
-                    "label": "sonnet"
+                    "value": {
+                      "harness": "claude",
+                      "model": "sonnet"
+                    },
+                    "label": "sonnet [Claude Code]"
                   }
                 ]
               },
@@ -2301,7 +2352,10 @@
           "1",
           "model"
         ],
-        "choice": "sonnet"
+        "choice": {
+          "harness": "claude",
+          "model": "sonnet"
+        }
       }
     },
     "status": 200,
@@ -2354,15 +2408,24 @@
                 ],
                 "label": "Model",
                 "control": "choice",
-                "value": "sonnet",
+                "value": {
+                  "harness": "claude",
+                  "model": "sonnet"
+                },
                 "choices": [
                   {
-                    "value": "opus",
-                    "label": "opus"
+                    "value": {
+                      "harness": "claude",
+                      "model": "opus"
+                    },
+                    "label": "opus [Claude Code]"
                   },
                   {
-                    "value": "sonnet",
-                    "label": "sonnet"
+                    "value": {
+                      "harness": "claude",
+                      "model": "sonnet"
+                    },
+                    "label": "sonnet [Claude Code]"
                   }
                 ]
               },
@@ -2404,7 +2467,7 @@
     },
     "status": 400,
     "response": {
-      "error": "[subagents.straightforward] may configure at most one model per provider (both opus and sonnet belong to Anthropic)"
+      "error": "[subagents.straightforward] may configure at most one model per provider (both opus [Claude Code] and sonnet [Claude Code] belong to Claude Code)"
     }
   },
   {
@@ -2933,7 +2996,7 @@
                   "subagents"
                 ],
                 "label": "Sous-agents",
-                "help": "Ajoutez des paires (modèle, effort) par catégorie (une par fournisseur). Simple active les sous-agents de Mjolnir.",
+                "help": "Ajoutez des paires (modèle, effort) par catégorie (une par pool de quota). Simple active les sous-agents de Mjolnir.",
                 "control": "page",
                 "summary": "Jusqu'à 8 à la fois"
               },
@@ -3158,7 +3221,7 @@
           "Paramètres",
           "Sous-agents"
         ],
-        "help": "Ajoutez des paires (modèle, effort) par catégorie (une par fournisseur). Simple active les sous-agents de Mjolnir.",
+        "help": "Ajoutez des paires (modèle, effort) par catégorie (une par pool de quota). Simple active les sous-agents de Mjolnir.",
         "groups": [
           {
             "rows": [

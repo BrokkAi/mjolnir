@@ -222,18 +222,18 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 		// straightforward still empty, is the save the configuration refuses.
 		{pageURI, `{"path": ["subagents", "subtle"]}`},
 		{editURI, `{"page": ["subagents", "subtle"], "edit": {"kind": "add", "path": ["subagents", "subtle"]}}`},
-		{editURI, `{"page": ["subagents", "subtle", "0"], "edit": {"kind": "set", "path": ["subagents", "subtle", "0", "model"], "choice": "opus"}}`},
+		{editURI, `{"page": ["subagents", "subtle", "0"], "edit": {"kind": "set", "path": ["subagents", "subtle", "0", "model"], "choice": {"harness": "claude", "model": "opus"}}}`},
 		{saveURI, `{"page": ["subagents", "subtle", "0"]}`},
 		{pageURI, `{"path": ["subagents"]}`},
 		{pageURI, `{"path": ["subagents", "straightforward"]}`},
 		{editURI, `{"page": ["subagents", "straightforward"], "edit": {"kind": "add", "path": ["subagents", "straightforward"]}}`},
-		{editURI, `{"page": ["subagents", "straightforward", "0"], "edit": {"kind": "set", "path": ["subagents", "straightforward", "0", "model"], "choice": "opus"}}`},
+		{editURI, `{"page": ["subagents", "straightforward", "0"], "edit": {"kind": "set", "path": ["subagents", "straightforward", "0", "model"], "choice": {"harness": "claude", "model": "opus"}}}`},
 		{editURI, `{"page": ["subagents", "straightforward", "0"], "edit": {"kind": "set", "path": ["subagents", "straightforward", "0", "effort"], "choice": "high"}}`},
 		// A second Straightforward pair on the same provider is refused, then
 		// removed so the draft can save.
 		{pageURI, `{"path": ["subagents", "straightforward"]}`},
 		{editURI, `{"page": ["subagents", "straightforward"], "edit": {"kind": "add", "path": ["subagents", "straightforward"]}}`},
-		{editURI, `{"page": ["subagents", "straightforward", "1"], "edit": {"kind": "set", "path": ["subagents", "straightforward", "1", "model"], "choice": "sonnet"}}`},
+		{editURI, `{"page": ["subagents", "straightforward", "1"], "edit": {"kind": "set", "path": ["subagents", "straightforward", "1", "model"], "choice": {"harness": "claude", "model": "sonnet"}}}`},
 		{saveURI, `{"page": ["subagents", "straightforward", "1"]}`},
 		{editURI, `{"page": ["subagents", "straightforward", "1"], "edit": {"kind": "remove", "path": ["subagents", "straightforward", "1"]}}`},
 		// Machines asks for an SSH destination where other collections ask
@@ -275,7 +275,7 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 				if status != http.StatusBadRequest {
 					t.Fatalf("%d %s", status, body)
 				}
-				if !strings.Contains(body, "at most one model per provider") || !strings.Contains(body, "Anthropic") {
+				if !strings.Contains(body, "at most one model per provider") || !strings.Contains(body, "Claude Code") {
 					t.Fatal(body)
 				}
 				if readText(t, path) != originalFile {
