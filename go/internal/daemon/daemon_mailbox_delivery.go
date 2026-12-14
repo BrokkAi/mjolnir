@@ -583,7 +583,10 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 	stopRetirements := context.AfterFunc(stop, cancelRetirements)
 	defer stopRetirements()
 	defer cancelRetirements()
-	retirements := &finishedKeyRetirements{inFlight: map[string]struct{}{}}
+	retirements := &finishedKeyRetirements{
+		inFlight: map[string]struct{}{},
+		panicked: map[string]*core.RelayOperationalState{},
+	}
 	retirementTicker := time.NewTicker(workerSweep)
 	defer retirementTicker.Stop()
 	retireSettledFinishedKeys(retirementCtx, state, sessions, retirements)
@@ -1428,15 +1431,27 @@ func prepareReviewOrReport(event *core.MailboxEvent, protocol uint32) {
 }
 
 // finishedKeyRetirements owns admission for each parent's retirement task.
-// Tasks remove their own slot on every exit, including a panic.
+// Tasks remove their own slot on every exit, including a panic. A panic
+// moves the parent to panicked for the operational snapshot that was
+// current when its task started: later sweeps do not rerun it (and do not
+// repeat the ERROR) while the worker keeps publishing that snapshot, and
+// the next published snapshot admits it again.
 type finishedKeyRetirements struct {
 	mu       sync.Mutex
 	inFlight map[string]struct{}
+	// panicked is the operational snapshot each panicked parent's last
+	// retirement ran against, keyed by parent session id. Holding the
+	// snapshot pointer also keeps its identity from being reused.
+	panicked map[string]*core.RelayOperationalState
 }
 
-func (r *finishedKeyRetirements) start(ctx context.Context, id string, work func(context.Context) error) {
+func (r *finishedKeyRetirements) start(ctx context.Context, id string, state *core.RelayOperationalState, work func(context.Context) error) {
 	r.mu.Lock()
 	if _, exists := r.inFlight[id]; exists {
+		r.mu.Unlock()
+		return
+	}
+	if failed, ok := r.panicked[id]; ok && failed == state {
 		r.mu.Unlock()
 		return
 	}
@@ -1444,11 +1459,19 @@ func (r *finishedKeyRetirements) start(ctx context.Context, id string, work func
 	r.mu.Unlock()
 	go func() {
 		defer func() {
-			if panicValue := recover(); panicValue != nil {
-				slog.Error("finished key retirement task panicked", "session_id", id, "panic", panicValue)
-			}
+			panicValue := recover()
 			r.mu.Lock()
 			delete(r.inFlight, id)
+			if panicValue != nil {
+				if r.panicked == nil {
+					r.panicked = map[string]*core.RelayOperationalState{}
+				}
+				r.panicked[id] = state
+				r.mu.Unlock()
+				slog.Error("finished key retirement task panicked", "session_id", id, "panic", panicValue)
+				return
+			}
+			delete(r.panicked, id)
 			r.mu.Unlock()
 		}()
 		if err := work(ctx); err != nil {
@@ -1462,6 +1485,9 @@ func (r *finishedKeyRetirements) start(ctx context.Context, id string, work func
 func retireSettledFinishedKeys(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, retirements *finishedKeyRetirements) {
 	type candidate struct {
 		id string
+		// state is the worker's current operational snapshot, whose
+		// identity decides whether a panicked retirement may run again.
+		state *core.RelayOperationalState
 	}
 	candidates := withOwner(state, func(owner *runtimeStateOwner) []candidate {
 		var candidates []candidate
@@ -1474,12 +1500,12 @@ func retireSettledFinishedKeys(ctx context.Context, state *RuntimeState, session
 			if !operational.HasPinnedFinishedKeys || operational.RelayProtocolVersion == nil || *operational.RelayProtocolVersion < core.RelayRetireFinishedKeysProtocol {
 				continue
 			}
-			candidates = append(candidates, candidate{id: id})
+			candidates = append(candidates, candidate{id: id, state: operational})
 		}
 		return candidates
 	})
 	for _, candidate := range candidates {
-		retirements.start(ctx, candidate.id, func(ctx context.Context) error {
+		retirements.start(ctx, candidate.id, candidate.state, func(ctx context.Context) error {
 			handle, err := sessions.FindSession(ctx, candidate.id)
 			if err != nil {
 				return fmt.Errorf("find session: %w", err)

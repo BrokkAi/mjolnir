@@ -25,7 +25,7 @@ func hashFileIdentity(identity *blake3.Hasher, metadata fs.FileInfo) error {
 		return errors.New("file metadata has no creation time")
 	}
 	intervals := int64(attributes.CreationTime.HighDateTime)<<32 | int64(attributes.CreationTime.LowDateTime)
-	fmt.Fprintf(identity, "SystemTime { intervals: %d }", intervals)
+	identity.Write(fmt.Appendf(nil, "SystemTime { intervals: %d }", intervals))
 	return nil
 }
 
