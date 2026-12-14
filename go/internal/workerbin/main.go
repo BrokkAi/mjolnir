@@ -33,6 +33,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
@@ -151,6 +152,24 @@ type workerCommandLiveness struct {
 // workerCommandHolder prints the pid of the worker holding a root's lock, or
 // nothing (hidden).
 type workerCommandWindowsProbe struct{ root, mode, settingsName, startupName, exitName string }
+type workerCommandPollSuspendWorker struct {
+	root  string
+	pid   uint32
+	start uint64
+}
+type workerCommandSuspendOrigins struct {
+	root         string
+	repositories []string
+}
+type workerCommandWriteSuspendRecord struct{ root, name, size string }
+type workerCommandClearSuspendRecords struct {
+	root  string
+	names []string
+}
+type workerCommandReadSuspendRecords struct {
+	root  string
+	names []string
+}
 type workerCommandWindowsGit struct{ request string }
 
 // workerCommandWindowsMemorySeed installs one ordered project memory seed.
@@ -504,6 +523,11 @@ func (workerCommandReceiveMoveStream) isWorkerCommand()      {}
 func (workerCommandLiveness) isWorkerCommand()               {}
 func (workerCommandWindowsGit) isWorkerCommand()             {}
 func (workerCommandWindowsMemorySeed) isWorkerCommand()      {}
+func (workerCommandPollSuspendWorker) isWorkerCommand()      {}
+func (workerCommandSuspendOrigins) isWorkerCommand()         {}
+func (workerCommandWriteSuspendRecord) isWorkerCommand()     {}
+func (workerCommandClearSuspendRecords) isWorkerCommand()    {}
+func (workerCommandReadSuspendRecords) isWorkerCommand()     {}
 func (workerCommandWindowsProbe) isWorkerCommand()           {}
 func (workerCommandHolder) isWorkerCommand()                 {}
 func (workerCommandStop) isWorkerCommand()                   {}
@@ -1138,6 +1162,80 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return worker.WorkerStopStop(command.root, grace)
 	case workerCommandQuiesce:
 		return requestQuiesce(command.root, command.operation, command.checkout, command.childSessions)
+	case workerCommandPollSuspendWorker:
+		result, err := core.PollSuspendWorker(command.root, core.WorkerIdentity{Pid: command.pid, Start: command.start}, true)
+		if err != nil {
+			return err
+		}
+		token := "dead"
+		if result.Alive {
+			token = "alive"
+		}
+		frame := targets.AppendSuspendProbe(nil, "alive", []byte(token), 0)
+		if result.Alive {
+			var body []byte
+			status := 44
+			if result.Progress != nil {
+				body, err = core.SerdeJSON(result.Progress)
+				if err != nil {
+					return err
+				}
+				status = 0
+			}
+			frame = targets.AppendSuspendProbe(frame, "progress", body, status)
+		}
+		return writeStdout(frame)
+	case workerCommandSuspendOrigins:
+		result, err := core.ReadSuspendOrigins(command.root, command.repositories)
+		if err != nil {
+			return err
+		}
+		status := 0
+		if result.NotAccepted {
+			status = 44
+		}
+		frame := targets.AppendSuspendProbe(nil, "accepted", nil, status)
+		for i, origin := range result.Origins {
+			status = 1
+			body := []byte(nil)
+			if origin {
+				status = 0
+				body = []byte("origin")
+			}
+			frame = targets.AppendSuspendProbe(frame, fmt.Sprintf("origin%d", i), body, status)
+		}
+		return writeStdout(frame)
+	case workerCommandWriteSuspendRecord:
+		size, err := strconv.ParseUint(command.size, 10, 64)
+		if err != nil {
+			return err
+		}
+		body, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return err
+		}
+		if uint64(len(body)) != size {
+			return errors.New("suspend record input length mismatch")
+		}
+		return core.WriteSuspendRecord(command.root, command.name, body)
+	case workerCommandClearSuspendRecords:
+		return core.ClearSuspendRecords(command.root, command.names)
+	case workerCommandReadSuspendRecords:
+		records, err := core.ReadSuspendRecords(command.root, command.names)
+		if err != nil {
+			return err
+		}
+		var frame []byte
+		for i, record := range records {
+			status := 44
+			var body []byte
+			if record != nil {
+				status = 0
+				body = *record
+			}
+			frame = targets.AppendSuspendProbe(frame, command.names[i], body, status)
+		}
+		return writeStdout(frame)
 	case workerCommandIdentityAlive:
 		alive, err := core.WorkerIdentity{Pid: command.pid, Start: command.start}.IsAlive()
 		if err != nil {

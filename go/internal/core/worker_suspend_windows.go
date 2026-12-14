@@ -1,0 +1,44 @@
+package core
+
+import (
+	"errors"
+	"fmt"
+	"os"
+
+	"golang.org/x/sys/windows"
+)
+
+// CurrentWorkerIdentity returns the current worker's process identity. Start
+// is the Windows creation FILETIME in 100-nanosecond intervals since 1601.
+func CurrentWorkerIdentity() (WorkerIdentity, error) {
+	pid := uint32(os.Getpid())
+	start, err := processCreationTime(windows.CurrentProcess())
+	if err != nil {
+		return WorkerIdentity{}, fmt.Errorf("get current process creation time: %w", err)
+	}
+	return WorkerIdentity{Pid: pid, Start: start}, nil
+}
+
+func workerIdentityIsAlive(w WorkerIdentity) (bool, error) {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, w.Pid)
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND) {
+		return false, nil
+	}
+	// Access denied is unknown, not proof of exit; report it to the caller.
+	if err != nil {
+		return false, fmt.Errorf("open process %d: %w", w.Pid, err)
+	}
+	defer windows.CloseHandle(handle)
+	start, err := processCreationTime(handle)
+	if err != nil {
+		return false, fmt.Errorf("get process times: %w", err)
+	}
+	if start != w.Start {
+		return false, nil
+	}
+	var creation, exit, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(handle, &creation, &exit, &kernel, &user); err != nil {
+		return false, fmt.Errorf("get process exit time: %w", err)
+	}
+	return exit.HighDateTime == 0 && exit.LowDateTime == 0, nil
+}

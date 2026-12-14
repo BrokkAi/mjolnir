@@ -193,3 +193,16 @@ func (r *WindowsStoreRunner) runWithInput(args []string, allowEnsure, recovery b
 	}
 	return runWindowsStoreOperation(run, ensure)
 }
+
+// RunWithBytes sends a reopenable in-memory payload to a prepared helper.
+func (r *WindowsStoreRunner) RunWithBytes(args []string, input []byte) (core.CommandOutput, error) {
+	ssh := WindowsHost(r.locator)
+	if ssh == nil {
+		return core.CommandOutput{}, errors.New("Windows host required")
+	}
+	run := func() (core.CommandOutput, error) {
+		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, r.executable, append([]string{"--hel-run"}, args...))
+		return r.executor.ExecuteWithStdin(&command, bytes.NewReader(input))
+	}
+	return runWindowsStoreOperation(run, func() error { return ErrWindowsWorkerNeedsPreparation })
+}

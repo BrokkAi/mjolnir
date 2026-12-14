@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -942,4 +943,85 @@ func TestAWorkerWithoutIdentityAliveFailsTheWaitWithItsOwnRefusal(t *testing.T) 
 	if got := shell.count("wait for suspend worker exit"); got != 1 {
 		t.Fatalf("waits = %d", got)
 	}
+}
+
+// Capture the actual POSIX target command while the remote-shell fixture runs it.
+type identityCommandCapture struct {
+	originRemoteShell
+	command core.CommandSpec
+}
+
+func (s *identityCommandCapture) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	s.command = *command
+	return s.originRemoteShell.Execute(command)
+}
+
+func TestSuspendIdentityPOSIXCommandUnchanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX target fixture")
+	}
+	root := originDeltaWorkerRoot(t, 2)
+	backend := originDeltaBackend()
+	executor := &identityCommandCapture{}
+	identity := core.WorkerIdentity{Pid: 123, Start: 456}
+	alive, err := workerIdentityIsAlive(&backend, originDeltaSession, root, identity, executor, false)
+	if err != nil || !alive {
+		t.Fatalf("identity alive = %v: %v", alive, err)
+	}
+	want, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, originDeltaSession,
+		[]string{root + "/hel", "worker", "identity-alive", "--pid", "123", "--start", "456"}, "check suspend worker liveness")
+	if err != nil || !reflect.DeepEqual(executor.command, want) {
+		t.Fatalf("command = %#v, want %#v: %v", executor.command, want, err)
+	}
+}
+
+func TestSuspendRecordPOSIXCommandsUnchanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX target fixture")
+	}
+	root := originDeltaWorkerRoot(t, 1)
+	backend := originDeltaBackend()
+	executor := &identityCommandCapture{}
+	check := func(args []string, purpose string, input []byte) {
+		t.Helper()
+		want, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, originDeltaSession, args, purpose)
+		if input != nil {
+			want = want.WithSensitiveStdin(input)
+		}
+		if err != nil || !reflect.DeepEqual(executor.command, want) {
+			t.Fatalf("%s command = %#v, want %#v: %v", purpose, executor.command, want, err)
+		}
+	}
+	const readFile = "read_file() { if [ -e \"$1\" ]; then exec cat -- \"$1\"; fi; exit 44; }\n"
+	const name = "test-record.json"
+	value := map[string]string{"key": "value"}
+	body, err := core.SerdeJSON(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWire(&backend, originDeltaSession, root, name, value, executor); err != nil {
+		t.Fatal(err)
+	}
+	path := root + "/" + name
+	script := fmt.Sprintf("path=%s; tmp=%s; mkdir -p -- \"$(dirname -- \"$path\")\" && cat > \"$tmp\" && mv -f -- \"$tmp\" \"$path\"", core.PosixQuote(path), core.PosixQuote(path+".tmp.$$"))
+	check([]string{"sh", "-c", script}, "write suspend record "+name, body)
+	if _, err := readWireBatch(&backend, originDeltaSession, root, []string{name, "missing"}, "test read", executor); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{"sh", "-c", targets.ProbeHelperSh + readFile + "root=$1; shift\nfor file in \"$@\"; do probe \"$file\" read_file \"$root/$file\"; done\nexit 0\n", "mj-read-suspend-records", root, name, "missing"}, "test read", nil)
+	if err := removeWireFiles(&backend, originDeltaSession, root, []string{name, "missing"}, executor); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{"rm", "-f", "--", path, root + "/missing"}, "clear worker suspend records", nil)
+	if _, _, err := readAcceptedAndOrigins(&backend, originDeltaSession, root, []string{root}, executor); err != nil {
+		t.Fatal(err)
+	}
+	origins := targets.ProbeHelperSh + readFile + "root=$1; shift\nprobe accepted read_file \"$root/" + core.WorkerSuspendAccepted + "\" && exit 0\ni=0\nfor repository in \"$@\"; do probe \"origin$i\" git -C \"$repository\" config --get remote.origin.url; i=$((i + 1)); done\nexit 0\n"
+	check([]string{"sh", "-c", origins, "mj-read-suspend-origins", root, root}, "read suspend acceptance and checkout origins", nil)
+	o := originDeltaAttempt(root)
+	if _, err := o.pollWorker(core.WorkerIdentity{Pid: 123, Start: 456}, executor); err != nil {
+		t.Fatal(err)
+	}
+	poll := targets.ProbeHelperSh + readFile + "root=$1; pid=$2; start=$3\nn=0\nwhile [ \"$n\" -lt 20 ]; do\n    probe alive \"$root/hel\" worker identity-alive --pid \"$pid\" --start \"$start\" || exit 0\n    [ \"$out\" = alive ] || exit 0\n    n=$((n + 1))\n    sleep 0.1 2>/dev/null || sleep 1\ndone\nprobe progress read_file \"$root/" + core.WorkerSuspendProgress + "\"\nexit 0\n"
+	check([]string{"sh", "-c", poll, "mj-wait-suspend-worker", root, "123", "456"}, "wait for suspend worker exit", nil)
 }
