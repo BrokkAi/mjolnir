@@ -595,12 +595,14 @@ func loadLatestStartupGroupWith(conn Queryer, sessionID string) ([]StartupDelive
 	return loadStartupGroupWith(conn, sessionID, nil)
 }
 
-func loadStartupGroupWith(conn Queryer, sessionID string, groupID *string) ([]StartupDelivery, error) {
-	deliveries, err := valuesQueryMap(conn, `SELECT `+startupDeliveryColumns+`
+const startupGroupQuery = `SELECT ` + startupDeliveryColumns + `
          FROM startup_steps WHERE session_id=?1 AND group_id=coalesce(?2, (
             SELECT group_id FROM startup_steps WHERE session_id=?1 AND group_id IS NOT NULL
             ORDER BY sequence DESC LIMIT 1
-         )) ORDER BY sequence`, []any{sessionID, groupID}, scanStartupDeliveryRows)
+         )) ORDER BY sequence`
+
+func loadStartupGroupWith(conn Queryer, sessionID string, groupID *string) ([]StartupDelivery, error) {
+	deliveries, err := valuesQueryMap(conn, startupGroupQuery, []any{sessionID, groupID}, scanStartupDeliveryRows)
 	if err != nil {
 		return nil, err
 	}
