@@ -3258,6 +3258,7 @@ func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID
 		); err != nil {
 			return SuspendWithoutCheckpointOutcome{}, err
 		}
+		c.deleteSessionKeepS3BestEffort(ctx, sessionID, executor, "suspend")
 		return SuspendWithoutCheckpointOutcome{Deferred: deferred, Warnings: warnings}, nil
 	})
 }
@@ -3391,7 +3392,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 }
 
 func (c *Controller) destroyAfterVerifiedGeneration(ctx context.Context, sessionID string, generation int64, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (bool, error) {
-	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceMirror{value: generation}, executor, settlement.withCheckpoint)
+	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceMirror{value: generation}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
 }
 
 func (c *Controller) settleFinalGeneration(ctx context.Context, sessionID string, generation int64, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (bool, error) {
@@ -3399,10 +3400,10 @@ func (c *Controller) settleFinalGeneration(ctx context.Context, sessionID string
 }
 
 func (c *Controller) DestroyAfterVerifiedCheckpointWith(ctx context.Context, sessionID string, verified *core.CheckpointMetadata, executor core.CommandExecutor, persist func(*core.SessionRecord) error) (bool, error) {
-	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, persist)
+	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, persist, true)
 }
 
-func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, sessionID string, verified verifiedSuspendSource, executor core.CommandExecutor, persist func(*core.SessionRecord) error) (bool, error) {
+func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, sessionID string, verified verifiedSuspendSource, executor core.CommandExecutor, persist func(*core.SessionRecord) error, deleteKeep bool) (bool, error) {
 	return store.RunBlocking(ctx, sessionID, "destroy after verified checkpoint with", executor, func(ctx context.Context) (bool, error) {
 		current := c.State.Sessions.GetShared(sessionID)
 		if current == nil {
@@ -3489,6 +3490,9 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 			persist,
 		); err != nil {
 			return false, err
+		}
+		if deleteKeep {
+			c.deleteSessionKeepS3BestEffort(ctx, sessionID, executor, "suspend")
 		}
 		if _, mirror := verified.(verifiedSuspendSourceMirror); mirror {
 			if err := core.ReachTestHook("live_suspend_seal_committed"); err != nil {
@@ -3725,6 +3729,7 @@ func (c *Controller) stopTargetAndSettle(ctx context.Context, sessionID string, 
 		); err != nil {
 			return false, err
 		}
+		c.deleteSessionKeepS3BestEffort(ctx, sessionID, executor, "suspend")
 		return deferred, nil
 	})
 }
@@ -3834,6 +3839,10 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	}
 	if err := attachments.RemoveSessionData(); err != nil {
 		return "", false, fmt.Errorf("remove session image attachments: %w", err)
+	}
+	if err := c.DeleteSessionKeepFromS3(ctx, sessionID, executor); err != nil {
+		slog.Warn("could not delete EC2 keep S3 data during Destroy; the session and its durable record were retained for retry", "session_id", sessionID, "error", err)
+		return "", false, err
 	}
 	if err := store.DeleteSession(sessionID); err != nil {
 		return "", false, fmt.Errorf("destroy stopped session in database: %w", err)
@@ -3970,6 +3979,10 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 			if err := c.CleanupPreparedMoveDestination(scoped, operation, executor); err != nil {
 				return err
 			}
+		}
+		if err := c.DeleteSessionKeepFromS3(scoped, id, executor); err != nil {
+			slog.Warn("could not delete EC2 keep S3 data during retired-session Destroy; its durable record was retained for retry", "session_id", id, "error", err)
+			return err
 		}
 		return finishRetiredSessionDestroy(id)
 	}()
@@ -4319,6 +4332,10 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		}
 		if err := attachments.RemoveSessionData(); err != nil {
 			return DestroyOutcome{}, fmt.Errorf("remove session image attachments: %w", err)
+		}
+		if err := c.DeleteSessionKeepFromS3(ctx, sessionID, executor); err != nil {
+			slog.Warn("could not delete EC2 keep S3 data during Destroy; the session and its durable record were retained for retry", "session_id", sessionID, "error", err)
+			return DestroyOutcome{}, err
 		}
 		if err := deleteArg(sessionID); err != nil {
 			return DestroyOutcome{}, fmt.Errorf("force destroy session in database: %w", err)

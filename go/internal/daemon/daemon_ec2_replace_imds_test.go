@@ -310,7 +310,16 @@ func TestEc2ImdsWatcherEligibilityAndStop(t *testing.T) {
 	if err := rec.Save(root); err != nil {
 		t.Fatal(err)
 	}
-	runAndExit()
+	s.ensureImdsWatcher("spot", op)
+	select {
+	case <-calls:
+	case <-time.After(3 * time.Second):
+		t.Fatal("non-auto-replace Spot host was not watched")
+	}
+	s.stopImdsWatcher("spot")
+	for len(calls) > 0 {
+		<-calls
+	}
 	rec.AutoReplace = true
 	if err := rec.Save(root); err != nil {
 		t.Fatal(err)
@@ -818,5 +827,70 @@ func TestEc2ImdsReenableTargetRearmsWatcherWithoutReconnect(t *testing.T) {
 				t.Fatalf("session changed: %+v %v", record, err)
 			}
 		})
+	}
+}
+
+func TestEc2ImdsWatcherWithoutAutoReplaceFlushesWithoutReplacementWake(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	record, found, err := controller.LoadEc2Record(f.root, f.newOp)
+	if err != nil || !found {
+		t.Fatalf("load EC2 record: %v", err)
+	}
+	record.AutoReplace = false
+	if err := record.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeStateLoadingTheStore(t)
+	flushes := make(chan string, 20)
+	wakes := make(chan bool, 20)
+	cfg := f.config()
+	cfg.imdsFlushInterval = 10 * time.Millisecond
+	cfg.imdsFallbackWakeDelay = 30 * time.Millisecond
+	cfg.triggerLiveSync = func(_ context.Context, id, trigger string) bool {
+		flushes <- id + ":" + trigger
+		return true
+	}
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), cfg)
+	s.wakes.stop()
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	s.ensureImdsWatcher("spot", f.newOp)
+	f.waitProbe(t)
+	f.responses <- 0
+	for range 2 {
+		select {
+		case got := <-flushes:
+			if got != "session:ec2_spot_interruption" {
+				t.Fatalf("flush = %s", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("non-auto-replace host did not flush")
+		}
+	}
+	r.NotifySessionUnreachable(f.session.ID)
+	select {
+	case hint := <-wakes:
+		t.Fatalf("non-auto-replace host woke replacement: %t", hint)
+	case <-time.After(100 * time.Millisecond):
+	}
+	record.AutoReplace = true
+	if err := record.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	r.NotifySessionUnreachable(f.session.ID)
+	select {
+	case hint := <-wakes:
+		if !hint {
+			t.Fatal("re-enabled replacement wake lacked hint")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("re-enabling auto-replace did not wake replacement")
 	}
 }

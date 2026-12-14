@@ -932,3 +932,46 @@ func TestTriggerLiveSyncSchedulesWithoutDisturbingFinal(t *testing.T) {
 		t.Fatal("zero manager accepted trigger")
 	}
 }
+
+func TestKeepS3SyncProviderRunsOnlyForPublishedNonFinalProtocol120Syncs(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		protocol  uint32
+		isFinal   bool
+		receipt   bool
+		resultErr error
+		provider  bool
+		wantCalls int
+	}{
+		{name: "non-final", protocol: core.RelayKeepS3Protocol, receipt: true, provider: true, wantCalls: 1},
+		{name: "newer protocol", protocol: core.RelayKeepS3Protocol + 1, receipt: true, provider: true, wantCalls: 1},
+		{name: "final", protocol: core.RelayKeepS3Protocol, isFinal: true, receipt: true, provider: true},
+		{name: "old protocol", protocol: core.RelayKeepS3Protocol - 1, receipt: true, provider: true},
+		{name: "stale publication", protocol: core.RelayKeepS3Protocol, provider: true},
+		{name: "publication failed", protocol: core.RelayKeepS3Protocol, receipt: true, resultErr: errors.New("publish failed"), provider: true},
+		{name: "not installed", protocol: core.RelayKeepS3Protocol, receipt: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &RelayClient{protocolVersion: test.protocol}
+			calls := 0
+			var provider KeepS3SyncProvider
+			if test.provider {
+				provider = func(_ context.Context, sessionID string, got *RelayClient) error {
+					calls++
+					if sessionID != "session" || got != client {
+						t.Fatalf("provider arguments %q %p", sessionID, got)
+					}
+					return errors.New("keep upload failed")
+				}
+			}
+			var receipt *SyncPublication
+			if test.receipt {
+				receipt = &SyncPublication{Generation: 1}
+			}
+			syncKeepS3AfterPublication(t.Context(), "session", client, test.isFinal, receipt, test.resultErr, provider)
+			if calls != test.wantCalls {
+				t.Fatalf("provider calls = %d, want %d", calls, test.wantCalls)
+			}
+		})
+	}
+}

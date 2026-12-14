@@ -90,7 +90,7 @@ func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
 			continue
 		}
 		rec, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
-		if err == nil && (!found || rec.State != controller.Ec2RecordStateActive || !rec.Spot || !rec.AutoReplace || rec.DestroyRequested || rec.InstanceTerminated || rec.LaunchSpec == nil || rec.LaunchSpec.Runtime != controller.Ec2Runtime("podman") || rec.InstanceID == nil) {
+		if err == nil && (!found || rec.State != controller.Ec2RecordStateActive || !rec.Spot || rec.DestroyRequested || rec.InstanceTerminated || rec.LaunchSpec == nil || rec.LaunchSpec.Runtime != controller.Ec2Runtime("podman") || rec.InstanceID == nil) {
 			continue
 		}
 		row, err := store.LoadEc2HostReplacement(name)
@@ -105,6 +105,21 @@ func (s *ec2ReplacementService) isInterruptionNoticed(op string) bool {
 	defer s.mu.Unlock()
 	_, ok := s.interruptionNoticed[op]
 	return ok
+}
+
+func (s *ec2ReplacementService) imdsAutoReplace(name, op string) bool {
+	record, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
+	if err != nil {
+		slog.Warn("EC2 Spot watcher could not check automatic replacement", "target_id", name, "operation", op, "error", err)
+		return false
+	}
+	return found && record.AutoReplace
+}
+
+func (s *ec2ReplacementService) wakeImdsReplacement(name, op string) {
+	if s.imdsAutoReplace(name, op) {
+		s.wakes.wake(name, true)
+	}
 }
 
 // imdsEligible reloads durable state off the UI and actor paths before every cycle.
@@ -131,7 +146,7 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 	if err != nil {
 		return empty, nil, false, fmt.Errorf("read EC2 record %s: %w", op, err)
 	}
-	if !found || rec.State != controller.Ec2RecordStateActive || !rec.Spot || !rec.AutoReplace || rec.DestroyRequested || rec.InstanceTerminated || rec.LaunchSpec == nil || rec.LaunchSpec.Runtime != controller.Ec2Runtime("podman") || rec.InstanceID == nil {
+	if !found || rec.State != controller.Ec2RecordStateActive || !rec.Spot || rec.DestroyRequested || rec.InstanceTerminated || rec.LaunchSpec == nil || rec.LaunchSpec.Runtime != controller.Ec2Runtime("podman") || rec.InstanceID == nil {
 		return empty, nil, false, nil
 	}
 	s.mu.Lock()
@@ -292,7 +307,9 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			if detail != reportedErr {
 				_, liveSessions, stillOK, checkErr := s.imdsEligible(ctx, name, op)
 				if checkErr == nil && stillOK && len(liveSessions) > 0 {
-					s.emitNotice(l10n.F("Spot interruption monitoring failed for %s (%s); automatic replacement still runs after disconnect.", name, detail))
+					if s.imdsAutoReplace(name, op) {
+						s.emitNotice(l10n.F("Spot interruption monitoring failed for %s (%s); automatic replacement still runs after disconnect.", name, detail))
+					}
 					reportedErr = detail
 				}
 			}
@@ -346,7 +363,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			dispatchTimeout := s.cfg.imdsFlushInterval
 			if elapsed := time.Since(started); elapsed >= s.cfg.imdsFallbackWakeDelay {
 				fallbackAttempts++
-				s.wakes.wake(name, true)
+				s.wakeImdsReplacement(name, op)
 				wait = ec2ImdsBackoff(s.cfg.imdsFlushInterval, fallbackAttempts)
 			} else if untilFallback := s.cfg.imdsFallbackWakeDelay - elapsed; untilFallback < wait {
 				wait = untilFallback

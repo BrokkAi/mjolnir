@@ -9,7 +9,7 @@ import (
 )
 
 // Ec2RegisterHostLocked registers a freshly provisioned host under the target lock.
-func Ec2RegisterHostLocked(ctx context.Context, configPath, targetName string, machine core.MachineSsh, runtime Ec2Runtime, cpus, memoryGiB uint32, platform string) error {
+func Ec2RegisterHostLocked(ctx context.Context, configPath, targetName string, machine core.MachineSsh, runtime Ec2Runtime, cpus, memoryGiB uint32, platform string, keepS3 *bool, keepBucket *string) error {
 	if _, _, err := core.ConfigUpdateToCancellable(configPath, func() bool { return ctx.Err() != nil }, func(config *core.Config) (struct{}, error) {
 		_, machineExists := config.Machines[core.MachineID(targetName)]
 		_, targetExists := config.Targets[targetName]
@@ -33,6 +33,8 @@ func Ec2RegisterHostLocked(ctx context.Context, configPath, targetName string, m
 		cpuText := strconv.FormatUint(uint64(cpus), 10)
 		memory := strconv.FormatUint(uint64(memoryGiB), 10) + "g"
 		container := core.ContainerTemplate{
+			KeepS3:           keepS3,
+			KeepBucket:       keepBucket,
 			Image:            core.DefaultSessionImage,
 			PullPolicy:       core.ImagePullPolicyAuto,
 			Platform:         &platform,

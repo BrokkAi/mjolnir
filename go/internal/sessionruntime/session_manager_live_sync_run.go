@@ -102,11 +102,11 @@ type SyncPublication struct {
 // Ordinary actor-driven syncs call runOrdinaryLiveSync so the actor catches
 // the projection up through S before PublishGeneration commits.
 func RunLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs) (*SyncPublication, error) {
-	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, false, nil, nil)
+	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, false, nil, nil, nil)
 }
 
-func runOrdinaryLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, projection *async.Unbounded[ProjectionRequest]) (*SyncPublication, error) {
-	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, false, projection, nil)
+func runOrdinaryLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, projection *async.Unbounded[ProjectionRequest], keepS3Provider KeepS3SyncProvider) (*SyncPublication, error) {
+	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, false, projection, nil, keepS3Provider)
 }
 
 // ProjectionRequest asks the actor to catch its projection up to an ordinal;
@@ -117,7 +117,7 @@ type ProjectionRequest struct {
 }
 
 func runFinalLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *async.Unbounded[ProjectionRequest]) (SyncPublication, error) {
-	publication, err := runLiveSyncInner(ctx, target, guard, trigger, inputs, historyOnly, true, projection, nil)
+	publication, err := runLiveSyncInner(ctx, target, guard, trigger, inputs, historyOnly, true, projection, nil, nil)
 	if err != nil {
 		return SyncPublication{}, err
 	}
@@ -142,7 +142,7 @@ func (e *liveSyncContextError) Unwrap() error { return e.cause }
 // projection is non-nil, publication waits until the actor's projection has
 // applied through WorkerFieldsOrdinal so S <= F holds for published mirrors.
 // measurement is the test-only counter.
-func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, isFinal bool, projection *async.Unbounded[ProjectionRequest], measurement *liveSyncMeasurement) (*SyncPublication, error) {
+func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, isFinal bool, projection *async.Unbounded[ProjectionRequest], measurement *liveSyncMeasurement, keepS3Provider KeepS3SyncProvider) (*SyncPublication, error) {
 	sessionID := target.SessionID
 	record, err := store.LoadPublishedGeneration(sessionID)
 	if err != nil {
@@ -375,11 +375,21 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		if releaseErr != nil {
 			slog.Warn("live sync staging cleanup failed", "session_id", sessionID, "error", releaseErr.Error())
 		}
+		syncKeepS3AfterPublication(ctx, sessionID, client, isFinal, receipt, nil, keepS3Provider)
 		return receipt, nil
 	case releaseErr == nil:
 		return nil, resultErr
 	default:
 		return nil, &liveSyncContextError{context: fmt.Sprintf("also failed to release staging: %s", releaseErr), cause: resultErr}
+	}
+}
+
+func syncKeepS3AfterPublication(ctx context.Context, sessionID string, client *RelayClient, isFinal bool, receipt *SyncPublication, resultErr error, provider KeepS3SyncProvider) {
+	if isFinal || resultErr != nil || receipt == nil || provider == nil || client.ProtocolVersion() < core.RelayKeepS3Protocol {
+		return
+	}
+	if err := provider(ctx, sessionID, client); err != nil && ctx.Err() == nil {
+		slog.Warn("EC2 keep S3 sync failed; the published live mirror is intact and a later live sync will retry", "session_id", sessionID, "error", err)
 	}
 }
 

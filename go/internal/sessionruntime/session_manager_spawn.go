@@ -49,6 +49,7 @@ func SpawnSessionManagerObserved(ctx context.Context, delegation *DelegationSend
 	guardianStage1 := updatesTx.GuardianStage1
 	guardianStats := updatesTx.GuardianStats
 	syncRepositories := updatesTx.SyncRepositories
+	keepS3Sync := updatesTx.KeepS3Sync
 	shutdownTx, shutdownRx := async.NewOneshot[struct{}]()
 	manager := &sessionManager{
 		ctx:            ctx,
@@ -81,6 +82,7 @@ func SpawnSessionManagerObserved(ctx context.Context, delegation *DelegationSend
 			GuardianStage1:     guardianStage1,
 			GuardianStats:      guardianStats,
 			SyncRepositories:   syncRepositories,
+			KeepS3Sync:         keepS3Sync,
 			ModelPolicies:      modelPolicies,
 			SessionCPU:         sessionCPU.Clone(),
 			Commands:           commandsTx,

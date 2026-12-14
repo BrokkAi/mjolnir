@@ -1,10 +1,12 @@
 package targets
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -124,5 +126,59 @@ func TestWindowsCheckoutGitEncodesUserPath(t *testing.T) {
 	request, err := core.DecodeWindowsGitRequest(fixture.args[2])
 	if err != nil || !reflect.DeepEqual(request.Args, args) {
 		t.Fatalf("request=%+v err=%v", request, err)
+	}
+}
+
+type keepRestoreExecutor struct {
+	core.ProcessExecutor
+	command core.CommandSpec
+	status  int
+}
+
+func (e *keepRestoreExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.command = *command
+	return core.CommandOutput{Status: e.status, Stderr: []byte("secret=presigned")}, nil
+}
+func TestRestoreKeepS3ViaWorker(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	root := filepath.Join(t.TempDir(), id)
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	payload, err := json.Marshal(map[string]string{"url": "https://example.com/?secret=presigned", "large": strings.Repeat("x", 150000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &keepRestoreExecutor{}
+	if err := RestoreKeepS3ViaWorker(locator, id, payload, fake); err != nil {
+		t.Fatal(err)
+	}
+	input, sensitive := fake.command.SensitiveStdin()
+	if !fake.command.SensitiveOutput || !sensitive || !reflect.DeepEqual(input, payload) || strings.Contains(strings.Join(fake.command.Args, " "), "presigned") {
+		t.Fatal("invalid command or input")
+	}
+	args := fake.command.Args
+	if len(args) < 4 || !reflect.DeepEqual(args[len(args)-4:], []string{"worker", "restore-keep-s3", "--spec", "-"}) {
+		t.Fatalf("args %v", args)
+	}
+	fake.status = 1
+	if err := RestoreKeepS3ViaWorker(locator, id, payload, fake); err == nil || strings.Contains(err.Error(), "presigned") {
+		t.Fatalf("error %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("shell worker fixture")
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// The worker fills stdout before reading stdin, forcing concurrent pipe draining.
+	script := "#!/bin/sh\nhead -c 131072 /dev/zero\ncat > \"$(dirname \"$0\")/payload\"\n"
+	if err := os.WriteFile(filepath.Join(root, "hel"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreKeepS3ViaWorker(locator, id, payload, core.ProcessExecutor{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "payload"))
+	if err != nil || !reflect.DeepEqual(got, payload) {
+		t.Fatalf("payload mismatch: %v", err)
 	}
 }

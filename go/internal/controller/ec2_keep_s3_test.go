@@ -1,0 +1,1019 @@
+package controller
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+const (
+	fakeKeepS3AccessKey = "AKIDEXAMPLE"
+	fakeKeepS3Secret    = "fake-secret"
+	fakeKeepS3Token     = "fake-token"
+	fakeKeepS3Region    = "us-west-2"
+	fakeKeepS3Account   = "123456789012"
+)
+
+type fakeKeepS3Upload struct {
+	key   string
+	parts map[int][]byte
+}
+
+type fakeKeepS3Bucket struct {
+	publicAccessBlock string
+	encryption        string
+	lifecycle         string
+	tagging           string
+	objects           map[string][]byte
+	etags             map[string]string
+	uploads           map[string]*fakeKeepS3Upload
+}
+
+type fakeKeepS3Server struct {
+	mu              sync.Mutex
+	server          *httptest.Server
+	buckets         map[string]*fakeKeepS3Bucket
+	calls           map[string]int
+	authFailures    int
+	head404         bool
+	createResult    string
+	list500         bool
+	download500     map[string]bool
+	corruptDownload map[string]bool
+	nextUpload      int
+}
+
+func newFakeKeepS3Server(t *testing.T) *fakeKeepS3Server {
+	t.Helper()
+	fake := &fakeKeepS3Server{
+		buckets:         map[string]*fakeKeepS3Bucket{},
+		calls:           map[string]int{},
+		download500:     map[string]bool{},
+		corruptDownload: map[string]bool{},
+	}
+	fake.server = httptest.NewServer(http.HandlerFunc(fake.serveHTTP))
+	t.Cleanup(fake.server.Close)
+	return fake
+}
+
+func fakeKeepS3Encode(value string, slash bool) string {
+	const digits = "0123456789ABCDEF"
+	var out strings.Builder
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || strings.ContainsRune("-_.~", rune(b)) || slash && b == '/' {
+			out.WriteByte(b)
+		} else {
+			out.WriteByte('%')
+			out.WriteByte(digits[b>>4])
+			out.WriteByte(digits[b&15])
+		}
+	}
+	return out.String()
+}
+
+func fakeKeepS3Query(query url.Values) string {
+	var entries []string
+	for key, values := range query {
+		for _, value := range values {
+			entries = append(entries, fakeKeepS3Encode(key, false)+"="+fakeKeepS3Encode(value, false))
+		}
+	}
+	sort.Strings(entries)
+	return strings.Join(entries, "&")
+}
+
+func fakeKeepS3HMAC(key []byte, value string) []byte {
+	h := hmac.New(sha256.New, key)
+	_, _ = h.Write([]byte(value))
+	return h.Sum(nil)
+}
+
+func fakeKeepS3Signature(date, canonical string) string {
+	day := strings.Split(date, "T")[0]
+	scope := day + "/" + fakeKeepS3Region + "/s3/aws4_request"
+	key := fakeKeepS3HMAC([]byte("AWS4"+fakeKeepS3Secret), day)
+	key = fakeKeepS3HMAC(key, fakeKeepS3Region)
+	key = fakeKeepS3HMAC(key, "s3")
+	key = fakeKeepS3HMAC(key, "aws4_request")
+	hash := sha256.Sum256([]byte(canonical))
+	stringToSign := "AWS4-HMAC-SHA256\n" + date + "\n" + scope + "\n" + hex.EncodeToString(hash[:])
+	return hex.EncodeToString(fakeKeepS3HMAC(key, stringToSign))
+}
+
+func fakeKeepS3VerifySignature(r *http.Request, body []byte) bool {
+	if r.URL.Query().Get("X-Amz-Algorithm") != "" {
+		query := r.URL.Query()
+		supplied := query.Get("X-Amz-Signature")
+		query.Del("X-Amz-Signature")
+		credential := query.Get("X-Amz-Credential")
+		if !strings.HasPrefix(credential, fakeKeepS3AccessKey+"/") || query.Get("X-Amz-Security-Token") != fakeKeepS3Token || query.Get("X-Amz-SignedHeaders") != "host" {
+			return false
+		}
+		date := query.Get("X-Amz-Date")
+		canonical := r.Method + "\n" + r.URL.EscapedPath() + "\n" + fakeKeepS3Query(query) + "\nhost:" + r.Host + "\n\nhost\nUNSIGNED-PAYLOAD"
+		return hmac.Equal([]byte(fakeKeepS3Signature(date, canonical)), []byte(supplied))
+	}
+	authorization := r.Header.Get("Authorization")
+	if !strings.HasPrefix(authorization, "AWS4-HMAC-SHA256 Credential="+fakeKeepS3AccessKey+"/") || r.Header.Get("X-Amz-Security-Token") != fakeKeepS3Token {
+		return false
+	}
+	var signedHeaders, supplied string
+	for _, part := range strings.Split(authorization, ", ") {
+		if value, ok := strings.CutPrefix(part, "SignedHeaders="); ok {
+			signedHeaders = value
+		}
+		if value, ok := strings.CutPrefix(part, "Signature="); ok {
+			supplied = value
+		}
+	}
+	if signedHeaders == "" || supplied == "" {
+		return false
+	}
+	var canonicalHeaders strings.Builder
+	for _, name := range strings.Split(signedHeaders, ";") {
+		value := r.Header.Get(name)
+		if name == "host" {
+			value = r.Host
+		}
+		canonicalHeaders.WriteString(name + ":" + strings.Join(strings.Fields(value), " ") + "\n")
+	}
+	payloadHash := r.Header.Get("X-Amz-Content-Sha256")
+	bodyHash := sha256.Sum256(body)
+	if payloadHash != hex.EncodeToString(bodyHash[:]) {
+		return false
+	}
+	date := r.Header.Get("X-Amz-Date")
+	canonical := r.Method + "\n" + r.URL.EscapedPath() + "\n" + r.URL.RawQuery + "\n" + canonicalHeaders.String() + "\n" + signedHeaders + "\n" + payloadHash
+	return hmac.Equal([]byte(fakeKeepS3Signature(date, canonical)), []byte(supplied))
+}
+
+func fakeKeepS3Error(w http.ResponseWriter, status int, code string) {
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, "<Error><Code>%s</Code></Error>", code)
+}
+
+func fakeKeepS3Path(r *http.Request) (string, string) {
+	path := strings.TrimPrefix(r.URL.EscapedPath(), "/")
+	bucket, key, _ := strings.Cut(path, "/")
+	decodedBucket, _ := url.PathUnescape(bucket)
+	decodedKey, _ := url.PathUnescape(key)
+	return decodedBucket, decodedKey
+}
+
+func (f *fakeKeepS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		fakeKeepS3Error(w, http.StatusBadRequest, "InvalidRequest")
+		return
+	}
+	bucketName, key := fakeKeepS3Path(r)
+	operation := r.Method + " " + key
+	f.mu.Lock()
+	f.calls[operation]++
+	if !fakeKeepS3VerifySignature(r, body) {
+		f.authFailures++
+		f.mu.Unlock()
+		fakeKeepS3Error(w, http.StatusForbidden, "SignatureDoesNotMatch")
+		return
+	}
+	if r.Header.Get("X-Amz-Expected-Bucket-Owner") != "" && r.Header.Get("X-Amz-Expected-Bucket-Owner") != fakeKeepS3Account || r.URL.Query().Get("x-amz-expected-bucket-owner") != "" && r.URL.Query().Get("x-amz-expected-bucket-owner") != fakeKeepS3Account {
+		f.authFailures++
+		f.mu.Unlock()
+		fakeKeepS3Error(w, http.StatusForbidden, "AccessDenied")
+		return
+	}
+	f.mu.Unlock()
+
+	query := r.URL.Query()
+	if bucketName == "" {
+		fakeKeepS3Error(w, http.StatusBadRequest, "InvalidRequest")
+		return
+	}
+	if key == "" {
+		f.serveBucket(w, r, bucketName, body, query)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	bucket := f.buckets[bucketName]
+	if bucket == nil {
+		fakeKeepS3Error(w, http.StatusNotFound, "NoSuchBucket")
+		return
+	}
+	switch {
+	case r.Method == http.MethodPost && query.Has("uploads"):
+		f.nextUpload++
+		id := fmt.Sprintf("upload-%d", f.nextUpload)
+		bucket.uploads[id] = &fakeKeepS3Upload{key: key, parts: map[int][]byte{}}
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, "<InitiateMultipartUploadResult><UploadId>%s</UploadId></InitiateMultipartUploadResult>", id)
+	case r.Method == http.MethodPut && query.Has("uploadId"):
+		upload := bucket.uploads[query.Get("uploadId")]
+		part, _ := strconv.Atoi(query.Get("partNumber"))
+		if upload == nil || upload.key != key || part < 1 {
+			fakeKeepS3Error(w, http.StatusNotFound, "NoSuchUpload")
+			return
+		}
+		upload.parts[part] = bytes.Clone(body)
+		etag := fmt.Sprintf("\"part-%d-%d\"", len(upload.parts), part)
+		w.Header().Set("ETag", etag)
+		w.WriteHeader(http.StatusOK)
+	case r.Method == http.MethodPost && query.Has("uploadId"):
+		id := query.Get("uploadId")
+		upload := bucket.uploads[id]
+		if upload == nil || upload.key != key {
+			fakeKeepS3Error(w, http.StatusNotFound, "NoSuchUpload")
+			return
+		}
+		var completion struct {
+			Parts []struct {
+				Number int    `xml:"PartNumber"`
+				ETag   string `xml:"ETag"`
+			} `xml:"Part"`
+		}
+		if xml.Unmarshal(body, &completion) != nil || len(completion.Parts) != len(upload.parts) {
+			fakeKeepS3Error(w, http.StatusBadRequest, "InvalidPart")
+			return
+		}
+		var object []byte
+		for index, part := range completion.Parts {
+			data, found := upload.parts[part.Number]
+			if !found || part.Number != index+1 {
+				fakeKeepS3Error(w, http.StatusBadRequest, "InvalidPart")
+				return
+			}
+			object = append(object, data...)
+		}
+		bucket.objects[key] = object
+		bucket.etags[key] = fmt.Sprintf("\"object-%d\"", len(bucket.objects))
+		delete(bucket.uploads, id)
+		_, _ = io.WriteString(w, "<CompleteMultipartUploadResult></CompleteMultipartUploadResult>")
+	case r.Method == http.MethodDelete && query.Has("uploadId"):
+		id := query.Get("uploadId")
+		if bucket.uploads[id] == nil {
+			fakeKeepS3Error(w, http.StatusNotFound, "NoSuchUpload")
+			return
+		}
+		delete(bucket.uploads, id)
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodPut:
+		bucket.objects[key] = bytes.Clone(body)
+		etag := fmt.Sprintf("\"object-%d\"", len(bucket.objects))
+		bucket.etags[key] = etag
+		w.Header().Set("ETag", etag)
+	case r.Method == http.MethodGet:
+		if f.download500[key] {
+			fakeKeepS3Error(w, http.StatusInternalServerError, "InternalError")
+			return
+		}
+		object, found := bucket.objects[key]
+		if !found {
+			fakeKeepS3Error(w, http.StatusNotFound, "NoSuchKey")
+			return
+		}
+		if f.corruptDownload[key] {
+			object = append(bytes.Clone(object), 'X')
+		}
+		w.Header().Set("ETag", bucket.etags[key])
+		_, _ = w.Write(object)
+	default:
+		fakeKeepS3Error(w, http.StatusBadRequest, "InvalidRequest")
+	}
+}
+
+func (f *fakeKeepS3Server) serveBucket(w http.ResponseWriter, r *http.Request, name string, body []byte, query url.Values) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	bucket := f.buckets[name]
+	if bucket == nil && !(r.Method == http.MethodPut && len(query) == 0) && !(r.Method == http.MethodHead && f.head404) {
+		fakeKeepS3Error(w, http.StatusNotFound, "NoSuchBucket")
+		return
+	}
+	switch {
+	case r.Method == http.MethodHead:
+		if f.head404 || bucket == nil {
+			fakeKeepS3Error(w, http.StatusNotFound, "NotFound")
+			return
+		}
+	case r.Method == http.MethodPut && len(query) == 0:
+		if f.createResult == "exists" {
+			fakeKeepS3Error(w, http.StatusConflict, "BucketAlreadyExists")
+			return
+		}
+		if f.createResult == "owned" {
+			f.createResult = ""
+			if bucket == nil {
+				f.buckets[name] = &fakeKeepS3Bucket{objects: map[string][]byte{}, etags: map[string]string{}, uploads: map[string]*fakeKeepS3Upload{}}
+			}
+			fakeKeepS3Error(w, http.StatusConflict, "BucketAlreadyOwnedByYou")
+			return
+		}
+		f.buckets[name] = &fakeKeepS3Bucket{objects: map[string][]byte{}, etags: map[string]string{}, uploads: map[string]*fakeKeepS3Upload{}}
+	case r.Method == http.MethodPut && query.Has("publicAccessBlock"):
+		bucket.publicAccessBlock = string(body)
+	case r.Method == http.MethodPut && query.Has("encryption"):
+		bucket.encryption = string(body)
+	case r.Method == http.MethodPut && query.Has("lifecycle"):
+		bucket.lifecycle = string(body)
+	case r.Method == http.MethodPut && query.Has("tagging"):
+		bucket.tagging = string(body)
+	case r.Method == http.MethodGet && query.Has("uploads"):
+		if f.list500 {
+			fakeKeepS3Error(w, http.StatusInternalServerError, "InternalError")
+			return
+		}
+		f.serveMultipartList(w, bucket, query)
+	case r.Method == http.MethodGet && query.Get("list-type") == "2":
+		if f.list500 {
+			fakeKeepS3Error(w, http.StatusInternalServerError, "InternalError")
+			return
+		}
+		f.serveObjectList(w, bucket, query)
+	case r.Method == http.MethodPost && query.Has("delete"):
+		var deletion struct {
+			Objects []struct {
+				Key string `xml:"Key"`
+			} `xml:"Object"`
+		}
+		if xml.Unmarshal(body, &deletion) != nil {
+			fakeKeepS3Error(w, http.StatusBadRequest, "MalformedXML")
+			return
+		}
+		for _, object := range deletion.Objects {
+			delete(bucket.objects, object.Key)
+			delete(bucket.etags, object.Key)
+		}
+		_, _ = io.WriteString(w, "<DeleteResult></DeleteResult>")
+	default:
+		fakeKeepS3Error(w, http.StatusBadRequest, "InvalidRequest")
+	}
+}
+
+func (f *fakeKeepS3Server) serveObjectList(w http.ResponseWriter, bucket *fakeKeepS3Bucket, query url.Values) {
+	var keys []string
+	for key := range bucket.objects {
+		if strings.HasPrefix(key, query.Get("prefix")) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	start := 0
+	if token := query.Get("continuation-token"); token != "" {
+		start, _ = strconv.Atoi(token)
+	}
+	if start > len(keys) {
+		start = len(keys)
+	}
+	end := min(start+1, len(keys))
+	truncated := end < len(keys)
+	_, _ = fmt.Fprintf(w, "<ListBucketResult><IsTruncated>%t</IsTruncated>", truncated)
+	for _, key := range keys[start:end] {
+		_, _ = fmt.Fprintf(w, "<Contents><Key>%s</Key></Contents>", key)
+	}
+	if truncated {
+		_, _ = fmt.Fprintf(w, "<NextContinuationToken>%d</NextContinuationToken>", end)
+	}
+	_, _ = io.WriteString(w, "</ListBucketResult>")
+}
+
+func (f *fakeKeepS3Server) serveMultipartList(w http.ResponseWriter, bucket *fakeKeepS3Bucket, query url.Values) {
+	var ids []string
+	for id, upload := range bucket.uploads {
+		if strings.HasPrefix(upload.key, query.Get("prefix")) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	start := 0
+	if marker := query.Get("upload-id-marker"); marker != "" {
+		if index := slices.Index(ids, marker); index >= 0 {
+			start = index + 1
+		}
+	}
+	end := min(start+1, len(ids))
+	truncated := end < len(ids)
+	_, _ = fmt.Fprintf(w, "<ListMultipartUploadsResult><IsTruncated>%t</IsTruncated>", truncated)
+	for _, id := range ids[start:end] {
+		_, _ = fmt.Fprintf(w, "<Upload><Key>%s</Key><UploadId>%s</UploadId></Upload>", bucket.uploads[id].key, id)
+	}
+	if truncated {
+		_, _ = fmt.Fprintf(w, "<NextKeyMarker>%s</NextKeyMarker><NextUploadIdMarker>%s</NextUploadIdMarker>", bucket.uploads[ids[end-1]].key, ids[end-1])
+	}
+	_, _ = io.WriteString(w, "</ListMultipartUploadsResult>")
+}
+
+func (f *fakeKeepS3Server) createBucket(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.buckets[name] = &fakeKeepS3Bucket{objects: map[string][]byte{}, etags: map[string]string{}, uploads: map[string]*fakeKeepS3Upload{}}
+}
+
+func (f *fakeKeepS3Server) putObject(bucket, key string, body []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.buckets[bucket].objects[key] = bytes.Clone(body)
+	f.buckets[bucket].etags[key] = "\"seed\""
+}
+
+func (f *fakeKeepS3Server) addUpload(bucket, id, key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.buckets[bucket].uploads[id] = &fakeKeepS3Upload{key: key, parts: map[int][]byte{}}
+}
+
+func (f *fakeKeepS3Server) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := 0
+	for _, count := range f.calls {
+		total += count
+	}
+	return total
+}
+
+func (f *fakeKeepS3Server) snapshotBucket(name string) fakeKeepS3Bucket {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	bucket := *f.buckets[name]
+	return bucket
+}
+
+type fakeKeepS3Relay struct {
+	protocol     uint32
+	data         map[string][]byte
+	mtime        map[string]int64
+	changed      map[string]bool
+	scanCalls    int
+	uploadCalls  int
+	known        [][]core.KeepS3KnownFile
+	uploads      []core.RelayRequestKeepS3Upload
+	httpClient   *http.Client
+	requestError error
+}
+
+func (r *fakeKeepS3Relay) ProtocolVersion() uint32 { return r.protocol }
+
+func (r *fakeKeepS3Relay) scanned() []core.KeepS3ScannedFile {
+	paths := make([]string, 0, len(r.data))
+	for path := range r.data {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	files := make([]core.KeepS3ScannedFile, 0, len(paths))
+	for _, path := range paths {
+		body := r.data[path]
+		hash := sha256.Sum256(body)
+		files = append(files, core.KeepS3ScannedFile{Path: path, Size: uint64(len(body)), MtimeNs: r.mtime[path], Inode: 7, SHA256: hex.EncodeToString(hash[:])})
+	}
+	return files
+}
+
+func (r *fakeKeepS3Relay) Call(_ context.Context, request core.RelayRequest) (core.RelayResponsePayload, error) {
+	if r.requestError != nil {
+		return nil, r.requestError
+	}
+	switch request := request.(type) {
+	case core.RelayRequestKeepS3Scan:
+		r.scanCalls++
+		r.known = append(r.known, request.Known)
+		return core.RelayResponsePayloadKeepS3Scanned{Files: r.scanned()}, nil
+	case core.RelayRequestKeepS3Upload:
+		r.uploadCalls++
+		r.uploads = append(r.uploads, request)
+		response := core.RelayResponsePayloadKeepS3Uploaded{}
+		for _, item := range request.Uploads {
+			uploaded := core.KeepS3UploadedItem{Path: item.Path}
+			if len(item.Parts) == 0 {
+				if !r.changed[item.Path] {
+					req, err := http.NewRequest(http.MethodPut, item.URL, bytes.NewReader(r.data[item.Path]))
+					if err != nil {
+						return nil, err
+					}
+					resp, err := r.httpClient.Do(req)
+					if err != nil {
+						return nil, err
+					}
+					resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						return nil, fmt.Errorf("single upload status %d", resp.StatusCode)
+					}
+					uploaded.ETag = resp.Header.Get("ETag")
+				}
+			} else {
+				for _, part := range item.Parts {
+					end := part.Offset + part.Size
+					if end > uint64(len(r.data[item.Path])) {
+						return nil, errors.New("invalid fake part range")
+					}
+					req, err := http.NewRequest(http.MethodPut, part.URL, bytes.NewReader(r.data[item.Path][part.Offset:end]))
+					if err != nil {
+						return nil, err
+					}
+					resp, err := r.httpClient.Do(req)
+					if err != nil {
+						return nil, err
+					}
+					resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						return nil, fmt.Errorf("part upload status %d", resp.StatusCode)
+					}
+					uploaded.Parts = append(uploaded.Parts, core.KeepS3UploadedPart{PartNumber: part.PartNumber, ETag: resp.Header.Get("ETag")})
+					if r.changed[item.Path] {
+						break
+					}
+				}
+			}
+			uploaded.Changed = r.changed[item.Path]
+			response.Uploads = append(response.Uploads, uploaded)
+		}
+		return response, nil
+	default:
+		return nil, fmt.Errorf("unexpected relay request %T", request)
+	}
+}
+
+type ec2KeepS3TestFixture struct {
+	controller        *Controller
+	fake              *fakeKeepS3Server
+	relay             *fakeKeepS3Relay
+	session           core.SessionRecord
+	template          core.TargetTemplateSshPodman
+	locator           core.TargetsTargetLocator
+	bucket            string
+	credentialExports int
+}
+
+func newEc2KeepS3TestFixture(t *testing.T) *ec2KeepS3TestFixture {
+	t.Helper()
+	if !inRegistrationChild(t, "MJ_EC2_KEEP_S3_TEST") {
+		return nil
+	}
+	installIsolatedWriter(t)
+	fake := newFakeKeepS3Server(t)
+	oldHooks := ec2KeepS3Hooks
+	oldVerified := ec2KeepS3DefaultBuckets.verified
+	ec2KeepS3DefaultBuckets.verified = map[ec2KeepS3BucketKey]struct{}{}
+	fixture := &ec2KeepS3TestFixture{fake: fake, bucket: "mj-keep-" + fakeKeepS3Account + "-" + fakeKeepS3Region}
+	ec2KeepS3Hooks.endpoint = fake.server.URL
+	ec2KeepS3Hooks.httpClient = fake.server.Client()
+	ec2KeepS3Hooks.executor = nil
+	ec2KeepS3Hooks.now = func() time.Time { return time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC) }
+	ec2KeepS3Hooks.multipartThreshold = 64 * 1024
+	ec2KeepS3Hooks.partSize = 32 * 1024
+	ec2KeepS3Hooks.exportCredentials = func(context.Context, *string, core.CommandExecutor) (core.S3Credentials, error) {
+		fixture.credentialExports++
+		return core.S3Credentials{AccessKeyID: fakeKeepS3AccessKey, SecretAccessKey: fakeKeepS3Secret, SessionToken: fakeKeepS3Token}, nil
+	}
+	ec2KeepS3Hooks.lookupEc2Host = core.LookupEc2HostForLocator
+	t.Cleanup(func() {
+		ec2KeepS3Hooks = oldHooks
+		ec2KeepS3DefaultBuckets.verified = oldVerified
+	})
+
+	root := core.Ec2RecordsDir()
+	op := strings.Repeat("a", 32)
+	instance := "i-keep"
+	record := Ec2Record{Operation: op, Target: "spot", Region: fakeKeepS3Region, Account: fakeKeepS3Account, InstanceID: &instance, State: Ec2RecordStateActive, Spot: true, LaunchSpec: &Ec2LaunchSpec{Runtime: "podman"}}
+	if err := record.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(root, op, "id_ed25519")
+	ssh := core.SshConnection{Host: "example", IdentityFile: &key}
+	config := core.DefaultConfig()
+	config.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	template := core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	config.Targets["spot"] = template
+	session := core.SessionRecord{ID: "session", WorkspaceID: core.DefaultWorkspaceID, Title: "session", HarnessKind: core.HarnessKindCodex, LastProfile: "codex", BundleID: "project", TargetTemplateID: "spot", State: core.SessionStateRunning, CreatedAt: "2026-12-14T00:00:00Z", UpdatedAt: "2026-12-14T00:00:00Z"}
+	session.Target = core.TargetLocatorSshPodman{Host: "example", ContainerID: "container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(template)
+	session.TargetRuntime = &runtime
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	locator, err := targets.BackendLocator(session.Target, &session, &config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.controller = &Controller{Config: config}
+	fixture.session = session
+	fixture.template = template
+	fixture.locator = locator
+	fixture.relay = &fakeKeepS3Relay{protocol: core.RelayKeepS3Protocol, data: map[string][]byte{}, mtime: map[string]int64{}, changed: map[string]bool{}, httpClient: fake.server.Client()}
+	return fixture
+}
+
+func (f *ec2KeepS3TestFixture) sync(t *testing.T) error {
+	t.Helper()
+	return f.controller.syncSessionKeepToS3(t.Context(), f.session.ID, f.relay)
+}
+
+func TestEc2KeepS3DisabledOldProtocolAndEmptyKeepAvoidAWS(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if f.relay.scanCalls != 1 || f.credentialExports != 0 || f.fake.callCount() != 0 {
+		t.Fatalf("empty keep scan=%d credentials=%d S3=%d", f.relay.scanCalls, f.credentialExports, f.fake.callCount())
+	}
+	f.relay.protocol = core.RelayKeepS3Protocol - 1
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if f.relay.scanCalls != 1 {
+		t.Fatal("old worker was scanned")
+	}
+	f.relay.protocol = core.RelayKeepS3Protocol
+	enabled := false
+	f.template.ContainerTemplate.KeepS3 = &enabled
+	f.controller.Config.Targets["spot"] = f.template
+	f.relay.data["ignored"] = []byte("not uploaded")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if f.relay.scanCalls != 1 || f.credentialExports != 0 || f.fake.callCount() != 0 {
+		t.Fatal("disabled target performed keep S3 work")
+	}
+	originalLookup := ec2KeepS3Hooks.lookupEc2Host
+	ec2KeepS3Hooks.lookupEc2Host = func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) { return core.Ec2InstanceRef{}, false }
+	f.template.ContainerTemplate.KeepS3 = nil
+	f.controller.Config.Targets["spot"] = f.template
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	ec2KeepS3Hooks.lookupEc2Host = originalLookup
+	if f.relay.scanCalls != 1 {
+		t.Fatal("non-EC2 target was scanned")
+	}
+}
+
+func TestEc2KeepS3SyncCreatesBucketUploadsDiffsAndDeletes(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	small := bytes.Repeat([]byte("small"), 100)
+	large := bytes.Repeat([]byte("large"), 20000)
+	f.relay.data["small.txt"] = small
+	f.relay.data["nested/large.bin"] = large
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	bucket := f.fake.snapshotBucket(f.bucket)
+	if !strings.Contains(bucket.publicAccessBlock, "<BlockPublicAcls>true</BlockPublicAcls>") || !strings.Contains(bucket.encryption, "<SSEAlgorithm>AES256</SSEAlgorithm>") || !strings.Contains(bucket.lifecycle, "<DaysAfterInitiation>1</DaysAfterInitiation>") || !strings.Contains(bucket.tagging, "mjolnir:managed") || !strings.Contains(bucket.tagging, "mjolnir:purpose") {
+		t.Fatalf("bucket settings were not applied: %+v", bucket)
+	}
+	prefix := f.session.ID + "/"
+	if !bytes.Equal(bucket.objects[prefix+"small.txt"], small) || !bytes.Equal(bucket.objects[prefix+"nested/large.bin"], large) {
+		t.Fatal("uploaded object bytes differ")
+	}
+	if len(bucket.uploads) != 0 || f.relay.uploadCalls != 1 || f.fake.authFailures != 0 {
+		t.Fatalf("uploads=%d calls=%d auth failures=%d", len(bucket.uploads), f.relay.uploadCalls, f.fake.authFailures)
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 2 {
+		t.Fatalf("saved manifest %+v, %v", saved, err)
+	}
+	credentials, calls := f.credentialExports, f.fake.callCount()
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if f.credentialExports != credentials || f.fake.callCount() != calls || f.relay.uploadCalls != 1 {
+		t.Fatal("unchanged resync reached AWS")
+	}
+	f.relay.mtime["small.txt"] = 99
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if f.credentialExports != credentials || f.fake.callCount() != calls {
+		t.Fatal("metadata-only resync reached AWS")
+	}
+	delete(f.relay.data, "small.txt")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	bucket = f.fake.snapshotBucket(f.bucket)
+	if _, found := bucket.objects[prefix+"small.txt"]; found {
+		t.Fatal("deleted local file remains in S3")
+	}
+	delete(f.relay.data, "nested/large.bin")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil {
+		t.Fatalf("empty manifest row remains: %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3BucketCreationIsIdempotentAndConflictIsActionable(t *testing.T) {
+	t.Run("already owned", func(t *testing.T) {
+		f := newEc2KeepS3TestFixture(t)
+		if f == nil {
+			return
+		}
+		f.fake.createResult = "owned"
+		f.fake.head404 = true
+		f.relay.data["file"] = []byte("contents")
+		if err := f.sync(t); err != nil {
+			t.Fatal(err)
+		}
+		if f.fake.snapshotBucket(f.bucket).objects[f.session.ID+"/file"] == nil {
+			t.Fatal("idempotent create did not continue to upload")
+		}
+	})
+	t.Run("owned by another account", func(t *testing.T) {
+		f := newEc2KeepS3TestFixture(t)
+		if f == nil {
+			return
+		}
+		f.fake.createResult = "exists"
+		f.relay.data["file"] = []byte("contents")
+		err := f.sync(t)
+		if err == nil || !strings.Contains(err.Error(), "keep_bucket") {
+			t.Fatalf("bucket conflict error = %v", err)
+		}
+	})
+}
+
+func TestEc2KeepS3ChangedMultipartUploadAbortsAndKeepsPreviousManifest(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	old := store.KeepS3ManifestFile{Path: "large", Size: 3, MtimeNs: 1, Inode: 7, SHA256: "old", ETag: "old"}
+	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{old}}, UpdatedAtMs: 1}); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.createBucket(f.bucket)
+	f.relay.data["large"] = bytes.Repeat([]byte("x"), 100000)
+	f.relay.changed["large"] = true
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	bucket := f.fake.snapshotBucket(f.bucket)
+	if len(bucket.uploads) != 0 {
+		t.Fatal("changed multipart upload was not aborted")
+	}
+	if _, found := bucket.objects[f.session.ID+"/large"]; found {
+		t.Fatal("changed multipart upload was completed")
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].SHA256 != "old" {
+		t.Fatalf("previous manifest was not retained: %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3CustomBucketUploadDoesNotCreateDefaultBucket(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	location := "s3://custom/prefix"
+	f.template.ContainerTemplate.KeepBucket = &location
+	f.controller.Config.Targets["spot"] = f.template
+	f.fake.createBucket("custom")
+	f.relay.data["file"] = []byte("contents")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := f.fake.buckets[f.bucket]; found {
+		t.Fatal("default bucket was created for custom policy")
+	}
+	if !bytes.Equal(f.fake.snapshotBucket("custom").objects["prefix/"+f.session.ID+"/file"], []byte("contents")) {
+		t.Fatal("custom bucket object is missing")
+	}
+}
+
+func TestEc2KeepS3RestoreVerifiesEveryObjectAndRetainsManifestOnFailure(t *testing.T) {
+	for _, failure := range []string{"", "corrupt", "500"} {
+		t.Run(failure, func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			f.fake.createBucket(f.bucket)
+			prefix := f.session.ID + "/"
+			objects := map[string][]byte{"one": []byte("first"), "nested/two": bytes.Repeat([]byte("second"), 100)}
+			var files []store.KeepS3ManifestFile
+			for path, body := range objects {
+				hash := sha256.Sum256(body)
+				files = append(files, store.KeepS3ManifestFile{Path: path, Size: uint64(len(body)), SHA256: hex.EncodeToString(hash[:])})
+				f.fake.putObject(f.bucket, prefix+path, body)
+			}
+			if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: prefix, Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: files}, UpdatedAtMs: 1}); err != nil {
+				t.Fatal(err)
+			}
+			f.fake.download500[prefix+"one"] = failure == "500"
+			f.fake.corruptDownload[prefix+"one"] = failure == "corrupt"
+			destination := filepath.Join(t.TempDir(), "checkout", ".mj", "keep", f.session.ID)
+			workerStarted := false
+			ec2KeepS3Hooks.restoreViaWorker = func(_ *core.TargetsTargetLocator, _ string, specJSON []byte, _ core.CommandExecutor) error {
+				var spec checkpoint.KeepS3RestoreSpec
+				if err := json.Unmarshal(specJSON, &spec); err != nil {
+					return err
+				}
+				if err := checkpoint.RestoreKeepS3(t.Context(), &spec, f.fake.server.Client()); err != nil {
+					return err
+				}
+				workerStarted = true
+				return nil
+			}
+			err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, destination, nil)
+			if failure == "" {
+				if err != nil || !workerStarted {
+					t.Fatalf("restore failed: %v", err)
+				}
+				for path, want := range objects {
+					got, readErr := os.ReadFile(filepath.Join(destination, filepath.FromSlash(path)))
+					if readErr != nil || !bytes.Equal(got, want) {
+						t.Fatalf("restored %s: %v", path, readErr)
+					}
+				}
+			} else {
+				if err == nil || workerStarted {
+					t.Fatalf("failed restore started worker: %v", err)
+				}
+				if _, statErr := os.Stat(filepath.Join(destination, "one")); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("failed restore published destination: %v", statErr)
+				}
+			}
+			if saved, loadErr := store.LoadSessionKeepS3(f.session.ID); loadErr != nil || saved == nil {
+				t.Fatalf("restore failure removed manifest: %+v %v", saved, loadErr)
+			}
+		})
+	}
+}
+
+func TestEc2KeepS3DeleteAbortsUploadsAndMoveCleanupPreservesOnlySameDestination(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.fake.createBucket(f.bucket)
+	prefix := f.session.ID + "/"
+	for index := range 3 {
+		f.fake.putObject(f.bucket, prefix+fmt.Sprintf("file-%d", index), []byte("data"))
+	}
+	f.fake.addUpload(f.bucket, "incomplete-1", prefix+"large-1")
+	f.fake.addUpload(f.bucket, "incomplete-2", prefix+"large-2")
+	manifest := store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "file-0", Size: 4, SHA256: "hash"}}}
+	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: prefix, Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: manifest, UpdatedAtMs: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.controller.CleanupSessionKeepS3AfterMove(t.Context(), f.session.ID, f.template, &f.locator, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.credentialExports != 0 || len(f.fake.snapshotBucket(f.bucket).objects) != 3 {
+		t.Fatal("same-destination Move deleted or contacted S3")
+	}
+	f.controller.deleteSessionKeepS3BestEffort(t.Context(), f.session.ID, nil, "suspend")
+	bucket := f.fake.snapshotBucket(f.bucket)
+	if len(bucket.objects) != 0 || len(bucket.uploads) != 0 {
+		t.Fatalf("cleanup left objects=%d uploads=%d", len(bucket.objects), len(bucket.uploads))
+	}
+	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil {
+		t.Fatalf("cleanup left durable row: %+v %v", saved, err)
+	}
+	exports := f.credentialExports
+	if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err != nil || f.credentialExports != exports {
+		t.Fatalf("idempotent cleanup exported credentials: %v", err)
+	}
+}
+
+func TestEc2KeepS3SpotLossLeavesSavedPrefixIntact(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.fake.createBucket(f.bucket)
+	f.fake.putObject(f.bucket, f.session.ID+"/evidence", []byte("retained"))
+	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "evidence", Size: 8, SHA256: "hash"}}}, UpdatedAtMs: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// Spot fencing performs no intentional keep cleanup; only Resume may pull it.
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(f.fake.snapshotBucket(f.bucket).objects) != 1 || f.fake.callCount() != 0 {
+		t.Fatalf("Spot loss changed keep state: %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3ChangedSinglePutKeepsPreviousManifest(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	old := store.KeepS3ManifestFile{Path: "small", Size: 3, SHA256: "old", ETag: "old"}
+	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{old}}, UpdatedAtMs: 1}); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.createBucket(f.bucket)
+	f.relay.data["small"] = []byte("new")
+	f.relay.changed["small"] = true
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].SHA256 != "old" {
+		t.Fatalf("previous manifest was not retained: %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3MoveToDifferentDestinationDeletesOldPrefix(t *testing.T) {
+	for _, destination := range []string{"different-bucket", "non-ec2"} {
+		t.Run(destination, func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			f.fake.createBucket(f.bucket)
+			f.fake.putObject(f.bucket, f.session.ID+"/evidence", []byte("old"))
+			if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "evidence", Size: 3, SHA256: "hash"}}}, UpdatedAtMs: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if destination == "different-bucket" {
+				location := "s3://another/prefix"
+				f.template.ContainerTemplate.KeepBucket = &location
+			} else {
+				ec2KeepS3Hooks.lookupEc2Host = func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) { return core.Ec2InstanceRef{}, false }
+			}
+			if err := f.controller.CleanupSessionKeepS3AfterMove(t.Context(), f.session.ID, f.template, &f.locator, nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+				t.Fatal("old destination was preserved")
+			}
+			if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil {
+				t.Fatalf("old destination row remains: %+v %v", saved, err)
+			}
+		})
+	}
+}
+
+func TestEc2KeepS3ChangedUploadToNewDestinationPreservesOldManifest(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	oldBucket := "old-keep-bucket"
+	f.fake.createBucket(oldBucket)
+	f.fake.putObject(oldBucket, "old/session", []byte("old"))
+	saved := &store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: oldBucket, Prefix: "old/", Region: fakeKeepS3Region, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "session", Size: 3, SHA256: "old"}}}, UpdatedAtMs: 1}
+	if err := store.SaveSessionKeepS3(saved); err != nil {
+		t.Fatal(err)
+	}
+	f.relay.data["session"] = bytes.Repeat([]byte("new"), 30000)
+	f.relay.changed["session"] = true
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	current, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || current == nil || current.Bucket != oldBucket || len(f.fake.snapshotBucket(oldBucket).objects) != 1 {
+		t.Fatalf("old destination was not retained: %+v %v", current, err)
+	}
+}
+
+func TestEc2KeepS3DeleteFailureRetainsDurableRecord(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.fake.createBucket(f.bucket)
+	f.fake.putObject(f.bucket, f.session.ID+"/evidence", []byte("old"))
+	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "evidence", Size: 3, SHA256: "hash"}}}, UpdatedAtMs: 1}); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.list500 = true
+	if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err == nil {
+		t.Fatal("transient S3 failure was ignored")
+	}
+	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved == nil {
+		t.Fatalf("failed cleanup removed durable row: %+v %v", saved, err)
+	}
+}

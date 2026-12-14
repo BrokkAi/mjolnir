@@ -1,7 +1,7 @@
 ---
 title: "Référence de configuration"
 description: "Référence complète du fichier config.toml de Mjolnir, y compris les profils, les secrets, les bundles, les machines, les environnements d'exécution, la relecture, la visionneuse, les chemins et les surcharges d'environnement."
-sourceHash: "44ac988cc1f8"
+sourceHash: "e2f81e496cfa"
 ---
 
 Mjolnir conserve la configuration propre à chaque utilisateur dans `config.toml`.
@@ -379,8 +379,10 @@ use_gpu = true
 | `enabled` | booléen | non | `true` | Active ou désactive globalement le gardien d'autorisations de Mjolnir pour tous les profils. `false` vous envoie immédiatement les demandes en attente pour les relectures du démon et les nouvelles sessions, en remplaçant `mjolnir_guardian = true` défini par profil. |
 | `local_classifier` | booléen | non | `true` | Exécute la première étape locale zero-shot Wolf Defender Jev ONNX, qui ne peut qu'approuver, avant de passer à la relecture par modèle utilitaire ou par ACP. `false` saute immédiatement l'étape 1 sans charger le modèle local. |
 | `use_gpu` | booléen | non | `true` | Autorise le classifieur Wolf local à utiliser un fournisseur d'exécution GPU lorsqu'il est disponible (`false` garde l'inférence de l'étape 1 sur le CPU). Prend effet au prochain démarrage du serveur d'arrière-plan. |
-| `gpu_device` | entier | non | périphérique par défaut | Index du périphérique GPU pour le classifieur local. Prend effet au redémarrage du démon. |
+| `gpu_device` | entier | non | périphérique par défaut | Ancien index du périphérique GPU pour le classifieur local. Effacez-le pour permettre la sélection automatique WebGPU ; DirectML utilise l’adaptateur par défaut. Prend effet au redémarrage du démon. |
 | `container_permissions` | chaîne | non | `yolo` | Politique d'approbation des conteneurs nouvellement créés : `yolo` ou `guardian`. |
+
+Sous Linux, `use_gpu` utilise WebGPU sans installation CUDA. Si le pilote graphique refuse tous les adaptateurs matériels mais propose Vulkan logiciel, WebGPU peut utiliser une émulation logicielle, correcte mais parfois plus lente que l’inférence sur CPU.
 
 ## Relecture automatique `[review]`
 
@@ -577,7 +579,7 @@ choix est Natifs, si bien qu'une session Mjolnir ou Aucun n'a pas de second arbr
 choix simple (straightforward), configuré dans Paramètres → Sous-agents ou config.toml, ou d'une
 surcharge de session. Le choix délicat (subtle) est facultatif, mais ne peut pas être configuré
 sans le choix simple. Chaque catégorie contient une ou plusieurs paires `(model, effort)`
-de rang égal (au plus un modèle par fournisseur) :
+de rang égal (au plus un modèle par fournisseur, sauf pour l’oracle) :
 
 ```toml
 [subagents]
@@ -658,6 +660,7 @@ Lorsque `[subagents].oracle` est configuré, toutes les sessions qui possèdent 
 | `straightforward` | table ou tableau de tables | non | vide | Choix de modèle et d'effort facultatif pour le travail simple. |
 | `subtle` | table ou tableau de tables | non | vide | Choix de modèle et d'effort facultatif pour le travail délicat. |
 | `oracle` | table ou tableau de tables | non | vide | Choix de modèle et d'effort facultatif pour l'oracle en lecture seule. |
+| `oracle_mode` | chaîne | non | `"balance"` | `"balance"` choisit un oracle par session selon le quota restant ; `"pool"` envoie chaque question à tous les oracles configurés et retourne ensemble leurs réponses identifiées. |
 | `max_concurrent` | entier | non | `8` | Entre `1` et `64` emplacements. Les workers actifs qui partagent un environnement sont comptés pour son propriétaire. Chaque orchestrateur actif doté de son propre environnement utilise un emplacement sous son parent, et ses workers sont comptés dans sa propre limite. Les workers actifs mais inactifs occupent un emplacement. Les [sous-agents en veille](/fr/sessions/#sous-agents-en-veille), les relecteurs et les oracles ne sont pas comptés. |
 
 Un fichier de configuration écrit avant l'existence du choix par session peut
@@ -1080,6 +1083,14 @@ L'ancien type de machine `aws-ec2` n'est lu que pour les enregistrements
 historiques et ne peut pas lancer de sessions. Consultez [AWS EC2](/fr/aws/)
 pour les options de commande et de stockage.
 
+Les sessions en cours publient des points de contrôle à chaud incrémentaux dans le stockage local `session-mirrors/` du démon lors de la connexion du worker, de la fin d'un tour, d'un changement de référence ou de commit Git, d'un avis d'interruption EC2 Spot et d'une suspension explicite. Le travail postérieur au dernier miroir publié peut encore être perdu si la cible disparaît.
+
+`$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`) contient les fichiers temporaires volumineux, les preuves et les reçus. Il est exclu de Git et des miroirs de points de contrôle du démon. Déplacer vers une autre machine le transfère directement ; Suspendre l'abandonne après confirmation de l'abandon de keep.
+
+Sur les cibles EC2 Spot, `.mj/keep` est synchronisé avec S3 par défaut ; sur les autres cibles EC2, activez-le avec `keep_s3 = true` (le paramètre de la cible EC2 ; Automatique l’active sur Spot) ou `mj ec2 create --keep-s3`. Le bucket par défaut, `mj-keep-<account-id>-<region>`, est créé au besoin avec l'accès public bloqué, le chiffrement AES-256 par défaut, le versionnement désactivé et une règle d'annulation des uploads multipart incomplets après un jour. Remplacez-le avec `keep_bucket = "s3://bucket[/prefix]"` ou `--keep-bucket s3://bucket[/prefix]` ; utilisez `keep_bucket = "off"` ou `--keep-bucket off` pour désactiver la synchronisation, y compris sur Spot.
+
+Le démon présigne des URL de courte durée avec ses identifiants AWS et les envoie par le relay SSH ; aucun rôle IAM d'instance n'est requis. Le worker envoie directement à S3 les fichiers modifiés à la connexion, à la fin d’un tour, lors d’un changement de référence ou de commit Git et lors d’un avis d’interruption Spot, en multipart au-delà de 16 MiB ; le démon termine les uploads multipart et supprime les clés retirées. Après la perte d'un hôte EC2, le remplacement automatique ou `mj resume` sur toute cible télécharge les fichiers enregistrés et vérifie leur SHA-256 avant de démarrer le worker. Si le téléchargement ou la vérification échoue, Reprendre s'arrête avant le démarrage du worker, empêchant un répertoire vide d'écraser S3. La barrière après perte Spot préserve le préfixe ; une suspension ou destruction volontaire, ou un déplacement vers une cible sans configuration keep S3 correspondante, supprime le préfixe de session et les uploads multipart incomplets.
+
 ### Cache de compilation `[machines.<id>.build_cache]`
 
 Les sessions locales/SSH sans isolation sous Linux et les sessions Podman/Docker
@@ -1369,7 +1380,7 @@ EXAMPLE = "value"
 
 Tous les champs communs des conteneurs sont acceptés, et `workspace_storage`
 prend en charge les trois variantes Podman. Une cible Podman locale exécute
-Podman sans root sous Linux, y compris WSL2. Sous macOS, utilisez Docker ou Apple
+Podman sans root sous Linux, y compris WSL2, et sous Windows natif par la connexion sans root d’une machine Podman. Sous macOS, utilisez Docker ou Apple
 container. Sur une machine SSH Linux, le conteneur et tout volume d'espace de
 travail se trouvent sur cet hôte, de sorte que les sources des répertoires
 supplémentaires sont des chemins sur cet hôte plutôt que sur le contrôleur. Elle
@@ -1591,3 +1602,12 @@ Ne modifiez pas à la main la base de données ni les fichiers du démon. Utilis
 le TUI, la visionneuse et les commandes de la [référence de la CLI](/fr/cli-reference/).
 Consultez [Durabilité et récupération](/fr/durability/) avant de déplacer ou de
 supprimer des archives de session.
+
+## Télémétrie `[telemetry]`
+
+```toml
+[telemetry]
+enabled = false
+```
+
+La collecte des rapports d’erreurs est désactivée par défaut. Les changements prennent effet au redémarrage du démon. `DO_NOT_TRACK` et `CI` peuvent aussi désactiver la collecte.

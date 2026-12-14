@@ -673,6 +673,10 @@ func (a *sessionActor) beginPass() bool {
 	scheduleMemorySync(&a.target, a.connection, a.memorySlot, &a.memory, &a.memoryPending)
 	wasIdle := a.memory.task == nil
 	repositoryProvider, hasProvider := a.updates.SyncRepositories.Get()
+	var keepS3Provider KeepS3SyncProvider
+	if a.updates.KeepS3Sync != nil {
+		keepS3Provider, _ = a.updates.KeepS3Sync.Get()
+	}
 	var protocol *uint32
 	if a.connection != nil {
 		version := a.connection.ProtocolVersion()
@@ -737,7 +741,7 @@ func (a *sessionActor) beginPass() bool {
 							SyncExclusion:       guard,
 						}, nil
 					}
-					_, err = runOrdinaryLiveSync(ctx, &target, guard, trigger, provided.Value, projection)
+					_, err = runOrdinaryLiveSync(ctx, &target, guard, trigger, provided.Value, projection, keepS3Provider)
 					return nil, err
 				}()
 				// The receipt carries the exclusion on; every other end releases
