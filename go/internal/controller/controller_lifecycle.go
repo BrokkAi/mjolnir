@@ -2001,6 +2001,10 @@ func (c *Controller) SuspendSessionManagedControlledReserved(ctx context.Context
 }
 
 func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, operation *core.MoveOperation, preparation *core.MovePreparation, disposition SourceTargetDisposition, sourceRelay MoveSourceRelay) (bool, error) {
+	// The relay is this function's to release: the checkpoint takes only its
+	// connection, and the permit and session admission that came with it
+	// would otherwise keep every later lifecycle of the session waiting.
+	defer sourceRelay.Drop()
 	// Rust: `source_relay.owner()`, a clone of the permit the relay holds.
 	var retained *store.WorkerPermit
 	if sourceRelay.v1 != nil {

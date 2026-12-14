@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"weak"
@@ -347,7 +348,9 @@ type RuntimeState struct {
 	// against checkout-mutating blocker remediation. Weak references reclaim
 	// entries automatically once no caller holds the gate.
 	borrowerRegistrationGates async.Mutex[map[string]weak.Pointer[async.RwLock[struct{}]]]
-	workerUpgradeObserver     *WorkerUpgradeObserver
+	// Detached Windows create-recovery tasks started at daemon startup.
+	startupCreateRecovery sync.WaitGroup
+	workerUpgradeObserver *WorkerUpgradeObserver
 	// Recent background notices, newest last, with the id of the next one.
 	// Bounded: a surface that never attaches must not make this grow.
 	notices      async.Mutex[[]surfaceNotice]

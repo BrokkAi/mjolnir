@@ -1,0 +1,207 @@
+// Where the Git clone cache's operations run. This computer's cache is worked
+// on in this process. An SSH container host's cache is worked on by this
+// build's mj-worker there (`mj-worker worker git-cache`), which reads one
+// request as a line of JSON on standard input.
+
+package buildcache
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/signal"
+	"path"
+	"path/filepath"
+	"sync/atomic"
+	"syscall"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// HostWorker puts this build's mj-worker on an SSH container host of platform
+// and returns its path there.
+type HostWorker func(executor core.CommandExecutor, ssh *core.SshTarget, platform targets.TargetPlatform) (string, error)
+
+// gitCacheOperation is one operation on a host's clone cache.
+//
+//sumtype:decl
+type gitCacheOperation interface {
+	run(executor core.CommandExecutor) error
+}
+
+// gitCacheRequest carries one operation to mj-worker: exactly one field is
+// set.
+type gitCacheRequest struct {
+	Prepare       *gitCachePrepare       `json:"prepare,omitempty"`
+	Collect       *gitCacheCollect       `json:"collect,omitempty"`
+	RemoveSession *gitCacheRemoveSession `json:"remove_session,omitempty"`
+}
+
+func gitCacheRequestFor(operation gitCacheOperation) gitCacheRequest {
+	switch operation := operation.(type) {
+	case gitCachePrepare:
+		return gitCacheRequest{Prepare: &operation}
+	case gitCacheCollect:
+		return gitCacheRequest{Collect: &operation}
+	case gitCacheRemoveSession:
+		return gitCacheRequest{RemoveSession: &operation}
+	}
+	panic(fmt.Sprintf("unclassified clone-cache operation %T", operation))
+}
+
+func (r gitCacheRequest) operation() (gitCacheOperation, error) {
+	switch {
+	case r.Prepare != nil:
+		return *r.Prepare, nil
+	case r.Collect != nil:
+		return *r.Collect, nil
+	case r.RemoveSession != nil:
+		return *r.RemoveSession, nil
+	}
+	return nil, errors.New("the clone-cache request names no operation")
+}
+
+// RunGitCacheHelper is `mj-worker worker git-cache`: it runs the one request
+// on input. A preparation is cancelled when input closes, which is how it
+// learns that its controller gave up or the connection dropped.
+func RunGitCacheHelper(input io.Reader) error {
+	reader := bufio.NewReader(input)
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		return fmt.Errorf("read the clone-cache request: %w", err)
+	}
+	var request gitCacheRequest
+	if err := json.Unmarshal(line, &request); err != nil {
+		return fmt.Errorf("decode the clone-cache request: %w", err)
+	}
+	operation, err := request.operation()
+	if err != nil {
+		return err
+	}
+	signalled, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithCancel(signalled)
+	defer cancel()
+	if request.Prepare != nil {
+		go func() {
+			_, _ = io.Copy(io.Discard, reader)
+			cancel()
+		}()
+	}
+	return operation.run(core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx))
+}
+
+// cacheLocation is where a host's clone cache is worked on.
+type cacheLocation struct {
+	host CacheHost
+	// worker is mj-worker on an SSH host, empty on this computer.
+	worker string
+}
+
+// join is a path on the cache's machine.
+func (l cacheLocation) join(elements ...string) string {
+	if l.host.IsLocal() {
+		return filepath.Join(elements...)
+	}
+	return path.Join(elements...)
+}
+
+// locateGitCache finds the host's cache root and checks that Git is there. On
+// an SSH host it also puts mj-worker there to run the operations.
+func locateGitCache(host CacheHost, hostWorker HostWorker, executor core.CommandExecutor) (cacheLocation, string, error) {
+	const purpose = "locate the container host Git cache"
+	stage := core.ProvisionStage{Kind: core.ProvisionStageCloning}
+	location := cacheLocation{host: host}
+	fail := func(err error) (cacheLocation, string, error) { return cacheLocation{}, "", err }
+	if host.IsLocal() {
+		command := core.NewCommandSpec("git", []string{"--version"}).WithPurpose(purpose).WithStage(stage)
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return fail(err)
+		}
+		if _, err := checked(output, &command); err != nil {
+			return fail(err)
+		}
+		home, ok := core.UserHome()
+		if !ok || !filepath.IsAbs(home) {
+			return fail(errors.New("container host HOME is not absolute"))
+		}
+		return location, filepath.Join(home, filepath.FromSlash(cacheRelativeRoot)), nil
+	}
+	if hostWorker == nil {
+		return fail(errors.New("no mj-worker is available for the SSH container host"))
+	}
+	script := targets.ProbeHelperSh + "probe platform uname -sm || exit 0\n" +
+		"probe git sh -c 'command -v git'\n" +
+		"probe home sh -c \"$1\" " + homeLabel + "\nexit 0\n"
+	command := host.ShellCommand(script, "hel-git-cache", []string{homeScript}, purpose).WithStage(stage)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return fail(err)
+	}
+	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
+	platformOutput, ok := probes["platform"]
+	if !ok || platformOutput.Status != 0 {
+		return fail(fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, trimmedLossy(output.Stderr)))
+	}
+	platformText, err := fromUTF8(platformOutput.Stdout)
+	if err != nil {
+		return fail(fmt.Errorf("decode the container host platform: %w", err))
+	}
+	platform, err := targets.TargetPlatformParse(platformText)
+	if err != nil {
+		return fail(err)
+	}
+	if git, ok := probes["git"]; !ok || git.Status != 0 {
+		return fail(errors.New("Git is not installed on the container host"))
+	}
+	homeOutput, ok := probes["home"]
+	if !ok {
+		return fail(errors.New("the container host did not report its home"))
+	}
+	home, err := parseHomeOutput(&homeOutput, host.SSH.Os)
+	if err != nil {
+		return fail(err)
+	}
+	location.worker, err = hostWorker(executor, host.SSH, platform)
+	if err != nil {
+		return fail(fmt.Errorf("put mj-worker on the container host: %w", err))
+	}
+	return location, path.Join(home, cacheRelativeRoot), nil
+}
+
+// run runs operation on the machine that holds the cache, reporting it as
+// purpose.
+func (l cacheLocation) run(operation gitCacheOperation, purpose string, executor core.CommandExecutor) error {
+	if l.host.IsLocal() {
+		if err := operation.run(executor); err != nil {
+			return fmt.Errorf("%s failed: %w", purpose, err)
+		}
+		return nil
+	}
+	encoded, err := json.Marshal(gitCacheRequestFor(operation))
+	if err != nil {
+		return fmt.Errorf("encode the clone-cache request: %w", err)
+	}
+	remote := []string{l.worker, "worker", "git-cache"}
+	var command core.CommandSpec
+	if _, prepares := operation.(gitCachePrepare); prepares {
+		// Git on the host reaches SSH remotes with this computer's agent, and
+		// the helper cancels a preparation when its input closes.
+		command = l.host.commandWithAgentForwarding(remote, purpose).WithKeepStdinOpen()
+	} else {
+		command = l.host.Command(remote, purpose)
+	}
+	command = command.WithSensitiveStdin(append(encoded, '\n')).
+		WithStage(core.ProvisionStage{Kind: core.ProvisionStageCloning})
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return err
+	}
+	_, err = checked(output, &command)
+	return err
+}

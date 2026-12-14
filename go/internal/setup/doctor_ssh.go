@@ -1061,11 +1061,7 @@ func podmanFailureDetail(errorArg error) string {
 // this repository just produced. A failure that is not a probe result, such
 // as an unreachable SSH host, has no specific fix here.
 func podmanRemediationMatch(errorArg error) (string, bool) {
-	postcondition, ok := targets.FailedPodmanPostcondition(errorArg)
-	if !ok {
-		return "", false
-	}
-	return postcondition.Remediation(), true
+	return targets.PodmanProbeRemediation(errorArg)
 }
 
 // errOuter is anyhow's `{error}`: the outermost message alone.

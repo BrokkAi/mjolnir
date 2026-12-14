@@ -79,8 +79,10 @@ user `Path` unless `MJOLNIR_NO_MODIFY_PATH` is set. `MJOLNIR_INSTALL_DIR` and
 installed files, including a running `mj.exe`.
 
 The preview bundle carries only Linux session workers, so sessions run on
-container or SSH targets. Local bare sessions are unavailable. Containers
-through Docker Desktop's Linux engine have not been verified end to end yet.
+container or SSH targets. Local bare sessions are unavailable. The built-in
+`podman` target works with a Podman machine, for example from Podman Desktop;
+see [Native Windows](/podman/#native-windows). Containers through Docker
+Desktop's Linux engine have not been verified end to end yet.
 
 ## Homebrew
 

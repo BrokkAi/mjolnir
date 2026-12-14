@@ -1337,8 +1337,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                           │   machine    named SSH machine  —       —                                        │                           │
 │                           │   podman     local Podman       —       —                                        │                           │
 │                           │                                                                                  │                           │
-│                           │ localhost: this session opens /srv/project directly on its host; resume it on    │                           │
-│                           │ the same kind of bare target                                                     │                           │
+│                           │ localhost: this session opens /srv/project on the machine it last ran on;        │                           │
+│                           │ resume it on a bare target on that machine                                       │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │

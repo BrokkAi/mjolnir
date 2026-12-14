@@ -968,7 +968,11 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			}
 		}
 	} else {
-		exit, found, exitErr = readWire[workerstaging.WorkerExitRecord](backend, sessionID, workerRoot, layout.ExitEvidence, executor)
+		var record *workerstaging.WorkerExitRecord
+		record, found, exitErr = readWorkerExitRecord(backend, sessionID, workerRoot, layout.ExitEvidence, executor)
+		if record != nil {
+			exit = *record
+		}
 	}
 	var matchingExit *workerstaging.WorkerExitRecord
 	if found && exitErr == nil {

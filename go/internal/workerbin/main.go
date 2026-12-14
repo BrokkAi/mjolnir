@@ -30,6 +30,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
@@ -204,6 +205,10 @@ type workerCommandIdentityAlive struct {
 	pid   uint32
 	start uint64
 }
+
+// workerCommandGitCache runs one operation on this host's Git clone cache,
+// read from stdin (hidden).
+type workerCommandGitCache struct{}
 
 // workerCommandBuildID prints this worker's compatibility identity. The
 // controller asks an image's worker this before linking a session to it
@@ -574,6 +579,7 @@ func (workerCommandReadLines) isWorkerCommand()              {}
 func (workerCommandStoreFetch) isWorkerCommand()             {}
 func (workerCommandWriteFile) isWorkerCommand()              {}
 func (workerCommandPushBranch) isWorkerCommand()             {}
+func (workerCommandGitCache) isWorkerCommand()               {}
 
 // mailboxHookEvents are the values `mailbox-hook --event` accepts (clap's
 // value_parser list).
@@ -1247,6 +1253,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return writeStdout([]byte("dead\n"))
 	case workerCommandBuildID:
 		return writeStdout([]byte(core.WorkerBuildID() + "\n"))
+	case workerCommandGitCache:
+		return buildcache.RunGitCacheHelper(os.Stdin)
 	case workerCommandResolveSuspendBlockers:
 		result, err := worker.ResolveSuspendBlockersFromSpecFile(command.spec)
 		if err != nil {

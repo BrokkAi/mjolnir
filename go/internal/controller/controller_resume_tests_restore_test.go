@@ -383,6 +383,7 @@ exit 0
 				Profile:                   &profile,
 				Archive:                   &verified,
 				RestoredArchive:           verified.ArchivePath,
+				RestoredArchiveManifest:   &verified.Manifest,
 				ResumedProjectDirectory:   &checkout,
 				ResumedContainerWorkspace: nil,
 				RestoreRepositories:       false,

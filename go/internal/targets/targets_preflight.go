@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"os"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -82,6 +83,9 @@ func (w ContainerPreflightWarning) Notice() string {
 // wrapping and the wording of a failure differ.
 type podmanHost struct {
 	ssh *core.SshTarget
+	// windows: this Windows computer, whose Podman engine is a virtual
+	// machine that shares its drives.
+	windows bool
 }
 
 // failure is the sentence opener for every failure raised by these probes.
@@ -122,7 +126,7 @@ func VerifyLocalPodman(executor core.CommandExecutor) (ContainerPreflight, error
 	if runtime.GOOS == "darwin" {
 		return ContainerPreflight{}, PodmanUnsupportedOnMacos{}
 	}
-	return verifyPodman(podmanHost{}, executor)
+	return verifyPodman(podmanHost{windows: runtime.GOOS == "windows"}, executor)
 }
 
 // VerifyLocalDocker verifies that the Docker CLI can reach a Linux Docker
@@ -646,6 +650,11 @@ func OverlayReadOnlyReasons(target *core.TargetsTargetTemplate, sources []string
 	case core.TargetsTargetTemplateSshDocker:
 		ssh, docker = target.SSH, true
 	case core.TargetsTargetTemplateLocalPodman:
+		if runtime.GOOS == "windows" {
+			// The sources are Windows folders, which this computer cannot
+			// probe; the Podman machine's copy-on-write overlay works on them.
+			return same(nil), nil
+		}
 	case core.TargetsTargetTemplateSshPodman:
 		ssh = target.SSH
 	default:
@@ -991,6 +1000,9 @@ type PodmanProbe int
 const (
 	PodmanProbeVersion PodmanProbe = iota
 	PodmanProbeInfo
+	// PodmanProbeConnections runs on Windows only, to see whether a remote
+	// engine is this computer's own Podman machine.
+	PodmanProbeConnections
 )
 
 // PodmanProbeFailure is a rootless Podman postcondition that was not met,
@@ -1003,6 +1015,8 @@ type PodmanProbeFailure struct {
 	postcondition PodmanPostcondition
 	// observation is what was observed, without the fix.
 	observation string
+	// remediation is the fix, worded for the host that was probed.
+	remediation string
 	// message is the observation followed by the fix and the guide link.
 	message string
 }
@@ -1031,11 +1045,40 @@ func PodmanProbeObservation(err error) (string, bool) {
 	return "", false
 }
 
+// PodmanProbeRemediation is the fix for a failed probe, worded for the host
+// that was probed.
+func PodmanProbeRemediation(err error) (string, bool) {
+	var failure *PodmanProbeFailure
+	if errors.As(err, &failure) {
+		return failure.remediation, true
+	}
+	return "", false
+}
+
 // probeFailure fails a postcondition with what was observed, followed by its
 // fix and the published guide, keeping the postcondition machine-readable.
 func probeFailure(host podmanHost, postcondition PodmanPostcondition, observation string) error {
-	message := fmt.Sprintf("%s %s%s See %s.", observation, host.remediationScope(), postcondition.Remediation(), PodmanDocumentationURL)
-	return &PodmanProbeFailure{postcondition: postcondition, observation: observation, message: message}
+	remediation := host.remediation(postcondition)
+	message := fmt.Sprintf("%s %s%s See %s.", observation, host.remediationScope(), remediation, PodmanDocumentationURL)
+	return &PodmanProbeFailure{postcondition: postcondition, observation: observation, remediation: remediation, message: message}
+}
+
+// remediation is the fix for a postcondition on this host: a Windows computer
+// is fixed through its Podman machine, not with Linux packages.
+func (h podmanHost) remediation(c PodmanPostcondition) string {
+	if !h.windows {
+		return c.Remediation()
+	}
+	switch c {
+	case PodmanPostconditionVersion:
+		return "Install Podman Desktop and let it set up Podman, or run `winget install -e --id RedHat.Podman`, then start a new terminal."
+	case PodmanPostconditionRootless, PodmanPostconditionRemote:
+		return "Unset `CONTAINER_HOST` and `CONTAINER_CONNECTION` so Mjolnir can use your Podman machine's rootless connection; if this computer has no Podman machine, run `podman machine init`."
+	case PodmanPostconditionInfo:
+		return "Start the Podman machine with `podman machine start` or from Podman Desktop; create one first with `podman machine init` if this computer has none."
+	default:
+		return "Restart the Podman machine with `podman machine stop` and `podman machine start`; if the map is still missing, create a new one with `podman machine init`."
+	}
 }
 
 // Key is the name of this probe in the batched remote script's output.
@@ -1043,6 +1086,8 @@ func (p PodmanProbe) Key() string {
 	switch p {
 	case PodmanProbeVersion:
 		return "version"
+	case PodmanProbeConnections:
+		return "connections"
 	default:
 		return "info"
 	}
@@ -1053,6 +1098,8 @@ func (p PodmanProbe) Args() []string {
 	switch p {
 	case PodmanProbeVersion:
 		return []string{"podman", "--version"}
+	case PodmanProbeConnections:
+		return append([]string{"podman"}, core.PodmanConnectionListArgs...)
 	default:
 		return []string{"podman", "info", "--format", "json"}
 	}
@@ -1063,6 +1110,8 @@ func (p PodmanProbe) Purpose() string {
 	switch p {
 	case PodmanProbeVersion:
 		return "check Podman version"
+	case PodmanProbeConnections:
+		return "find the Podman machine connection"
 	default:
 		return "check rootless Podman mode and UID map"
 	}
@@ -1072,6 +1121,8 @@ func (p PodmanProbe) postcondition() PodmanPostcondition {
 	switch p {
 	case PodmanProbeVersion:
 		return PodmanPostconditionVersion
+	case PodmanProbeConnections:
+		return PodmanPostconditionRemote
 	default:
 		return PodmanPostconditionInfo
 	}
@@ -1083,6 +1134,8 @@ func (p PodmanProbe) checks() string {
 	switch p {
 	case PodmanProbeVersion:
 		return "that Podman 4.0.0 or newer is installed"
+	case PodmanProbeConnections:
+		return "that Podman runs in this computer's Podman machine"
 	default:
 		return "that Podman is rootless and maps container UIDs 0 and 1"
 	}
@@ -1153,11 +1206,22 @@ func verifyPodmanProbes(host podmanHost, probeOutput func(PodmanProbe) (core.Com
 			host.failure(), PodmanPostconditionRootless.statement()))
 	}
 
-	// A remote engine owns different paths and containers than this host.
+	// A remote engine owns different paths and containers than this host,
+	// except a Windows computer's own Podman machine, which shares its drives.
 	if info.serviceIsRemote {
-		return ContainerPreflight{}, probeFailure(host, PodmanPostconditionRemote, fmt.Sprintf(
-			"%s: %s was not met. `podman info` reports serviceIsRemote=true.",
-			host.failure(), PodmanPostconditionRemote.statement()))
+		machine := false
+		if host.windows {
+			output, err := probeOutput(PodmanProbeConnections)
+			if err != nil {
+				return ContainerPreflight{}, err
+			}
+			machine = usesPodmanMachine(output.Stdout, os.Environ())
+		}
+		if !machine {
+			return ContainerPreflight{}, probeFailure(host, PodmanPostconditionRemote, fmt.Sprintf(
+				"%s: %s was not met. `podman info` reports serviceIsRemote=true.",
+				host.failure(), PodmanPostconditionRemote.statement()))
+		}
 	}
 
 	for _, containerID := range []uint64{0, 1} {
@@ -1174,6 +1238,29 @@ func verifyPodmanProbes(host podmanHost, probeOutput func(PodmanProbe) (core.Com
 		warnings = append(warnings, *warning)
 	}
 	return ContainerPreflight{Version: version, Warnings: warnings, Cgroups: cgroups}, nil
+}
+
+// usesPodmanMachine is whether the engine Mjolnir's commands reach is one of
+// this computer's Podman machines, given the connection list and environment.
+func usesPodmanMachine(connectionList []byte, environment []string) bool {
+	connections, err := core.ParsePodmanConnections(connectionList)
+	if err != nil {
+		return false
+	}
+	var name string
+	for _, entry := range environment {
+		variable, value, _ := strings.Cut(entry, "=")
+		switch {
+		case strings.EqualFold(variable, "CONTAINER_HOST") && value != "":
+			return false
+		case strings.EqualFold(variable, "CONTAINER_CONNECTION") && value != "":
+			name = value
+		}
+	}
+	if name == "" {
+		name, _ = core.RootlessMachineConnection(connections)
+	}
+	return slices.ContainsFunc(connections, func(c core.PodmanConnection) bool { return c.Name == name && c.IsMachine })
 }
 
 // CgroupLimit is a session container limit that a rootless engine applies

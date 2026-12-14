@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // One daemon answers clients of several languages at once, so a refusal is
@@ -33,6 +34,13 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 	phone := func(context.Context, *serverState, *http.Request) (*Response, error) {
 		return nil, apiErrorBadRequestf("Settings")
 	}
+	resume := func(context.Context, *serverState, *http.Request) (*Response, error) {
+		return nil, resumeRefusal(&ViewerSession{ResumeRefusals: map[string]l10n.Message{
+			"ssh-bare": resumeRefusalWords(core.RefusalUnusableMsg(
+				l10n.Msg("this session opens %s on %s; resume it on a bare target on that host", "/srv/project", "dev@builder"),
+			)),
+		}}, "ssh-bare")
+	}
 	oversized := func(_ context.Context, _ *serverState, r *http.Request) (*Response, error) {
 		_, err := ExtractBytes(r)
 		return nil, err
@@ -43,6 +51,7 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		Route(http.MethodGet, "/plain", plain).
 		Route(http.MethodGet, "/rejected", rejected).
 		Route(http.MethodGet, "/phone", phone).
+		Route(http.MethodGet, "/resume-refusal", resume).
 		Route(http.MethodPost, "/oversized", oversized, namedBodyLimit(8)).
 		Layer(requestLanguage).
 		Serve(&serverState{})
@@ -76,6 +85,7 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		{call{"/rejected", "fr"}, `"error":"Paramètres","code":"test_refusal"`},
 		{call{"/phone", "es"}, `"error":"Configuración"`},
 		{call{"/phone", ""}, `"error":"Settings"`},
+		{call{"/resume-refusal", "fr"}, `"error":"cette session ne peut pas reprendre sur la cible « ssh-bare » : cette session ouvre /srv/project sur dev@builder ; reprenez-la sur une cible bare de cet hôte"`},
 	} {
 		if got := body(test.call); !strings.Contains(got, test.want) {
 			t.Errorf("%+v answered %s, want %s", test.call, got, test.want)
