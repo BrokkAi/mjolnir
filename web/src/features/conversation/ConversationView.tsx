@@ -59,6 +59,10 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
   );
 }
 
+function combineConversationErrors(...messages: Array<string | null | undefined>): string {
+  return [...new Set(messages.filter((message): message is string => Boolean(message)))].join(' · ');
+}
+
 function TranscriptErrorBanner({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <div className="border-b border-danger/40 bg-danger/10 px-3 py-1.5">
@@ -184,18 +188,27 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
     );
   } else if (!cached) {
     body = (
-      <Centered>
-        <LoaderCircle className="size-5 animate-spin" aria-hidden />
-        <p>{t('Loading conversation…')}</p>
-      </Centered>
+      <div className="flex min-h-0 flex-1 flex-col">
+        {detailError && <TranscriptErrorBanner message={detailError} onRetry={retryTranscript} />}
+        <Centered>
+          <LoaderCircle className="size-5 animate-spin" aria-hidden />
+          <p>{t('Loading conversation…')}</p>
+        </Centered>
+      </div>
     );
   } else {
     const blocked = cached.blocked;
+    // Include a detail error even while the stream still holds a full row,
+    // including a session marked missing by a 404 while the row remains live.
+    // One banner carries both errors when the transcript failed too, so there
+    // is only one Retry action.
+    const combinedError = combineConversationErrors(detailError, cached.error);
+    const fullRowError = cached.hasLoaded ? combinedError : '';
     body = (
       <div className="flex min-h-0 flex-1 flex-col">
         {blocked && <BlockedNotice kind={blocked} />}
-        {cached.hasLoaded && cached.error && (
-          <TranscriptErrorBanner message={cached.error} onRetry={retryTranscript} />
+        {fullRowError && (
+          <TranscriptErrorBanner message={fullRowError} onRetry={retryTranscript} />
         )}
         {cached.hasLoaded ? (
           <TranscriptFeed
@@ -206,7 +219,9 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
             onLoadEarlier={() => void useTranscriptStore.getState().loadEarlierHistory(sessionId)}
           />
         ) : cached.error ? (
-          <ErrorCard message={cached.error} onRetry={retryTranscript} />
+          <ErrorCard message={combinedError} onRetry={retryTranscript} />
+        ) : detailError ? (
+          <TranscriptErrorBanner message={detailError} onRetry={retryTranscript} />
         ) : (
           <Centered>
             <LoaderCircle className="size-5 animate-spin" aria-hidden />
@@ -240,7 +255,7 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
           <Composer session={detail} onFollowBottom={scroll.follow} />
         </>
       ) : (
-        <div className="shrink-0 border-t border-line bg-surface px-3 pt-3 pb-keyboard pb-safe">
+        <div className="shrink-0 border-t border-line bg-surface px-3 pt-3 pb-keyboard">
           <p className="mx-auto w-full max-w-3xl text-center text-[11.5px] text-muted">
             {session && isHistoryOnly(session)
               ? t('This session has stopped. Its stored history is shown read-only.')

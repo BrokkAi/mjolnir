@@ -198,7 +198,7 @@ func openMuse(t *testing.T, host string) museOpened {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := acpDriveSpec("python3", core.HarnessKindMuse, core.ExecutionPolicyConfiguredApprovals, root)
+	spec := acpDriveSpec(core.TestPython(), core.HarnessKindMuse, core.ExecutionPolicyConfiguredApprovals, root)
 	spec.SubagentMCPSocket = &SubagentMcpSocket{
 		Path:                 filepath.Join(root, "subagents.sock"),
 		Role:                 core.SubagentMcpRoleMessageOnly,

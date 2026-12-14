@@ -476,10 +476,10 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 				return dashboardIoUpdateArchiveSpacePreviewed{generation: generation, olderThanDays: olderThanDays, preview: preview, err: err}
 			})
 	case tui.DashboardActionSaveSetup:
-		spawnSetupSave(action.Generation, action.Original, action.Updated, nil, c.dashboardIoTx, c.criticalOperations)
+		spawnSetupSave(action.Generation, action.Original, action.Updated, action.Secrets, nil, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionSaveSetupAndLogin:
 		profileID := action.ProfileID
-		spawnSetupSave(action.Generation, action.Original, action.Updated, &profileID, c.dashboardIoTx, c.criticalOperations)
+		spawnSetupSave(action.Generation, action.Original, action.Updated, action.Secrets, &profileID, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionOpenManagedSetup:
 		c.dashboard.BeginManagedSetup()
 	case tui.DashboardActionSetupLogin:

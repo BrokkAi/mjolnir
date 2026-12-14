@@ -5,17 +5,31 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // TestMain lets the test binary stand in for the worker executable: a launcher
 // is a hard link of it, and starts as the launcher its name says.
+const fakeHarnessPidFile = "MJ_TEST_FAKE_HARNESS_PID_FILE"
+
 func TestMain(m *testing.M) {
 	if name, ok := LauncherName(os.Args[0]); ok {
 		os.Exit(RunLauncher(name, os.Args[1:]))
+	}
+	// A preparation test's fake harness: it records the operating system's id
+	// for itself, which a shell's $$ is not under Git on Windows, and stays
+	// until it is killed.
+	if path := os.Getenv(fakeHarnessPidFile); path != "" {
+		if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+			os.Exit(1)
+		}
+		time.Sleep(time.Minute)
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }

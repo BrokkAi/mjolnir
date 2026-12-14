@@ -715,6 +715,41 @@ func isSessionOrParentMessage(body core.MailboxEventBody) bool {
 	}
 }
 
+// MailboxSessionsWithPendingEvents reports which of sessionIDs still have an
+// unaccepted outbox row. Unlike a delivery batch, it includes rows held back
+// from delivery and does not apply the per-target batch limit.
+func MailboxSessionsWithPendingEvents(sessionIDs []string) (map[string]struct{}, error) {
+	pending := make(map[string]struct{}, len(sessionIDs))
+	if len(sessionIDs) == 0 {
+		return pending, nil
+	}
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	encoded, err := json.Marshal(sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	found, err := valuesQueryMap(connection, `SELECT DISTINCT target_session_id
+         FROM mailbox_outbox
+         WHERE accepted_at IS NULL
+           AND target_session_id IN (SELECT value FROM json_each(?1))`, []any{string(encoded)},
+		func(rows *sql.Rows) (string, error) {
+			var sessionID string
+			err := rows.Scan(&sessionID)
+			return sessionID, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	for _, sessionID := range found {
+		pending[sessionID] = struct{}{}
+	}
+	return pending, nil
+}
+
 // PendingMailboxEvents selects a bounded batch for each target so blocked
 // targets cannot starve others.
 func PendingMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
@@ -1644,7 +1679,7 @@ func canReceiveChildWork(state core.SessionState, stored *string, auto bool) boo
 // pruneChildMailboxAfterStateWith runs in the state transition transaction.
 func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) error {
 	if session.State == core.SessionStateLost || session.State == core.SessionStateError || session.State == core.SessionStateDestroyedWithDataLoss {
-		if err := oraclePoolLossWith(tx, session.ID); err != nil {
+		if _, err := oraclePoolLossWith(tx, session.ID); err != nil {
 			return err
 		}
 	}
@@ -1666,7 +1701,7 @@ func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) er
 			return err
 		}
 		if closeKind == nil || *closeKind != string(core.CloseKindSuspend) {
-			if err := oraclePoolLossWith(tx, session.ID); err != nil {
+			if _, err := oraclePoolLossWith(tx, session.ID); err != nil {
 				return err
 			}
 		}

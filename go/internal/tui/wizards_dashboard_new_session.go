@@ -668,8 +668,9 @@ func (d *DashboardState) beginBundleRemoval(wizard *NewWizard) DashboardAction {
 	}
 	bundleID := ids[wizard.bundle]
 	if refusal, ok := d.state.Get().BundleRemovalRefusal(bundleID); ok {
-		wizard.bundleRemovalOutcome = &refusal
-		d.notices.Set(refusal)
+		message := refusal.MessageIn(l10n.Current())
+		wizard.bundleRemovalOutcome = &message
+		d.notices.Set(message)
 		return d.keep(wizard)
 	}
 	wizard.bundleRemovalInFlight = true

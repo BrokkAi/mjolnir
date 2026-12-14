@@ -217,7 +217,7 @@ boundary. See
 
 ## Antigravity
 
-Mjolnir pins Antigravity 1.5.15 for its managed runtime. The executable is
+Mjolnir pins Antigravity 1.5.30 for its managed runtime. The executable is
 `agy`; an ambient installation must be on PATH or at `~/.local/bin/agy` on
 the target. Profile discovery checks `MJ_ANTIGRAVITY_HOME` and `~/.gemini`;
 use **Sign in** in Agent Profiles or `mj login --profile <profile>` to sign in.
@@ -854,7 +854,12 @@ DEEPSEEK_API_KEY = { from_secret = "DEEPSEEK_API_KEY" }
 ```
 
 When detection adds a DSH profile and `secrets.toml` beside `config.toml`
-defines `DEEPSEEK_API_KEY`, it writes that `environment` entry for you.
+defines `DEEPSEEK_API_KEY`, it writes that `environment` entry for you. When no
+key is exported, managed setup for DSH or MiniMax Code asks for the key, saves it
+to `secrets.toml`, and writes this entry. Exporting the key is the other option
+and needs no profile entry. The daemon reads it from the environment it was
+started in, so export it before `mj`, or run `mj daemon restart` after exporting
+it in a new shell.
 
 The first three are the places DSH reads, so a session uses the key `dsh`
 itself uses. A DeepSeek account sign-in is not an API key: dsh-acp cannot send

@@ -993,7 +993,7 @@ func batchModeCommand(target *core.SshTarget, arguments []string, readOnly bool)
 	args = append(args, target.SSHArgs...)
 	args = append(args, target.Destination)
 	args = append(args, core.RemoteCommandLine(arguments))
-	return core.NewCommandSpec("ssh", args)
+	return core.NewCommandSpec("ssh", args).WithUnsharedSSHHost(target)
 }
 
 func probeSSHDirectly(executor core.CommandExecutor, target *core.SshTarget, arguments []string, readOnly bool) ([]byte, error) {

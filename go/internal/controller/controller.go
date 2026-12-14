@@ -466,7 +466,7 @@ func RemoveBundle(bundleID string) (core.Config, error) {
 		return core.Config{}, err
 	}
 	if refusal, ok := state.BundleRemovalRefusal(bundleID); ok {
-		return core.Config{}, errors.New(refusal)
+		return core.Config{}, refusal
 	}
 	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		if _, ok := config.Bundles[bundleID]; !ok {
@@ -1017,10 +1017,38 @@ func (c *Controller) backfillTargetRuntime() error {
 	}
 	for _, id := range missing {
 		session := c.State.Sessions.GetMut(id)
-		runtime, err := session.TargetRuntimeSettings(&c.Config)
-		if err != nil {
-			slog.Warn("target access needs configuration repair", "session_id", session.ID, "error", err.Error())
-			continue
+		recordedTarget := session.Target
+		var recordedRuntime *core.TargetRuntimeSettings
+		if recordedTarget == nil {
+			// A stopped raw session clears its live locator but keeps its
+			// environment placement, which recorded the host it ran on.
+			environment, err := store.SessionEnvironment(session.ID)
+			if err != nil {
+				// Without the record, today's template may name another host,
+				// so nothing is saved; the next start tries again.
+				slog.Warn("saved environment is unreadable, so target access is not backfilled", "session_id", session.ID, "error", err.Error())
+				continue
+			}
+			if environment != nil {
+				if environment.Placement.Runtime != nil {
+					copied := *environment.Placement.Runtime
+					recordedRuntime = &copied
+				}
+				if recordedTarget == nil {
+					recordedTarget = environment.Placement.Target
+				}
+			}
+		}
+		var runtime *core.TargetRuntimeSettings
+		if recordedRuntime != nil {
+			runtime = recordedRuntime
+		} else {
+			var err error
+			runtime, err = c.backfillRuntimeForRecordedTarget(session, recordedTarget)
+			if err != nil {
+				slog.Warn("target access needs configuration repair", "session_id", session.ID, "error", err.Error())
+				continue
+			}
 		}
 		owned := *runtime
 		backfilled, err := store.BackfillTargetRuntime(session.ID, session.TargetTemplateID, &owned)
@@ -1028,6 +1056,57 @@ func (c *Controller) backfillTargetRuntime() error {
 			return err
 		}
 		session.TargetRuntime = backfilled
+	}
+	return nil
+}
+
+// backfillRuntimeForRecordedTarget fills a missing runtime without trusting a
+// repointed target template when the recorded placement still identifies the
+// host it ran on.
+func (c *Controller) backfillRuntimeForRecordedTarget(session *core.SessionRecord, recordedTarget core.TargetLocator) (*core.TargetRuntimeSettings, error) {
+	runtime, err := core.TargetRuntimeSettingsFor(
+		session.ID, session.TargetTemplateID, session.MachineID, recordedTarget, nil, &c.Config)
+	if err == nil || recordedTarget == nil {
+		return runtime, err
+	}
+	switch locator := recordedTarget.(type) {
+	case core.TargetLocatorLocalBare:
+		synthesized := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+		return &synthesized, nil
+	case core.TargetLocatorSshBare:
+		if synthesized := c.backfillSSHBareRuntime(locator.Host); synthesized != nil {
+			return synthesized, nil
+		}
+	case core.TargetLocatorSshHostBare:
+		if synthesized := c.backfillSSHBareRuntime(locator.Host); synthesized != nil {
+			return synthesized, nil
+		}
+	default:
+	}
+	return nil, err
+}
+
+func (c *Controller) backfillSSHBareRuntime(host string) *core.TargetRuntimeSettings {
+	for _, id := range sortedKeys(c.Config.Targets) {
+		template, ok := c.Config.Targets[id].(core.TargetTemplateSshBare)
+		if !ok || template.SSH.Host != host {
+			continue
+		}
+		runtime := core.TargetRuntimeSettingsFromTemplate(template)
+		return &runtime
+	}
+	for _, id := range sortedKeys(c.Config.Machines) {
+		machine, ok := c.Config.Machines[id].(core.MachineSsh)
+		if !ok || machine.SSH.Host != host {
+			continue
+		}
+		template := core.TargetTemplateSshBare{
+			SSH:             machine.SSH,
+			Permissions:     core.PermissionModeGuardian,
+			WorkspacePrefix: machine.WorkspacePrefix,
+		}
+		runtime := core.TargetRuntimeSettingsFromTemplate(template)
+		return &runtime
 	}
 	return nil
 }

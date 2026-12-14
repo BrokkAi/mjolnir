@@ -680,6 +680,122 @@ func TestStartupCleanupReloadFailureRemainsPendingForRetry(t *testing.T) {
 	}
 }
 
+func TestStartupCleanupReloadFailureAfterSuccessDoesNotReportPendingRetry(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	config := core.DefaultConfig()
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("startup-cleanup-parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("startup-cleanup-success", core.DefaultWorkspaceID, core.SessionStateStartupCleanup)
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	if err := store.RegisterSubagentWithStartup(&child, &relation, []store.StartupDelivery{}, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	state.controllerLoader = func() (controller.Controller, error) {
+		return controller.Controller{}, errors.New("fixture reload failure")
+	}
+	state.resumeStartupCleanups(t.Context(), t.Context(), true)
+	pollDaemonTest(t, 30*time.Second, "startup cleanup completion after reload failure", func() bool {
+		saved, err := store.LoadSessionRecord(child.ID)
+		if err != nil || saved == nil || saved.State != core.SessionStateError {
+			return false
+		}
+		removed := withOwner(state, func(owner *runtimeStateOwner) bool {
+			return owner.lifecycle[child.ID] == nil
+		})
+		return removed && strings.Contains(logs.String(), "could not reload the controller after a lifecycle operation")
+	})
+	text := logs.String()
+	if !strings.Contains(text, "level=ERROR msg=\"could not reload the controller after a lifecycle operation\"") {
+		t.Fatalf("missing reload failure:\n%s", text)
+	}
+	if strings.Contains(text, "failed startup cleanup remains pending") {
+		t.Fatalf("cleanup succeeded before the reload failed, but the waiter reported a pending retry:\n%s", text)
+	}
+}
+
+func TestMoveDestinationCleanupReloadFailureAfterSuccessDoesNotReportPendingRetry(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	bin := t.TempDir()
+	core.InstallFakeCommand(bin, "aws", "#!/bin/sh\nexit 0\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	config := core.DefaultConfig()
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("move-cleanup-reload", core.DefaultWorkspaceID, core.SessionStateStopped)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	operation := controller.SourceRecoveryOperation(&session)
+	operation.OperationID = "move-cleanup-reload"
+	operation.Phase = core.MovePhaseCancelled
+	instance := "i-0123456789abcdef0"
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS})
+	operation.PreparedDestination = &core.PreparedMoveDestination{Runtime: runtime, State: core.PreparedDestinationStateCleanupPending{InstanceID: &instance}}
+	if err := store.SaveMoveOperation(&operation); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	committed, err := store.SubscribeCommittedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.committed = committed
+	state.controllerLoader = func() (controller.Controller, error) { return loaded, nil }
+	if err := os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.resumeMoveDestinationCleanups(t.Context(), true)
+	pollDaemonTest(t, 30*time.Second, "Move cleanup completion after reload failure", func() bool {
+		saved, err := store.LoadMoveOperation(session.ID)
+		if err != nil || saved == nil || saved.PreparedDestination == nil {
+			return false
+		}
+		if _, released := saved.PreparedDestination.State.(core.PreparedDestinationStateReleased); !released {
+			return false
+		}
+		removed := withOwner(state, func(owner *runtimeStateOwner) bool {
+			return owner.lifecycle[session.ID] == nil
+		})
+		return removed && strings.Contains(logs.String(), "could not reload the controller after a lifecycle operation")
+	})
+	text := logs.String()
+	if !strings.Contains(text, "level=ERROR msg=\"could not reload the controller after a lifecycle operation\"") {
+		t.Fatalf("missing reload failure:\n%s", text)
+	}
+	if strings.Contains(text, "EC2 Move destination cleanup remains pending") {
+		t.Fatalf("cleanup succeeded before the reload failed, but the waiter reported a pending retry:\n%s", text)
+	}
+	for _, notice := range noticeTexts(state) {
+		if strings.Contains(notice, "EC2 destination cleanup will retry automatically") {
+			t.Fatalf("cleanup succeeded before the reload failed, but the user was told it would retry: %q", notice)
+		}
+	}
+}
+
 func TestCancelledRestartIntentReleaseFailureLogsInfo(t *testing.T) {
 	const marker = "MJ_TEST_CANCELLED_RESTART_RELEASE_FAILURE"
 	if _, child := os.LookupEnv(marker); !child {

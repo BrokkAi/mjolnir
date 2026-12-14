@@ -361,7 +361,7 @@ func (d *SetupDialog) removeSubagentEntry(index int) ([]string, bool) {
 	entryPath := []string{parent[0], parent[1], strconv.Itoa(index)}
 	removal, err := client.RemoveEntry(&d.draft, entryPath)
 	if err != nil {
-		refusal := err.Error()
+		refusal := l10n.Current().Reason(err)
 		d.notice = &refusal
 		return nil, false
 	}
@@ -388,7 +388,7 @@ func (d *SetupDialog) applyEditor() error {
 		name := editor.input.text().Value()
 		newPath, err := client.EditAddEntry(&d.draft, editor.path, &name)
 		if err != nil {
-			return errors.New(err.Error())
+			return errors.New(l10n.Current().Reason(err))
 		}
 		d.editor = nil
 		if len(editor.path) > 0 && editor.path[0] == "profiles" {
@@ -442,7 +442,7 @@ func (d *SetupDialog) applyValue(path []string, input *EditorInput, choice *any)
 	}
 	rewritten, err := client.ApplyValue(&d.draft, path, setting)
 	if err != nil {
-		return errors.New(err.Error())
+		return errors.New(l10n.Current().Reason(err))
 	}
 	if rewritten != nil {
 		edited.text().SetValue(*rewritten)
@@ -579,7 +579,7 @@ func (d *SetupDialog) save(capabilities *core.ProfileCapabilitiesSnapshot) Dashb
 	config, err := client.ConfigFromDraft(d.draft)
 	var failure *string
 	if err != nil {
-		message := err.Error()
+		message := l10n.Current().Reason(err)
 		failure = &message
 	} else if d.reviewValidation != nil {
 		// Full validation reads profile files and needs resolved secrets.
@@ -604,6 +604,8 @@ func (d *SetupDialog) save(capabilities *core.ProfileCapabilitiesSnapshot) Dashb
 		panic(fmt.Sprintf("config serializes: %v", err))
 	}
 	updated := string(encoded)
+	secrets := d.pendingSecrets
+	d.pendingSecrets = nil
 	if profileID := d.pendingLogin; profileID != nil {
 		d.pendingLogin = nil
 		return DashboardActionSaveSetupAndLogin{
@@ -611,12 +613,14 @@ func (d *SetupDialog) save(capabilities *core.ProfileCapabilitiesSnapshot) Dashb
 			Original:   d.original,
 			Updated:    updated,
 			ProfileID:  *profileID,
+			Secrets:    secrets,
 		}
 	}
 	return DashboardActionSaveSetup{
 		Generation: d.generation,
 		Original:   d.original,
 		Updated:    updated,
+		Secrets:    secrets,
 	}
 }
 
@@ -669,7 +673,7 @@ func setupConfigEqual(a, b core.Config) bool {
 func (d *SetupDialog) openReview(dashboard *DashboardState) DashboardAction {
 	config, err := client.ConfigFromDraft(d.draft)
 	if err != nil {
-		notice := l10n.F("Fix the invalid settings draft before opening Code Review: %s", err.Error())
+		notice := l10n.F("Fix the invalid settings draft before opening Code Review: %s", l10n.Current().Reason(err))
 		d.notice = &notice
 		d.form = chat.NewDialog[SetupControl]()
 		d.prepare()
@@ -728,6 +732,9 @@ func (d *SetupDialog) leaveManagedSetup() {
 }
 
 func (d *SetupDialog) createManagedProfileAndLogin(capabilities *core.ProfileCapabilitiesSnapshot) DashboardAction {
+	if d.managedKey != nil {
+		return d.saveManagedKey(capabilities)
+	}
 	if d.managedSetup == nil {
 		return DashboardActionNone{}
 	}
@@ -738,6 +745,14 @@ func (d *SetupDialog) createManagedProfileAndLogin(capabilities *core.ProfileCap
 		return DashboardActionNone{}
 	}
 	kind := managedSetupHarnesses[state]
+	if envKey, ok := kind.APIKeyVariable(); ok && !core.ProcessEnvironmentSets(envKey) {
+		// Ask for the key before anything is created, so cancelling the page
+		// leaves the draft as it was.
+		d.managedKey = &managedKeyEntry{kind: kind, input: chat.NewTextInput()}
+		d.form = chat.NewDialog[SetupControl]()
+		d.prepare()
+		return DashboardActionNone{}
+	}
 	profileID := d.availableProfileID(kind.ID())
 	home := kind.ManagedProfileHome(profileID)
 	// The kind's own defaults, so the profile holds only fields its kind
@@ -749,10 +764,49 @@ func (d *SetupDialog) createManagedProfileAndLogin(capabilities *core.ProfileCap
 	setupValueInsert(&profile, nil, "home", home)
 	setupValueInsert(&d.draft, []string{"profiles"}, profileID, profile)
 	d.managedSetup = nil
+	if _, keyOnly := kind.APIKeyVariable(); keyOnly {
+		// The key is in Mjolnir's environment, so the profile needs no sign-in.
+		return d.save(capabilities)
+	}
 	notice := l10n.F("Created %s. Next, Mjolnir prepares it and opens sign-in.", kind.DisplayName())
 	d.notice = &notice
 	d.pendingLogin = &profileID
 	return d.save(capabilities)
+}
+
+// saveManagedKey saves the managed profile of an API-key agent with the key
+// the person typed. The profile names the key as a secret, and the key itself
+// goes to the secrets file beside the configuration.
+func (d *SetupDialog) saveManagedKey(capabilities *core.ProfileCapabilitiesSnapshot) DashboardAction {
+	entry := d.managedKey
+	envKey, _ := entry.kind.APIKeyVariable()
+	value := strings.TrimSpace(entry.input.Value())
+	if value == "" {
+		message := l10n.F("Enter %s to save it.", envKey)
+		entry.err = &message
+		return DashboardActionNone{}
+	}
+	profileID := d.availableProfileID(entry.kind.ID())
+	home := entry.kind.ManagedProfileHome(profileID)
+	profile := client.Defaults(
+		[]string{"profiles", profileID},
+		jsonvalue.Object{{Key: "kind", Value: string(entry.kind)}},
+	)
+	setupValueInsert(&profile, nil, "home", home)
+	setupValueInsert(&profile, nil, "environment", jsonvalue.Object{{Key: envKey, Value: jsonvalue.Object{{Key: "from_secret", Value: envKey}}}})
+	setupValueInsert(&d.draft, []string{"profiles"}, profileID, profile)
+	d.pendingSecrets = map[string]string{envKey: value}
+	d.managedSetup = nil
+	d.managedKey = nil
+	return d.save(capabilities)
+}
+
+// leaveManagedKey returns from the key page to the chooser, which keeps the
+// agent that was picked.
+func (d *SetupDialog) leaveManagedKey() {
+	d.managedKey = nil
+	d.form = chat.NewDialog[SetupControl]()
+	d.prepare()
 }
 
 func (d *SetupDialog) availableProfileID(base string) string {

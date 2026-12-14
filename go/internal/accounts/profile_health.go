@@ -283,7 +283,8 @@ func (h *ProfileHealth) HasMarks(now time.Time) bool {
 
 // ObserveQuota replaces the latest quota windows for a profile and extends
 // active quota marks when the report gives a later reset. A report never
-// shortens a mark; only a successful turn ends one early.
+// shortens a mark or overrides a provider-stated recovery time; only a
+// successful turn ends one early.
 func (h *ProfileHealth) ObserveQuota(profileID string, windows []wiretypes.QuotaWindow, now time.Time) {
 	if h.quotaWindows == nil {
 		h.quotaWindows = map[string][]wiretypes.QuotaWindow{}
@@ -314,10 +315,9 @@ func (h *ProfileHealth) Unhealthy(profileID, model string, now time.Time) *Unhea
 	return &mark.unhealthy
 }
 
-// profileHealthQuotaReset is when exhausted quota comes back, as
-// autocontinue decides it, but from the exhausted windows only. A window
-// with quota left says nothing about the limit that failed, so its reset
-// must not hold the mark.
+// profileHealthQuotaReset is when exhausted quota comes back: the provider's
+// explicit recovery time when it gave one, otherwise the exhausted windows
+// (a window with quota left says nothing about the limit that failed).
 func profileHealthQuotaReset(windows []wiretypes.QuotaWindow, model string, explicitReset *int64, now time.Time) (time.Time, bool) {
 	nowSeconds := now.Unix()
 	exhausted := []wiretypes.QuotaWindow{}

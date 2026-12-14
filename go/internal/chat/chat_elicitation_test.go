@@ -1649,10 +1649,11 @@ func TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules(t *testin
 	dialog := newElicitationDialog(elPairedRequest(2, false))
 	elKey(dialog, tea.KeyEnd, 0)
 	dialog.paste(" ")
+	base := time.Unix(1_700_000_000, 0)
 	column, row := elLabelCell(t, dialog, "Alpha")
-	elClickCellAt(dialog, column, row, time.Now())
-	elAssertResponse(t, elClickQuestionButton(t, dialog, "Next"), nil)
-	elAssertResponse(t, elClickQuestionButton(t, dialog, "Confirm"), nil)
+	elClickCellAt(dialog, column, row, base)
+	elAssertResponse(t, elClickQuestionButtonAt(t, dialog, "Next", base.Add(DoubleClickInterval*2)), nil)
+	elAssertResponse(t, elClickQuestionButtonAt(t, dialog, "Confirm", base.Add(DoubleClickInterval*4)), nil)
 	if !dialog.confirmingUnanswered {
 		t.Fatal("the warning is not shown")
 	}
@@ -1666,8 +1667,121 @@ func TestMouseNavigationAndSubmissionShareTheKeyboardConfirmationRules(t *testin
 	if !found {
 		t.Fatal("confirmation action remains visible")
 	}
-	elAssertResponse(t, elClickCellAt(dialog, column, row, time.Now()),
+	elAssertResponse(t, elClickCellAt(dialog, column, row, base.Add(DoubleClickInterval*6)),
 		elAccept(map[string]core.ElicitationValue{"question_0": core.ElicitationValueString("alpha")}))
+}
+
+func TestAScrolledShortQuestionKeepsItsTitlePinnedWithItsInput(t *testing.T) {
+	request := elRequest(elTextKind(), true)
+	request.Fields[0].Description = elText("Pick one implementation approach")
+	dialog := newElicitationDialog(request)
+	before := elBufferText(elRenderedInPane(dialog, 64, 5))
+	if !strings.Contains(before, "Architecture") {
+		t.Fatalf("field title missing before scroll:\n%s", before)
+	}
+	elKey(dialog, tea.KeyPgDown, 0)
+	if dialog.view.messageMaxScroll != 0 || dialog.view.messageScroll != 0 {
+		t.Fatalf("one-row prompt exposed hidden scroll: scroll=%d max=%d", dialog.view.messageScroll, dialog.view.messageMaxScroll)
+	}
+	after := elBufferText(elRenderedInPane(dialog, 64, 5))
+	for _, want := range []string{"Architecture", ">", "Confirm"} {
+		if !strings.Contains(after, want) {
+			t.Fatalf("%q missing after paging the short prompt:\n%s", want, after)
+		}
+	}
+	// Scrolling back to the top leaves the title there without a second copy.
+	elKey(dialog, tea.KeyPgUp, 0)
+	top := elBufferText(elRenderedInPane(dialog, 64, 5))
+	if got := strings.Count(top, "Architecture"); got != 1 {
+		t.Fatalf("field title appears %d times at the top:\n%s", got, top)
+	}
+}
+
+func TestScrolledQuestionKeepsTitlePinnedAndBodySelectable(t *testing.T) {
+	request := elRequest(elTextKind(), true)
+	request.Fields[0].Description = elText("Pick one implementation approach")
+	request.Message = "message line one\nmessage line two\nmessage line three\nmessage line four"
+	dialog := newElicitationDialog(request)
+	render := func() (*uv.Buffer, *FrameSurfaces) {
+		buffer := uv.NewBuffer(48, 12)
+		frame := NewFrame(buffer)
+		surfaces := NewFrameSurfaces()
+		renderElicitationIn(frame, dialog, &surfaces, frame.Area(), true)
+		return buffer, &surfaces
+	}
+	before, surfaces := render()
+	pane := surfaces.Surface(SurfaceIdElicitationMessage{})
+	if pane == nil || pane.Rect.Dy() < 1 {
+		t.Fatalf("message pane = %#v\n%s", pane, elBufferText(before))
+	}
+	headingY := pane.Rect.Min.Y - 1
+	if headingY < 0 {
+		t.Fatal("no row above the selectable body for the pinned heading")
+	}
+	if hit := surfaces.SurfaceAt(pane.Rect.Min.X, headingY); hit == nil {
+		t.Fatalf("pinned heading has no surface:\n%s", elBufferText(before))
+	} else if _, ok := hit.ID.(SurfaceIdElicitationHeading); !ok {
+		t.Fatalf("pinned heading surface = %#v, want ElicitationHeading", hit.ID)
+	}
+	// The wheel over the pinned heading scrolls the message body.
+	dialog.handleMouse(tea.MouseWheelMsg{X: pane.Rect.Min.X, Y: headingY, Button: tea.MouseWheelDown})
+	if dialog.view.messageScroll == 0 {
+		t.Fatal("wheel over the pinned heading did not scroll the message")
+	}
+	buffer, surfaces := render()
+	pane = surfaces.Surface(SurfaceIdElicitationMessage{})
+	if pane == nil {
+		t.Fatal("scrolled message pane is missing")
+	}
+	text := elBufferText(buffer)
+	if !strings.Contains(text, "Architecture") {
+		t.Fatalf("pinned title missing after scroll:\n%s", text)
+	}
+	// Copying the top visible body row returns that row, not the pinned title.
+	selected := SelectionRange{
+		Start: NewContentPos(pane.TopRow, 0),
+		End:   NewContentPos(pane.TopRow, pane.Rect.Dx()-1),
+	}
+	got := strings.TrimSpace(dialog.selectionText(&selected, pane.Rect.Dx()))
+	drawn := strings.TrimSpace(elBufferRow(buffer, pane.Rect.Min.Y, pane.Rect.Min.X, pane.Rect.Max.X))
+	if got != drawn {
+		t.Fatalf("selection copied %q, drawn row is %q", got, drawn)
+	}
+	if strings.Contains(got, "Architecture") {
+		t.Fatalf("selection copied the pinned title instead of body text: %q", got)
+	}
+	// The footer range counts only the six scrolling body rows (description,
+	// separator, and four message lines), not the pinned heading.
+	footer := elBufferText(buffer)
+	if !strings.Contains(footer, "Text ") || !strings.Contains(footer, "/6 ") || strings.Contains(footer, "/7 ") {
+		t.Fatalf("body range footer names the wrong rows:\n%s", footer)
+	}
+}
+
+func TestWrappedQuestionTitleStaysFullyPinnedWhilePaging(t *testing.T) {
+	request := elRequest(elTextKind(), true)
+	request.Fields[0].Title = "A long question title that wraps across several rows when narrow"
+	request.Message = "first body line\nsecond body line\nthird body line\nfourth body line"
+	dialog := newElicitationDialog(request)
+	before := elBufferText(elRenderedInPane(dialog, 32, 14))
+	for _, want := range []string{"A long question title", "wraps across", "narrow"} {
+		if !strings.Contains(before, want) {
+			t.Fatalf("wrapped title %q missing before paging:\n%s", want, before)
+		}
+	}
+	elKey(dialog, tea.KeyPgDown, 0)
+	if dialog.view.messageScroll == 0 {
+		t.Fatalf("paging did not scroll the body:\n%s", before)
+	}
+	after := elBufferText(elRenderedInPane(dialog, 32, 14))
+	for _, want := range []string{"A long question title", "wraps across", "narrow"} {
+		if !strings.Contains(after, want) {
+			t.Fatalf("wrapped title %q missing after paging:\n%s", want, after)
+		}
+	}
+	if !strings.Contains(after, "third body line") || !strings.Contains(after, "fourth body line") {
+		t.Fatalf("scrolled body text missing after paging:\n%s", after)
+	}
 }
 
 func TestMultilineQuestionTextWrapsScrollsAndSurvivesResize(t *testing.T) {
@@ -1942,6 +2056,141 @@ func TestCancelledOptionPressDoesNotRenewTheRepeatWindow(t *testing.T) {
 	elClickCellAt(dialog, column, row, start.Add(DoubleClickInterval*6/5))
 	if alphaPicked() {
 		t.Fatal("click after the pick's window was swallowed")
+	}
+}
+
+func TestBurstGuardProbeDoesNotExtendTheRepeatWindow(t *testing.T) {
+	dialog := newElicitationDialog(elPairedRequest(1, true))
+	column, row := elLabelCell(t, dialog, "Alpha")
+	start := time.Unix(1_700_000_000, 0)
+	elClickCellAt(dialog, column, row, start)
+	origin := dialog.view.lastOptionClick
+	if origin == nil || !origin.at.Equal(start) {
+		t.Fatalf("click did not arm the burst at %v: %#v", start, origin)
+	}
+	probe := start.Add(DoubleClickInterval * 3 / 4)
+	for range 3 {
+		if !dialog.view.absorbsNearbyAction(column, row, probe) {
+			t.Fatal("nearby probe did not see the burst")
+		}
+		if !origin.at.Equal(start) {
+			t.Fatalf("probe extended burst from %v to %v", start, origin.at)
+		}
+	}
+	// Past the original window the same click acts, even though probes saw it.
+	elClickCellAt(dialog, column, row, start.Add(DoubleClickInterval*6/5))
+	if picked := dialog.values[dialog.displayFields[0].field].(*fieldValueMulti).Selected.contains(0); picked {
+		t.Fatal("probe extended the burst window")
+	}
+}
+
+func TestFreeTextRowClickArmsBurstGuardForNearbyActions(t *testing.T) {
+	for _, multi := range []bool{false, true} {
+		name := "single-select alternative"
+		if multi {
+			name = "multi-select custom row"
+		}
+		t.Run(name, func(t *testing.T) {
+			request := elPairedRequest(1, multi)
+			request.Fields[1].Description = nil
+			if multi {
+				kind := request.Fields[0].Kind.(core.ElicitationFieldKindMultiSelect)
+				for i := range kind.Options {
+					kind.Options[i].Description = nil
+				}
+				request.Fields[0].Kind = kind
+			} else {
+				kind := request.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
+				for i := range kind.Options {
+					kind.Options[i].Description = nil
+				}
+				request.Fields[0].Kind = kind
+			}
+			dialog := newElicitationDialog(request)
+			base := time.Unix(1_700_000_000, 0)
+			buffer := elRenderedInPane(dialog, 40, 12)
+			otherX, otherY := -1, -1
+			confirmRow := -1
+			for row := range buffer.Height() {
+				line := elBufferRow(buffer, row, 0, buffer.Width())
+				if x, ok := elFind(line, "Other"); ok && otherY < 0 {
+					otherX, otherY = x, row
+				}
+				if _, ok := elFind(line, "Confirm"); ok && confirmRow < 0 {
+					confirmRow = row
+				}
+			}
+			if otherX < 0 || confirmRow < 0 {
+				t.Fatalf("Other or Confirm not rendered:\n%s", elBufferText(buffer))
+			}
+			if confirmRow-otherY > 1 || otherY-confirmRow > 1 {
+				t.Fatalf("Confirm row %d is not beside Other row %d:\n%s", confirmRow, otherY, elBufferText(buffer))
+			}
+			if response := elClickCellAt(dialog, otherX, otherY, base); response != nil {
+				t.Fatalf("Other click answered: %v", response)
+			}
+			if dialog.view.lastOptionClick == nil {
+				t.Fatal("free-text row click did not arm the burst guard")
+			}
+			elRenderedInPane(dialog, 40, 12)
+			// A quick second click on the action beside the reflowed row is
+			// absorbed; it must not open the unanswered-questions page.
+			actionX, actionY := otherX, confirmRow
+			if response := elClickCellAt(dialog, actionX, actionY, base.Add(DoubleClickInterval/2)); response != nil {
+				t.Fatalf("quick second click answered: %v", response)
+			}
+			if dialog.error != nil || dialog.confirmingUnanswered {
+				t.Fatalf("quick second click ran the action: error=%v confirming=%t", dialog.error, dialog.confirmingUnanswered)
+			}
+			if response := elClickCellAt(dialog, actionX, actionY, base.Add(DoubleClickInterval*2)); response != nil {
+				t.Fatalf("deliberate action answered: %v", response)
+			}
+			if !dialog.confirmingUnanswered {
+				t.Fatal("deliberate click on the action beside the free-text row did nothing")
+			}
+		})
+	}
+}
+
+func TestPageChangeClickArmsBurstGuardForReplacedControls(t *testing.T) {
+	dialog := newElicitationDialog(elPairedRequest(2, false))
+	base := time.Unix(1_700_000_000, 0)
+	nextX, nextY := elLabelCell(t, dialog, "Next")
+	if response := elClickCellAt(dialog, nextX, nextY, base); response != nil {
+		t.Fatalf("Next answered: %v", response)
+	}
+	if dialog.currentQuestion != 1 {
+		t.Fatalf("Next moved to question %d", dialog.currentQuestion)
+	}
+	if dialog.view.lastOptionClick == nil {
+		t.Fatal("Next click did not arm the burst guard")
+	}
+	elRenderedInPane(dialog, 110, 22)
+	// The action row is now question 2's Confirm; a quick double-click on the
+	// Next cell must not confirm it or show the unanswered-questions page.
+	if response := elClickCellAt(dialog, nextX, nextY, base.Add(DoubleClickInterval/2)); response != nil {
+		t.Fatalf("quick second click answered: %v", response)
+	}
+	if dialog.confirmingUnanswered || dialog.currentQuestion != 1 {
+		t.Fatal("quick second click activated the replaced action")
+	}
+	if response := elClickCellAt(dialog, nextX, nextY, base.Add(DoubleClickInterval*2)); response != nil {
+		t.Fatalf("Confirm answered: %v", response)
+	}
+	if !dialog.confirmingUnanswered {
+		t.Fatal("Confirm did not open the unanswered-questions page")
+	}
+	elRenderedInPane(dialog, 110, 22)
+	// The confirmation page replaced the action row too; a quick second click
+	// on the same cell must not submit the answer.
+	if response := elClickCellAt(dialog, nextX, nextY, base.Add(DoubleClickInterval*2+DoubleClickInterval/2)); response != nil {
+		t.Fatalf("quick click on the confirmation page answered: %v", response)
+	}
+	if !dialog.confirmingUnanswered {
+		t.Fatal("quick click left the unanswered-questions page")
+	}
+	if response := elClickCellAt(dialog, nextX, nextY, base.Add(DoubleClickInterval*4)); response == nil {
+		t.Fatal("deliberate click on the confirmation page did not answer")
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -177,7 +176,7 @@ func AwsSyncSessionNamed(home string, root string, tokenFile string, awsCli stri
 	if workerWaitsFor != nil {
 		arguments = append(arguments, *workerWaitsFor)
 	}
-	target.Spec = core.NewCommandSpec("python3", arguments).WithPurpose("AWS sync test relay")
+	target.Spec = core.NewCommandSpec(core.TestPython(), arguments).WithPurpose("AWS sync test relay")
 	role := RoleConfig()
 	target.AwsCredentials = &core.AwsCredentialSource{
 		Environment: map[string]string{
@@ -247,13 +246,7 @@ def note(path, text):
 // script, so there it is `<name>.py` beside a `<name>.cmd` that starts it:
 // the process a command starts is then cmd.exe, and Python is its child.
 func StandInProgram(directory string, name string, source string) {
-	python, err := exec.LookPath("python3")
-	if err == nil {
-		python, err = filepath.Abs(python)
-	}
-	if err != nil {
-		panic(fmt.Sprintf("the stand-in %s needs python3: %v", name, err))
-	}
+	python := core.TestPython()
 	program := filepath.Join(directory, name)
 	contents := "#!" + python + "\n" + standInPrelude + source
 	if runtime.GOOS == "windows" {

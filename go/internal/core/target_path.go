@@ -634,7 +634,7 @@ func rustPathPush(base, part string) string {
 			return part
 		}
 		if part != "" && isPathSeparator(part[0]) {
-			return filepath.VolumeName(base) + part
+			return rootedOnVolume(filepath.VolumeName(base), part)
 		}
 		if base != "" && !isPathSeparator(base[len(base)-1]) {
 			base += `\`
@@ -656,7 +656,7 @@ func rustPathPushForOS(base, part string, windows bool) string {
 			return part
 		}
 		if part != "" && isPathSeparatorForOS(part[0], true) {
-			return strings.ReplaceAll(base[:windowsVolumeNameLen(base)], "/", `\`) + part
+			return rootedOnVolume(strings.ReplaceAll(base[:windowsVolumeNameLen(base)], "/", `\`), part)
 		}
 		if base != "" && !isPathSeparatorForOS(base[len(base)-1], true) {
 			base += `\`
@@ -670,6 +670,16 @@ func rustPathPushForOS(base, part string, windows bool) string {
 		base += "/"
 	}
 	return base + part
+}
+
+// rootedOnVolume puts the rooted `part` on a Windows `volume`. Windows takes a
+// verbatim `\\?\` path as written, where `/` does not separate, so what follows
+// that prefix is written with `\`.
+func rootedOnVolume(volume, part string) string {
+	if strings.HasPrefix(volume, `\\?\`) {
+		part = strings.ReplaceAll(part, "/", `\`)
+	}
+	return volume + part
 }
 
 // pathParent is Rust's `Path::parent`: the text before the last component,

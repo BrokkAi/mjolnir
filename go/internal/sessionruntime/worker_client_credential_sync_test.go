@@ -5,16 +5,20 @@ package sessionruntime
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -297,7 +301,7 @@ func retiredLoginReceipt() core.RetiredLoginSnapshot {
 }
 
 func retiredLoginPeerSpec(path string, protocol string) *core.CommandSpec {
-	spec := core.NewCommandSpec("python3", []string{"-c", retiredLoginPeer, path, protocol})
+	spec := core.NewCommandSpec(core.TestPython(), []string{"-c", retiredLoginPeer, path, protocol})
 	return &spec
 }
 
@@ -1110,6 +1114,79 @@ func TestOwnershipProbeBackoffCapsAndResetsOnInvalidationAndBackendChange(t *tes
 	defer wakes.mu.Unlock()
 	if wakes.profiles[remoteSessionID].probeAttempts != 0 || wakes.profiles[remoteSessionID].nextProbeAt != nil {
 		t.Fatal("a backend change keeps the backoff")
+	}
+}
+
+// A panicking ownership probe is held for its backend until a reconnect or
+// backend change resets the entry.
+func TestOwnershipProbePanicIsHeldUntilInvalidated(t *testing.T) {
+	wakes := NewCredentialWakes()
+	remote := remoteSession()
+	config := core.DefaultConfig()
+	backendLocator := wakes.profileBackend(&remote, &config)
+	if backendLocator == nil {
+		t.Fatal("no profile backend")
+	}
+	backend := *backendLocator
+	var probes atomic.Int64
+	panicking := func() (workerlaunch.StagedProfileOwnership, bool) {
+		probes.Add(1)
+		panic("probe boom")
+	}
+	now := time.Now()
+	for range 3 {
+		ownership, known := wakes.cachedOrSpawnProfileProbeWith(remoteSessionID, backend, false, now, panicking)
+		requireVerdict(t, ownershipVerdict{}, ownership, known, "panicking probe")
+		waitIdle(t, wakes, remoteSessionID)
+		now = now.Add(time.Hour)
+	}
+	if got := probes.Load(); got != 1 {
+		t.Fatalf("probes run = %d, want 1", got)
+	}
+	wakes.InvalidateProfile(remoteSessionID)
+	ownership, known := wakes.cachedOrSpawnProfileProbeWith(remoteSessionID, backend, false, time.Now(), panicking)
+	requireVerdict(t, ownershipVerdict{}, ownership, known, "probe after invalidation")
+	waitIdle(t, wakes, remoteSessionID)
+	if got := probes.Load(); got != 2 {
+		t.Fatalf("probes run after invalidation = %d, want 2", got)
+	}
+}
+
+func TestOwnershipProbeRuntimeShutdownIsNotHeldAsPanic(t *testing.T) {
+	const marker = "MJ_TEST_CREDENTIAL_PROBE_SHUTDOWN"
+	if !smIsChild(marker) {
+		smRunInIsolatedChild(t, marker, "TestOwnershipProbeRuntimeShutdownIsNotHeldAsPanic")
+		return
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	wakes := NewCredentialWakes()
+	remote := remoteSession()
+	config := core.DefaultConfig()
+	backendLocator := wakes.profileBackend(&remote, &config)
+	if backendLocator == nil {
+		t.Fatal("no profile backend")
+	}
+	backend := *backendLocator
+	core.Shutdown(core.CurrentRuntime(), core.BlockingWorkAbandon{}, time.Second)
+	ownership, known := wakes.cachedOrSpawnProfileProbeWith(remoteSessionID, backend, false, time.Now(), func() (workerlaunch.StagedProfileOwnership, bool) {
+		t.Error("probe ran after runtime shutdown")
+		return 0, false
+	})
+	requireVerdict(t, ownershipVerdict{}, ownership, known, "shutdown probe")
+	waitIdle(t, wakes, remoteSessionID)
+	wakes.mu.Lock()
+	panicked := wakes.profiles[remoteSessionID].panicked
+	wakes.mu.Unlock()
+	if panicked {
+		t.Fatal("runtime shutdown marked the probe panicked")
+	}
+	got := logs.String()
+	if !strings.Contains(got, "level=DEBUG msg=\"remote profile ownership probe stopped\"") ||
+		strings.Contains(got, "level=ERROR msg=\"remote profile ownership probe stopped\"") {
+		t.Fatalf("unexpected log: %s", got)
 	}
 }
 

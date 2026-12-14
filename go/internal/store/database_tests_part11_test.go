@@ -500,10 +500,12 @@ func TestCommittedProfilePreferencesTrackInsertOverwriteRenameRollbackAndDelete(
 	dtEqual(t, dtRememberedPolicy(committed().State, ""), &native)
 
 	dtMust(submitDatabaseWrite("rollback_profile_preference", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec(`BEGIN IMMEDIATE;
-             UPDATE subagent_preference SET policy='true' WHERE profile_id='codex-renamed';
-             ROLLBACK;`)
-		return struct{}{}, err
+		transaction, err := connection.Begin()
+		if err != nil {
+			return struct{}{}, err
+		}
+		_, err = transaction.Exec("UPDATE subagent_preference SET policy='true' WHERE profile_id='codex-renamed'")
+		return struct{}{}, errors.Join(err, transaction.Rollback())
 	}))
 	dtEqual(t, dtRememberedPolicy(committed().State, "codex-renamed"), &native)
 

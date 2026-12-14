@@ -214,13 +214,15 @@ attaches them to the GitHub release: a macOS `.dmg` and `.zip` for both
 architectures, a Windows installer, and a Linux AppImage and `.deb`, with the
 `latest*.yml` manifests the installed app reads to update itself.
 
-`release.yml` calls `desktop.yml` beside the build jobs, and the `release` job
-attaches the installers while the release is still a draft: a published
+`release.yml` calls `desktop.yml` for the Linux and Windows installers beside
+the build jobs. The macOS installers come from the release's one macOS job,
+which also runs the Mac tests and packages the Mac archives, so a release holds
+one macOS runner. The `release` job attaches the installers while the release is still a draft: a published
 release is immutable and takes no more assets (v3.2.0 has no installers for
 that reason). A desktop packaging failure does not block a release; the
 release is then published without installers and cannot be given them
 afterwards, so the next release is the fix. Dispatching `desktop.yml` with a
-tag builds the installers as run artifacts only. The installer takes its
+tag builds the Linux and Windows installers as run artifacts only. The installer takes its
 version from the tag, so `desktop/package.json` is not edited for a release. A
 backfill does not build installers.
 

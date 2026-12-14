@@ -307,7 +307,7 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 		requireNoError(t, os.WriteFile(peer, []byte(syncPeerScript), 0o666))
 		executable, err := os.Executable()
 		requireNoError(t, err)
-		proxy := fmt.Sprintf("python3 -u '%s' '%s' '%s'", peer, executable, relayRoot)
+		proxy := fmt.Sprintf("%s -u '%s' '%s' '%s'", core.PosixQuote(core.TestPython()), peer, executable, relayRoot)
 		core.InstallFakeCommand(relayRoot, "hel", fmt.Sprintf("case \"${2:-}\" in proxy) %s ;; esac\nexit 0\n", proxy))
 		// The existing checkpoint represents the seeded observations; Move must
 		// retain it while publishing its new mirror generation.
@@ -440,7 +440,7 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 			return sessionruntime.SyncInputsFromRepositories(*repositories), nil
 		})
 		target := LatchRelayTarget(relayRoot, nil, ReleaseSupportSupported, false)
-		target.Spec = core.NewCommandSpec("python3", []string{"-u", peer, executable, relayRoot})
+		target.Spec = core.NewCommandSpec(core.TestPython(), []string{"-u", peer, executable, relayRoot})
 		sendLatchTargets(t, channels, target)
 		executor := newRecordingExecutor()
 		admission := store.SessionAdmission(core.LatchRelaySession)

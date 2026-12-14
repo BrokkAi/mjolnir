@@ -200,7 +200,7 @@ func TestPhoneDestroyChildFailureSettlesParent(t *testing.T) {
 	}
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	release, ready := make(chan struct{}), make(chan struct{})
-	started, err := state.admitPreparedLifecycle(t.Context(), child.ID, lifecycleKindForceDestroy, destroyRequestAccepted.lifecycleStart(string(key)), acceptance,
+	started, err := state.admitPreparedLifecycle(t.Context(), child.ID, lifecycleKindForceDestroy, destroyRequestAccepted.lifecycleStart(string(key), nil), acceptance,
 		func(_ context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			accepted.SendReplace(&async.Result[struct{}]{})
 			close(ready)

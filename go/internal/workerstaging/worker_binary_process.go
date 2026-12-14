@@ -3,6 +3,7 @@
 package workerstaging
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -483,8 +484,15 @@ func RecordedExitReason(output []byte) (reason string, at *uint64, ok bool) {
 	return record.Reason, at, true
 }
 
-// ReadWorkerExitRecord decodes an exit record; nil for a JSON null.
+// ReadWorkerExitRecord decodes an exit record; nil for a JSON null. It is
+// the one decoding every reader of an exit record uses, fenced or not,
+// local or remote: the launch fence reserves the exit file holding `null`
+// padded with spaces (worker.Reserve), so a padded null means the worker
+// left no exit record, exactly like a missing one.
 func ReadWorkerExitRecord(output []byte) (*WorkerExitRecord, error) {
+	if bytes.Equal(bytes.TrimSpace(output), []byte("null")) {
+		return nil, nil
+	}
 	var record *WorkerExitRecord
 	if err := json.Unmarshal(output, &record); err != nil {
 		return nil, fmt.Errorf("decode the worker's exit record: %w", err)
@@ -884,11 +892,13 @@ type WorkerProbe struct {
 }
 
 // UnmarshalJSON decodes as serde's derived Deserialize does: `pids` is
-// required, the records may be missing or null.
+// required, the records may be missing or null. The exit record decodes
+// through ReadWorkerExitRecord, so a probe's embedded padded `null` is no
+// record, like every other exit-record reader.
 func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 	var wire struct {
 		Startup     *WorkerStartupRecord `json:"startup"`
-		Exit        *WorkerExitRecord    `json:"exit"`
+		Exit        json.RawMessage      `json:"exit"`
 		Pids        *[]uint32            `json:"pids"`
 		Holder      string               `json:"holder"`
 		HolderError string               `json:"holder_error"`
@@ -899,7 +909,15 @@ func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 	if wire.Pids == nil {
 		return errors.New("missing field `pids`")
 	}
-	*p = WorkerProbe{Startup: wire.Startup, Exit: wire.Exit, Pids: *wire.Pids, Holder: wire.Holder, HolderError: wire.HolderError}
+	var exit *WorkerExitRecord
+	if len(wire.Exit) > 0 {
+		var err error
+		exit, err = ReadWorkerExitRecord(wire.Exit)
+		if err != nil {
+			return err
+		}
+	}
+	*p = WorkerProbe{Startup: wire.Startup, Exit: exit, Pids: *wire.Pids, Holder: wire.Holder, HolderError: wire.HolderError}
 	return nil
 }
 
@@ -1435,6 +1453,19 @@ func (ControlWorker) RunWindowsStoreOperationWithInput(executor core.CommandExec
 		return core.CommandOutput{}, err
 	}
 	output, err := runner.RunWithBytes(args, input)
+	if errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		return output, fmt.Errorf("%w: %w", targets.ErrWindowsHelperUnavailable, err)
+	}
+	return output, err
+}
+
+// RunWindowsStoreOperationWithInputFile streams a local file to the pinned helper.
+func (ControlWorker) RunWindowsStoreOperationWithInputFile(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string, path string) (core.CommandOutput, error) {
+	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	output, err := runner.RunWithInput(args, path)
 	if errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
 		return output, fmt.Errorf("%w: %w", targets.ErrWindowsHelperUnavailable, err)
 	}

@@ -51,6 +51,10 @@ type serverState struct {
 	// their session take them.
 	heldPrompts *HeldPrompts
 	upgradeGate *core.Gate
+	// publicationFailureKey is the last browser publication failure reported,
+	// keyed by publication and error so reconnecting viewers do not repeat it.
+	publicationFailureMu  sync.Mutex
+	publicationFailureKey string
 }
 
 // handingOff reports whether the shutdown now under way is an automatic

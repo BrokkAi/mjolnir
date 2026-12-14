@@ -97,7 +97,7 @@ func (s SettingsText) ApplyValue(draft *any, path []string, input SettingInput) 
 			case PathKindLocal:
 				expanded, err := core.ExpandLocal(text)
 				if err != nil {
-					return nil, settingsError(err.Error())
+					return nil, settingsError(s.loc.Reason(err))
 				}
 				if expanded != text {
 					rewritten = &expanded
@@ -105,11 +105,11 @@ func (s SettingsText) ApplyValue(draft *any, path []string, input SettingInput) 
 				text = expanded
 			case PathKindRelativeDestination:
 				if err := core.ValidateRelativeDestination(text); err != nil {
-					return nil, settingsError(err.Error())
+					return nil, settingsError(s.loc.Reason(err))
 				}
 				needs, err := core.NeedsHome(text)
 				if err != nil {
-					return nil, settingsError(err.Error())
+					return nil, settingsError(s.loc.Reason(err))
 				}
 				if needs {
 					return nil, settingsError(s.loc.T("Repository destinations must be safe relative paths; ~ is not supported."))
@@ -167,25 +167,25 @@ func (s SettingsText) ApplyValue(draft *any, path []string, input SettingInput) 
 		reference, isReference, err := core.EnvironmentValueTypedReference(text)
 		if isReference {
 			if err != nil {
-				return nil, settingsError(err.Error())
+				return nil, settingsError(s.loc.Reason(err))
 			}
 			encoded, err := wiretypes.SettingsToValue(reference)
 			if err != nil {
-				return nil, settingsError(err.Error())
+				return nil, settingsError(s.loc.Reason(err))
 			}
 			value = encoded
 		} else if err := core.JevConfigValidateFastinoKey(text); err != nil {
-			return nil, settingsError(err.Error())
+			return nil, settingsError(s.loc.Reason(err))
 		}
 	}
 	if isPrefix {
 		var keys core.KeysConfig
 		if err := settingsFromValue(settingsGet(*draft, "keys"), &keys); err != nil {
-			return nil, settingsError(err.Error())
+			return nil, settingsError(s.loc.Reason(err))
 		}
 		keys.Prefix, _ = value.(string)
 		if _, err := keys.Resolve(); err != nil {
-			return nil, settingsError(err.Error())
+			return nil, settingsError(s.loc.Reason(err))
 		}
 	}
 	if clear && !settingsHasNull(defaults, key) && !isPrefix && !(isNumber && number.Defaulted) {
@@ -327,12 +327,12 @@ func (s SettingsText) StageAll(draft *any, edits []wiretypes.SettingEdit) ([][]s
 		if len(edit.Value) > 0 {
 			parsed, err := jsonvalue.Parse(edit.Value)
 			if err != nil {
-				return nil, settingsError(s.loc.F("%s: %v", edit.Dotted(), err))
+				return nil, settingsError(s.loc.F("%s: %v", edit.Dotted(), s.loc.Reason(err)))
 			}
 			value = parsed
 		}
 		if err := s.Stage(&staged, path, value); err != nil {
-			return nil, settingsError(s.loc.F("%s: %v", edit.Dotted(), err))
+			return nil, settingsError(s.loc.F("%s: %v", edit.Dotted(), s.loc.Reason(err)))
 		}
 		paths = append(paths, path)
 	}
@@ -341,7 +341,7 @@ func (s SettingsText) StageAll(draft *any, edits []wiretypes.SettingEdit) ([][]s
 		err = config.Validate()
 	}
 	if err != nil {
-		return nil, settingsError(s.loc.F("these settings would not save: %v", err))
+		return nil, settingsError(s.loc.F("these settings would not save: %v", s.loc.Reason(err)))
 	}
 	*draft = staged
 	return paths, nil
@@ -361,7 +361,7 @@ func ProfileChangeNotice(before, after any, capabilities *core.ProfileCapabiliti
 	afterKeys := core.CarryCapabilityKeys(&beforeConfig, beforeKeys, &afterConfig)
 	beforeView := core.ProfileCapabilitiesView{Snapshot: capabilities, Config: &beforeConfig, Keys: beforeKeys}
 	afterView := core.ProfileCapabilitiesView{Snapshot: capabilities, Config: &afterConfig, Keys: afterKeys}
-	return core.FormatOrphanedModelUsesNotice(core.OrphanedModelUses(beforeView, afterView))
+	return core.FormatOrphanedModelUsesNotice(settingsHere().loc, core.OrphanedModelUses(beforeView, afterView))
 }
 
 // Toggle flips the checkbox at path, returning a notice for a disabled

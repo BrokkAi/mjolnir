@@ -543,6 +543,98 @@ func TestLoadFillsPlacementMachinesFromSurvivingTemplatesOnly(t *testing.T) {
 	}
 }
 
+func TestBackfillUsesTheRecordedPlacementAfterATargetRepoint(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_BACKFILL_REPOINT_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := ResumeCompatibilityConfig()
+	controller := registrationController(config)
+	session := RawSessionOn("box", t.TempDir())
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.CurrentDataLayout().WorkerRoot(session.ID)}
+	requireNoError(t, store.SaveSession(&session))
+	environment, err := store.SessionEnvironment(session.ID)
+	requireNoError(t, err)
+	if environment == nil {
+		t.Fatal("saving the session created no environment")
+	}
+	if environment.Placement.Runtime != nil {
+		t.Fatal("the fixture unexpectedly recorded a target runtime")
+	}
+	_, _, err = store.BeginEnvironmentRetirement(environment.ID)
+	requireNoError(t, err)
+	requireNoError(t, store.FinishEnvironmentRetirement(environment.ID))
+	// A suspended legacy record has no runtime or live locator; only the
+	// reclaimed environment remembers where its checkout ran.
+	stopped := session
+	stopped.State = core.SessionStateStopped
+	stopped.Target = nil
+	stopped.TargetRuntime = nil
+	requireNoError(t, store.SaveSession(&stopped))
+	controller.Config.Targets["box"] = controller.Config.Targets["ssh-bare"]
+	controller.State.Sessions.Insert(stopped.ID, stopped)
+	requireNoError(t, controller.backfillTargetRuntime())
+	got := controller.State.Sessions.GetShared(stopped.ID).TargetRuntime
+	if got == nil || got.Kind != (core.TargetTemplateLocalBare{}).KindName() {
+		t.Fatalf("backfilled runtime = %+v, want recorded local-bare placement", got)
+	}
+	if _, local := got.Connection.(core.TargetConnectionLocal); !local {
+		t.Fatalf("backfilled connection = %T, want local", got.Connection)
+	}
+
+	remoteSession := RawSessionOn("remote-box", "/srv/project")
+	remoteSession.Target = core.TargetLocatorSshBare{
+		Host:      "builder",
+		Workspace: ".local/share/hel/workspaces/" + remoteSession.ID,
+	}
+	requireNoError(t, store.SaveSession(&remoteSession))
+	environment, err = store.SessionEnvironment(remoteSession.ID)
+	requireNoError(t, err)
+	if environment == nil {
+		t.Fatal("saving the remote session created no environment")
+	}
+	_, _, err = store.BeginEnvironmentRetirement(environment.ID)
+	requireNoError(t, err)
+	requireNoError(t, store.FinishEnvironmentRetirement(environment.ID))
+	stoppedRemote := remoteSession
+	stoppedRemote.State = core.SessionStateStopped
+	stoppedRemote.Target = nil
+	stoppedRemote.TargetRuntime = nil
+	requireNoError(t, store.SaveSession(&stoppedRemote))
+	controller.Config.Targets["remote-box"] = controller.Config.Targets["local-bare"]
+	controller.State.Sessions.Insert(stoppedRemote.ID, stoppedRemote)
+	requireNoError(t, controller.backfillTargetRuntime())
+	got = controller.State.Sessions.GetShared(stoppedRemote.ID).TargetRuntime
+	if got == nil || got.Kind != (core.TargetTemplateSshBare{}).KindName() {
+		t.Fatalf("backfilled remote runtime = %+v, want recorded ssh-bare placement", got)
+	}
+	if _, ssh := got.Connection.(core.TargetConnectionSsh); !ssh {
+		t.Fatalf("backfilled remote connection = %T, want SSH", got.Connection)
+	}
+
+	damagedSession := RawSessionOn("box", "/home/dev/project")
+	damagedSession.Target = core.TargetLocatorLocalBare{WorkerRoot: core.CurrentDataLayout().WorkerRoot(damagedSession.ID)}
+	requireNoError(t, store.SaveSession(&damagedSession))
+	environment, err = store.SessionEnvironment(damagedSession.ID)
+	requireNoError(t, err)
+	_, _, err = store.BeginEnvironmentRetirement(environment.ID)
+	requireNoError(t, err)
+	requireNoError(t, store.FinishEnvironmentRetirement(environment.ID))
+	stoppedDamaged := damagedSession
+	stoppedDamaged.State = core.SessionStateStopped
+	stoppedDamaged.Target = nil
+	stoppedDamaged.TargetRuntime = nil
+	requireNoError(t, store.SaveSession(&stoppedDamaged))
+	execDatabase(t, "UPDATE environments SET placement_json='{}' WHERE environment_id='"+environment.ID+"'")
+	controller.State.Sessions.Insert(stoppedDamaged.ID, stoppedDamaged)
+	// Hard-won: ee02c72e6: one environment record the daemon could not read
+	// stopped it from starting.
+	requireNoError(t, controller.backfillTargetRuntime())
+	if got := controller.State.Sessions.GetShared(stoppedDamaged.ID).TargetRuntime; got != nil {
+		t.Fatalf("backfilled runtime = %+v without reading the saved environment", got)
+	}
+}
+
 func TestTargetBackfillDoesNotBlockReloadAfterAConcurrentDeletion(t *testing.T) {
 	if !inRegistrationChild(t, "MJ_TEST_TARGET_BACKFILL_DELETE_CHILD") {
 		return

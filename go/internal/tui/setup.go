@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -340,7 +341,17 @@ type SetupSize struct {
 	height int
 }
 
-var managedSetupHarnesses = [7]core.HarnessKind{
+// managedKeyEntry is the key page of the managed chooser. An agent that
+// authenticates with an API key asks for it when Mjolnir's environment has
+// none, and saves it to the secrets file rather than the configuration.
+type managedKeyEntry struct {
+	kind  core.HarnessKind
+	input chat.TextInput
+	// err says why the last save was refused, if it was.
+	err *string
+}
+
+var managedSetupHarnesses = [10]core.HarnessKind{
 	core.HarnessKindCodex,
 	core.HarnessKindClaude,
 	core.HarnessKindKimi,
@@ -348,6 +359,9 @@ var managedSetupHarnesses = [7]core.HarnessKind{
 	core.HarnessKindMuse,
 	core.HarnessKindMuseNative,
 	core.HarnessKindOpenCode,
+	core.HarnessKindAntigravity,
+	core.HarnessKindDsh,
+	core.HarnessKindMcode,
 }
 
 // obviouslyNoInteractiveLogin: a profile whose authentication obviously needs
@@ -385,8 +399,12 @@ type SetupDialog struct {
 	search          *SearchState
 	// managedSetup is the highlighted harness of the managed chooser, when
 	// it is open.
-	managedSetup     *int
-	pendingLogin     *string
+	managedSetup *int
+	pendingLogin *string
+	// pendingSecrets are the values the next save writes to the secrets file.
+	pendingSecrets map[string]string
+	// managedKey is the key page of the managed chooser, when it is open.
+	managedKey       *managedKeyEntry
 	reviewEditor     *ReviewSettingsDialog
 	reviewValidation *ReviewSettingsValidation
 	// form is Rust's RefCell<Dialog<SetupControl>>.
@@ -416,6 +434,15 @@ type SetupDialog struct {
 	// API-key profiles.
 	loginStatuses map[string]core.LoginStatus
 	notice        *string
+	// noticeScroll is how far a notice taller than the dialog is scrolled;
+	// noticeMaxScroll is the last rendered maximum, written by the renderer
+	// like the report view's, so PgDn/End (and wheel steps over the notice)
+	// can clamp without knowing the frame size.
+	noticeScroll    int
+	noticeMaxScroll int
+	// noticeArea is the last drawn notice rect, so a wheel step over the
+	// notice scrolls it rather than the page behind it.
+	noticeArea uv.Rectangle
 	// discoveryNotice is the last capability discovery report the subagent
 	// pages showed as the notice, so a newer report replaces it and leaves
 	// any other notice alone.

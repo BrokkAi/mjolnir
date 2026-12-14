@@ -196,6 +196,7 @@ func WorkerWorkspaceForRecovery(backend *core.TargetsTargetLocator, directory st
 	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		target = core.ManagedWorktreeTargetSsh{
 			Destination: backend.SSH.Destination,
+			Os:          backend.SSH.Os,
 			SSHArgs:     slices.Clone(backend.SSH.SSHArgs),
 		}
 	default:

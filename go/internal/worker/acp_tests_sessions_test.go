@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ for line in sys.stdin:
 		t.Fatal(err)
 	}
 	spec := silentBridgeSpec(core.StallPolicy{})
-	spec.Command = "python3"
+	spec.Command = core.TestPython()
 	spec.Args = []string{script, temp}
 	spec.Cwd = temp
 	spec.Harness = core.HarnessKindClaude
@@ -496,6 +497,9 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 			socket.ProfileRegistration = harness == core.HarnessKindClaude && phase != "unregistered-profile"
 			socket.ReviewTools = true
 			spec.SubagentMCPSocket = &socket
+			if harness == core.HarnessKindAntigravity {
+				spec.ExtraMCPServers = []ReviewerMcpServer{NewReviewerMcpServer(core.ReviewMcpServer{Name: "configured", Command: "configured"})}
+			}
 			spec.ProjectMemory = &core.ProjectMemoryLaunchConfig{
 				ProjectKey:      "test",
 				Root:            filepath.Join(temp, "memory"),
@@ -601,6 +605,26 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 						result = map[string]any{"configOptions": options}
 					}
 					if method == "session/new" || method == "session/resume" || method == "session/load" {
+						if harness == core.HarnessKindAntigravity {
+							// agy offers a client's MCP tools by name only for
+							// the servers a request lists. Mjolnir lists its own;
+							// a configured one keeps agy's default.
+							var registered, eager []string
+							for _, server := range acpTestsArray(acpTestsGet(request, "params", "mcpServers")) {
+								name, _ := acpTestsString(acpTestsGet(server, "name"))
+								registered = append(registered, name)
+							}
+							for _, value := range acpTestsArray(acpTestsGet(request, "params", "_meta", "antigravity", "eagerMcpServers")) {
+								name, _ := acpTestsString(value)
+								eager = append(eager, name)
+							}
+							slices.Sort(registered)
+							slices.Sort(eager)
+							owned := slices.DeleteFunc(slices.Clone(registered), func(name string) bool { return name == "configured" })
+							if len(owned) == 0 || len(owned) == len(registered) || !slices.Equal(eager, owned) {
+								t.Errorf("%v %s: eager MCP servers %v, registered %v", harness, method, eager, registered)
+							}
+						}
 						systemPrompt := acpTestsGet(request, "params", "systemPrompt")
 						antigravityPrompt := acpTestsGet(request, "params", "_meta", "antigravity", "systemPrompt")
 						switch {

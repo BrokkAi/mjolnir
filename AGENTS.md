@@ -446,6 +446,9 @@ the corresponding managed-install assets, under
   against the new pin. Sessions trust Mjolnir's MCP servers through agy's
   undocumented project grant file; the script checks that agy still reads it
   and still matches a grant to the owning server rather than the call title.
+  It also checks that a new or loaded session still offers those servers' tools
+  under their own names, which agy does for the servers listed in
+  `_meta.antigravity.eagerMcpServers`.
 - Muse: update `go/internal/harnessinstall/assets/muse/runtime.json`, which the
   managed installer uses to verify the native binary.
 - dsh-acp: update `DshACPVersion` and the `InstallID` of

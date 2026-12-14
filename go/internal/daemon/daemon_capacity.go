@@ -380,6 +380,17 @@ type capacityFeed struct {
 	// and never a map being written.
 	states  *async.WatchReceiver[capacityReadings]
 	refresh *async.WatchSender[uint64]
+	// probes holds a target whose probe task panicked, shared by the periodic
+	// poller and on-demand sampling from launch admission.
+	probes *capacityProbeState
+}
+
+func (c *capacityFeed) sample(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+	if c.probes == nil {
+		return sampleCapacityTarget(ctx, target)
+	}
+	generation := c.targets.Borrow().refreshGeneration
+	return c.probes.sample(ctx, generation, target, sampleCapacityTarget)
 }
 
 // The latest successful reading for the deployment host that contains
@@ -516,7 +527,7 @@ func (r *RuntimeState) containerCapacityInput(ctx context.Context, targetID stri
 	}
 	usage, found := feed.usageForTarget(targetID)
 	if !found {
-		sampled, answered, err := sampleCapacityTarget(ctx, target)
+		sampled, answered, err := feed.sample(ctx, target)
 		if err != nil {
 			return containerCapacityInput{}, false, err
 		}
@@ -1014,7 +1025,8 @@ var closedSignal = func() <-chan struct{} {
 }()
 
 func spawnCapacityService(state *RuntimeState, cancellation context.Context) *core.JoinHandle[struct{}] {
-	targetsTx, storageRefresh, readings := spawnDaemonCapacityPoller()
+	probes := newCapacityProbeState()
+	targetsTx, storageRefresh, readings := spawnDaemonCapacityPoller(probes)
 	refresh, refreshRequests := async.NewWatch(uint64(0))
 	targets.InstallNoSpaceObserver()
 	// The storage board wakes the service with a plain channel; its sends
@@ -1041,6 +1053,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 		targets: targetsTx.Subscribe(),
 		states:  statesRx,
 		refresh: refresh,
+		probes:  probes,
 	}
 	if !state.capacity.Set(feed) {
 		slog.Error("the daemon capacity service was started twice")

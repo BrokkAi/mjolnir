@@ -685,6 +685,14 @@ func (args *daemonRunArgs) bind(cmd *cobra.Command, run func() error) {
 	leaf(cmd, run)
 }
 
+// runBuildInfo reports the release channel and daemon image stamped by
+// go/scripts/build.sh. Release packaging asks the built mj for them because
+// -trimpath leaves -ldflags out of go version -m.
+func runBuildInfo() error {
+	fmt.Printf("channel=%s\nimage=%s\n", buildid.BuildChannel(), core.ReleaseContainerImage) //l10n:ignore machine-readable build identity for packaging checks
+	return nil
+}
+
 // runMain is the part of Rust's main that runs once the command line is
 // parsed: a removed command's notice (exit 2, clap's usage status), the
 // daemon-wait-exit helper before anything else starts, the open file limit,
@@ -703,6 +711,9 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	}
 	if pin, ok := parsed.command.(commandMigratePin); ok {
 		return runMigratePin(pin.args)
+	}
+	if _, ok := parsed.command.(commandBuildInfo); ok {
+		return runBuildInfo()
 	}
 	// First, before any child: every child inherits the limit.
 	core.RaiseOpenFileLimit()
@@ -1108,6 +1119,8 @@ func commandName(parsed command) string {
 		return "daemon-run"
 	case commandDaemonWaitExit:
 		return "daemon-wait-exit"
+	case commandBuildInfo:
+		return "build-info"
 	case commandMigrate:
 		return "migrate"
 	case commandMigrateReceive:
@@ -1278,7 +1291,7 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return runDaemonCommand(ctx, parsed.args)
 	case commandDaemonRun:
 		return runDaemonRun(ctx, parsed.args, logFile, hooks)
-	case commandDaemonWaitExit, commandMigrateReceive, commandMigratePin:
+	case commandDaemonWaitExit, commandMigrateReceive, commandMigratePin, commandBuildInfo:
 		panic("internal command runs before anything else starts")
 	case commandMigrate:
 		return runMigrate(ctx, parsed.args)
@@ -2846,6 +2859,11 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			location, version, status.StartedAt,
 			l10n.Count(status.AttachedClients, "%d attached client", "%d attached clients", status.AttachedClients),
 			status.PhoneStatus))
+		if telemetryStatus, err := daemon.TelemetryStatus(ctx); err == nil {
+			fmt.Println(telemetryStatusLine(telemetryStatus))
+		} else if !telemetryStatusUnsupported(err) {
+			fmt.Println(l10n.F("Telemetry status is unavailable: %v", err))
+		}
 		if identity.Placement.Kind == client.DaemonPlacementKindHost {
 			if worker, ok := core.FindWorkerAncestor(status.Pid); ok {
 				fmt.Println(core.DaemonAncestryWarning(&worker))

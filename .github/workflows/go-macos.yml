@@ -1,16 +1,19 @@
 name: Go macOS
 
 # The Go build's one macOS job: the only place its code runs on a Mac before a
-# release (go.yml, the check-in lane, is Linux only and cross-compiles and
-# vets for macOS). nightly.yml calls it every night and on manual dispatch,
+# release (the check-in lanes go.yml and go-windows.yml run on Linux and
+# Windows and cross-compile and vet for macOS). nightly.yml calls it every
+# night and on manual dispatch,
 # release.yml calls it for the commit it releases, and it can be dispatched
 # alone (`gh workflow run go-macos.yml --ref master`).
 #
 # Keep it one job. The organisation allows five concurrent macOS runners in
 # total, so a matrix or a second job here would take them from other
-# repositories. The tests run without the race detector: go.yml runs every
-# package under it on Linux, and under it this suite would need several
-# runners at once.
+# repositories. A release packages its two Mac archives and builds its Mac
+# desktop installers in this same job, after the tests, so it holds one runner
+# for all of them. The tests run without the race detector: go.yml runs every
+# package under it on Linux, and under it this suite would need several runners
+# at once.
 #
 # Do not add workflow-level concurrency here: in a called workflow,
 # github.workflow is the caller's name, so the group would collide with the
@@ -24,6 +27,35 @@ on:
         required: false
         type: string
         default: ''
+      tests:
+        description: Run the Go build's checks and tests on this runner
+        required: false
+        type: boolean
+        default: true
+      tag:
+        description: Release tag the archives are named for, when package is set
+        required: false
+        type: string
+        default: ''
+      version:
+        description: Version without the leading v, when desktop is set
+        required: false
+        type: string
+        default: ''
+      package:
+        description: Package both Mac archives under the tag
+        required: false
+        type: boolean
+        default: false
+      desktop:
+        description: Build the Mac desktop installers; a failure leaves them unbuilt and does not fail this job
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      desktop_staged:
+        description: "'true' when the Mac desktop installers were built and can be attached to the release"
+        value: ${{ jobs.macos.outputs.desktop_staged }}
   workflow_dispatch:
     inputs:
       commit:
@@ -31,6 +63,11 @@ on:
         required: false
         type: string
         default: ''
+      tests:
+        description: Run the Go build's checks and tests on this runner
+        required: false
+        type: boolean
+        default: true
       isolate:
         description: Packages (space-separated, such as ./internal/worker) to run one process per test instead of the lane's tests
         required: false
@@ -42,6 +79,7 @@ permissions:
 
 env:
   CI_COMMIT: ${{ inputs.commit || github.sha }}
+  RELEASE_TAG: ${{ inputs.tag }}
 
 defaults:
   run:
@@ -52,6 +90,8 @@ jobs:
     name: Go on macOS (aarch64-apple-darwin)
     runs-on: macos-latest
     timeout-minutes: 90
+    outputs:
+      desktop_staged: ${{ steps.desktop-staged.outputs.staged }}
     env:
       # TZ: the chat and tui goldens render local times. LC_ALL and LANGUAGE:
       # tests compare English tool output.
@@ -59,65 +99,155 @@ jobs:
       LC_ALL: en_US.UTF-8
       LANGUAGE: en
     steps:
-    - uses: actions/checkout@v6
-      with:
-        ref: ${{ env.CI_COMMIT }}
-        persist-credentials: false
-    - uses: actions/setup-go@v7
-      with:
-        go-version-file: go/go.mod
-        cache-dependency-path: |
-          go/go.sum
-          go/voice-worker/go.sum
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CI_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: |
+            go/go.sum
+            go/voice-worker/go.sum
 
-    # The main module is pure Go and ships built with CGO_ENABLED=0
-    # (go/scripts/build.sh), so it is built, vetted and tested that way here.
-    - name: go build
-      env:
-        CGO_ENABLED: "0"
-      run: go build ./...
-    - name: go vet
-      env:
-        CGO_ENABLED: "0"
-      run: go vet ./...
+      # The main module is pure Go and ships built with CGO_ENABLED=0
+      # (go/scripts/build.sh), so it is built, vetted and tested that way here.
+      - name: go build
+        if: ${{ inputs.tests }}
+        env:
+          CGO_ENABLED: "0"
+        run: go build ./...
+      - name: go vet
+        if: ${{ inputs.tests }}
+        env:
+          CGO_ENABLED: "0"
+        run: go vet ./...
 
-    # The dictation helper is its own module and needs cgo: malgo links
-    # CoreAudio here. A release ships it for both Mac architectures from one
-    # runner, so the Intel build is checked too; only the native one can run
-    # its tests.
-    - name: voice-worker build, vet and test
-      if: ${{ !cancelled() }}
-      env:
-        CGO_ENABLED: "1"
-      run: |
-        go -C voice-worker build -o "$RUNNER_TEMP/mj-voice-worker" .
-        GOARCH=amd64 CC="clang -arch x86_64" go -C voice-worker build -o "$RUNNER_TEMP/mj-voice-worker-x86_64" .
-        go -C voice-worker vet ./...
-        go -C voice-worker test -count=1 ./...
+      # The dictation helper is its own module and needs cgo: malgo links
+      # CoreAudio here. A release ships it for both Mac architectures from one
+      # runner, so the Intel build is checked too; only the native one can run
+      # its tests.
+      - name: voice-worker build, vet and test
+        if: ${{ inputs.tests && !cancelled() }}
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go -C voice-worker build -o "$RUNNER_TEMP/mj-voice-worker" .
+          GOARCH=amd64 CC="clang -arch x86_64" go -C voice-worker build -o "$RUNNER_TEMP/mj-voice-worker-x86_64" .
+          go -C voice-worker vet ./...
+          go -C voice-worker test -count=1 ./...
 
-    # Every package of the module, natively. A failing package does not stop
-    # the others, and a failing step above does not stop this one, so one run
-    # reports every failure. -timeout only makes a hung test print its stack
-    # before the job's own limit kills the runner without one; it is not a
-    # speed budget.
-    - name: go test
-      if: ${{ !cancelled() && inputs.isolate == '' }}
-      env:
-        CGO_ENABLED: "0"
-      run: go test -count=1 -timeout 45m ./...
+      # Every package of the module, natively. A failing package does not stop
+      # the others, and a failing step above does not stop this one, so one run
+      # reports every failure. -timeout only makes a hung test print its stack
+      # before the job's own limit kills the runner without one; it is not a
+      # speed budget.
+      - name: go test
+        if: ${{ inputs.tests && !cancelled() && inputs.isolate == '' }}
+        env:
+          CGO_ENABLED: "0"
+        run: go test -count=1 -timeout 45m ./...
 
-    # Manual dispatch only. A panic or a timeout ends a package's test process
-    # and hides every test after it; this names every failing test of the
-    # given packages in one run (go/scripts/test-isolated.sh).
-    - name: go test, one process per test
-      if: ${{ !cancelled() && inputs.isolate != '' }}
-      shell: bash
-      env:
-        CGO_ENABLED: "0"
-        ISOLATE: ${{ inputs.isolate }}
-      run: |
-        status=0
-        for package in $ISOLATE; do
-          scripts/test-isolated.sh "$package" || status=1
-        done
-        exit "$status"
+      # Manual dispatch only. A panic or a timeout ends a package's test process
+      # and hides every test after it; this names every failing test of the
+      # given packages in one run (go/scripts/test-isolated.sh).
+      - name: go test, one process per test
+        if: ${{ inputs.tests && !cancelled() && inputs.isolate != '' }}
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          ISOLATE: ${{ inputs.isolate }}
+        run: |
+          status=0
+          for package in $ISOLATE; do
+            scripts/test-isolated.sh "$package" || status=1
+          done
+          exit "$status"
+
+      # The archives and the desktop installers use Node; the desktop client's
+      # packages are installed by the desktop steps below.
+      - uses: actions/setup-node@v6
+        if: ${{ !cancelled() && (inputs.package || inputs.desktop) }}
+        with:
+          node-version: 24
+
+      # A release's archives: the notices come from the release's generation
+      # job, and package-release.sh runs from the workspace root.
+      - name: Download generated notices
+        if: ${{ !cancelled() && inputs.package }}
+        uses: actions/download-artifact@v8
+        with:
+          name: release-notices
+          path: release-notices
+      - name: Package archives
+        if: ${{ !cancelled() && inputs.package }}
+        working-directory: ${{ github.workspace }}
+        env:
+          RELEASE_COMMIT: ${{ env.CI_COMMIT }}
+        run: |
+          go/scripts/package-release.sh --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" \
+            --notices release-notices --out release-archives
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && inputs.package }}
+        with:
+          name: archive-x86_64-apple-darwin
+          path: |
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-x86_64-apple-darwin.tar.gz
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-x86_64-apple-darwin.tar.gz.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && inputs.package }}
+        with:
+          name: archive-aarch64-apple-darwin
+          path: |
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-aarch64-apple-darwin.tar.gz
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-aarch64-apple-darwin.tar.gz.sha256
+          if-no-files-found: error
+
+      # The Mac installers, from the same runner. They never fail the job: a
+      # failure leaves the release without them, as it always has, and
+      # desktop-staged says which. The install runs without the signing secrets,
+      # and only the packaging step receives them.
+      - name: Install the desktop client's packages
+        id: desktop-install
+        if: ${{ !cancelled() && inputs.desktop }}
+        continue-on-error: true
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+      - name: Package the desktop installers
+        id: desktop-package
+        if: ${{ !cancelled() && inputs.desktop && steps.desktop-install.outcome == 'success' }}
+        continue-on-error: true
+        working-directory: desktop
+        env:
+          VERSION: ${{ inputs.version }}
+          CSC_LINK: ${{ secrets.DESKTOP_MAC_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.DESKTOP_MAC_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.DESKTOP_APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.DESKTOP_APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.DESKTOP_APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          # An empty certificate variable is read as a certificate to load.
+          [[ -n "${CSC_LINK:-}" ]] || unset CSC_LINK CSC_KEY_PASSWORD
+          [[ -n "${APPLE_ID:-}" ]] || unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+          npx electron-builder --mac dmg zip --x64 --arm64 --publish never -c.extraMetadata.version="$VERSION"
+      - id: desktop-staged
+        if: ${{ always() && inputs.desktop }}
+        run: echo "staged=${{ steps.desktop-install.outcome == 'success' && steps.desktop-package.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && inputs.desktop && steps.desktop-package.outcome == 'success' }}
+        with:
+          name: desktop-macOS
+          # Installers, and the update manifests the installed app reads.
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.dmg.blockmap
+            desktop/release/*.zip
+            desktop/release/*.zip.blockmap
+            desktop/release/latest*.yml
+          if-no-files-found: error
+          retention-days: 7

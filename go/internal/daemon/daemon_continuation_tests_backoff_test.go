@@ -56,7 +56,7 @@ func TestRefusedQuotaSchedulingWaitsForBackoffOrANewAssessment(t *testing.T) {
 		assessment := *operational.Assessment
 		assessment.Revision++
 		operational.Assessment = &assessment
-		if err := remote.Publisher.Publish(t.Context(), "one", blocked); err != nil {
+		if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -79,6 +79,76 @@ func TestRefusedQuotaSchedulingWaitsForBackoffOrANewAssessment(t *testing.T) {
 		}
 		submit := continuationSubmit(t, request, "admitted schedule")
 		submit.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "end scheduling probe"}})
+		continuationFinish(t, remote, cancel, task)
+	})
+}
+
+func TestPanickedQuotaRecoveryHoldsTheSameEvidenceUntilItChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		remote := continuationRemote(t)
+		var calls atomic.Int64
+		var fail atomic.Bool
+		fail.Store(true)
+		environment := continuationEnvironment(remote)
+		environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView) (plan, error) {
+			calls.Add(1)
+			if fail.Load() {
+				panic("quota resolver boom")
+			}
+			return planWait{value: continuationRecoveryFor(&view, nil)}, nil
+		}
+		cancellation, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		_, task := spawnIn(environment, *remote.Updates, cancellation)
+		blocked := continuationTestView("one", true)
+		continuationQuotaAssessed(&blocked)
+		publish := func() {
+			t.Helper()
+			if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		advanceAssessment := func() {
+			operational := blocked.Snapshot.Operational.Mut()
+			assessment := *operational.Assessment
+			assessment.Revision++
+			operational.Assessment = &assessment
+		}
+		publish()
+		synctest.Wait()
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("calls = %d, want 1", got)
+		}
+		time.Sleep(31 * time.Second)
+		synctest.Wait()
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("unchanged evidence retried: calls = %d, want 1", got)
+		}
+		// A new operational snapshot is new evidence and retries promptly.
+		advanceAssessment()
+		publish()
+		synctest.Wait()
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("new evidence calls = %d, want 2", got)
+		}
+		time.Sleep(31 * time.Second)
+		synctest.Wait()
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("new evidence retried unchanged: calls = %d, want 2", got)
+		}
+		// Once the resolver works again, the next evidence change recovers.
+		fail.Store(false)
+		advanceAssessment()
+		publish()
+		request, ok := continuationRequest(t, remote, 3*time.Second)
+		if !ok {
+			t.Fatal("no quota scheduling after new evidence")
+		}
+		submit := continuationSubmit(t, request, "quota scheduling after panic")
+		if _, isSet := submit.Command.(core.RelayCommandSetQuotaRecovery); !isSet {
+			t.Fatalf("command = %#v, want SetQuotaRecovery", submit.Command)
+		}
+		submit.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "end panic evidence probe"}})
 		continuationFinish(t, remote, cancel, task)
 	})
 }
@@ -113,7 +183,7 @@ func TestUnansweredWaitReconcilesEvenWhenTheSnapshotAlreadyShowsItIsDue(t *testi
 		}
 		recovery := core.DeepClone(*setRecovery.Recovery)
 		blocked.Snapshot.Operational.Mut().Continuation.QuotaRecovery = &recovery
-		if err := remote.Publisher.Publish(t.Context(), "one", blocked); err != nil {
+		if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
 			t.Fatal(err)
 		}
 		wait.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{

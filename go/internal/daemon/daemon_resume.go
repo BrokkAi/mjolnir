@@ -1313,13 +1313,14 @@ func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string)
 }
 
 func (r *RuntimeState) startDestroySession(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest) (startedLifecycle, error) {
-	return r.startDestroySessionWithPreparation(ctx, sessionID, branch, kind, index, request, true)
+	return r.startDestroySessionWithPreparation(ctx, sessionID, branch, kind, index, request, true, nil)
 }
 
 // Phone and web destroy accept immediately under their hold and skip helper
 // preparation. Their best-effort Windows cleanup can leave remote files when
-// the helper is missing.
-func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest, prepare bool) (startedLifecycle, error) {
+// the helper is missing. A caller-owned control is shared with the destroy's
+// lifecycle so the phone's user cancel and the running destroy have one owner.
+func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, index bool, request destroyRequest, prepare bool, control *LifecycleControl) (startedLifecycle, error) {
 	if prepare {
 		if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
 			return startedLifecycle{}, err
@@ -1329,7 +1330,7 @@ func (r *RuntimeState) startDestroySessionWithPreparation(ctx context.Context, s
 	return r.startDestroyIndexedTree(ctx, sessionID, branch, kind, requestedSessionID, struct {
 		V0 bool
 		V1 destroyRequest
-	}{V0: index, V1: request}, nil)
+	}{V0: index, V1: request}, nil, control)
 }
 
 // Destroys one finished reviewer child the way a parent's suspend stops
@@ -1422,7 +1423,7 @@ func (r *RuntimeState) destroyIndexedTree(ctx context.Context, sessionID string,
 			V0 bool
 			V1 destroyRequest
 		}{V0: false, V1: destroyRequestAccepted},
-		loss)
+		loss, nil)
 	if err != nil {
 		return err
 	}
@@ -1433,7 +1434,7 @@ func (r *RuntimeState) destroyIndexedTree(ctx context.Context, sessionID string,
 func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID string, branch controller.BranchDisposition, kind lifecycleKind, requestedSessionID string, operation struct {
 	V0 bool
 	V1 destroyRequest
-}, inheritedLoss *controller.ConfirmedTargetLoss) (startedLifecycle, error) {
+}, inheritedLoss *controller.ConfirmedTargetLoss, control *LifecycleControl) (startedLifecycle, error) {
 	index, request := operation.V0, operation.V1
 	encodedKey, err := core.SerdeJSON([]any{kind.label(), branch == controller.BranchDispositionDelete, request == destroyRequestRecovery})
 	if err != nil {
@@ -1456,7 +1457,7 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 		acceptedWork = work
 	}
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
-	started, err := r.admitPreparedLifecycle(ctx, sessionID, kind, request.lifecycleStart(key), acceptance,
+	started, err := r.admitPreparedLifecycle(ctx, sessionID, kind, request.lifecycleStart(key, control), acceptance,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			// The acceptance sender and the accepted-work hold end with the
 			// work, accepted or not.
@@ -1626,8 +1627,8 @@ const (
 	destroyRequestRecovery
 )
 
-func (d destroyRequest) lifecycleStart(key string) lifecycleStart {
-	start := lifecycleStartRequest(key, nil, nil)
+func (d destroyRequest) lifecycleStart(key string, control *LifecycleControl) lifecycleStart {
+	start := lifecycleStartRequest(key, nil, control)
 	switch d {
 	case destroyRequestAccepted:
 		return start.holdingThroughDrain()

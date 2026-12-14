@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
@@ -127,7 +128,7 @@ func ParseContainerGpus(text string) (ContainerGpus, error) {
 			seen[device] = struct{}{}
 		}
 		if !valid {
-			return ContainerGpus{}, fmt.Errorf("invalid container GPU device %s", debugString(device))
+			return ContainerGpus{}, l10n.NewError("invalid container GPU device %s", debugString(device))
 		}
 		devices = append(devices, device)
 	}
@@ -138,18 +139,33 @@ func isASCIIAlphanumeric(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
+// byteSizeWords are the sentences a byte size is refused with, naming the
+// setting it was read from.
+type byteSizeWords struct{ invalid, tooLarge l10n.Text }
+
+var (
+	memoryLimitWords = byteSizeWords{
+		invalid:  "invalid container memory limit %s",
+		tooLarge: "container memory limit %s is too large",
+	}
+	shmSizeWords = byteSizeWords{
+		invalid:  "invalid container shm_size %s",
+		tooLarge: "container shm_size %s is too large",
+	}
+)
+
 // ContainerShmSize reads a shm_size setting as the positive byte count an
-// engine takes, with the memory parser's errors naming shm_size.
+// engine takes, with the parser's errors naming shm_size.
 func ContainerShmSize(text string) (int64, error) {
-	bytes, err := ParseContainerMemory(text)
+	bytes, err := parseContainerBytes(text, shmSizeWords)
 	if err != nil {
-		return 0, errors.New(strings.ReplaceAll(err.Error(), "container memory limit", "container shm_size"))
+		return 0, err
 	}
 	if bytes == 0 {
-		return 0, errors.New("container shm_size must be positive")
+		return 0, l10n.NewError("container shm_size must be positive")
 	}
 	if bytes > math.MaxInt64 {
-		return 0, errors.New("container shm_size is too large")
+		return 0, l10n.NewError("container shm_size is too large")
 	}
 	return int64(bytes), nil
 }
@@ -170,6 +186,10 @@ func ContainerMemoryLimit(text string) (int64, error) {
 // ParseContainerMemory reads an engine memory limit in bytes, using binary
 // units for Podman suffixes.
 func ParseContainerMemory(text string) (uint64, error) {
+	return parseContainerBytes(text, memoryLimitWords)
+}
+
+func parseContainerBytes(text string, words byteSizeWords) (uint64, error) {
 	text = strings.TrimSpace(text)
 	value := strings.TrimRightFunc(text, func(r rune) bool {
 		return r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
@@ -188,11 +208,11 @@ func ParseContainerMemory(text string) (uint64, error) {
 	case "t", "tb", "ti", "tib":
 		shift, unit = 40, "TiB"
 	default:
-		return 0, fmt.Errorf("invalid container memory limit %s", debugString(text))
+		return 0, l10n.NewError(words.invalid, debugString(text))
 	}
 	if amount, ok := parseRustUnsigned(strings.TrimSpace(value)); ok {
 		if amount != 0 && amount > math.MaxUint64>>shift {
-			return 0, fmt.Errorf("container memory limit %s is too large", debugString(text))
+			return 0, l10n.NewError(words.tooLarge, debugString(text))
 		}
 		return amount << shift, nil
 	}
@@ -202,7 +222,7 @@ func ParseContainerMemory(text string) (uint64, error) {
 		return 0, err
 	}
 	if bytes == math.MaxUint64 {
-		return 0, fmt.Errorf("container memory limit %s is too large", debugString(text))
+		return 0, l10n.NewError(words.tooLarge, debugString(text))
 	}
 	return bytes, nil
 }
@@ -292,18 +312,18 @@ func parseConfiguredContainerSize(cpusText, memoryText *string) (*HostContainerS
 		return nil, nil
 	}
 	if cpusText == nil || memoryText == nil {
-		return nil, errors.New("set both `cpus` and `memory`, or neither")
+		return nil, l10n.NewError("set both `cpus` and `memory`, or neither")
 	}
 	cpus, ok := parseRustUnsigned(strings.TrimSpace(*cpusText))
 	if !ok || cpus == 0 {
-		return nil, fmt.Errorf("`cpus` %s is not a positive whole number", debugString(*cpusText))
+		return nil, l10n.NewError("`cpus` %s is not a positive whole number", debugString(*cpusText))
 	}
 	memory, err := ParseContainerMemory(*memoryText)
 	if err != nil {
-		return nil, fmt.Errorf("`memory` %s: %w", debugString(*memoryText), err)
+		return nil, l10n.NewError("`memory` %s: %s", debugString(*memoryText), err)
 	}
 	if memory == 0 {
-		return nil, fmt.Errorf("`memory` %s must be positive", debugString(*memoryText))
+		return nil, l10n.NewError("`memory` %s must be positive", debugString(*memoryText))
 	}
 	return &HostContainerSize{Cpus: cpus, MemoryBytes: memory}, nil
 }
@@ -327,66 +347,66 @@ func (p ProjectBundle) validate(bundleID string) error {
 		return err
 	}
 	if len(p.Repositories) == 0 {
-		return fmt.Errorf("bundle %s must contain at least one repository", debugString(bundleID))
+		return l10n.NewError("bundle %s must contain at least one repository", debugString(bundleID))
 	}
 	size, err := parseConfiguredContainerSize(p.CPUs, p.Memory)
 	if err != nil {
-		return fmt.Errorf("bundle %s default container size: %w", debugString(bundleID), err)
+		return l10n.NewError("bundle %s default container size: %s", debugString(bundleID), err)
 	}
 	// A bundle default outranks usable target defaults, and launches
 	// refuse a size below the useful minimum — so refuse it here, against
 	// the same minimum admission enforces, instead of failing every launch.
 	if size != nil && size.Cpus < MinimumContainerCpus {
-		return fmt.Errorf("bundle %s default container size: cpus %d is below the minimum of %d", debugString(bundleID), size.Cpus, MinimumContainerCpus)
+		return l10n.NewError("bundle %s default container size: cpus %d is below the minimum of %d", debugString(bundleID), size.Cpus, MinimumContainerCpus)
 	}
 	if size != nil && size.MemoryBytes < MinimumContainerMemoryBytes {
-		return fmt.Errorf("bundle %s default container size: memory %s is below the minimum of %d GiB", debugString(bundleID), debugString(*p.Memory), MinimumContainerMemoryBytes/gibBytes)
+		return l10n.NewError("bundle %s default container size: memory %s is below the minimum of %d GiB", debugString(bundleID), debugString(*p.Memory), MinimumContainerMemoryBytes/gibBytes)
 	}
 
 	ids := map[string]bool{}
 	var destinations []string
 	for _, repository := range p.Repositories {
 		if err := ValidateID("repository", repository.ID); err != nil {
-			return fmt.Errorf("bundle %s: %w", debugString(bundleID), err)
+			return l10n.NewError("bundle %s: %s", debugString(bundleID), err)
 		}
 		if ids[repository.ID] {
-			return fmt.Errorf("bundle %s contains duplicate repository id %s", debugString(bundleID), debugString(repository.ID))
+			return l10n.NewError("bundle %s contains duplicate repository id %s", debugString(bundleID), debugString(repository.ID))
 		}
 		ids[repository.ID] = true
 		if (repository.Github != nil) == (repository.Local != nil) {
-			return fmt.Errorf("bundle %s repository %s must declare exactly one of `github` or `local`",
+			return l10n.NewError("bundle %s repository %s must declare exactly one of `github` or `local`",
 				debugString(bundleID), debugString(repository.ID))
 		}
 		if repository.Github != nil {
 			if _, _, err := ProjectSource(*repository.Github, ShorthandAllowed); err != nil {
-				return fmt.Errorf("invalid Git source for bundle %s repository %s: %w",
+				return l10n.NewError("invalid Git source for bundle %s repository %s: %s",
 					debugString(bundleID), debugString(repository.ID), err)
 			}
 		}
 		if repository.Local != nil && !filepath.IsAbs(*repository.Local) {
-			return fmt.Errorf("bundle %s repository %s local path must be absolute",
+			return l10n.NewError("bundle %s repository %s local path must be absolute",
 				debugString(bundleID), debugString(repository.ID))
 		}
 		if repository.GitRef != nil {
-			return fmt.Errorf("bundle %s repository %s: git_ref is no longer supported; remove it to start from the remote's default branch",
+			return l10n.NewError("bundle %s repository %s: git_ref is no longer supported; remove it to start from the remote's default branch",
 				debugString(bundleID), debugString(repository.ID))
 		}
 		if err := ValidateRelativeDestination(repository.Destination); err != nil {
-			return fmt.Errorf("bundle %s repository %s destination: %w", debugString(bundleID), debugString(repository.ID), err)
+			return l10n.NewError("bundle %s repository %s destination: %s", debugString(bundleID), debugString(repository.ID), err)
 		}
 		for _, existing := range destinations {
 			if pathStartsWith(repository.Destination, existing) || pathStartsWith(existing, repository.Destination) {
-				return fmt.Errorf("bundle %s contains overlapping destinations %s and %s",
+				return l10n.NewError("bundle %s contains overlapping destinations %s and %s",
 					debugString(bundleID), existing, repository.Destination)
 			}
 		}
 		destinations = append(destinations, repository.Destination)
 	}
 	if !ids[p.PrimaryRepo] {
-		return fmt.Errorf("bundle %s primary repository %s does not exist", debugString(bundleID), debugString(p.PrimaryRepo))
+		return l10n.NewError("bundle %s primary repository %s does not exist", debugString(bundleID), debugString(p.PrimaryRepo))
 	}
 	if _, err := p.MbxNamespaces(); err != nil {
-		return fmt.Errorf("bundle %s: %w", debugString(bundleID), err)
+		return l10n.NewError("bundle %s: %s", debugString(bundleID), err)
 	}
 	return nil
 }
@@ -436,7 +456,7 @@ func (p ProjectBundle) MbxNamespaces() ([]string, error) {
 					b == '.' || b == '_' || b == '-')
 			}
 			if !valid {
-				return nil, fmt.Errorf("repository %s has invalid mbx_namespace %s",
+				return nil, l10n.NewError("repository %s has invalid mbx_namespace %s",
 					debugString(repository.ID), debugString(namespace))
 			}
 		}
@@ -571,26 +591,26 @@ func (t TargetBuildCache) IsDefault() bool {
 func (t TargetBuildCache) validate(templateID string) error {
 	if t.Remote != nil {
 		if _, _, err := MbxS3Location(*t.Remote); err != nil {
-			return fmt.Errorf("target template %s build cache: %w", debugString(templateID), err)
+			return l10n.NewError("target template %s build cache: %s", debugString(templateID), err)
 		}
 	}
 	if t.ToolsDirectory != nil && !IsAbsolute(*t.ToolsDirectory) {
-		return fmt.Errorf("target template %s build cache tools_directory must be absolute", debugString(templateID))
+		return l10n.NewError("target template %s build cache tools_directory must be absolute", debugString(templateID))
 	}
 	if t.Directory != nil && !IsAbsolute(*t.Directory) {
-		return fmt.Errorf("target template %s build cache directory must be absolute", debugString(templateID))
+		return l10n.NewError("target template %s build cache directory must be absolute", debugString(templateID))
 	}
 	if t.MaxTotalSize != nil {
 		if _, ok := ParseBuildCacheSize(*t.MaxTotalSize); !ok {
-			return fmt.Errorf("target template %s build cache size %s is not a size such as 100GiB",
+			return l10n.NewError("target template %s build cache size %s is not a size such as 100GiB",
 				debugString(templateID), debugString(*t.MaxTotalSize))
 		}
 	}
 	if cpus := t.Scheduler.CPUs; cpus != nil && (*cpus == 0 || *cpus > math.MaxInt64) {
-		return fmt.Errorf("machine %s build cache scheduler cpus must be a positive integer supported by mbx", debugString(templateID))
+		return l10n.NewError("machine %s build cache scheduler cpus must be a positive integer supported by mbx", debugString(templateID))
 	}
 	if memory := t.Scheduler.Memory; memory != nil && !isBuildCacheSchedulerMemory(*memory) {
-		return fmt.Errorf("machine %s build cache scheduler memory must be an mbx size such as 8GiB or \"none\"", debugString(templateID))
+		return l10n.NewError("machine %s build cache scheduler memory must be an mbx size such as 8GiB or \"none\"", debugString(templateID))
 	}
 	return nil
 }
@@ -620,18 +640,18 @@ func MbxS3Location(remote string) (string, string, error) {
 	}
 	bucket, prefix, _ := strings.Cut(location, "/")
 	if !ValidMbxS3Bucket(bucket) {
-		return "", "", fmt.Errorf("build cache remote %s must be s3://<bucket>/<prefix>", debugString(remote))
+		return "", "", l10n.NewError("build cache remote %s must be s3://<bucket>/<prefix>", debugString(remote))
 	}
 	prefix = strings.Trim(prefix, "/")
 	for _, segment := range strings.Split(prefix, "/") {
 		if segment == "." || segment == ".." {
-			return "", "", fmt.Errorf("build cache remote %s contains an S3 prefix with a dot segment", debugString(remote))
+			return "", "", l10n.NewError("build cache remote %s contains an S3 prefix with a dot segment", debugString(remote))
 		}
 	}
 	// The IAM policy and the host proxy must read the prefix the same way;
 	// a percent escape would mean one literal key to IAM and another to S3.
 	if strings.Contains(prefix, "%") {
-		return "", "", fmt.Errorf("build cache remote %s must spell its S3 prefix without percent escapes", debugString(remote))
+		return "", "", l10n.NewError("build cache remote %s must spell its S3 prefix without percent escapes", debugString(remote))
 	}
 	return bucket, prefix, nil
 }
@@ -660,11 +680,11 @@ func parseByteSizeValue(value string) (uint64, error) {
 	}
 	number := value[:end]
 	if !parseRustFloat(number) {
-		reason := "invalid float literal"
+		reason := l10n.Msg("invalid float literal")
 		if number == "" {
-			reason = "cannot parse float from empty string"
+			reason = l10n.Msg("cannot parse float from empty string")
 		}
-		return 0, fmt.Errorf("couldn't parse %s into a ByteSize, %s", debugString(value), reason)
+		return 0, l10n.NewError("couldn't parse %s into a ByteSize, %s", debugString(value), reason)
 	}
 	float, _ := strconv.ParseFloat(number, 64)
 	suffix := strings.TrimLeftFunc(value[end:], unicode.IsSpace)
@@ -705,7 +725,7 @@ func parseByteSizeValue(value string) (uint64, error) {
 			}
 			unit = unit[:cut] + "..."
 		}
-		return 0, fmt.Errorf("couldn't parse %s into a known SI unit, Failed to parse unit \"%s\"", debugString(suffix), unit)
+		return 0, l10n.NewError("couldn't parse %s into a known SI unit, Failed to parse unit \"%s\"", debugString(suffix), unit)
 	}
 	// Exact integer arithmetic when the number has no fractional part: f64
 	// only has a 53-bit mantissa.
@@ -1023,10 +1043,10 @@ func podmanWorkspaceStorageValidate(storage PodmanWorkspaceStorage, templateID s
 		return nil
 	}
 	if !IsAbsolute(helper.Root) {
-		return fmt.Errorf("target template %s workspace storage root must be absolute", debugString(templateID))
+		return l10n.NewError("target template %s workspace storage root must be absolute", debugString(templateID))
 	}
 	if len(helper.Helper) == 0 || slicesContainsEmpty(helper.Helper) {
-		return fmt.Errorf("target template %s workspace storage helper must contain non-empty arguments", debugString(templateID))
+		return l10n.NewError("target template %s workspace storage helper must contain non-empty arguments", debugString(templateID))
 	}
 	return nil
 }
@@ -1064,7 +1084,7 @@ func (p *ImagePullPolicy) UnmarshalText(text []byte) error {
 
 func (c ContainerTemplate) validate(templateID string) error {
 	if strings.TrimSpace(c.Image) == "" {
-		return fmt.Errorf("target template %s has an empty container image", debugString(templateID))
+		return l10n.NewError("target template %s has an empty container image", debugString(templateID))
 	}
 	if c.Gpus != nil {
 		if _, err := ParseContainerGpus(*c.Gpus); err != nil {
@@ -1173,10 +1193,10 @@ func (s *SshConnection) UnmarshalJSON(data []byte) error {
 
 func (s SshConnection) validate(templateID string) error {
 	if strings.TrimSpace(s.Host) == "" || strings.ContainsFunc(s.Host, unicode.IsSpace) {
-		return fmt.Errorf("target template %s has an invalid SSH host", debugString(templateID))
+		return l10n.NewError("target template %s has an invalid SSH host", debugString(templateID))
 	}
 	if s.User != nil && (*s.User == "" || strings.ContainsFunc(*s.User, func(r rune) bool { return unicode.IsSpace(r) || r == '@' })) {
-		return fmt.Errorf("target template %s has an invalid SSH user", debugString(templateID))
+		return l10n.NewError("target template %s has an invalid SSH user", debugString(templateID))
 	}
 	return nil
 }
@@ -1198,7 +1218,7 @@ func defaultNamedMachinePrefix() string { return LegacyWorkspacePrefix }
 // validateWorkspacePrefix rejects a remote workspace directory that would
 // escape the login home or name the home itself. Shared by SSH machines and
 // the targets that resolve from them so both report the same rule.
-func validateWorkspacePrefix(id, workspacePrefix string) error {
+func validateWorkspacePrefix(workspacePrefix string, format l10n.Text, args ...any) error {
 	unsafe := workspacePrefix == ""
 	for _, component := range pathComponents(workspacePrefix) {
 		if component.kind == pathComponentParentDir {
@@ -1210,7 +1230,7 @@ func validateWorkspacePrefix(id, workspacePrefix string) error {
 		unsafe = true
 	}
 	if unsafe {
-		return fmt.Errorf("%s has an unsafe workspace prefix", debugString(id))
+		return l10n.NewError(format, args...)
 	}
 	return nil
 }
@@ -1480,23 +1500,23 @@ func targetTemplateValidate(t TargetTemplate, id string) error {
 	// template built another way.
 	if _, bare := t.(TargetTemplateSshBare); !bare {
 		if ssh := t.SSHConnection(); ssh != nil && ssh.Os.IsWindows() {
-			return fmt.Errorf("target %s: a Windows SSH machine runs a bare harness only", debugString(id))
+			return l10n.NewError("target %s: a Windows SSH machine runs a bare harness only", debugString(id))
 		}
 	}
 	switch t.(type) {
 	case TargetTemplateAppleContainer, TargetTemplateSshAppleContainer, TargetTemplateSshNitro:
 		container := t.Container()
 		if container.Gpus != nil {
-			return fmt.Errorf("target template %s gpus is only supported by Podman and Docker", debugString(id))
+			return l10n.NewError("target template %s gpus is only supported by Podman and Docker", debugString(id))
 		}
 		if container.ShmSize != nil {
-			return fmt.Errorf("target template %s shm_size is only supported by Podman and Docker", debugString(id))
+			return l10n.NewError("target template %s shm_size is only supported by Podman and Docker", debugString(id))
 		}
 	default:
 	}
 	onlyPodman := func(container ContainerTemplate) error {
 		if !podmanWorkspaceStorageIsDefault(container.WorkspaceStorage) {
-			return fmt.Errorf("target template %s workspace storage is only supported by Podman", debugString(id))
+			return l10n.NewError("target template %s workspace storage is only supported by Podman", debugString(id))
 		}
 		return nil
 	}
@@ -1520,17 +1540,17 @@ func targetTemplateValidate(t TargetTemplate, id string) error {
 		return onlyPodman(t.ContainerTemplate)
 	case TargetTemplateAwsEc2:
 		if configBlank(t.Region) || configBlank(t.LaunchTemplate) || configBlank(t.SSHUser) {
-			return fmt.Errorf("AWS target template %s requires region, launch_template, and ssh_user", debugString(id))
+			return l10n.NewError("AWS target template %s requires region, launch_template, and ssh_user", debugString(id))
 		}
 		if t.AWSProfile != nil && *t.AWSProfile == "" || t.LaunchTemplateVersion != nil && *t.LaunchTemplateVersion == "" {
-			return fmt.Errorf("AWS target template %s contains an empty optional value", debugString(id))
+			return l10n.NewError("AWS target template %s contains an empty optional value", debugString(id))
 		}
 		return nil
 	case TargetTemplateSshBare:
 		if err := t.SSH.validate(id); err != nil {
 			return err
 		}
-		return validateWorkspacePrefix("target template "+id, t.WorkspacePrefix)
+		return validateWorkspacePrefix(t.WorkspacePrefix, "target template %s has an unsafe workspace prefix", debugString(id))
 	case TargetTemplateSshDocker:
 		if err := t.SSH.validate(id); err != nil {
 			return err
@@ -1567,12 +1587,12 @@ func targetTemplateValidate(t TargetTemplate, id string) error {
 			return err
 		}
 		if !podmanWorkspaceStorageIsDefault(t.ContainerTemplate.WorkspaceStorage) {
-			return errors.New("target template " + debugString(id) +
-				" workspace storage is only supported by Podman; a Nitro sandbox always uses a volume")
+			return l10n.NewError("target template %s workspace storage is only supported by Podman; a Nitro sandbox always uses a volume",
+				debugString(id))
 		}
 		if limit := t.ContainerTemplate.MemoryHardLimit; limit != nil && !*limit {
-			return errors.New("target template " + debugString(id) +
-				" cannot disable memory_hard_limit; Nitro sandboxes use a fixed memory pool reserved at boot")
+			return l10n.NewError("target template %s cannot disable memory_hard_limit; Nitro sandboxes use a fixed memory pool reserved at boot",
+				debugString(id))
 		}
 		return nil
 	}
@@ -1860,7 +1880,7 @@ func validateEnvironment(owner string, environment Environment) error {
 	// checked too.
 	for key := range environment.Sources() {
 		if strings.TrimSpace(key) == "" || strings.Contains(key, "=") {
-			return fmt.Errorf("%s contains an invalid environment variable name", debugString(owner))
+			return l10n.NewError("%s contains an invalid environment variable name", debugString(owner))
 		}
 	}
 	return nil

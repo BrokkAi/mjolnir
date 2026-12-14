@@ -13,13 +13,16 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -75,7 +78,8 @@ func runClientWithDeadlineErr(command *exec.Cmd, log string) (*os.ProcessState, 
 	command.Stdin = nil
 	command.Stdout = file
 	command.Stderr = file
-	if err := command.Start(); err != nil {
+	command, err = startClientCommand(command)
+	if err != nil {
 		return nil, "", err
 	}
 	done := make(chan struct{})
@@ -95,6 +99,42 @@ func runClientWithDeadlineErr(command *exec.Cmd, log string) (*os.ProcessState, 
 		<-done
 		return nil, "", fmt.Errorf("upgrade client did not exit within 180s: %s", read())
 	}
+}
+
+// startClientCommand starts a client, retrying only while exec reports
+// ETXTBSY. Another test goroutine can fork while a copied executable's write
+// descriptor is still open, and its child inherits that descriptor until its
+// own exec closes it; the condition clears on its own. An exec.Cmd cannot be
+// started twice, so a retry clones its launch fields.
+func startClientCommand(command *exec.Cmd) (*exec.Cmd, error) {
+	delay := time.Millisecond
+	for {
+		err := command.Start()
+		if err == nil || !errors.Is(err, syscall.ETXTBSY) {
+			return command, err
+		}
+		command = cloneClientCommand(command)
+		time.Sleep(delay)
+		delay = min(delay*2, 50*time.Millisecond)
+	}
+}
+
+func cloneClientCommand(command *exec.Cmd) *exec.Cmd {
+	var args []string
+	if len(command.Args) > 1 {
+		args = command.Args[1:]
+	}
+	cloned := exec.Command(command.Path, args...)
+	cloned.Args = slices.Clone(command.Args)
+	cloned.Env = slices.Clone(command.Env)
+	cloned.Dir = command.Dir
+	cloned.Stdin = command.Stdin
+	cloned.Stdout = command.Stdout
+	cloned.Stderr = command.Stderr
+	cloned.ExtraFiles = command.ExtraFiles
+	cloned.SysProcAttr = command.SysProcAttr
+	cloned.WaitDelay = command.WaitDelay
+	return cloned
 }
 
 // runClientWithDeadline is runClientWithDeadlineErr that fails the test.

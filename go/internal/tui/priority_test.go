@@ -1123,6 +1123,257 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 	noAnswer(t, answers)
 }
 
+func TestNextPageChangeArmsBurstGuardForPriorityControls(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	request := question("session-1")
+	options := make([]core.ElicitationOption, 3)
+	for i := range options {
+		options[i] = core.ElicitationOption{Value: fmt.Sprintf("option-%d", i), Title: fmt.Sprintf("Option %d", i)}
+	}
+	request.Fields = []core.ElicitationField{
+		{ID: "first", Title: "First question", Kind: core.ElicitationFieldKindSingleSelect{Options: options}},
+		{ID: "second", Title: "Second question", Kind: core.ElicitationFieldKindText{}},
+		{ID: "third", Title: "Third question", Kind: core.ElicitationFieldKindText{}},
+	}
+	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "session-1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("session-1", request)
+	chats := map[string]*chat.ActiveChat{"session-1": active}
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("form is not shown")
+	}
+	nextX, nextY := -1, -1
+	for y, line := range lines {
+		if index := strings.Index(line, "Next"); index >= 0 {
+			nextX, nextY = len([]rune(line[:index])), y
+			break
+		}
+	}
+	if nextX < 0 {
+		t.Fatalf("no Next action:\n%s", strings.Join(lines, "\n"))
+	}
+	selection := chat.NewSelectionState()
+	route := func(kind tea.MouseMsg, at uv.Position) {
+		event := mouseAt(kind, at)
+		if handled, _ := dashboard.RoutePriorityPreviewGesture(event, &selection); handled {
+			return
+		}
+		if !selection.OwnsPointer() && dashboard.AbsorbsLiveFormBurstClick(chats, event) {
+			dashboard.CancelComponentPointer()
+			return
+		}
+		if _, routed := dashboard.HandleNotificationFormEvent(chats, event); !routed {
+			dashboard.HandleMouse(event)
+		}
+	}
+	next := uv.Pos(nextX, nextY)
+	route(leftButtonDown, next)
+	route(leftButtonUp, next)
+	lines = terminal.drawCombined(dashboard, chats)
+	if !anyLineContains(lines, "Second question") {
+		t.Fatalf("Next did not move to the shorter question:\n%s", strings.Join(lines, "\n"))
+	}
+	openArea, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "session-1"})
+	if !ok {
+		t.Fatal("no Go to Session button after reflow")
+	}
+	target := uv.Pos(nextX, openArea.Min.Y)
+	if !uv.Pos(target.X, target.Y).In(openArea) {
+		t.Fatalf("Go to Session %v does not cover the reflowed Next column %d", openArea, target.X)
+	}
+	if target.Y-nextY > 1 || nextY-target.Y > 1 {
+		t.Fatalf("Go to Session did not move beside the Next click: Next=(%d,%d), target=%v", nextX, nextY, target)
+	}
+	for range 2 {
+		route(leftButtonDown, target)
+		route(leftButtonUp, target)
+		terminal.drawCombined(dashboard, chats)
+	}
+	if !dashboard.ViewingPriority() || !active.HasElicitation() {
+		t.Fatal("quick second click activated the reflowed Go to Session control")
+	}
+	noAnswer(t, answers)
+	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	route(leftButtonDown, target)
+	route(leftButtonUp, target)
+	if dashboard.ViewingPriority() {
+		t.Fatal("later Go to Session click did not open the session")
+	}
+}
+
+func priorityEdgeOptionForm(t *testing.T) (*DashboardState, map[string]*chat.ActiveChat, *chat.ActiveChat, *async.Unbounded[historyAnswer], *ratatuiTestTerminal) {
+	t.Helper()
+	dashboard := dashboardWithSession(runningSession())
+	request := question("session-1")
+	request.Fields[0].Kind = core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{
+		{Value: "alpha", Title: "Alpha"},
+		{Value: "beta", Title: "Beta"},
+	}}
+	mutableSessionDetail(dashboard, "session-1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "session-1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("session-1", request)
+	chats := map[string]*chat.ActiveChat{"session-1": active}
+	return dashboard, chats, active, answers, newRatatuiTestTerminal(120, 44)
+}
+
+func routePriorityBurstMouse(dashboard *DashboardState, chats map[string]*chat.ActiveChat, selection *chat.SelectionState, kind tea.MouseMsg, at uv.Position) {
+	event := mouseAt(kind, at)
+	if handled, _ := dashboard.RoutePriorityPreviewGesture(event, selection); handled {
+		return
+	}
+	if dashboard.AbsorbsLiveFormBurstClick(chats, event) && !selection.OwnsPointer() {
+		selection.Clear()
+		dashboard.CancelComponentPointer()
+		return
+	}
+	if _, routed := dashboard.HandleNotificationFormEvent(chats, event); !routed {
+		dashboard.HandleMouse(event)
+	}
+}
+
+func TestPriorityBurstReleaseFlowsToCapturedFormControl(t *testing.T) {
+	dashboard, chats, active, answers, terminal := priorityEdgeOptionForm(t)
+	lines := terminal.drawCombined(dashboard, chats)
+	form := *dashboard.notifications.formArea
+	alpha := point(lines, "Alpha")
+	clickAt := uv.Pos(form.Min.X, alpha.Y)
+	selection := chat.NewSelectionState()
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonDown, clickAt)
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonUp, clickAt)
+	lines = terminal.drawCombined(dashboard, chats)
+	cancel := point(lines, "Cancel")
+	if max(cancel.X-clickAt.X, clickAt.X-cancel.X) <= 1 && max(cancel.Y-clickAt.Y, clickAt.Y-cancel.Y) <= 1 {
+		t.Fatalf("Cancel %v is beside the option click %v", cancel, clickAt)
+	}
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonDown, cancel)
+	if _, captured := active.ElicitationPointerSurface(); !captured {
+		t.Fatal("pressing Cancel did not capture the form pointer")
+	}
+	// The press was not absorbed; its release near the original option click
+	// must flow to the captured control even though the old click is still
+	// within the burst window, so the control is not left capturing the pointer.
+	outside := uv.Pos(form.Min.X-1, clickAt.Y)
+	if !active.AbsorbsLiveFormBurstClick(outside.X, outside.Y, time.Now()) {
+		t.Fatal("fixture release cell is not near the armed burst")
+	}
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonUp, outside)
+	if _, captured := active.ElicitationPointerSurface(); captured {
+		t.Fatal("release near the burst left the form control capturing the pointer")
+	}
+	if !active.HasElicitation() || !dashboard.ViewingPriority() {
+		t.Fatal("the non-absorbed gesture answered or left the card")
+	}
+	noAnswer(t, answers)
+}
+
+func TestPriorityBurstPressDecisionPersistsThroughDragAndExpiry(t *testing.T) {
+	dashboard, chats, _, answers, terminal := priorityEdgeOptionForm(t)
+	lines := terminal.drawCombined(dashboard, chats)
+	form := *dashboard.notifications.formArea
+	alpha := point(lines, "Alpha")
+	clickAt := uv.Pos(form.Min.X, alpha.Y)
+	selection := chat.NewSelectionState()
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonDown, clickAt)
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonUp, clickAt)
+	lines = terminal.drawCombined(dashboard, chats)
+	cancel := point(lines, "Cancel")
+	outside := uv.Pos(form.Min.X-1, clickAt.Y)
+	if !dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonDown, outside)) {
+		t.Fatal("nearby press was not absorbed")
+	}
+	terminal.drawCombined(dashboard, chats)
+	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	if !dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, cancel)) {
+		t.Fatal("absorbed press did not keep its drag")
+	}
+	if !dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonUp, cancel)) {
+		t.Fatal("absorbed press did not keep its release")
+	}
+	if dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonDown, outside)) {
+		t.Fatal("expired burst absorbed a new press")
+	}
+	if dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonUp, outside)) {
+		t.Fatal("non-absorbed press's release was absorbed")
+	}
+	noAnswer(t, answers)
+}
+
+func TestPriorityBurstChecksDashboardCaptureBeforeGuard(t *testing.T) {
+	dashboard, chats, _, answers, terminal := priorityEdgeOptionForm(t)
+	lines := terminal.drawCombined(dashboard, chats)
+	form := *dashboard.notifications.formArea
+	alpha := point(lines, "Alpha")
+	clickAt := uv.Pos(form.Min.X, alpha.Y)
+	selection := chat.NewSelectionState()
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonDown, clickAt)
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonUp, clickAt)
+	terminal.drawCombined(dashboard, chats)
+	openArea, ok := dashboard.surfaceForm.ControlArea(SurfaceControlNotification{Command: CommandIdNotificationOpen, SessionID: "session-1"})
+	if !ok {
+		t.Fatal("no Go to Session button")
+	}
+	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonDown, uv.Pos(openArea.Min.X+1, openArea.Min.Y))
+	if !dashboard.ComponentPointerCaptured() {
+		t.Fatal("dashboard control did not capture the pointer on press")
+	}
+	outside := uv.Pos(form.Min.X-1, clickAt.Y)
+	if dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonDown, outside)) {
+		t.Fatal("guard absorbed a press while a dashboard control captured the pointer")
+	}
+	if dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(leftButtonUp, outside)) {
+		t.Fatal("guard absorbed the release of a press taken while a control captured the pointer")
+	}
+	dashboard.CancelComponentPointer()
+	noAnswer(t, answers)
+}
+
+func TestShortDecisionsQuestionKeepsItsTitleWhilePaging(t *testing.T) {
+	dashboard := priorityDashboard()
+	request := question("q1")
+	request.Message = "Choose an architecture"
+	request.Fields[0].Title = "Architecture"
+	request.Fields[0].Required = true
+	mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "q1", nil, &request)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	active, answers := formChat("q1", request)
+	chats := map[string]*chat.ActiveChat{"q1": active}
+	var lines []string
+	for height := 4; height <= 30; height++ {
+		lines = newRatatuiTestTerminal(120, height).drawPriority(dashboard, chats)
+		if dashboard.notifications.formArea != nil {
+			break
+		}
+	}
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("no height drew the inline form")
+	}
+	if !anyLineContains(lines, "Architecture") {
+		t.Fatalf("field title missing at the smallest inline height:\n%s", strings.Join(lines, "\n"))
+	}
+	requireFormEvent(t)(dashboard.HandleNotificationFormEvent(chats, key(tea.KeyPgDown)))
+	lines = newRatatuiTestTerminal(120, len(lines)).drawPriority(dashboard, chats)
+	if !anyLineContains(lines, "Architecture") {
+		t.Fatalf("field title scrolled away in a short inline form:\n%s", strings.Join(lines, "\n"))
+	}
+	if !anyLineContains(lines, ">") {
+		t.Fatalf("field input missing after paging:\n%s", strings.Join(lines, "\n"))
+	}
+	if _, ok, _ := answers.TryRecv(); ok {
+		t.Fatal("paging submitted the form")
+	}
+}
+
 func TestDecisionsFormFallsBackBelowItsMinimumAndKeepsDraft(t *testing.T) {
 	dashboard := priorityDashboard()
 	request := question("q1")
@@ -2046,6 +2297,31 @@ func TestTheWheelPassesAFormThatCannotScrollAndStopsAtTheEndOfOneThatCan(t *test
 	if _, routed := dashboard.HandleNotificationFormEvent(chats, up); !routed {
 		t.Fatal("a form scrolled down does not take a wheel up")
 	}
+}
+
+func TestPinnedInlineQuestionHeadingIsItsOwnSurface(t *testing.T) {
+	dashboard, chats, terminal := inlineFormStream(t, "Choose a path")
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	lines := terminal.drawCombined(dashboard, chats)
+	form := *dashboard.notifications.formArea
+	at := point(lines[form.Min.Y:form.Max.Y], "path")
+	column, row := form.Min.X+at.X, form.Min.Y+at.Y
+	surfaces := dashboard.FrameSurfaces()
+	hit := surfaces.SurfaceAt(column, row)
+	if hit == nil {
+		t.Fatalf("no surface on the pinned heading row:\n%s", strings.Join(lines, "\n"))
+	}
+	if _, ok := hit.ID.(chat.SurfaceIdNotificationFormHeading); !ok {
+		t.Fatalf("pinned heading surface = %#v, want NotificationFormHeading", hit.ID)
+	}
+	selection := chat.NewSelectionState()
+	if dashboard.RouteQuestionPress(&selection, true, mouseAtCell(leftButtonDown, column, row)) == nil {
+		t.Fatal("a press on the pinned heading did not route to the question")
+	}
+	if _, ok := selection.ActiveSurface().(chat.SurfaceIdNotificationFormHeading); !ok {
+		t.Fatalf("heading press selected %#v", selection.ActiveSurface())
+	}
+	dashboard.SettleQuestionPress(&selection, chats)
 }
 
 // The stream's text and a live inline form's message are separate selection
@@ -3732,6 +4008,119 @@ func TestDecisionsPreviewTextSelectionAndClick(t *testing.T) {
 	}
 	if d.notifications.priority.current().active.sessionID != "q2" {
 		t.Fatal("message click did not select its card")
+	}
+}
+
+func TestPreviewSelectionSurvivesLiveFormHandoff(t *testing.T) {
+	d, chats := expandedDecisionFixture()
+	req := mutableSessionDetail(d, "q1").pendingElicitations[0]
+	delete(chats, "q1")
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawPriority(d, chats)
+	start := point(lines, "Choose an option for q1")
+	end := uv.Pos(start.X+len("Choose an option for q1")-1, start.Y)
+	oldGeneration := d.notifications.textGeneration
+	selection := chat.NewSelectionState()
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(leftButtonDown, start), &selection); !handled {
+		t.Fatal("preview press escaped")
+	}
+	if handled, _ := d.RoutePriorityPreviewGesture(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, end), &selection); !handled {
+		t.Fatal("preview drag escaped")
+	}
+	// The conversation attaches mid-drag, replacing the preview with its live form.
+	chats["q1"], _ = formChat("q1", req)
+	terminal.drawPriority(d, chats)
+	if d.notifications.formArea == nil {
+		t.Fatal("the live form did not replace the preview")
+	}
+	if d.notifications.textGeneration == oldGeneration {
+		t.Fatal("live form handoff did not change the stream generation")
+	}
+	selection.ReconcileSurfaces(d.FrameSurfaces())
+	if selection.ActiveSurface() == nil {
+		t.Fatal("redraw invalidated the in-progress selection")
+	}
+	handled, copied := d.RoutePriorityPreviewGesture(mouseAt(leftButtonUp, end), &selection)
+	if !handled || copied == nil {
+		t.Fatal("release did not copy the text the drag started on")
+	}
+	generation, ok := copied.Surface.(chat.SurfaceIdNotificationText)
+	if !ok || uint64(generation) != oldGeneration {
+		t.Fatalf("wrong selection surface %#v, want generation %d", copied.Surface, oldGeneration)
+	}
+	text, ok := d.NotificationSelectionText(uint64(generation), &copied.Range)
+	if !ok || text != "Choose an option for q1" {
+		t.Fatalf("copied %q, want the original preview text", text)
+	}
+}
+
+func TestActivitySelectionSurvivesCardResolutionAbove(t *testing.T) {
+	d := waitersDashboard(3)
+	terminal := newRatatuiTestTerminal(110, 30)
+	chats := map[string]*chat.ActiveChat{}
+	lines := terminal.drawPriority(d, chats)
+	oldGeneration := d.notifications.textGeneration
+	start := point(lines, "Question body for waiter 00?")
+	end := uv.Pos(start.X+len("Question body for waiter 00?")-1, start.Y)
+	selection := chat.NewSelectionState()
+	selection.OnMouseDown(start.X, start.Y, d.FrameSurfaces())
+	selection.OnMouseDrag(end.X, end.Y, d.FrameSurfaces())
+	// Cards above resolve while the drag is held.
+	for index, above := range []string{"n02", "n01"} {
+		d.state.Mut().Sessions.GetMut(above).NotificationsIgnored = true
+		lines = terminal.drawPriority(d, chats)
+		if !anyLineContains(lines, "Question body for waiter 00?") {
+			t.Fatalf("selected card disappeared:\n%s", strings.Join(lines, "\n"))
+		}
+		if index == 0 && d.notifications.textGeneration == oldGeneration {
+			t.Fatal("card resolution did not change the stream generation")
+		}
+		selection.ReconcileSurfaces(d.FrameSurfaces())
+		if selection.ActiveSurface() == nil {
+			t.Fatalf("resolution of %s above invalidated the in-progress selection", above)
+		}
+	}
+	copied, ok := selection.OnMouseUp(end.X, end.Y, d.FrameSurfaces()).(chat.SelectionActionCopyRequested)
+	if !ok {
+		t.Fatal("release did not copy the text the drag started on")
+	}
+	generation, ok := copied.Surface.(chat.SurfaceIdNotificationText)
+	if !ok || uint64(generation) != oldGeneration {
+		t.Fatalf("wrong selection surface %#v, want generation %d", copied.Surface, oldGeneration)
+	}
+	text, ok := d.NotificationSelectionText(uint64(generation), &copied.Range)
+	if !ok || text != "Question body for waiter 00?" {
+		t.Fatalf("copied %q, want the original card text", text)
+	}
+}
+
+func TestPinnedTextPressDoesNotReplayClickAfterStreamChange(t *testing.T) {
+	d := waitersDashboard(3)
+	terminal := newRatatuiTestTerminal(110, 30)
+	chats := map[string]*chat.ActiveChat{}
+	lines := terminal.drawPriority(d, chats)
+	at := point(lines, "Question body for waiter 00?")
+	oldGeneration := d.notifications.textGeneration
+	selection := chat.NewSelectionState()
+	selection.OnMouseDown(at.X, at.Y, d.FrameSurfaces())
+	if selection.ActiveSurface() == nil {
+		t.Fatal("press did not start on the stream text")
+	}
+	d.state.Mut().Sessions.GetMut("n02").NotificationsIgnored = true
+	terminal.drawPriority(d, chats)
+	if d.notifications.textGeneration == oldGeneration {
+		t.Fatal("fixture did not change the stream generation")
+	}
+	selection.ReconcileSurfaces(d.FrameSurfaces())
+	action := selection.OnMouseUp(at.X, at.Y, d.FrameSurfaces())
+	if _, click := action.(chat.SelectionActionClick); click {
+		t.Fatal("replaced press replayed a click against the new layout")
+	}
+	if _, copy := action.(chat.SelectionActionCopyRequested); copy {
+		t.Fatal("a press without drag copied text")
+	}
+	if selection.ActiveSurface() != nil {
+		t.Fatal("release retained the selection")
 	}
 }
 

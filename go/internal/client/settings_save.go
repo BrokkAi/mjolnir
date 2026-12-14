@@ -9,11 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -28,6 +28,27 @@ func SaveAt(path string, original, updated string, state *core.StateState) (core
 // SaveAtWithCapabilities saves with a capability publication so profile
 // edits cannot orphan configured selections.
 func SaveAtWithCapabilities(path string, original, updated string, state *core.StateState, capabilities *core.ProfileCapabilitiesSnapshot) (core.Config, error) {
+	saved, err := saveAt(path, original, updated, state, capabilities)
+	return saved, saveRefusal(err)
+}
+
+// saveRefusal is err as the reason a save is refused, when it is a sentence
+// the person can act on: a check the draft failed, or a field another client
+// changed. A refusal is worded in the language of the client that asked. Any
+// other failure stays as it is.
+func saveRefusal(err error) error {
+	switch failure := err.(type) {
+	case core.Refusal:
+		return failure
+	case *EditConflict:
+		return core.RefusalPreconditionMsg(failure.Words()).Wrap(failure)
+	case l10n.Worded:
+		return core.RefusalUnusableMsg(failure.Words())
+	}
+	return err
+}
+
+func saveAt(path string, original, updated string, state *core.StateState, capabilities *core.ProfileCapabilitiesSnapshot) (core.Config, error) {
 	// Both sides are read through this build's configuration, so a field the
 	// editing client predates arrives on both at the same default, and the
 	// merge keeps whatever the file holds for it (#1557).
@@ -124,7 +145,7 @@ func SaveAtWithCapabilities(path string, original, updated string, state *core.S
 		}
 		if capabilities != nil {
 			if orphaned := core.OrphanedModelUses(core.DaemonCapabilitiesView(capabilities, config), core.DaemonCapabilitiesView(capabilities, &next)); len(orphaned) != 0 {
-				return struct{}{}, errors.New(core.FormatOrphanedModelUsesRefusal(orphaned))
+				return struct{}{}, core.OrphanedModelUsesRefusal(orphaned)
 			}
 		}
 		// The defaults were only the merge base. A built-in target the edit
@@ -241,9 +262,15 @@ type EditConflict struct {
 
 func (e *EditConflict) Error() string { return settingsHere().Conflict(e) }
 
-// Conflict is what a person is told about e, in s's language.
-func (s SettingsText) Conflict(e *EditConflict) string {
+// Words is what a person is told about e.
+func (e *EditConflict) Words() l10n.Message {
 	// The whole configuration, where the path to the field starts.
-	where := strings.Join(append([]string{s.loc.Tc("settings conflict", "Setup")}, e.Keys...), " / ")
-	return s.loc.F("%s changed in another client. Reopen Settings to edit the latest value.", where)
+	where := l10n.MsgC("settings conflict", "Setup")
+	for _, key := range e.Keys {
+		where = l10n.Msg("%s / %s", where, key)
+	}
+	return l10n.Msg("%s changed in another client. Reopen Settings to edit the latest value.", where)
 }
+
+// Conflict is what a person is told about e, in s's language.
+func (s SettingsText) Conflict(e *EditConflict) string { return e.Words().In(s.loc) }

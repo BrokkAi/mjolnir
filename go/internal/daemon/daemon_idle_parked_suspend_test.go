@@ -607,7 +607,7 @@ func TestIdleParkedCloseWaitsForCommittedAutoSuspend(t *testing.T) {
 	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
 	resumeSaveSession(t, &parent)
 	child := runtimeTestSession(childID, workspace.ID, core.SessionStateParked)
-	child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(core.ShortTempDir(t), childID)}
+	child.Target = posixContainerPlacement(childID)
 	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
 	relation := runtimeTestSubagent(childID, parentID)
 	relation.Orchestrator = true

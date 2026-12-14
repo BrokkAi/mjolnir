@@ -1254,7 +1254,7 @@ func questionClickFocuses(dashboardModalOpen bool, surfaces *chat.FrameSurfaces,
 		return false
 	}
 	switch surface.ID.(type) {
-	case chat.SurfaceIdElicitationMessage, chat.SurfaceIdModalBody:
+	case chat.SurfaceIdElicitationMessage, chat.SurfaceIdElicitationHeading, chat.SurfaceIdModalBody:
 		return true
 	default:
 		return false

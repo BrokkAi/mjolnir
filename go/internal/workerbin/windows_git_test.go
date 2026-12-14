@@ -18,7 +18,10 @@ func TestWindowsGitRequestHelper(t *testing.T) {
 }
 
 func TestWindowsGitRequestRunsGitAndValidatesProjects(t *testing.T) {
-	repo := t.TempDir()
+	repo := filepath.Join(t.TempDir(), "100%project")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
 	git := func(args ...string) {
 		t.Helper()
 		result, err := core.RunWithInput(exec.Command("git", args...), nil)
@@ -50,6 +53,14 @@ func TestWindowsGitRequestRunsGitAndValidatesProjects(t *testing.T) {
 	if !out.Status.Success() || len(strings.TrimSpace(string(out.Stdout))) != 40 {
 		t.Fatalf("status %v stdout %q stderr %q", out.Status, out.Stdout, out.Stderr)
 	}
+	out = run(core.WindowsGitRequest{Args: []string{"-C", repo, "rev-parse", "HEAD"}})
+	if !out.Status.Success() || len(strings.TrimSpace(string(out.Stdout))) != 40 {
+		t.Fatalf("head: %v %s", out.Status, out.Stderr)
+	}
+	out = run(core.WindowsGitRequest{Args: []string{"-C", repo, "symbolic-ref", "--quiet", "--short", "HEAD"}})
+	if !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) == "" {
+		t.Fatalf("branch: %v %s", out.Status, out.Stderr)
+	}
 	out = run(core.WindowsGitRequest{Args: []string{"config", "--get", "test.example"}, Env: map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "test.example", "GIT_CONFIG_VALUE_0": `value%"&`}})
 	if !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != `value%"&` {
 		t.Fatalf("status %v stdout %q stderr %q", out.Status, out.Stdout, out.Stderr)
@@ -72,6 +83,19 @@ func TestWindowsGitRequestRunsGitAndValidatesProjects(t *testing.T) {
 	out = run(core.WindowsGitRequest{ValidateProject: repo})
 	if !out.Status.Success() {
 		t.Fatalf("%v %s", out.Status, out.Stderr)
+	}
+
+	spaced := filepath.Join(t.TempDir(), "space project")
+	if err := os.Mkdir(spaced, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git("-C", spaced, "init", "-q")
+	git("-C", spaced, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial", "-q")
+	for _, args := range [][]string{{"rev-parse", "HEAD"}, {"symbolic-ref", "--quiet", "--short", "HEAD"}} {
+		result := run(core.WindowsGitRequest{Args: append([]string{"-C", spaced}, args...)})
+		if !result.Status.Success() || strings.TrimSpace(string(result.Stdout)) == "" {
+			t.Fatalf("spaced path %v: %v %s", args, result.Status, result.Stderr)
+		}
 	}
 }
 

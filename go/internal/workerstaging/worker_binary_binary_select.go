@@ -188,7 +188,7 @@ func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.Comma
 		if err != nil {
 			return err
 		}
-		availability, err := WorkerBinaryForArch(platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
+		availability, err := workerBinaryForArch(ctx, platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
 		if err != nil {
 			return err
 		}
@@ -200,7 +200,7 @@ func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.Comma
 	requirement := workerRequirementForTemplate(template)
 	var failure error
 	for _, arch := range PreflightArchitectures(template) {
-		availability, err := WorkerBinaryForArch(arch, requirement)
+		availability, err := workerBinaryForArch(ctx, arch, requirement)
 		if err == nil {
 			_, err = materializeWorkerSource(ctx, availability)
 		}
@@ -364,7 +364,7 @@ func WorkerBinaryFor(locator *core.TargetsTargetLocator, executor core.CommandEx
 	if locator.Kind == core.TargetsTargetLocatorLocalBare {
 		requirement = WorkerBinaryRequirementLocalHost
 	}
-	availability, err := WorkerBinaryForArch(platform.Architecture, requirement)
+	availability, err := workerBinaryForArch(ctx, platform.Architecture, requirement)
 	if err != nil {
 		return "", err
 	}

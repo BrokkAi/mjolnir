@@ -215,10 +215,71 @@ describe('ConversationView', () => {
     await waitFor(() => expect(failDetail).toBeDefined());
     refreshSessionDetail('s1');
     act(() => failDetail?.());
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('detail down'));
     await waitFor(() => expect(useUiStore.getState().toasts.map(toast => toast.text)).toEqual(['Could not refresh: detail down']));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
     expect(useUiStore.getState().toasts).toHaveLength(1);
     expect(screen.getByText('Hello from the agent')).toBeInTheDocument();
+  });
+
+  it('shows a detail re-read failure over a full row, combining it with a transcript error under one Retry', async () => {
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({ row: liveRow('s1', { title: 'Build the thing' }) }),
+      '/api/v1/conversations/s1': () => jsonResponse({ latest_seq: 1, entries: [] }),
+    });
+    useSessionStore.setState(state => ({
+      details: { ...state.details, s1: { epoch: 1, error: 'detail read failed' } },
+    }));
+    useTranscriptStore.setState(state => ({
+      entries: { ...state.entries, s1: { ...state.entries.s1, error: 'transcript down' } },
+    }));
+
+    render(<ConversationView sessionId="s1" />);
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent('detail read failed');
+    expect(alerts[0]).toHaveTextContent('transcript down');
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(screen.getByText('Hello from the agent')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(fetchMock.urls()).toContain('/api/v1/sessions/s1/row'));
+    await waitFor(() => expect(useSessionStore.getState().details['s1']?.error).toBeUndefined());
+  });
+
+  it('shows a detail-only re-read failure over a full row with its own Retry', async () => {
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({ row: liveRow('s1', { title: 'Build the thing' }) }),
+      '/api/v1/conversations/s1': () => jsonResponse({ latest_seq: 1, entries: [] }),
+    });
+    useSessionStore.setState(state => ({
+      details: { ...state.details, s1: { epoch: 1, error: 'detail read failed' } },
+    }));
+    render(<ConversationView sessionId="s1" />);
+    expect(screen.getByRole('alert')).toHaveTextContent('detail read failed');
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(screen.getByText('Hello from the agent')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(fetchMock.urls()).toContain('/api/v1/sessions/s1/row'));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  });
+
+  it('shows a missing-session detail error over a row the stream still holds live and Retry clears it', async () => {
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({ row: liveRow('s1', { title: 'Build the thing' }) }),
+      '/api/v1/conversations/s1': () => jsonResponse({ latest_seq: 1, entries: [] }),
+    });
+    useSessionStore.setState({ missingSessions: { s1: true } });
+    render(<ConversationView sessionId="s1" />);
+    expect(screen.getByRole('alert')).toHaveTextContent('This session no longer exists.');
+    expect(screen.getByText('Hello from the agent')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(fetchMock.urls()).toContain('/api/v1/sessions/s1/row'));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(useSessionStore.getState().missingSessions.s1).toBeUndefined();
   });
 
   // A destroyed pinned session must not be reinstalled by its old request.

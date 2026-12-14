@@ -257,6 +257,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		decision.Upload, decision.Consent = false, ""
 		decision.Destination = telemetry.DestinationFor(decision.Capture())
 		decision.Reason = "consent not recorded"
+		decision.ReasonCode = telemetry.ReasonConsentNotRecorded
 	} else {
 		decision = consented
 	}
@@ -266,7 +267,11 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		opened, err := telemetry.OpenSpool(layout.Root(), decision.Consent)
 		if err != nil {
 			slog.Warn("could not open the telemetry spool; not collecting", "error", err)
-			decision = telemetry.Decision{Unavailable: true, Reason: "spool not opened"}
+			decision = telemetry.Decision{
+				Unavailable: true,
+				Reason:      "spool not opened",
+				ReasonCode:  telemetry.ReasonSpoolNotOpened,
+			}
 			decision.Destination = telemetry.DestinationFor(decision.Capture())
 		} else {
 			spool = opened
@@ -765,6 +770,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		recordDaemonCleanup(&outcome, "shut down code review host after bootstrap failure", errorResult(state.ReviewHost().Shutdown(background)))
 		recordDaemonCleanup(&outcome, "cancel bootstrap lifecycle operations", errorResult(state.cancelAndWaitLifecycles(background)))
 		recordDaemonCleanup(&outcome, "drain bootstrap startup deliveries", errorResult(state.cancelAndJoinStartupPrompts(background)))
+		recordDaemonCleanup(&outcome, "join bootstrap startup create recovery", errorResult(state.joinStartupCreateRecovery(background)))
 		recordDaemonCleanup(&outcome, "shut down bootstrap session manager", errorResult(managerShutdown.Shutdown(background)))
 		return outcome.Err
 	}
@@ -1600,6 +1606,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	epilogue.record(&outcome, "stop EC2 spot replacement service", errorResult(func() error { ec2Replacement.stop(); state.setEc2ReplacementService(nil); return nil }()))
 	epilogue.record(&outcome, "cancel daemon lifecycle operations", errorResult(state.cancelAndWaitLifecycles(background)))
 	epilogue.record(&outcome, "drain startup prompts", errorResult(state.cancelAndJoinStartupPrompts(background)))
+	epilogue.record(&outcome, "join startup create recovery", errorResult(state.joinStartupCreateRecovery(background)))
 	if reconciliation != nil {
 		epilogue.record(&outcome, "join interrupted lifecycle reconciliation", joinTask(reconciliation))
 	}

@@ -266,7 +266,7 @@ func rewriteWorktree(worktree *core.ManagedWorktree, spec *MigrationRewriteSpec)
 		ssh := core.SshTargetFromSshConnection(&spec.SourceSSH)
 		ssh.SSHArgs = slices.Clone(ssh.SSHArgs)
 		core.RelocateEc2SSHArgs(ssh.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot)
-		worktree.Target = core.ManagedWorktreeTargetSsh{Destination: ssh.Destination, SSHArgs: ssh.SSHArgs}
+		worktree.Target = core.ManagedWorktreeTargetSsh{Destination: ssh.Destination, SSHArgs: ssh.SSHArgs, Os: ssh.Os}
 		return true
 	case core.ManagedWorktreeTargetSsh:
 		target.SSHArgs = slices.Clone(target.SSHArgs)

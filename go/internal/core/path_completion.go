@@ -240,6 +240,7 @@ func SSHCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor
 	args = append(args, ssh.Destination, remoteCommand)
 	command := NewCommandSpec("ssh", args).
 		WithSSHDestination(ssh.Destination).
+		WithUnsharedSSHHost(ssh).
 		WithPurpose("complete remote mount directory")
 	output, err := executor.Execute(&command)
 	if err != nil {

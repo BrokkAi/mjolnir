@@ -338,17 +338,21 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				if attempt.alreadyQuiescent() {
 					return nil
 				}
+				if core.TestHooksEnabled() {
+					if err := core.ReachTestHook("origin_delta_before_live_stop"); err != nil {
+						return err
+					}
+				}
+				// The live/dead decision is taken once, here, and everything
+				// after it depends on that answer. A worker found dead goes to
+				// the dead-worker capture, whose holder check runs before any
+				// upgrade; it is never upgraded.
 				mode, present, err := attempt.liveWorkerMode(executor)
 				if err != nil {
 					return err
 				}
 				if !present || mode != core.WorkerRunModeHarness {
 					return nil
-				}
-				if core.TestHooksEnabled() {
-					if err := core.ReachTestHook("origin_delta_before_live_stop"); err != nil {
-						return err
-					}
 				}
 				_, quotaMove := exclusivity.closePurpose()
 				stopped := func() error {
@@ -1369,17 +1373,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 			if err != nil {
 				return core.SuspendPreflight{}, nil, err
 			}
-			root, err := core.WorkerRoot(&backend, sessionID)
-			if err != nil {
-				return core.SuspendPreflight{}, nil, err
-			}
-			buildProbe, err := core.CommandOnLocator(
-				core.SshTrafficClassControl,
-				&backend,
-				sessionID,
-				[]string{root + "/hel", "worker", "build-id"},
-				"identify worker preflight protocol",
-			)
+			buildProbe, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerBuildIDCommand(sessionID)
 			if err != nil {
 				return core.SuspendPreflight{}, nil, err
 			}

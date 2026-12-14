@@ -66,6 +66,12 @@ func (r *RuntimeState) SaveSetup(ctx context.Context, request client.SaveSetupRe
 		capabilities = snapshot.Get()
 	}
 	saved, err := terminalBlocking(ctx, func() (core.Config, error) {
+		// Secrets go first: a saved profile that references one must find it.
+		if len(request.Secrets) > 0 {
+			if err := core.SaveSecrets(core.SecretsPathBeside(core.ConfigPath()), request.Secrets); err != nil {
+				return core.Config{}, err
+			}
+		}
 		sessions, err := store.LoadState()
 		if err != nil {
 			return core.Config{}, err

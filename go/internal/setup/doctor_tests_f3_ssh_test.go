@@ -5,6 +5,8 @@ package setup
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -479,5 +481,25 @@ func TestTheDefaultLocalTargetGetsAGithubCheck(t *testing.T) {
 	checks := localBareGithubChecks(configStatus{Value: &config}, alwaysFailingExecutor())
 	if got := f3CheckIDs(checks); !slices.Equal(got, []string{"github.local-bare.localhost"}) {
 		t.Fatal(got)
+	}
+}
+
+func TestLocalGithubSSHProbeRunsThroughGuard(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake ssh")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "called")
+	core.InstallFakeCommand(dir, "ssh", "printf called > \"$MJ_TEST_DOCTOR_SSH_MARKER\"\necho \"Hi octocat! You've successfully authenticated, but GitHub does not provide shell access.\" >&2\nexit 1\n")
+	core.InstallFakeCommand(dir, "git", "for last; do :; done\nprintf '%s\\n' \"$last\"\n")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MJ_TEST_DOCTOR_SSH_MARKER", marker)
+	config := core.DefaultConfig()
+	checks := localBareGithubChecks(configStatus{Value: &config}, core.ProcessExecutor{})
+	if len(checks) != 1 || checks[0].ID != "github.local-bare.localhost" || checks[0].Status != CheckStatusReady {
+		t.Fatalf("checks=%+v", checks)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("ssh did not run: %v", err)
 	}
 }

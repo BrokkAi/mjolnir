@@ -529,6 +529,10 @@ func museRecentDirectories(home string, limit int, executor core.CommandExecutor
 	if err != nil {
 		return NativeProjectSeed{}, err
 	}
+	// Profiles used only by workers may never have created a local history.
+	if _, err := os.Lstat(root); importIsNotFound(err) {
+		return NativeProjectSeed{Directories: []string{}, Errors: [][2]string{}}, nil
+	}
 	candidates, err := museCandidates(root)
 	if err != nil {
 		return NativeProjectSeed{}, err

@@ -8164,7 +8164,7 @@ func TestAcpSupervisorTerminatesDescendantsWhenParentInputEnds(t *testing.T) {
 				}
 			}()
 			spec := AcpSupervisorSpec{
-				Command: "python3",
+				Command: core.TestPython(),
 				Args: []string{
 					"-c",
 					program,
@@ -10734,6 +10734,8 @@ func TestCheckpointSnapshotFenceWaitsForDisconnectedDeliveryApply(t *testing.T) 
 	endpoint := newProjectMemoryEndpoint(&memory)
 	// Rust's std mpsc sender never blocks.
 	release := make(chan error, 8)
+	// A failed wait must not leave an admitted I/O blocked forever.
+	t.Cleanup(func() { close(release) })
 	block := &projectMemoryIoBlock{started: make(chan struct{}, 1), release: release, panicAfterRelease: false}
 	endpoint.ioBlock = block
 	client, server := projectMemorySocket(t, relay, endpoint)
@@ -10865,20 +10867,29 @@ func TestCheckpointSnapshotFenceWaitsForDisconnectedDeliveryApply(t *testing.T) 
 	select {
 	case <-endpoint.ioRequested:
 	case <-fence.Done():
-		t.Fatal("fence completed before queueing")
+		result, err := fence.Join(context.Background())
+		runtimeRelayMust(t, err)
+		t.Fatalf("fence completed before queueing: %v", result.err)
 	case <-time.After(ioTimeout):
 		t.Fatal("the fence never reached the project-memory I/O")
 	}
 	select {
 	case <-fence.Done():
-		t.Fatal("capture must wait for the admitted delivery")
+		result, err := fence.Join(context.Background())
+		runtimeRelayMust(t, err)
+		t.Fatalf("capture must wait for the admitted delivery: %v", result.err)
 	case <-time.After(100 * time.Millisecond):
 	}
 	release <- nil
-	ctx, cancel := context.WithTimeout(context.Background(), ioTimeout)
+	// The fence covers delivery apply and the checkpoint capture after it.
+	// Under full-package load that work can exceed the shared I/O hang guard
+	// (#2111), so keep a separate, larger bound for a real deadlock here.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	result, err := fence.Join(ctx)
 	cancel()
-	runtimeRelayMust(t, err)
+	if err != nil {
+		t.Fatalf("checkpoint fence did not finish within 2m: %v", err)
+	}
 	runtimeRelayMust(t, result.err)
 	if string(result.replica) != "after apply" {
 		t.Fatalf("captured replica = %q", result.replica)
@@ -11974,7 +11985,7 @@ func TestCoalescingDeadlineFlushesWithoutAnotherEvent(t *testing.T) {
 func TestAcpSupervisorReportsBridgeThatClosesStdoutWithoutExiting(t *testing.T) {
 	root := t.TempDir()
 	spec := AcpSupervisorSpec{
-		Command:             "python3",
+		Command:             core.TestPython(),
 		Args:                []string{"-c", "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); os.close(1); time.sleep(60)"},
 		Environment:         map[string]string{},
 		ExcludedEnvironment: []string{},
@@ -11998,7 +12009,7 @@ func TestAcpSupervisorReportsBridgeThatClosesStdoutWithoutExiting(t *testing.T) 
 func TestAcpSupervisorRetiresCleanlyWhenLateOutputHitsClosedStdout(t *testing.T) {
 	root := t.TempDir()
 	spec := AcpSupervisorSpec{
-		Command: "python3",
+		Command: core.TestPython(),
 		Args: []string{
 			"-c",
 			"import signal, sys\n" +

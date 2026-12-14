@@ -926,6 +926,7 @@ func spawnSetupSave(
 	generation uint64,
 	original string,
 	updated string,
+	secrets map[string]string,
 	loginProfile *string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
@@ -939,7 +940,7 @@ func spawnSetupSave(
 			// The daemon checks the edit against the stored sessions it would
 			// disturb; only it opens the store.
 			return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.Config, error) {
-				return daemonClient.SaveSetup(ctx, original, updated)
+				return daemonClient.SaveSetup(ctx, original, updated, secrets)
 			})
 		},
 		func(config core.Config, err error) dashboardIoUpdate {

@@ -8,6 +8,7 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
@@ -92,6 +93,20 @@ func setupWarning() chat.Style {
 	return chat.Style{}.Foreground(chat.ThemePalette().Warning)
 }
 
+// setupNoticeIndicator is the last row of a notice that outgrew the dialog:
+// how many of its lines sit above and below the window, and the keys that
+// move the window.
+func setupNoticeIndicator(above, below int) string {
+	switch {
+	case above == 0:
+		return l10n.Count(below, "%d more line below · PgDn scrolls", "%d more lines below · PgDn scrolls", below)
+	case below == 0:
+		return l10n.Count(above, "%d line above · PgUp scrolls", "%d lines above · PgUp scrolls", above)
+	default:
+		return l10n.F("%d above · %d below · PgUp/PgDn scroll", above, below)
+	}
+}
+
 // renderSetup draws the Settings dialog.
 func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *SetupDialog, surfaces *chat.FrameSurfaces) {
 	popup := centeredModalFixed(frame, surfaces, dialog.preferredWidth, dialog.preferredHeight, area)
@@ -136,9 +151,28 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 	top += helpRows + 1
 	footerRow := chat.DialogShellLayout(inner, 0).Actions
 	noticeRows := 0
+	noticeTextRows := 0
 	if dialog.notice != nil {
 		count := chat.NewParagraph(chat.RawText(*dialog.notice)).WithWrap(chat.Wrap{Trim: false}).LineCount(inner.Dx())
 		noticeRows = max(min(min(count, math.MaxUint16), max(max(footerRow.Min.Y-top, 0)-2, 0)), 1)
+		// A notice taller than the rows it gets scrolls in place: its last
+		// row is the hidden-lines indicator, so the text takes one row less.
+		noticeTextRows = noticeRows
+		if count > noticeRows {
+			noticeTextRows = max(noticeRows-1, 0)
+			// Never leave a truncated notice with no text row at all: at a
+			// tiny height the indicator alone would scroll forever over
+			// nothing. Take one of the gap rows instead.
+			if noticeTextRows == 0 && footerRow.Min.Y-top >= 2 {
+				noticeRows = 2
+				noticeTextRows = 1
+			}
+		}
+		dialog.noticeMaxScroll = max(count-noticeTextRows, 0)
+		dialog.noticeScroll = min(max(dialog.noticeScroll, 0), dialog.noticeMaxScroll)
+	} else {
+		dialog.noticeMaxScroll = 0
+		dialog.noticeArea = uv.Rectangle{}
 	}
 	band := uv.Rect(inner.Min.X, top, inner.Dx(), max(footerRow.Min.Y-(top+noticeRows), 0))
 	pageActions := dialog.pageActions()
@@ -177,10 +211,19 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 		form.RenderActions(frame, footerRow, dialog.footerActions())
 	}
 	if dialog.notice != nil {
+		noticeRect := uv.Rect(inner.Min.X, max(footerRow.Min.Y-noticeRows, 0), inner.Dx(), noticeRows)
+		dialog.noticeArea = noticeRect
 		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText(*dialog.notice)).WithWrap(chat.Wrap{Trim: false}),
-			uv.Rect(inner.Min.X, max(footerRow.Min.Y-noticeRows, 0), inner.Dx(), noticeRows),
+			chat.NewParagraph(chat.RawText(*dialog.notice)).WithWrap(chat.Wrap{Trim: false}).WithScroll(dialog.noticeScroll, 0),
+			uv.Rect(noticeRect.Min.X, noticeRect.Min.Y, noticeRect.Dx(), noticeTextRows),
 		)
+		if dialog.noticeMaxScroll > 0 {
+			indicate := setupNoticeIndicator(dialog.noticeScroll, dialog.noticeMaxScroll-dialog.noticeScroll)
+			frame.RenderWidget(
+				chat.StyledLine(indicate, chat.Muted()),
+				uv.Rect(noticeRect.Min.X, footerRow.Min.Y-1, noticeRect.Dx(), 1),
+			)
+		}
 	}
 	// Popups draw last, above both the page controls and its action column.
 	if openID, ok := dialog.combo.OpenID(); ok {
@@ -570,6 +613,29 @@ func renderSubagentValue(frame *chat.Frame, bounds uv.Rectangle, fieldArea uv.Re
 	}
 }
 
+// renderManagedKey draws the key page: what the key is for, the typed key
+// masked, a refusal if the last save had one, and the page's buttons.
+func renderManagedKey(frame *chat.Frame, inner uv.Rectangle, dialog *SetupDialog) {
+	entry := dialog.managedKey
+	envKey, _ := entry.kind.APIKeyVariable()
+	intro := chat.NewParagraph(chat.RawText(l10n.F("Enter %s. Mjolnir saves it in secrets.toml beside your configuration, so it does not need to be exported.", envKey))).
+		WithWrap(chat.Wrap{Trim: false}).
+		WithStyle(chat.Muted())
+	introHeight := intro.LineCount(inner.Dx())
+	frame.RenderWidget(intro, uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), introHeight))
+	fieldY := inner.Min.Y + introHeight + 1
+	// The caret marks where the next character goes, and only dots show the key.
+	masked := strings.Repeat("•", utf8.RuneCountInString(entry.input.Value())) + "▏"
+	frame.RenderWidget(chat.RawLine(masked), uv.Rect(inner.Min.X, fieldY, inner.Dx(), 1))
+	if entry.err != nil {
+		frame.RenderWidget(chat.StyledLine(*entry.err, setupWarning()), uv.Rect(inner.Min.X, fieldY+2, inner.Dx(), 1))
+	}
+	footer := chat.DialogShellLayout(inner, 0).Actions
+	form := &dialog.form
+	form.RenderActions(frame, footer, dialog.actions())
+	form.EndFrame(SetupControlManagedContinue)
+}
+
 // setupSubagentBlock is one inline subagent row and the notes under it.
 type setupSubagentBlock struct {
 	start  int
@@ -853,7 +919,7 @@ func managedHarnessDescription(kind core.HarnessKind) string {
 	case core.HarnessKindAntigravity:
 		return l10n.T("Google OAuth login")
 	case core.HarnessKindMcode:
-		return l10n.T("MiniMax OAuth login")
+		return l10n.T("MiniMax API key")
 	}
 	panic("unknown harness kind " + string(kind))
 }
@@ -863,6 +929,10 @@ func renderManagedSetup(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangl
 	form.BeginFrame()
 	title := dismissibleModalTitle(&form.Form, popup, " "+l10n.T("Set up a managed agent")+" ", chat.Title(true), !dialog.saving)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
+	if dialog.managedKey != nil {
+		renderManagedKey(frame, inner, dialog)
+		return
+	}
 	intro := chat.NewParagraph(chat.RawText(l10n.T("Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow."))).
 		WithWrap(chat.Wrap{Trim: false}).
 		WithStyle(chat.Muted())
@@ -877,9 +947,13 @@ func renderManagedSetup(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangl
 	frame.RenderWidget(guidance, uv.Rect(inner.Min.X, guidanceY, inner.Dx(), guidanceHeight))
 	top := inner.Min.Y + introHeight + 1
 	body := uv.Rect(inner.Min.X, top, inner.Dx(), max(guidanceY-top, 0))
+	// The entries register below, after the viewport is laid out, so
+	// IsFocused would still report none of them here. Focused reads the
+	// focus owner directly, which keeps a keyboard-focused entry in view.
+	focused, hasFocus := form.Focused()
 	var focusedBlock *chat.RowRange
 	for position, control := range dialog.descriptors {
-		if form.IsFocused(control.id) {
+		if hasFocus && focused == control.id {
 			focusedBlock = &chat.RowRange{Start: position * 2, End: position*2 + 2}
 			break
 		}

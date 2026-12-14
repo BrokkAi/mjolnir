@@ -20,6 +20,25 @@ type windowsProbeRecords struct {
 }
 
 func runWindowsProbe(command workerCommandWindowsProbe) error {
+	if command.mode == "recovery-markers" {
+		markers, err := core.WorkerOwnershipMarkers(command.root)
+		if err != nil {
+			return err
+		}
+		var out []byte
+		for _, marker := range markers {
+			out = append(out, marker...)
+			out = append(out, '\n')
+		}
+		return writeStdout(out)
+	}
+	if command.mode == "ownership" {
+		data, err := os.ReadFile(filepath.Join(command.root, "ownership.json"))
+		if err != nil {
+			return err
+		}
+		return writeStdout(data)
+	}
 	if command.mode == "directory" {
 		info, err := os.Stat(command.root)
 		if errors.Is(err, fs.ErrNotExist) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -46,6 +47,61 @@ func (o Operations) WorkerStdinCommand(sessionID, binary, subcommand string, gzi
 		command = command.GzipSSHStdin()
 	}
 	return command, nil
+}
+
+// ListWindowsWorkerOwnershipMarkers lists ownership.json markers under a
+// Windows target's workers root through the pinned read-only helper.
+func (o Operations) ListWindowsWorkerOwnershipMarkers(executor core.CommandExecutor, workersRoot string) ([]string, error) {
+	windows, ok := WindowsTargetOf(o.locator)
+	if !ok {
+		return nil, errors.New("listing worker ownership markers requires a Windows target")
+	}
+	if windows.Local() {
+		return core.WorkerOwnershipMarkers(workersRoot)
+	}
+	output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, []string{
+		"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, workersRoot), "--mode", "recovery-markers",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list worker ownership markers on %v: %w", windows.SSH.Destination, err)
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("list worker ownership markers failed (status %d): %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	}
+	text, err := utf8String(output.Stdout)
+	if err != nil {
+		return nil, fmt.Errorf("the worker ownership marker list is not UTF-8: %w", err)
+	}
+	markers := []string{}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			markers = append(markers, line)
+		}
+	}
+	return markers, nil
+}
+
+// ReadWindowsWorkerOwnership reads a worker root's ownership.json through the
+// pinned read-only helper.
+func (o Operations) ReadWindowsWorkerOwnership(executor core.CommandExecutor, workerRoot string) ([]byte, error) {
+	windows, ok := WindowsTargetOf(o.locator)
+	if !ok {
+		return nil, errors.New("reading worker ownership requires a Windows target")
+	}
+	if windows.Local() {
+		return os.ReadFile(filepath.Join(workerRoot, "ownership.json"))
+	}
+	output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, []string{
+		"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, workerRoot), "--mode", "ownership",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read worker ownership on %v: %w", windows.SSH.Destination, err)
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("read worker ownership failed (status %d): %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	}
+	return output.Stdout, nil
 }
 
 // DirectoryExists checks a target directory without installing a helper.
@@ -92,4 +148,61 @@ func (o Operations) DirectoryExists(executor core.CommandExecutor, sessionID, di
 		return false, nil
 	}
 	return false, fmt.Errorf("verify retained worker root: status %d: %s", output.Status, output.Stderr)
+}
+
+// UploadWindowsFile streams a local file through the prepared worker helper.
+func (o Operations) UploadWindowsFile(executor core.CommandExecutor, source, destination string) error {
+	windows, ok := WindowsTargetOf(o.locator)
+	if !ok || windows.Local() {
+		return errors.New("remote Windows target required")
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return fmt.Errorf("measure %s: %w", source, err)
+	}
+	runner, ok := o.stager.(interface {
+		RunWindowsStoreOperationWithInputFile(core.CommandExecutor, *core.TargetsTargetLocator, []string, string) (core.CommandOutput, error)
+	})
+	if !ok {
+		return ErrWindowsHelperUnavailable
+	}
+	args := []string{"write-private-file", "--path", core.TextForSSH(core.SshHostOsWindows, destination), "--size", strconv.FormatInt(info.Size(), 10)}
+	output, err := runner.RunWindowsStoreOperationWithInputFile(executor, o.locator, args, source)
+	if err != nil {
+		return err
+	}
+	if output.Status != 0 {
+		return fmt.Errorf("upload checkpoint: status %d: %s", output.Status, output.Stderr)
+	}
+	return nil
+}
+
+// WindowsCheckoutGit runs Git through the pinned Windows helper's encoded request.
+func (o Operations) WindowsCheckoutGit(executor core.CommandExecutor, args []string, purpose string) (core.CommandOutput, error) {
+	windows, ok := WindowsTargetOf(o.locator)
+	if !ok {
+		return core.CommandOutput{}, errors.New("Windows target required")
+	}
+	if windows.Local() {
+		command := core.NewCommandSpec("git", args).WithPurpose(purpose)
+		return executor.Execute(&command)
+	}
+	encoded, err := core.EncodeWindowsGitRequest(core.WindowsGitRequest{Args: args})
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	return o.stager.RunWindowsStoreOperation(executor, o.locator, []string{"windows-git", "--request", encoded})
+}
+
+// WorkerBuildIDCommand identifies the installed worker's preflight protocol.
+func (o Operations) WorkerBuildIDCommand(sessionID string) (core.CommandSpec, error) {
+	root, err := core.WorkerRoot(o.locator, sessionID)
+	if err != nil {
+		return core.CommandSpec{}, err
+	}
+	const purpose = "identify worker preflight protocol"
+	if windows, ok := WindowsTargetOf(o.locator); ok {
+		return windows.WorkerCommand(core.SshTrafficClassControl, root, []string{"build-id"}).WithPurpose(purpose), nil
+	}
+	return core.CommandOnLocator(core.SshTrafficClassControl, o.locator, sessionID, []string{root + "/hel", "worker", "build-id"}, purpose)
 }

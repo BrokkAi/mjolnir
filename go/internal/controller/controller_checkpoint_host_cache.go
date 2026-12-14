@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // Prefix for temporary files written before atomic rename into the host
@@ -471,6 +472,9 @@ func promoteIntoHostCache(promotion *HostCachePromotion, executor core.CommandEx
 // corrupted file on the host (and remove its DB row once confirmed gone) and
 // fall back to returning `Ok(false)` so the caller uploads from the daemon.
 func TryStageHostSnapshotCache(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, expectedSHA256 string, remoteArchive string) (bool, error) {
+	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
+		return false, nil
+	}
 	hostKey := HostCacheKey(locator)
 	entries, err := store.LookupHostSnapshotCacheEntries(hostKey, expectedSHA256)
 	if err != nil {
@@ -812,10 +816,14 @@ func CleanupSessionHostSnapshotCache(sessionID string, executor core.CommandExec
 // the destination host's Git clone cache (`~/.cache/mjolnir/git/repos/<key>.git`),
 // if one exists for that origin.
 //
+// `manifest` must be the manifest of the archive restore just verified. The
+// archive is not verified again: restore already did that, and a resume with
+// no eligible pack needs no archive work at all.
+//
 // Losing objects to Git GC is harmless; failures are logged and never fail
 // restore.
-func LoadSnapshotPackIntoCloneCacheBestEffort(locator *core.TargetsTargetLocator, archivePath string, executor core.CommandExecutor) {
-	if _, err := LoadSnapshotPackIntoCloneCache(locator, archivePath, executor); err != nil {
+func LoadSnapshotPackIntoCloneCacheBestEffort(locator *core.TargetsTargetLocator, archivePath string, manifest *core.ArchiveManifest, executor core.CommandExecutor) {
+	if _, err := LoadSnapshotPackIntoCloneCache(locator, archivePath, manifest, executor); err != nil {
 		slog.Debug("skipped loading OriginDelta pack into host clone cache",
 			"archive", archivePath,
 			"host", HostCacheKey(locator),
@@ -823,14 +831,16 @@ func LoadSnapshotPackIntoCloneCacheBestEffort(locator *core.TargetsTargetLocator
 	}
 }
 
-func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archivePath string, executor core.CommandExecutor) (int, error) {
-	verified, err := checkpoint.VerifyArchiveStreaming(archivePath)
-	if err != nil {
-		return 0, fmt.Errorf("inspect archive %s for clone cache pack load: %w", archivePath, err)
+func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archivePath string, manifest *core.ArchiveManifest, executor core.CommandExecutor) (int, error) {
+	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
+		return 0, nil
+	}
+	if manifest == nil {
+		return 0, errors.New("clone cache pack load requires the verified archive manifest")
 	}
 	type packEntry struct{ origin, packPath string }
 	var packEntries []packEntry
-	for _, repository := range verified.Manifest.Repositories {
+	for _, repository := range manifest.Repositories {
 		if repository.OriginDeltaPackPath == nil {
 			continue
 		}
@@ -850,7 +860,7 @@ func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archiveP
 	var hostHome string
 	switch host := hostTarget.(type) {
 	case hostCacheTargetLocal:
-		home, ok := os.LookupEnv("HOME")
+		home, ok := core.UserHome()
 		if !ok {
 			return 0, fmt.Errorf("resolve local HOME for clone cache: %w", errors.New("environment variable not found"))
 		}
@@ -870,7 +880,7 @@ func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archiveP
 	loaded := 0
 	for _, entry := range packEntries {
 		relativeMirror := buildcache.MirrorRepoRelativePath(entry.origin)
-		cacheRepo := hostHome + "/" + relativeMirror
+		cacheRepo := hostCacheMirrorPath(hostTarget, hostHome, relativeMirror)
 		// Check whether the target clone-cache mirror exists FIRST, before
 		// opening or decompressing any pack entry from the archive.
 		exists, err := hostDirExists(hostTarget, cacheRepo, executor)
@@ -906,6 +916,14 @@ func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archiveP
 		}
 	}
 	return loaded, nil
+}
+
+// hostCacheMirrorPath joins a local filesystem path with local path rules.
+func hostCacheMirrorPath(host hostCacheTarget, home, relative string) string {
+	if _, local := host.(hostCacheTargetLocal); local {
+		return filepath.Join(home, filepath.FromSlash(relative))
+	}
+	return home + "/" + relative
 }
 
 // loadZipPackIntoBareRepo spools one zip pack entry to a temporary file and

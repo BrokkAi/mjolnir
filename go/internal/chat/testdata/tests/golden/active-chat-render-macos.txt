@@ -374,11 +374,11 @@ natural question height=7 actual=7 transcript taller than message=true
 │                                                                              │
 │>                                                                             │
 │  Confirm     Decline     Cancel                                              │
-│Text 1–4/19 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Alt+←/│
+│Text 1–3/18 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Alt+←/│
 ╰──────────────────────────────────────────────────────────────────────────────╯
 Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 Transcript rect=(2, 1, 76, 10)
-ElicitationMessage rect=(1, 14, 78, 4)
+ElicitationMessage rect=(1, 15, 78, 3)
 natural question height=26 actual=11 transcript before message=true prompt hidden=true
 
 === shared warning notice in the composer footer (120x24) ===

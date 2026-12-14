@@ -52,11 +52,41 @@ type Connection struct {
 	// immediate is rusqlite's transaction behaviour for Begin: true for
 	// TransactionBehavior::Immediate, false for the Deferred default.
 	immediate bool
+	// open is the transaction in progress, nil outside one.
+	open *Transaction
+	// observed is set once the connection's writes report what they change
+	// (observeConnection).
+	observed *observedConnection
 }
 
 // Transaction is rusqlite's Transaction. Dropping a Rust transaction rolls
 // it back; Go callers defer Rollback, which does nothing after Commit.
-type Transaction = sql.Tx
+type Transaction struct {
+	*sql.Tx
+	connection *Connection
+	// immediate is whether the transaction took the write lock when it
+	// began.
+	immediate bool
+}
+
+// Commit commits the transaction. Inside a writer job it first checks the
+// state the job would publish, and rolls back when that state is invalid.
+func (t *Transaction) Commit() error {
+	defer t.ended()
+	return t.connection.commitChecked(t)
+}
+
+// Rollback undoes the transaction; after Commit it does nothing.
+func (t *Transaction) Rollback() error {
+	defer t.ended()
+	return t.Tx.Rollback()
+}
+
+func (t *Transaction) ended() {
+	if t.connection.open == t {
+		t.connection.open = nil
+	}
+}
 
 // Queryer is what a function that takes Rust's `&Connection` needs when it
 // only runs statements: *Connection, *Transaction and the store's readers
@@ -122,9 +152,31 @@ func openConnectionWith(path string, query string) (*Connection, error) {
 }
 
 // Exec runs one or more statements without results: rusqlite's execute and
-// execute_batch.
+// execute_batch. A statement outside a transaction commits itself, so in a
+// writer job it gets a transaction, whose Commit can check it first. Any
+// other statement runs as it is given: BEGIN, VACUUM and some pragmas fail,
+// or do nothing, inside a transaction.
 func (c *Connection) Exec(query string, args ...any) (sql.Result, error) {
-	return c.conn.ExecContext(context.Background(), query, args...)
+	if c.open != nil || c.observed == nil {
+		return c.conn.ExecContext(context.Background(), query, args...)
+	}
+	if c.observed.beginOutsideJobs() {
+		defer c.observed.endOutsideJobs()
+		return c.conn.ExecContext(context.Background(), query, args...)
+	}
+	transaction, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return nil, err
+	}
+	defer transaction.Rollback()
+	result, err := transaction.Exec(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	if err := transaction.Commit(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // Query runs a statement returning rows.
@@ -156,7 +208,12 @@ func (c *Connection) Begin() (*Transaction, error) {
 // BeginWith starts a transaction with behavior: rusqlite's
 // transaction_with_behavior.
 func (c *Connection) BeginWith(behavior TransactionBehavior) (*Transaction, error) {
-	return c.conn.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: behavior == TransactionDeferred})
+	transaction, err := c.conn.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: behavior == TransactionDeferred})
+	if err != nil {
+		return nil, err
+	}
+	c.open = &Transaction{Tx: transaction, connection: c, immediate: behavior == TransactionImmediate}
+	return c.open, nil
 }
 
 // SetTransactionBehavior is rusqlite's set_transaction_behavior: the
@@ -182,10 +239,10 @@ func (c *Connection) Close() error {
 // sqlite3_get_autocommit, so it asks SQLite: BEGIN fails inside a
 // transaction and is rolled back at once outside one.
 func (c *Connection) isAutocommit() bool {
-	if _, err := c.Exec("BEGIN"); err != nil {
+	if _, err := c.conn.ExecContext(context.Background(), "BEGIN"); err != nil {
 		return false
 	}
-	_, err := c.Exec("ROLLBACK")
+	_, err := c.conn.ExecContext(context.Background(), "ROLLBACK")
 	return err == nil
 }
 

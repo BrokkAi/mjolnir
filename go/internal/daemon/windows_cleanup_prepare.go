@@ -316,6 +316,90 @@ func prepareWindowsCleanupTree(ctx context.Context, sessionID string) error {
 	return prepareWindowsCleanupHosts(ctx, locators)
 }
 
+// prepareOrphanWindowsCleanupUnlessDraining prepares outside admission and
+// abandons the upload on a daemon handoff, which the recovery request then
+// reports as retryable.
+func prepareOrphanWindowsCleanupUnlessDraining(ctx context.Context, sessionID, targetID string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	drained, stop := watchDraining(ctx, true)
+	defer stop()
+	go func() {
+		select {
+		case <-drained:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if core.UpgradeIsDraining() {
+		return core.UpgradeHandoffWaitingRefusal()
+	}
+	err := prepareOrphanWindowsCleanup(ctx, sessionID, targetID)
+	if core.UpgradeIsDraining() {
+		return core.UpgradeHandoffWaitingRefusal()
+	}
+	return err
+}
+
+func prepareOrphanWindowsCleanup(ctx context.Context, sessionID, targetID string) error {
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		return err
+	}
+	template, ok := loaded.Config.Targets[targetID].(core.TargetTemplateSshBare)
+	if !ok || template.SSH.Os != core.SshHostOsWindows {
+		return nil
+	}
+	targetHost := func() core.TargetsTargetLocator {
+		ssh := core.SshTargetFromSshConnection(&template.SSH)
+		return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
+	}
+	executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+	scan, scanErr := loaded.ScanOrphanWorkersOnTarget(targetID, executor, true)
+	if scanErr != nil {
+		if !errors.Is(scanErr, targets.ErrWindowsHelperUnavailable) &&
+			!errors.Is(scanErr, workerstaging.ErrWindowsWorkerNeedsPreparation) {
+			return scanErr
+		}
+		// Discovery runs through the pinned helper, so publish it on the
+		// configured target host before looking for the orphan there.
+		if err := prepareWindowsCleanupHostsUsing(ctx, []core.TargetsTargetLocator{targetHost()}, executor); err != nil {
+			return err
+		}
+		scan, scanErr = loaded.ScanOrphanWorkersOnTarget(targetID, executor, true)
+		if scanErr != nil {
+			return scanErr
+		}
+	}
+	hosts := []core.TargetsTargetLocator{}
+	addHost := func(host *core.TargetsTargetLocator) {
+		for _, existing := range hosts {
+			if reflect.DeepEqual(existing, *host) {
+				return
+			}
+		}
+		hosts = append(hosts, *host)
+	}
+	for _, candidate := range scan.Candidates {
+		if candidate.SessionID != sessionID {
+			continue
+		}
+		backend, err := targets.RecordedBackendLocator(
+			candidate.Locator, candidate.SessionID, candidate.TargetTemplateID, nil, nil, &loaded.Config)
+		if err != nil {
+			slog.Warn("could not resolve the discovered orphan's Windows cleanup host", "session_id", sessionID, "error", err)
+			continue
+		}
+		if windows, ok := targets.WindowsTargetOf(&backend); ok && !windows.Local() {
+			addHost(&backend)
+		}
+	}
+	if len(hosts) == 0 {
+		return nil
+	}
+	return prepareWindowsCleanupHostsUsing(ctx, hosts, executor)
+}
+
 // Preparation is restartable and may wait for an upload or store lock. It
 // must not hold upgrade admission; cancellation stops its subprocesses.
 func prepareWindowsCleanupHosts(ctx context.Context, locators []core.TargetsTargetLocator) error {

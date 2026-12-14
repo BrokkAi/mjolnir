@@ -101,7 +101,7 @@ func renameWhenReleased(ctx context.Context, source, destination string) (holder
 	}
 	session, err := openRestartManagerSession(treeFiles(source))
 	if err != nil {
-		return fmt.Sprintf("could not ask Restart Manager which processes hold its files: %v", err), renameErr
+		return fmt.Sprintf("could not ask which processes hold its files: %v", err), renameErr
 	}
 	defer session.close()
 
@@ -112,7 +112,7 @@ func renameWhenReleased(ctx context.Context, source, destination string) (holder
 	for {
 		current, err := session.holders()
 		if err != nil {
-			return fmt.Sprintf("could not ask Restart Manager which processes hold its files: %v", err), renameErr
+			return fmt.Sprintf("could not ask which processes hold its files: %v", err), renameErr
 		}
 		if len(current) == 0 || holdersInclude(current, fileHolder.ours) {
 			// Nothing to wait for: an unseen handle, or this process's own.
@@ -171,19 +171,19 @@ func treeFiles(roots ...string) []string {
 func describeHolders(files []string) string {
 	session, err := openRestartManagerSession(files)
 	if err != nil {
-		return fmt.Sprintf("could not ask Restart Manager which processes hold its files: %v", err)
+		return fmt.Sprintf("could not ask which processes hold its files: %v", err)
 	}
 	defer session.close()
 	holders, err := session.holders()
 	if err != nil {
-		return fmt.Sprintf("could not ask Restart Manager which processes hold its files: %v", err)
+		return fmt.Sprintf("could not ask which processes hold its files: %v", err)
 	}
 	return holderSentence(holders)
 }
 
 func holderSentence(holders []fileHolder) string {
 	if len(holders) == 0 {
-		return "Restart Manager reports no process with a file of either tree open, so the handle is on a folder or is not a process's"
+		return "no process is reported with a file of either tree open, so the handle is on a folder or is not a process's"
 	}
 	return "files held open by " + joinHolders(holders)
 }
@@ -205,33 +205,41 @@ func holdersInclude(holders []fileHolder, match func(fileHolder) bool) bool {
 	return false
 }
 
-// restartManagerSession is a Restart Manager session with a fixed set of
-// files registered; each holders call asks who has them open now.
+// restartManagerSession asks who has any of a fixed set of files open; each
+// holders call asks about now. Restart Manager answers for the paths it can
+// take. It has no room for one of MAX_PATH or more, and refuses the whole set
+// it is given over one, so those are asked about one at a time.
 type restartManagerSession struct {
-	handle uint32
-	empty  bool
+	handle     uint32
+	registered bool
+	// long is the files Restart Manager cannot be given.
+	long []string
 }
 
 func openRestartManagerSession(files []string) (*restartManagerSession, error) {
-	if len(files) == 0 {
-		return &restartManagerSession{empty: true}, nil
-	}
-	var handle uint32
-	key := make([]uint16, rmSessionKeyLength)
-	if code, _, _ := procRmStartSession.Call(uintptr(unsafe.Pointer(&handle)), 0, uintptr(unsafe.Pointer(&key[0]))); code != 0 {
-		return nil, fmt.Errorf("RmStartSession: %w", windows.Errno(code))
-	}
-	session := &restartManagerSession{handle: handle}
+	session := &restartManagerSession{}
 	names := make([]*uint16, 0, len(files))
 	for _, file := range files {
-		name, err := windows.UTF16PtrFromString(file)
+		name, err := windows.UTF16FromString(file)
 		if err != nil {
-			session.close()
 			return nil, fmt.Errorf("file name %q: %w", file, err)
 		}
-		names = append(names, name)
+		// MAX_PATH counts the terminating NUL, as name does.
+		if len(name) > windows.MAX_PATH {
+			session.long = append(session.long, file)
+			continue
+		}
+		names = append(names, &name[0])
 	}
-	code, _, _ := procRmRegisterResources.Call(uintptr(handle), uintptr(len(names)), uintptr(unsafe.Pointer(&names[0])), 0, 0, 0, 0)
+	if len(names) == 0 {
+		return session, nil
+	}
+	key := make([]uint16, rmSessionKeyLength)
+	if code, _, _ := procRmStartSession.Call(uintptr(unsafe.Pointer(&session.handle)), 0, uintptr(unsafe.Pointer(&key[0]))); code != 0 {
+		return nil, fmt.Errorf("RmStartSession: %w", windows.Errno(code))
+	}
+	session.registered = true
+	code, _, _ := procRmRegisterResources.Call(uintptr(session.handle), uintptr(len(names)), uintptr(unsafe.Pointer(&names[0])), 0, 0, 0, 0)
 	runtime.KeepAlive(names)
 	if code != 0 {
 		session.close()
@@ -241,13 +249,32 @@ func openRestartManagerSession(files []string) (*restartManagerSession, error) {
 }
 
 func (s *restartManagerSession) close() {
-	if !s.empty {
+	if s.registered {
 		procRmEndSession.Call(uintptr(s.handle)) //nolint:errcheck // the session's end has nothing to report back
 	}
 }
 
 func (s *restartManagerSession) holders() ([]fileHolder, error) {
-	if s.empty {
+	holders, err := s.registeredHolders()
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range s.long {
+		pids, err := processesHolding(file)
+		if err != nil {
+			return nil, err
+		}
+		for _, pid := range pids {
+			if !holdersInclude(holders, func(known fileHolder) bool { return known.pid == pid }) {
+				holders = append(holders, fileHolder{name: processName(pid), pid: pid})
+			}
+		}
+	}
+	return holders, nil
+}
+
+func (s *restartManagerSession) registeredHolders() ([]fileHolder, error) {
+	if !s.registered {
 		return nil, nil
 	}
 	// The first call reports how many entries the list needs; a list that
@@ -282,4 +309,80 @@ func (s *restartManagerSession) holders() ([]fileHolder, error) {
 		})
 	}
 	return holders, nil
+}
+
+// fileProcessIDsUsingFileInformation is FileProcessIdsUsingFileInformation of
+// the FILE_INFORMATION_CLASS in ntifs.h.
+const fileProcessIDsUsingFileInformation = 47
+
+// processesHolding is the processes that have file open. Opening it with no
+// sharing finds out cheaply whether any does, and only then is the query that
+// names them made: it took about 20 ms a file when measured.
+func processesHolding(file string) ([]uint32, error) {
+	extended, err := core.ExtendedLengthPath(file)
+	if err != nil {
+		return nil, err
+	}
+	name, err := windows.UTF16PtrFromString(extended)
+	if err != nil {
+		return nil, fmt.Errorf("file name %q: %w", file, err)
+	}
+	alone, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	switch {
+	case err == nil:
+		return nil, windows.CloseHandle(alone)
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case !errors.Is(err, windows.ERROR_SHARING_VIOLATION):
+		return nil, fmt.Errorf("open %s: %w", file, err)
+	}
+	// Asking for attributes only is refused by nobody's sharing, and leaves
+	// this handle off the answer.
+	handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", file, err)
+	}
+	defer windows.CloseHandle(handle) //nolint:errcheck // opened only to ask about it
+	// FILE_PROCESS_IDS_USING_FILE_INFORMATION is a ULONG count and then the
+	// ids, each pointer-sized and so pointer-aligned.
+	answer := make([]uintptr, 8)
+	for {
+		var status windows.IO_STATUS_BLOCK
+		err := windows.NtQueryInformationFile(handle, &status, (*byte)(unsafe.Pointer(&answer[0])),
+			uint32(len(answer))*uint32(unsafe.Sizeof(answer[0])), fileProcessIDsUsingFileInformation)
+		if errors.Is(err, windows.STATUS_INFO_LENGTH_MISMATCH) {
+			answer = make([]uintptr, 2*len(answer))
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("ask who has %s open: %w", file, err)
+		}
+		pids := make([]uint32, *(*uint32)(unsafe.Pointer(&answer[0])))
+		for i := range pids {
+			pids[i] = uint32(answer[i+1])
+		}
+		return pids, nil
+	}
+}
+
+// processName is the name of pid's program, or a stand-in for a process this
+// one may not open, such as another user's.
+func processName(pid uint32) string {
+	const unknown = "unnamed process"
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return unknown
+	}
+	defer windows.CloseHandle(handle) //nolint:errcheck // opened only to ask about it
+	buffer := make([]uint16, windows.MAX_LONG_PATH)
+	size := uint32(len(buffer))
+	if err := windows.QueryFullProcessImageName(handle, 0, &buffer[0], &size); err != nil {
+		return unknown
+	}
+	return filepath.Base(windows.UTF16ToString(buffer[:size]))
 }

@@ -3520,7 +3520,7 @@ func setSessionContainerSettingsTo(path string, sessionID string, allocation cor
 	return tx.Commit()
 }
 
-func writeContainerSettings(tx *sql.Tx, sessionID string, allocation core.SessionResourceAllocation, mounts []core.AdditionalMount, updatedAt string) error {
+func writeContainerSettings(tx *Transaction, sessionID string, allocation core.SessionResourceAllocation, mounts []core.AdditionalMount, updatedAt string) error {
 	var encoded any
 	if allocation != nil {
 		value, err := databaseMarshalJSON(allocation)
@@ -3673,7 +3673,7 @@ func markSessionWorkerConnectedTo(path string, sessionID string, nativeSessionID
 	return &staged.String, nil
 }
 
-func markSessionWorkerConnectedWith(tx *sql.Tx, sessionID string, nativeSessionID *string, updatedAt string) error {
+func markSessionWorkerConnectedWith(tx *Transaction, sessionID string, nativeSessionID *string, updatedAt string) error {
 	if err := updateOneSession(tx, sessionID, `UPDATE sessions
          SET state = 'running', close_kind = NULL,
              native_session_id = coalesce(?2, native_session_id),
@@ -4015,7 +4015,7 @@ func deleteSessionInTx(tx *Transaction, sessionID string) error {
 }
 
 func deleteSessionRowsInTx(tx *Transaction, sessionID string) error {
-	if err := oraclePoolLossWith(tx, sessionID); err != nil {
+	if _, err := oraclePoolLossWith(tx, sessionID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM sessions WHERE session_id = ?1", sessionID); err != nil {

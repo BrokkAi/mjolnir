@@ -87,9 +87,12 @@
 @utility pr-safe {
   padding-right: env(safe-area-inset-right);
 }
-/* Keyboard height on browsers that do not resize the layout viewport. */
+/* Bottom docks: the larger of the keyboard height and the home-indicator
+   inset, since the keyboard covers the indicator. Use it alone on an element:
+   a second bottom padding such as pb-safe wins by source order. The env()
+   fallback keeps an unsupported inset from voiding the keyboard term. */
 @utility pb-keyboard {
-  padding-bottom: var(--mj-keyboard-inset, 0px);
+  padding-bottom: max(var(--mj-keyboard-inset, 0px), env(safe-area-inset-bottom, 0px));
 }
 
 html,
