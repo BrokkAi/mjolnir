@@ -361,7 +361,7 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 func restoreTargetPath(backend *core.TargetsTargetLocator, path string) string {
 	switch backend.Kind {
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
-		if !core.IsAbsoluteForSSH(backend.HostOS(), path) {
+		if !core.IsAbsoluteIncludingUNCForSSH(backend.HostOS(), path) {
 			return core.JoinForSSH(backend.HostOS(), "~", path)
 		}
 	default:
