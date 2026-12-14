@@ -1221,7 +1221,7 @@ func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.Comm
 			return core.ResolveSuspendBlockersResponse{}, err
 		}
 		result, err = func() (core.WorkerResolveBlockersResult, error) {
-			command, err := sessionruntime.ResolveSuspendBlockersStdinCommand(&backend, sessionID)
+			command, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, "hel", "resolve-suspend-blockers", false)
 			if err != nil {
 				return core.WorkerResolveBlockersResult{}, err
 			}
@@ -1240,7 +1240,7 @@ func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.Comm
 					return core.WorkerResolveBlockersResult{}, err
 				}
 				defer staging.Close()
-				command, err := sessionruntime.ResolveSuspendBlockersStdinCommandWithBinary(&backend, sessionID, staging.Name())
+				command, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, staging.Name(), "resolve-suspend-blockers", false)
 				if err != nil {
 					return core.WorkerResolveBlockersResult{}, err
 				}
@@ -1405,7 +1405,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 				return core.SuspendPreflight{}, nil, err
 			}
 			workerResult, err := func() (core.WorkerSuspendPreflightResult, error) {
-				command, err := sessionruntime.SuspendPreflightStdinCommand(&backend, sessionID)
+				command, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, "hel", "suspend-preflight", false)
 				if err != nil {
 					return core.WorkerSuspendPreflightResult{}, err
 				}
@@ -1429,7 +1429,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 							return core.WorkerSuspendPreflightResult{}, fmt.Errorf("stage current worker binary for suspend preflight: %w", err)
 						}
 						defer staging.Close()
-						stagedCommand, err := sessionruntime.SuspendPreflightStdinCommandWithBinary(&backend, sessionID, staging.Name())
+						stagedCommand, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, staging.Name(), "suspend-preflight", false)
 						if err != nil {
 							return core.WorkerSuspendPreflightResult{}, err
 						}

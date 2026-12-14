@@ -361,8 +361,8 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 func restoreTargetPath(backend *core.TargetsTargetLocator, path string) string {
 	switch backend.Kind {
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
-		if !strings.HasPrefix(path, "/") {
-			return "~/" + path
+		if !core.IsAbsoluteForSSH(backend.HostOS(), path) {
+			return core.JoinForSSH(backend.HostOS(), "~", path)
 		}
 	default:
 	}
@@ -672,7 +672,7 @@ func (c *Controller) runRestoreCommand(sessionID string, backend *core.TargetsTa
 	// precedes the restore. Both branches above install this
 	// build's worker first; an older one would read `-` as a
 	// file name.
-	command, err := sessionruntime.RestoreStdinCommand(backend, sessionID)
+	command, err := targets.OperationsFor(backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, "hel", "restore-checkpoint", true)
 	if err != nil {
 		return err
 	}

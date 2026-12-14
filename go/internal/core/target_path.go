@@ -215,7 +215,7 @@ func IsAbsoluteForSSH(os SshHostOs, path string) bool {
 	case SshHostOsPosix:
 		return IsAbsolute(path)
 	case SshHostOsWindows:
-		return IsWindowsAbsolute(path)
+		return windowsPathIsAbsolute(path)
 	}
 	panic("unclassified SSH host os " + string(os))
 }
