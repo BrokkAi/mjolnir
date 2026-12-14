@@ -383,3 +383,82 @@ func TestCheckpointHoldReplayedTextPrecedesEventThatEndsHold(t *testing.T) {
 		t.Fatalf("the held text is journaled at %d, after the restart at %d", text, restart)
 	}
 }
+
+func TestLiveSyncFieldsCapturesQueueAndActivePrompt(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+
+	// Empty idle state: queued_prompts round-trips as a non-nil empty slice so
+	// restore distinguishes an S-authoritative empty queue from a legacy mirror.
+	idleFields, err := relay.liveSyncFields()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedIdle, err := json.Marshal(idleFields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedIdle core.SyncWorkerFields
+	if err := json.Unmarshal(encodedIdle, &decodedIdle); err != nil {
+		t.Fatal(err)
+	}
+	if decodedIdle.QueuedPrompts == nil || len(*decodedIdle.QueuedPrompts) != 0 {
+		t.Fatalf("idle QueuedPrompts = %#v, want non-nil empty slice", decodedIdle.QueuedPrompts)
+	}
+	if decodedIdle.ActivePromptID != nil {
+		t.Fatalf("idle ActivePromptID = %v, want nil", decodedIdle.ActivePromptID)
+	}
+
+	// Active prompt with claimed mailbox context + queued prompt + queued config.
+	mailEvent := core.MailboxEvent{
+		Key:         "mail-1",
+		Source:      "peer",
+		CreatedAtMs: 1,
+		Body:        core.MailboxEventBodyOperatorAway{Request: "check this"},
+	}
+	submitRelay(relay, "deliver-mail-1", core.RelayCommandDeliverMailboxEvent{Event: mailEvent})
+	activeID := "active-prompt"
+	submitRelay(relay, activeID, core.RelayCommandPrompt{
+		Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "work"}}},
+	})
+	claimed, err := relay.ClaimPendingCommands(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 || claimed[0].CommandID != activeID {
+		t.Fatalf("claimed = %#v, want %q", claimed, activeID)
+	}
+	submitRelay(relay, "queued-prompt", core.RelayCommandPrompt{
+		Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "follow-up"}}},
+	})
+	submitRelay(relay, "queued-config", core.RelayCommandSetConfig{Key: "model", Value: "sonnet"})
+
+	busyFields, err := relay.liveSyncFields()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedBusy, err := json.Marshal(busyFields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedBusy core.SyncWorkerFields
+	if err := json.Unmarshal(encodedBusy, &decodedBusy); err != nil {
+		t.Fatal(err)
+	}
+	if decodedBusy.ActivePromptID == nil || *decodedBusy.ActivePromptID != activeID {
+		t.Fatalf("ActivePromptID = %v, want %q", decodedBusy.ActivePromptID, activeID)
+	}
+	if decodedBusy.QueuedPrompts == nil || len(*decodedBusy.QueuedPrompts) != 2 {
+		t.Fatalf("QueuedPrompts = %#v, want 2 entries", decodedBusy.QueuedPrompts)
+	}
+	if (*decodedBusy.QueuedPrompts)[0].CommandID != "queued-prompt" || len((*decodedBusy.QueuedPrompts)[0].Content) != 1 {
+		t.Fatalf("QueuedPrompts[0] = %#v", (*decodedBusy.QueuedPrompts)[0])
+	}
+	if (*decodedBusy.QueuedPrompts)[1].CommandID != "queued-config" ||
+		(*decodedBusy.QueuedPrompts)[1].Kind.Kind != core.CanonicalQueuedCommandKindSetConfig ||
+		len((*decodedBusy.QueuedPrompts)[1].Content) != 1 {
+		t.Fatalf("QueuedPrompts[1] = %#v", (*decodedBusy.QueuedPrompts)[1])
+	}
+	if _, ok := decodedBusy.Mailbox.Mailbox.PromptContexts[activeID]; !ok {
+		t.Fatalf("expected active prompt mailbox context in %#v", decodedBusy.Mailbox.Mailbox.PromptContexts)
+	}
+}

@@ -4512,6 +4512,12 @@ type SyncWorkerFields struct {
 	Mailbox              CheckpointMailboxRead     `json:"mailbox"`
 	NativeUseEvidence    *NativeSessionUseEvidence `json:"native_use_evidence"`
 	PendingPromptContext *string                   `json:"pending_prompt_context"`
+	// QueuedPrompts is the worker's queued commands captured atomically at
+	// Ordinal (S). Nil on legacy mirrors written before this field existed.
+	QueuedPrompts *[]CanonicalQueuedPrompt `json:"queued_prompts,omitempty"`
+	// ActivePromptID is the prompt currently executing on the worker at
+	// Ordinal (S), if any.
+	ActivePromptID *string `json:"active_prompt_id,omitempty"`
 }
 
 // UnmarshalJSON decodes as serde's derive does: ordinal and mailbox are
@@ -4525,6 +4531,8 @@ func (f *SyncWorkerFields) UnmarshalJSON(data []byte) error {
 		Mailbox              CheckpointMailboxRead     `json:"mailbox"`
 		NativeUseEvidence    *NativeSessionUseEvidence `json:"native_use_evidence"`
 		PendingPromptContext *string                   `json:"pending_prompt_context"`
+		QueuedPrompts        *[]CanonicalQueuedPrompt  `json:"queued_prompts"`
+		ActivePromptID       *string                   `json:"active_prompt_id"`
 	}
 	if err := SerdeDecodeStruct(data, &decoded, false); err != nil {
 		return err
@@ -4535,6 +4543,8 @@ func (f *SyncWorkerFields) UnmarshalJSON(data []byte) error {
 		Mailbox:              decoded.Mailbox,
 		NativeUseEvidence:    decoded.NativeUseEvidence,
 		PendingPromptContext: decoded.PendingPromptContext,
+		QueuedPrompts:        decoded.QueuedPrompts,
+		ActivePromptID:       decoded.ActivePromptID,
 	}
 	if decoded.AssessmentState != nil {
 		f.AssessmentState = *decoded.AssessmentState

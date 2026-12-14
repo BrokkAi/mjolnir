@@ -95,7 +95,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		return MirrorCanonical{}, errors.New("mirror session projection is missing")
 	}
 	projection := *loaded
-	priorSettled := priorMirrorSettlement(&projection)
+	priorSettled, settledCommandID := priorMirrorSettlement(&projection)
 	originalFrontier := projection.AppliedEventOrdinal
 	var interrupted bool
 	var observation core.RelayObservation
@@ -130,6 +130,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 			if active.SteeredInto != nil {
 				commandID = *active.SteeredInto
 			}
+			settledCommandID = commandID
 			reason := core.OutcomeReasonWorkerRestarted
 			observation = core.RelayObservationCommandInterrupted{
 				CommandID:      commandID,
@@ -195,9 +196,23 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		text := *fields.PendingPromptContext
 		canonical.PendingPromptContext = &text
 	}
+	// When the mirror carries the worker's own queue captured atomically at S,
+	// start the restored worker from S's queue and settle only S's active turn
+	// (if any). Mail accepted after S is re-offered from SQLite's outbox via
+	// MirrorMailboxSeed{Ordinal: S}. Legacy mirrors written without
+	// QueuedPrompts fall back to the projection's queue and settle only the
+	// active turn interrupted at F.
+	activeToSettle := settledCommandID
+	if fields.QueuedPrompts != nil {
+		canonical.QueuedPrompts = cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
+		activeToSettle = ""
+		if fields.ActivePromptID != nil {
+			activeToSettle = *fields.ActivePromptID
+		}
+	}
 	droppedWakes := restoreQueue(&canonical.QueuedPrompts, fields.Mailbox.WakePrompts)
 	seedMailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
-	reconcileMirrorMailbox(&seedMailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts)
+	reconcileMirrorMailbox(&seedMailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, activeToSettle)
 	droppedMailboxKeys := []string{}
 	if len(droppedWakes) != 0 {
 		deliveries, err := store.ProjectedMailboxDeliveries(sessionID)
@@ -251,9 +266,9 @@ func mirrorSettlementEvent(ordinal uint64, recordedAtMs int64, observation core.
 	return event, nil
 }
 
-func priorMirrorSettlement(projection *core.MaterializedSession) bool {
+func priorMirrorSettlement(projection *core.MaterializedSession) (bool, string) {
 	if projection.AppliedEventOrdinal == 0 || projection.LastActivityAtMs == nil {
-		return false
+		return false, ""
 	}
 	recordedAtMs := *projection.LastActivityAtMs
 	if projection.LastTurnOutcome != nil && projection.LastTurnOutcome.CompletedOrdinal == projection.AppliedEventOrdinal {
@@ -270,7 +285,7 @@ func priorMirrorSettlement(projection *core.MaterializedSession) bool {
 			},
 		)
 		if err == nil && candidate.Digest == projection.AppliedEventDigest {
-			return true
+			return true, projection.LastTurnOutcome.CommandID
 		}
 	}
 	candidate, err := mirrorSettlementEvent(
@@ -278,7 +293,16 @@ func priorMirrorSettlement(projection *core.MaterializedSession) bool {
 		recordedAtMs,
 		core.RelayObservationSessionRestarted{},
 	)
-	return err == nil && candidate.Digest == projection.AppliedEventDigest
+	return err == nil && candidate.Digest == projection.AppliedEventDigest, ""
+}
+
+func cloneCanonicalQueuedPrompts(prompts []core.CanonicalQueuedPrompt) []core.CanonicalQueuedPrompt {
+	cloned := make([]core.CanonicalQueuedPrompt, len(prompts))
+	for i := range prompts {
+		cloned[i] = prompts[i]
+		cloned[i].Content = slices.Clone(prompts[i].Content)
+	}
+	return cloned
 }
 
 func clampMirrorNotificationStack(stack *core.NotificationStack, frontier uint64) *core.NotificationStack {
@@ -323,61 +347,49 @@ func cloneCanonicalMailbox(mailbox core.CanonicalMailbox) core.CanonicalMailbox 
 	return cloned
 }
 
-// reconcileMirrorMailbox aligns per-command mailbox maps from an unquiesced
-// live-sync snapshot with the settled canonical queue. Any non-queued command
-// still holding Claimed, Steered, or FrozenPromptContexts is given the worker's
-// interrupted-without-continuation treatment (Claimed and Steered prepended to
-// Pending, FrozenPromptContexts prepended to PendingPromptContext) in sorted
-// key order, matching the at-least-once semantics already used for Pending at
-// S and outbox mail re-offer after S; all four per-command maps are then pruned
-// to queued prompts so canonical validation and the restored relay seed hold
-// per-command entries only for queued prompts. Publication catches the
-// projection up through S before publishing a mirror, so S <= F holds for
-// published mirrors and no unprojected steer from (F, S] can duplicate a still-
-// queued prompt.
-func reconcileMirrorMailbox(mailbox *core.CanonicalMailbox, pendingContext **string, queuedPrompts []core.CanonicalQueuedPrompt) {
+// reconcileMirrorMailbox aligns per-command mailbox maps with the restored
+// prompt queue. For the active turn interrupted by restore (activeCommandID,
+// if any and not queued), Claimed and Steered blocks move to the front of
+// QuotaInput.Pending, and PromptContexts followed by FrozenPromptContexts
+// (matching worker hidden-context order) prepend to PendingPromptContext so
+// claimed mailbox events whose keys are already in DeliveredEventKeys are not
+// silently lost. Every remaining non-queued key is then pruned so canonical
+// validation and the restored relay seed hold per-command entries only for
+// queued prompts and never replay completed turns.
+func reconcileMirrorMailbox(mailbox *core.CanonicalMailbox, pendingContext **string, queuedPrompts []core.CanonicalQueuedPrompt, activeCommandID string) {
 	queued := make(map[string]struct{}, len(queuedPrompts))
 	for i := range queuedPrompts {
 		if queuedPrompts[i].Kind.Kind != core.CanonicalQueuedCommandKindSetConfig {
 			queued[queuedPrompts[i].CommandID] = struct{}{}
 		}
 	}
-	nonQueued := map[string]struct{}{}
-	collect := func(commandID string) {
-		if _, stillQueued := queued[commandID]; !stillQueued {
-			nonQueued[commandID] = struct{}{}
-		}
-	}
-	for commandID := range mailbox.QuotaInput.Claimed {
-		collect(commandID)
-	}
-	for commandID := range mailbox.QuotaInput.Steered {
-		collect(commandID)
-	}
-	for commandID := range mailbox.QuotaInput.FrozenPromptContexts {
-		collect(commandID)
-	}
-	var retained []json.RawMessage
-	var frozenContexts []string
-	for _, commandID := range slices.Sorted(maps.Keys(nonQueued)) {
-		retained = append(retained, mailbox.QuotaInput.Claimed[commandID]...)
-		retained = append(retained, mailbox.QuotaInput.Steered[commandID]...)
-		if frozen, ok := mailbox.QuotaInput.FrozenPromptContexts[commandID]; ok {
-			frozenContexts = append(frozenContexts, frozen)
-		}
-	}
-	if len(retained) > 0 {
-		mailbox.QuotaInput.Pending = append(retained, mailbox.QuotaInput.Pending...)
-	}
-	for index := len(frozenContexts) - 1; index >= 0; index-- {
-		var pending *core.PendingPromptContext
-		if *pendingContext != nil {
-			pending = &core.PendingPromptContext{Text: **pendingContext}
-		}
-		core.PrependPendingPromptContext(&pending, frozenContexts[index])
-		if pending != nil {
-			text := pending.Text
-			*pendingContext = &text
+	if activeCommandID != "" {
+		if _, stillQueued := queued[activeCommandID]; !stillQueued {
+			var retained []json.RawMessage
+			retained = append(retained, mailbox.QuotaInput.Claimed[activeCommandID]...)
+			retained = append(retained, mailbox.QuotaInput.Steered[activeCommandID]...)
+			if len(retained) > 0 {
+				mailbox.QuotaInput.Pending = append(retained, mailbox.QuotaInput.Pending...)
+			}
+			// Prepend FrozenPromptContexts first, then PromptContexts, so the
+			// resulting order is [PromptContexts, FrozenPromptContexts, existing].
+			prependContext := func(text string) {
+				var pending *core.PendingPromptContext
+				if *pendingContext != nil {
+					pending = &core.PendingPromptContext{Text: **pendingContext}
+				}
+				core.PrependPendingPromptContext(&pending, text)
+				if pending != nil {
+					combined := pending.Text
+					*pendingContext = &combined
+				}
+			}
+			if frozen, ok := mailbox.QuotaInput.FrozenPromptContexts[activeCommandID]; ok {
+				prependContext(frozen)
+			}
+			if mailContext, ok := mailbox.PromptContexts[activeCommandID]; ok {
+				prependContext(mailContext)
+			}
 		}
 	}
 	pruneStringMap := func(values *map[string]string) {

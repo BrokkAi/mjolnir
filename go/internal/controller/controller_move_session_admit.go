@@ -436,16 +436,21 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 		return nil, nil, errors.New("Move generation has no worker fields")
 	}
 	fields := selection.MirrorFields
-	materialized, err := store.LoadSessionQueuedPrompts(id)
-	if err != nil {
-		return nil, nil, err
-	}
-	queued, err := transcript.CanonicalQueuedPromptsFromMaterialized(materialized)
-	if err != nil {
-		return nil, nil, err
+	var queued []core.CanonicalQueuedPrompt
+	if fields.QueuedPrompts != nil {
+		queued = cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
+	} else {
+		materialized, err := store.LoadSessionQueuedPrompts(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		queued, err = transcript.CanonicalQueuedPromptsFromMaterialized(materialized)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	restoreQueue(&queued, fields.Mailbox.WakePrompts)
-	mailbox := fields.Mailbox.Mailbox
+	mailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
 	return queued, &mailbox, nil
 }
 

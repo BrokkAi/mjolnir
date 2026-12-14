@@ -355,8 +355,13 @@ func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonic
 	build := projectionBuild
 	if build == nil {
 		var queue *[]core.MaterializedQueuedPrompt
-		if discardQueuedPrompts && !preserveMoveQueue {
-			queue = &[]core.MaterializedQueuedPrompt{}
+		if !preserveMoveQueue {
+			if discardQueuedPrompts {
+				queue = &[]core.MaterializedQueuedPrompt{}
+			} else if mirrorMailbox != nil {
+				prompts := transcript.MaterializedQueuedPromptsFromCanonical(canonicalSession.QueuedPrompts)
+				queue = &prompts
+			}
 		}
 		advanced, err := store.AdvanceProjectionGenerationIfFrontierWithMirror(
 			sessionID,
