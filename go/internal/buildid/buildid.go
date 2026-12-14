@@ -176,6 +176,10 @@ func WorkerBuildStamp(literal string) string {
 	return literal
 }
 
+// BuildChannel is MJ_BUILD_CHANNEL as stamped into this build: "release"
+// for a release build, empty otherwise.
+func BuildChannel() string { return buildChannel }
+
 // IsReleaseBuild reports whether this build was stamped as a release.
 func IsReleaseBuild() bool { return buildChannel == "release" }
 

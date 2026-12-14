@@ -21,7 +21,7 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 	}
 	root := t.TempDir()
 	config := core.DefaultConfig()
-	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	config.Targets["local"] = posixContainerTarget()
 	for _, id := range []string{"source", "nearly-empty", "peer"} {
 		home := filepath.Join(root, id)
 		if err := os.MkdirAll(home, 0700); err != nil {
@@ -29,18 +29,12 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 		}
 		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindClaude, home)
 	}
-	checkout := filepath.Join(root, "checkout")
-	if err := os.MkdirAll(checkout, 0700); err != nil {
-		t.Fatal(err)
-	}
 	session := runtimeTestSession("one", core.DefaultWorkspaceID, core.SessionStateParked)
 	session.HarnessKind = core.HarnessKindClaude
 	session.LastProfile = "source"
-	session.ProjectDirectory = &checkout
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot("one")}
+	session.Target = posixContainerPlacement("one")
 	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
-	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot("parent")}
-	parent.ProjectDirectory = &checkout
+	parent.Target = posixContainerPlacement("parent")
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)
 	}

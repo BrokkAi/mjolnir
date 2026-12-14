@@ -1679,7 +1679,7 @@ func canReceiveChildWork(state core.SessionState, stored *string, auto bool) boo
 // pruneChildMailboxAfterStateWith runs in the state transition transaction.
 func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) error {
 	if session.State == core.SessionStateLost || session.State == core.SessionStateError || session.State == core.SessionStateDestroyedWithDataLoss {
-		if err := oraclePoolLossWith(tx, session.ID); err != nil {
+		if _, err := oraclePoolLossWith(tx, session.ID); err != nil {
 			return err
 		}
 	}
@@ -1701,7 +1701,7 @@ func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) er
 			return err
 		}
 		if closeKind == nil || *closeKind != string(core.CloseKindSuspend) {
-			if err := oraclePoolLossWith(tx, session.ID); err != nil {
+			if _, err := oraclePoolLossWith(tx, session.ID); err != nil {
 				return err
 			}
 		}

@@ -1527,9 +1527,27 @@ func matchesCreateIntent(sessionID, operationID string) (bool, error) {
 	return false, nil
 }
 
+// joinStartupCreateRecovery waits for detached Windows create-recovery tasks
+// to finish, or for ctx to end.
+func (r *RuntimeState) joinStartupCreateRecovery(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		r.startupCreateRecovery.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Recover the bootstrap snapshot once, after startup admission is released.
 func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, operationID string, inputs createInputs, start recoveredCreateStarter) {
+	r.startupCreateRecovery.Add(1)
 	goLogged("recover Windows create", func() {
+		defer r.startupCreateRecovery.Done()
 		err := afterStartupWindowsCleanupRecovery(ctx, shutdown, func(recoveryCtx context.Context) error {
 			gate := r.sessionGate()
 			changed := gate.Subscribe()
@@ -1604,9 +1622,10 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 			if err != nil {
 				return err
 			}
-			started.destroyAdmission.Release()
-			started.result.Close()
-			return nil
+			defer started.destroyAdmission.Release()
+			defer started.result.Close()
+			_, err = runtimeStateWaitLifecycleResult(context.Background(), started.result)
+			return err
 		})
 		if err != nil && !errors.Is(err, context.Canceled) {
 			slog.Warn("could not settle interrupted create", "session_id", id, "error", err)

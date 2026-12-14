@@ -397,11 +397,11 @@ func ViewerSnapshotFromConfigRecords(
 			panic("viewer session has a valid checkout owner: " + err.Error())
 		}
 		configurationIssue, hasConfigurationIssue := session.ConfigurationIssueIn(checkout, config)
-		resumeRefusals := map[string]string{}
+		resumeRefusals := map[string]l10n.Message{}
 		var incompatibleIDs, compatibleIDs []string
 		for _, targetID := range targetIDs {
 			if _, err := client.ResumeCompatibilityWithCheckout(session, checkout, config, targetID); err != nil {
-				resumeRefusals[targetID] = err.Error()
+				resumeRefusals[targetID] = resumeRefusalWords(err)
 				incompatibleIDs = append(incompatibleIDs, targetID)
 			} else {
 				compatibleIDs = append(compatibleIDs, targetID)
@@ -730,6 +730,13 @@ func (s *ViewerSession) ApiActivity() core.ApiActivityState {
 // ViewerSession is one session in the public projection. Rust:
 // deny_unknown_fields. Members that are private to the daemon are
 // `#[serde(skip)]` (`json:"-"`).
+func resumeRefusalWords(err error) l10n.Message {
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusalWords(&refusal)
+	}
+	return l10n.Msg("%s", err.Error())
+}
+
 type ViewerSession struct {
 	Attention             core.SessionAttention       `json:"attention" serde:"default"`
 	UnreadFrontier        *uint64                     `json:"unread_frontier,omitempty" serde:"default"`
@@ -872,8 +879,8 @@ type ViewerSession struct {
 	// ResumeRefusals is the controller's reason for each id in
 	// IncompatibleResumeTargets. It names project paths and SSH hosts, so it
 	// is never serialized: only in-process validation reads it, to tell the
-	// caller why a resume or move was refused.
-	ResumeRefusals map[string]string `json:"-"`
+	// caller why a resume or move was refused, in the language of that caller.
+	ResumeRefusals map[string]l10n.Message `json:"-"`
 	// CompatibleResumeTargets are the target ids this session can resume on, so
 	// the browser never has to subtract one set from another to find out.
 	CompatibleResumeTargets []string `json:"compatible_resume_targets,omitempty" serde:"default"`
@@ -998,7 +1005,7 @@ func (s *ViewerSession) Equal(other *ViewerSession) bool {
 		s.SupportsOpenRequest == other.SupportsOpenRequest &&
 		s.RetainedTarget == other.RetainedTarget &&
 		reflect.DeepEqual(s.RelayState, other.RelayState) &&
-		maps.Equal(s.ResumeRefusals, other.ResumeRefusals) &&
+		reflect.DeepEqual(s.ResumeRefusals, other.ResumeRefusals) &&
 		reflect.DeepEqual(s.ExecutionEnforcement, other.ExecutionEnforcement)
 }
 

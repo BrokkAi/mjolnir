@@ -245,23 +245,23 @@ func conversionNotice(targetID string, checkout string, branch *string, retire *
 // The snapshot carries network provenance, so this archive is what lets the
 // destination clone a real remote and later checkpoint like any other
 // isolated session.
-func conversionCheckpoint(previousArchive string, snapshot checkpoint.RepositorySnapshot, output string) (metadata core.CheckpointMetadata, resultErr error) {
+func conversionCheckpoint(previousArchive string, snapshot checkpoint.RepositorySnapshot, output string) (metadata core.CheckpointMetadata, manifest core.ArchiveManifest, resultErr error) {
 	previous, err := checkpoint.VerifyArchiveStreaming(previousArchive)
 	if err != nil {
-		return core.CheckpointMetadata{}, fmt.Errorf("read checkpoint archive %s: %w", previousArchive, err)
+		return core.CheckpointMetadata{}, core.ArchiveManifest{}, fmt.Errorf("read checkpoint archive %s: %w", previousArchive, err)
 	}
 	// Native harness state and relay attachments travel byte for byte: a
 	// conversion replaces repository content and nothing else.
 	parent := filepath.Dir(output)
 	if output == "" || parent == output {
-		return core.CheckpointMetadata{}, errors.New("conversion checkpoint has no parent")
+		return core.CheckpointMetadata{}, core.ArchiveManifest{}, errors.New("conversion checkpoint has no parent")
 	}
 	if err := os.MkdirAll(parent, 0o777); err != nil {
-		return core.CheckpointMetadata{}, err
+		return core.CheckpointMetadata{}, core.ArchiveManifest{}, err
 	}
 	spool, err := os.MkdirTemp(parent, "conversion-native-")
 	if err != nil {
-		return core.CheckpointMetadata{}, err
+		return core.CheckpointMetadata{}, core.ArchiveManifest{}, err
 	}
 	defer func() {
 		// The spool lives next to the archive being written and is only
@@ -272,7 +272,7 @@ func conversionCheckpoint(previousArchive string, snapshot checkpoint.Repository
 	}()
 	payloadReader, err := checkpoint.CheckpointPayloadReaderOpen(previousArchive)
 	if err != nil {
-		return core.CheckpointMetadata{}, err
+		return core.CheckpointMetadata{}, core.ArchiveManifest{}, err
 	}
 	defer payloadReader.Close() //nolint:errcheck // read-only handle
 	var nativeArtifacts []core.NativeArtifact
@@ -284,15 +284,15 @@ func conversionCheckpoint(previousArchive string, snapshot checkpoint.Repository
 		path := filepath.Join(spool, strconv.Itoa(len(nativeArtifacts)))
 		file, err := os.Create(path)
 		if err != nil {
-			return core.CheckpointMetadata{}, err
+			return core.CheckpointMetadata{}, core.ArchiveManifest{}, err
 		}
 		copyErr := payloadReader.CopyPayload(descriptor, file)
 		closeErr := file.Close()
 		if copyErr != nil {
-			return core.CheckpointMetadata{}, copyErr
+			return core.CheckpointMetadata{}, core.ArchiveManifest{}, copyErr
 		}
 		if closeErr != nil {
-			return core.CheckpointMetadata{}, closeErr
+			return core.CheckpointMetadata{}, core.ArchiveManifest{}, closeErr
 		}
 		nativeArtifacts = append(nativeArtifacts, core.NativeArtifact{
 			RelativePath: descriptor.Role.RelativePath,
@@ -319,12 +319,12 @@ func conversionCheckpoint(previousArchive string, snapshot checkpoint.Repository
 		Repositories:     []checkpoint.RepositorySnapshot{snapshot},
 	})
 	if err != nil {
-		return core.CheckpointMetadata{}, fmt.Errorf("write the conversion archive %s: %w", output, err)
+		return core.CheckpointMetadata{}, core.ArchiveManifest{}, fmt.Errorf("write the conversion archive %s: %w", output, err)
 	}
 	return core.CheckpointMetadata{
 		ArchivePath:   output,
 		Sha256:        written.ArchiveSha256,
 		CreatedAt:     now(),
 		EventFrontier: eventFrontier,
-	}, nil
+	}, written.Manifest, nil
 }

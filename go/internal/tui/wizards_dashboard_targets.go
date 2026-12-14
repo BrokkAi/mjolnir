@@ -287,6 +287,9 @@ func (d *DashboardState) resumeTargetIncompatibility(sessionID string, targetID 
 		checkout = session.RecordCheckout()
 	}
 	if _, err := client.ResumeCompatibilityWithCheckout(session, checkout, d.config.Get(), targetID); err != nil {
+		if refusal, ok := core.RefusalOf(err); ok {
+			return refusal.MessageIn(l10n.Current()), true
+		}
 		return err.Error(), true
 	}
 	return "", false
