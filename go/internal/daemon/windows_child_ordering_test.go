@@ -22,6 +22,19 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// installWindowsOrderingSSH makes the shared-connection check behave like ssh
+// before dispatching the test-specific remote commands.
+func installWindowsOrderingSSH(t *testing.T, bin, script string) {
+	t.Helper()
+	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDirectory, Directory: core.ShortTempDir(t)})
+	t.Cleanup(func() { core.SetSSHConnectionSharingForTest(nil) })
+	script = strings.Replace(script, "#!/bin/sh\n", "#!/bin/sh\ncase \" $* \" in *\" -O check \"*) exit 0 ;; esac\n", 1)
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // releaseFakeSSH runs before the test directory is removed, including on failure.
 func releaseFakeSSH(t *testing.T, release, entered, exited, pidPath string) {
 	t.Helper()
@@ -76,10 +89,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -195,10 +205,7 @@ case "$*" in
  *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done; exit 255;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -316,10 +323,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -474,10 +478,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -576,10 +577,7 @@ func TestWindowsOwnedOrchestratorRefusedBeforeRegistration(t *testing.T) {
 : > "$MJ_ORCHESTRATOR_SSH_CALLED"
 exit 1
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
 	config := core.DefaultConfig()
 	config.Targets["win"] = win
@@ -645,10 +643,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -761,10 +756,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -896,10 +888,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -970,10 +959,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -1082,10 +1068,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -1200,10 +1183,7 @@ printf '%s' "$$" > "$MJ_CLOSE_RETRY_PID"
 : > "$MJ_CLOSE_RETRY_MARKER"
 exec sleep 60
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
 	config := core.DefaultConfig()
 	config.Targets["win"] = win
@@ -1326,10 +1306,7 @@ case "$*" in
  *) exit 1;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
 	config := core.DefaultConfig()
 	config.Targets["win"] = win
@@ -1391,10 +1368,7 @@ case "$*" in
  *) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -1492,10 +1466,7 @@ case "$*" in
  *) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -1618,10 +1589,7 @@ func TestWindowsWakeWithMissingPinnedWorkerGivesNeutralGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := "#!/bin/sh\nprintf 'MJOLNIR-SSH-SESSION-STARTED\\nAMD64\\n'\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsOrderingSSH(t, bin, script)
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
 		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Error: "no worker at daemon startup"},
 	}})
