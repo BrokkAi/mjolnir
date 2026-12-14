@@ -6,9 +6,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -897,5 +900,50 @@ func TestDaemonWaiterIgnoresShutdownSignalsAndRecordsANonzeroExit(t *testing.T) 
 	}
 	if exists(filepath.Join(data, "logs")) {
 		t.Fatal("the waiter opened a process log")
+	}
+}
+
+func TestStartClientCommandRetriesTextFileBusy(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "script.sh")
+	mustWrite(t, path, []byte("#!/bin/sh\nprintf '%s|%s|%s\\n' \"$1\" \"$TEST_ENV\" \"$PWD\"\n"), 0o755)
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Holding the executable open for writing makes exec answer ETXTBSY. The
+	// retry succeeds once the writer closes, as it does when another test's
+	// forked child finishes execing.
+	closed := make(chan struct{})
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		_ = writer.Close()
+		close(closed)
+	}()
+	var output bytes.Buffer
+	command := exec.Command(path, "argument")
+	command.Env = append(os.Environ(), "TEST_ENV=value")
+	command.Dir = directory
+	command.Stdout = &output
+	command.Stderr = &output
+	started, err := startClientCommand(command)
+	if err != nil {
+		t.Fatalf("start a busy executable: %v", err)
+	}
+	if err := started.Wait(); err != nil {
+		t.Fatalf("wait for the started command: %v (%s)", err, output.String())
+	}
+	<-closed
+	want := "argument|value|" + directory + "\n"
+	if output.String() != want {
+		t.Fatalf("output = %q, want %q", output.String(), want)
+	}
+
+	missing := exec.Command(filepath.Join(directory, "missing"))
+	if _, err := startClientCommand(missing); err == nil || errors.Is(err, syscall.ETXTBSY) {
+		t.Fatalf("missing executable error = %v, want a non-ETXTBSY error", err)
 	}
 }

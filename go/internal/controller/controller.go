@@ -995,7 +995,10 @@ func (c *Controller) backfillTargetRuntime() error {
 			// environment placement, which recorded the host it ran on.
 			environment, err := store.SessionEnvironment(session.ID)
 			if err != nil {
-				return err
+				// Without the record, today's template may name another host,
+				// so nothing is saved; the next start tries again.
+				slog.Warn("saved environment is unreadable, so target access is not backfilled", "session_id", session.ID, "error", err.Error())
+				continue
 			}
 			if environment != nil {
 				if environment.Placement.Runtime != nil {

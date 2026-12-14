@@ -166,8 +166,12 @@ type StandaloneSession struct {
 	historyExecute           HistoryExecutor
 	operatorPresenceRevision *uint64
 	historyActive            map[string]async.AbortHandle
-	guardianJobs             *async.JoinSet[core.GuardianReviewResult]
-	guardianActive           map[string]struct{}
+	// historyFailed holds request IDs whose history task panicked. They are
+	// not retried while the worker still lists them; once it drops a request,
+	// the marker is cleared so a later request with the same ID can run.
+	historyFailed  map[string]struct{}
+	guardianJobs   *async.JoinSet[core.GuardianReviewResult]
+	guardianActive map[string]struct{}
 	// lifetime is the context of what this connection starts (history and
 	// guardian jobs, the queue observer); Close cancels it.
 	lifetime       context.Context
@@ -365,6 +369,7 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 		liveSyncTrigger:      &attach,
 		historyJobs:          async.NewJoinSet[core.HistoryResult](),
 		historyActive:        map[string]async.AbortHandle{},
+		historyFailed:        map[string]struct{}{},
 		guardianJobs:         async.NewJoinSet[core.GuardianReviewResult](),
 		guardianActive:       map[string]struct{}{},
 		lifetime:             lifetime,
@@ -1146,18 +1151,24 @@ func (s *StandaloneSession) flushHistory(ctx context.Context) error {
 			// Aborted because the worker no longer lists the request.
 			continue
 		default:
-			slog.Warn("history task failed; pending requests will retry", "error", completed.Err.Error())
-			s.historyJobs.AbortAll()
-			for !s.historyJobs.IsEmpty() {
-				result, more := s.historyJobs.JoinNext(ctx)
-				if !more {
+			requestID := ""
+			for id, task := range s.historyActive {
+				if task.ID() == completed.ID {
+					requestID = id
+					delete(s.historyActive, id)
+					if s.historyFailed == nil {
+						s.historyFailed = map[string]struct{}{}
+					}
+					s.historyFailed[id] = struct{}{}
 					break
 				}
-				if result.Err != nil && !errors.Is(result.Err, async.ErrAborted) {
-					slog.Error("history task failed during cleanup", "error", result.Err.Error())
-				}
 			}
-			s.historyActive = map[string]async.AbortHandle{}
+			if requestID == "" {
+				slog.Warn("history task failed after its request was removed", "error", completed.Err.Error())
+				continue
+			}
+			slog.Error("history task failed",
+				"session_id", s.Materialized.SessionID, "request_id", requestID, "error", completed.Err.Error())
 		}
 	}
 }
@@ -1175,9 +1186,17 @@ func (s *StandaloneSession) applyHistory(ctx context.Context, pending []core.His
 			delete(s.historyActive, requestID)
 		}
 	}
+	for requestID := range s.historyFailed {
+		if _, keep := listed[requestID]; !keep {
+			delete(s.historyFailed, requestID)
+		}
+	}
 	for _, request := range pending {
 		if s.historyExecute == nil || len(s.historyActive) >= core.MaxPending {
 			break
+		}
+		if _, failed := s.historyFailed[request.RequestID]; failed {
+			continue
 		}
 		if _, active := s.historyActive[request.RequestID]; !active {
 			request := request

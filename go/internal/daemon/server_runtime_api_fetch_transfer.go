@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,21 +72,82 @@ func storeBaseArguments(session string) []string {
 	return []string{"store-fetch", "--session", session}
 }
 
-// fetchSourceForStore maps the Windows drive (such as C:) to the first POSIX
-// component. UNC sources remain unsupported by #2046. The original source
+// fetchSourceForStore maps a source path into an argument the destination's
+// worker store-fetch can turn into a unique location on its filesystem.
+// Windows-to-POSIX maps the Windows drive (such as C:) to the first POSIX
+// component; UNC sources remain unsupported by #2046. POSIX-to-Windows passes
+// through only conservatively Windows-safe lowercase components and digests
+// every other component, because a Windows volume treats / and \ alike, folds
+// case, and alters reserved or trailing-dot/space names. The original source
 // stays with the daemon; same-OS paths pass through unchanged.
 func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) (string, error) {
-	if sourceOS != core.SshHostOsWindows || destinationOS != core.SshHostOsPosix {
+	switch {
+	case sourceOS == core.SshHostOsWindows && destinationOS == core.SshHostOsPosix:
+		windowsPath := core.TextForSSH(core.SshHostOsWindows, source)
+		// A verbatim drive path names the same drive component; verbatim UNC and
+		// device namespaces do not pass the drive-root check below.
+		windowsPath = strings.TrimPrefix(windowsPath, `\\?\`)
+		if !core.IsAbsoluteForSSH(core.SshHostOsWindows, windowsPath) {
+			return "", fmt.Errorf("Windows fetch source is not a drive-rooted path: %s", source)
+		}
+		return strings.ReplaceAll(windowsPath, `\`, "/"), nil
+	case sourceOS == core.SshHostOsPosix && destinationOS == core.SshHostOsWindows:
+		parts := strings.Split(source, "/")
+		for index, part := range parts {
+			if part != "" {
+				parts[index] = windowsStoreFetchComponent(part)
+			}
+		}
+		return strings.Join(parts, "/"), nil
+	default:
 		return source, nil
 	}
-	windowsPath := core.TextForSSH(core.SshHostOsWindows, source)
-	// A verbatim drive path names the same drive component; verbatim UNC and
-	// device namespaces do not pass the drive-root check below.
-	windowsPath = strings.TrimPrefix(windowsPath, `\\?\`)
-	if !core.IsAbsoluteForSSH(core.SshHostOsWindows, windowsPath) {
-		return "", fmt.Errorf("Windows fetch source is not a drive-rooted path: %s", source)
+}
+
+const windowsStoreFetchDigestPrefix = "mj-fetch-"
+
+// windowsStoreFetchComponent keeps a component only when it is conservatively
+// safe on Windows and already lowercase; otherwise it replaces it with a
+// reserved prefix and the SHA-256 digest of the exact component.
+func windowsStoreFetchComponent(name string) string {
+	if windowsStoreFetchComponentSafe(name) {
+		return name
 	}
-	return strings.ReplaceAll(windowsPath, `\`, "/"), nil
+	digest := sha256.Sum256([]byte(name))
+	return windowsStoreFetchDigestPrefix + core.LowerHex(digest[:])
+}
+
+func windowsStoreFetchComponentSafe(name string) bool {
+	if name == "" || name == "." || name == ".." || len(name) > 251 || strings.HasPrefix(name, windowsStoreFetchDigestPrefix) {
+		return false
+	}
+	if name[0] == ' ' || name[len(name)-1] == ' ' || name[len(name)-1] == '.' {
+		return false
+	}
+	for index := 0; index < len(name); index++ {
+		character := name[index]
+		switch {
+		case 'a' <= character && character <= 'z',
+			'0' <= character && character <= '9',
+			character == '.', character == '_', character == '-', character == ' ':
+		default:
+			return false
+		}
+	}
+	stem := name
+	if dot := strings.IndexByte(stem, '.'); dot >= 0 {
+		stem = stem[:dot]
+	}
+	stem = strings.TrimRight(stem, " ")
+	switch stem {
+	case "con", "prn", "aux", "nul", "clock$":
+		return false
+	}
+	if len(stem) == 4 && (strings.HasPrefix(stem, "com") || strings.HasPrefix(stem, "lpt")) &&
+		'0' <= stem[3] && stem[3] <= '9' {
+		return false
+	}
+	return true
 }
 
 func restoreFetchSource(body []byte, source string) ([]byte, error) {
