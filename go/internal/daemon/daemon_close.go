@@ -589,7 +589,7 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 	}
 	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (invocation == suspendInvocationRecovery && !recoveryAutoSuspended)
 	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
-	if invocation != suspendInvocationParent && invocation != suspendInvocationWorkspace {
+	if invocation != suspendInvocationParent {
 		prepared, err = prepareWindowsSuspendTree(ctx, sessionID, cascadeOwned, &control, &windowsPreparationCache{})
 		if err != nil {
 			return startedLifecycle{}, err
@@ -742,14 +742,12 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	if loaded.State.Sessions.GetShared(sessionID) == nil {
 		return nil, errors.New("unknown session")
 	}
-	if invocation != suspendInvocationWorkspace {
-		cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (invocation == suspendInvocationRecovery && !recoveryAutoSuspended)
-		if err := checkSuspendPreparation(ctx, sessionID, cascadeOwned); err != nil {
-			if errors.Is(err, errWindowsCreateDestinationChanged) {
-				return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
-			}
-			return nil, err
+	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (invocation == suspendInvocationRecovery && !recoveryAutoSuspended)
+	if err := checkSuspendPreparation(ctx, sessionID, cascadeOwned); err != nil {
+		if errors.Is(err, errWindowsCreateDestinationChanged) {
+			return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
 		}
+		return nil, err
 	}
 	// Recheck the support decision against the admitted session snapshot.
 	if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
