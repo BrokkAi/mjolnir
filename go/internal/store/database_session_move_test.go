@@ -267,6 +267,12 @@ func TestMoveCancellationAndCloseIntentAreScopedToOneOperation(t *testing.T) {
 	}
 	dtTrue(t, saved.CancellationRequested)
 
+	// Hard-won: dc20d9a50: a loaded Move shared what its pointers reach with
+	// the committed cache, so an edit reached other readers before any save.
+	saved.RecoverySession.ID = "edited"
+	dtMust(LoadMoveOperations())[0].RecoverySession.ID = "edited"
+	dtEqual(t, dtMust(LoadMoveOperation(record.ID)).RecoverySession.ID, record.ID)
+
 	closing := record
 	closing.State = core.SessionStateClosing
 	dtOK(t, SaveSuspensionIntentWithOrigins(&closing, nil, &core.SuspendConsent{},
