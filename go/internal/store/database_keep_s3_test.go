@@ -3,16 +3,23 @@ package store
 import (
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestSessionKeepS3Schema(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	db := schemaTestWriter(t, path)
 	schemaTestExpectState(t, schemaTestState(t, db), 201, 193)
+	if got := schemaTestInt(t, db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ec2_keep_s3_bucket_setup'"); got != 1 {
+		t.Fatalf("fresh bucket setup table count = %d", got)
+	}
 	owner := session("keep-upgrade", "project")
 	schemaTestMust(t, SaveSessionTo(path, &owner))
 	schemaTestExec(t, db, "DROP TABLE session_keep_s3")
+	schemaTestExec(t, db, "DROP TABLE ec2_keep_s3_bucket_setup")
 	db.Close()
 	stampSchemaVersion(t, path, 200)
 	db = schemaTestWriter(t, path)
@@ -20,6 +27,9 @@ func TestSessionKeepS3Schema(t *testing.T) {
 	schemaTestExpectState(t, schemaTestState(t, db), 201, 193)
 	if got := schemaTestInt(t, db, "SELECT count(*) FROM sessions WHERE session_id=?", owner.ID); got != 1 {
 		t.Fatalf("existing session count = %d", got)
+	}
+	if got := schemaTestInt(t, db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ec2_keep_s3_bucket_setup'"); got != 1 {
+		t.Fatalf("bucket setup table count = %d", got)
 	}
 	if got := schemaTestInt(t, db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_keep_s3'"); got != 1 {
 		t.Fatalf("table count = %d", got)
@@ -83,5 +93,130 @@ func TestSessionKeepS3Persistence(t *testing.T) {
 	got, err = LoadSessionKeepS3(owner.ID)
 	if err != nil || got == nil || got.Account != "" || got.Bucket != "custom" || got.Manifest.Files == nil {
 		t.Fatalf("custom without account: %+v %v", got, err)
+	}
+}
+
+func TestKeepS3BucketSetup(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_KEEP_BUCKET_SETUP", "keep-bucket-setup", "TestKeepS3BucketSetup") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	found, err := HasPendingKeepS3BucketSetup("bucket")
+	if err != nil || found {
+		t.Fatalf("initial %v %v", found, err)
+	}
+	if err := MarkPendingKeepS3BucketSetup("bucket", 123); err != nil {
+		t.Fatal(err)
+	}
+	found, err = HasPendingKeepS3BucketSetup("bucket")
+	if err != nil || !found {
+		t.Fatalf("marked %v %v", found, err)
+	}
+	if err := ClearPendingKeepS3BucketSetup("bucket"); err != nil {
+		t.Fatal(err)
+	}
+	found, err = HasPendingKeepS3BucketSetup("bucket")
+	if err != nil || found {
+		t.Fatalf("cleared %v %v", found, err)
+	}
+}
+
+func TestSessionKeepS3Settlement(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_KEEP_SETTLE", "keep-settle", "TestSessionKeepS3Settlement") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, tc := range []struct {
+		name   string
+		retain bool
+		run    func(*core.SessionRecord) error
+	}{
+		{"closed stopped", false, func(s *core.SessionRecord) error { return SaveClosedSessionWithCloseKind(s, core.CloseKindSuspend) }},
+		{"suspended", false, func(s *core.SessionRecord) error { return SaveSuspendedSessionWithCloseKind(s, core.CloseKindSuspend) }},
+		{"already stopped", false, func(s *core.SessionRecord) error {
+			if err := SaveSession(s); err != nil {
+				return err
+			}
+			return SettleStoppedSuspend(s.ID)
+		}},
+		{"temporary", true, func(s *core.SessionRecord) error { return SaveTemporaryClose(s) }},
+		{"destroying", true, func(s *core.SessionRecord) error {
+			s.State = core.SessionStateDestroying
+			return SaveClosedSessionWithCloseKind(s, core.CloseKindSuspend)
+		}},
+		{"superseded", false, func(s *core.SessionRecord) error {
+			op := moveTestOperation(s)
+			if err := AcceptMoveOperation(&op, true); err != nil {
+				return err
+			}
+			op.Phase = core.MovePhaseCancelled
+			if err := SaveMoveOperation(&op); err != nil {
+				return err
+			}
+			return SettleSupersededMoveSourceWithCloseKind(s, nil, op.OperationID, true, core.CloseKindSuspend)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner := session("keep-"+strings.ReplaceAll(tc.name, " ", "-"), "project")
+			owner.State = core.SessionStateStopped
+			if err := SaveSession(&owner); err != nil {
+				t.Fatal(err)
+			}
+			if err := SaveSessionKeepS3(&SessionKeepS3Record{SessionID: owner.ID, Bucket: "bucket", Prefix: owner.ID + "/", Region: "region", Manifest: KeepS3Manifest{Files: []KeepS3ManifestFile{{Path: "a", SHA256: "sha"}}}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.run(&owner); err != nil {
+				t.Fatal(err)
+			}
+			record, err := LoadSessionKeepS3(owner.ID)
+			if err != nil || record == nil {
+				t.Fatalf("record %+v %v", record, err)
+			}
+			if tc.retain {
+				if len(record.Manifest.Files) != 1 || record.Manifest.PrunePending {
+					t.Fatalf("unexpected retirement %+v", record)
+				}
+			} else if len(record.Manifest.Files) != 0 || !record.Manifest.PrunePending {
+				t.Fatalf("not retired %+v", record)
+			}
+		})
+	}
+}
+
+func TestSessionKeepS3SettlementRollback(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_KEEP_SETTLE_ROLLBACK", "keep-settle-rollback", "TestSessionKeepS3SettlementRollback") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	owner := session("keep-rollback", "project")
+	owner.State = core.SessionStateRunning
+	if err := SaveSession(&owner); err != nil {
+		t.Fatal(err)
+	}
+	record := SessionKeepS3Record{SessionID: owner.ID, Bucket: "bucket", Prefix: "prefix/", Region: "region", Manifest: KeepS3Manifest{Files: []KeepS3ManifestFile{{Path: "a", SHA256: "hash"}}}}
+	if err := SaveSessionKeepS3(&record); err != nil {
+		t.Fatal(err)
+	}
+	_, err := submitDatabaseWrite("inject keep failure", func(c *Connection) (struct{}, error) {
+		_, err := c.Exec(`CREATE TRIGGER fail_keep_retirement BEFORE UPDATE ON session_keep_s3 BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+		return struct{}{}, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.State = core.SessionStateStopped
+	if err := SaveClosedSessionWithCloseKind(&owner, core.CloseKindSuspend); err == nil {
+		t.Fatal("expected rollback")
+	}
+	saved, err := LoadSessionRecord(owner.ID)
+	if err != nil || saved.State != core.SessionStateRunning {
+		t.Fatalf("session %+v %v", saved, err)
+	}
+	keep, err := LoadSessionKeepS3(owner.ID)
+	if err != nil || len(keep.Manifest.Files) != 1 || keep.Manifest.PrunePending {
+		t.Fatalf("keep %+v %v", keep, err)
 	}
 }

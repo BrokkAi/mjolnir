@@ -101,6 +101,34 @@ func ec2ClaimEIPConfig(cfg core.Config, target, key string) bool {
 	id, ok := cfg.TemplateMachineID(target)
 	return ok && id == core.MachineID(target)
 }
+func ec2ImdsTargetConfig(cfg core.Config, target, key string) bool {
+	if _, disabled := cfg.DisabledTargets[target]; disabled {
+		return false
+	}
+	machine, ok := cfg.Machines[core.MachineID(target)].(core.MachineSsh)
+	if !ok || machine.SSH.IdentityFile == nil || !core.HostPathEqual(*machine.SSH.IdentityFile, key) {
+		return false
+	}
+	var ssh core.SshConnection
+	switch template := cfg.Targets[target].(type) {
+	case core.TargetTemplateSshPodman:
+		ssh = template.SSH
+	case core.TargetTemplateSshNitro:
+		ssh = template.SSH
+	default:
+		return false
+	}
+	if ssh.IdentityFile == nil || !core.HostPathEqual(*ssh.IdentityFile, key) {
+		return false
+	}
+	id, ok := cfg.TemplateMachineID(target)
+	return ok && id == core.MachineID(target)
+}
+
+func ec2ImdsRecordEligible(rec *controller.Ec2Record) bool {
+	return rec != nil && rec.State == controller.Ec2RecordStateActive && rec.Spot && !rec.DestroyRequested && !rec.InstanceTerminated && rec.LaunchSpec != nil && (rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") || rec.LaunchSpec.Runtime == controller.Ec2Runtime("nitro")) && rec.InstanceID != nil
+}
+
 func ec2ClaimEIPActive(d ec2ClaimEIPDeps, target string) (*controller.Ec2Record, bool, error) {
 	cfg, err := core.ConfigLoadFrom(d.configPath)
 	if err != nil {

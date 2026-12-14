@@ -526,3 +526,38 @@ func TestKeepS3ScanSkippedNamesCountedOnceAcrossPages(t *testing.T) {
 		t.Fatalf("second page %+v %v %d %d %v", files, truncated, symlinks, invalid, err)
 	}
 }
+
+func TestKeepS3ScanSkipsInvalidUTF8AcrossPages(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a.txt", "bad\x80", "bad\x81", "good.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var names []string
+	var invalid uint64
+	after := ""
+	for {
+		files, truncated, _, skipped, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		invalid += skipped
+		for _, file := range files {
+			if file.Path <= after {
+				t.Fatal("cursor did not advance")
+			}
+			names = append(names, file.Path)
+			after = file.Path
+		}
+		if !truncated {
+			break
+		}
+	}
+	if strings.Join(names, ",") != "a.txt,good.txt" || invalid != 2 {
+		t.Fatalf("files %v skipped %d", names, invalid)
+	}
+	if _, err := keepS3Upload(t.Context(), dir, []core.KeepS3UploadItem{{Path: "bad\x80", URL: "https://example.com"}}); err == nil {
+		t.Fatal("accepted invalid UTF-8 upload")
+	}
+}

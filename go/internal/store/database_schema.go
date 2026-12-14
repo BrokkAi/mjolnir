@@ -6185,6 +6185,7 @@ PRAGMA user_version=%[1]d;`, acceptedCommandsRevision))
     manifest_json TEXT NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ec2_keep_s3_bucket_setup (bucket_key TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL);
 INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
 PRAGMA user_version=%[1]d;`, sessionKeepS3Revision))
 			if err != nil {

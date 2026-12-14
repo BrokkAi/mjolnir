@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 type KeepS3RestoreFile struct {
@@ -61,7 +62,7 @@ func RestoreKeepS3(ctx context.Context, spec *KeepS3RestoreSpec, httpClient *htt
 	}
 	paths := make(map[string]bool, len(spec.Files))
 	for _, file := range spec.Files {
-		if file.Path == "" || strings.ContainsAny(file.Path, "\\\x00") || path.IsAbs(file.Path) || filepath.IsAbs(file.Path) || filepath.VolumeName(file.Path) != "" {
+		if !utf8.ValidString(file.Path) || file.Path == "" || strings.ContainsAny(file.Path, "\\\x00") || path.IsAbs(file.Path) || filepath.IsAbs(file.Path) || filepath.VolumeName(file.Path) != "" {
 			return errors.New("invalid keep restore path")
 		}
 		for _, part := range strings.Split(file.Path, "/") {

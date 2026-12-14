@@ -86,11 +86,11 @@ func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
 			return
 		}
 		identity := filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")
-		if !ec2ClaimEIPConfig(cfg, name, identity) {
+		if !ec2ImdsTargetConfig(cfg, name, identity) {
 			continue
 		}
 		rec, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
-		if err == nil && (!found || rec.State != controller.Ec2RecordStateActive || !rec.Spot || rec.DestroyRequested || rec.InstanceTerminated || rec.LaunchSpec == nil || rec.LaunchSpec.Runtime != controller.Ec2Runtime("podman") || rec.InstanceID == nil) {
+		if err == nil && (!found || !ec2ImdsRecordEligible(rec)) {
 			continue
 		}
 		row, err := store.LoadEc2HostReplacement(name)
@@ -113,7 +113,7 @@ func (s *ec2ReplacementService) imdsAutoReplace(name, op string) bool {
 		slog.Warn("EC2 Spot watcher could not check automatic replacement", "target_id", name, "operation", op, "error", err)
 		return false
 	}
-	return found && record.AutoReplace
+	return found && record.AutoReplace && record.LaunchSpec != nil && record.LaunchSpec.Runtime == controller.Ec2Runtime("podman")
 }
 
 func (s *ec2ReplacementService) wakeImdsReplacement(name, op string) {
@@ -139,14 +139,14 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 		return empty, nil, false, fmt.Errorf("stat configuration: %w", err)
 	}
 	identity := filepath.Join(s.cfg.recordsRoot, op, "id_ed25519")
-	if !ec2ClaimEIPConfig(cfg, name, identity) {
+	if !ec2ImdsTargetConfig(cfg, name, identity) {
 		return empty, nil, false, nil
 	}
 	rec, found, err := controller.LoadEc2Record(s.cfg.recordsRoot, op)
 	if err != nil {
 		return empty, nil, false, fmt.Errorf("read EC2 record %s: %w", op, err)
 	}
-	if !found || rec.State != controller.Ec2RecordStateActive || !rec.Spot || rec.DestroyRequested || rec.InstanceTerminated || rec.LaunchSpec == nil || rec.LaunchSpec.Runtime != controller.Ec2Runtime("podman") || rec.InstanceID == nil {
+	if !found || !ec2ImdsRecordEligible(rec) {
 		return empty, nil, false, nil
 	}
 	s.mu.Lock()
@@ -175,7 +175,7 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 		if session.State == core.SessionStateRunning {
 			active = true
 			sessions = append(sessions, session.ID)
-		} else if session.State == core.SessionStateDisconnected && rec.AutoReplace {
+		} else if session.State == core.SessionStateDisconnected && rec.AutoReplace && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") {
 			active = true
 		}
 	}

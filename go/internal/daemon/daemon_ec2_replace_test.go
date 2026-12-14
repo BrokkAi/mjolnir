@@ -24,7 +24,7 @@ func TestEc2ReplacementUnreachableActorAndSpotHintTrigger(t *testing.T) {
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
 	r := testRuntimeState(t)
 	operation := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	record := controller.Ec2Record{Operation: operation, Target: "spot", Spot: true, AutoReplace: true, State: controller.Ec2RecordStateActive}
+	record := controller.Ec2Record{Operation: operation, Target: "spot", Spot: true, AutoReplace: true, State: controller.Ec2RecordStateActive, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman"}}
 	if err := record.Save(core.Ec2RecordsDir()); err != nil {
 		t.Fatal(err)
 	}

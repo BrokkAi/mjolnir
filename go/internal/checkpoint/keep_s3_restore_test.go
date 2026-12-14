@@ -65,6 +65,7 @@ func TestRestoreKeepS3(t *testing.T) {
 		alter func(*KeepS3RestoreSpec)
 	}{
 		{"hash", func(s *KeepS3RestoreSpec) { s.Files[0].SHA256 = strings.Repeat("0", 64) }}, {"short", func(s *KeepS3RestoreSpec) { s.Files[0].Size++ }}, {"long", func(s *KeepS3RestoreSpec) { s.Files[0].Size-- }}, {"http", func(s *KeepS3RestoreSpec) { s.Files[0].URL = server.URL + "/bad?secret=presigned" }}, {"not found", func(s *KeepS3RestoreSpec) { s.Files[0].URL = server.URL + "/missing?secret=presigned" }},
+		{"invalid UTF-8", func(s *KeepS3RestoreSpec) { s.Files[0].Path = "bad\x80" }},
 		{"backslash", func(s *KeepS3RestoreSpec) { s.Files[0].Path = `a\b` }},
 		{"traversal", func(s *KeepS3RestoreSpec) { s.Files[0].Path = "../escape" }}, {"absolute", func(s *KeepS3RestoreSpec) { s.Files[0].Path = "/escape" }}, {"duplicate", func(s *KeepS3RestoreSpec) { s.Files = append(s.Files, s.Files[0]) }}, {"collision", func(s *KeepS3RestoreSpec) { s.Files = append(s.Files, file("a/b", "/empty", "")) }}}
 	for _, tc := range cases {

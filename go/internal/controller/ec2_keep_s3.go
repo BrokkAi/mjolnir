@@ -55,7 +55,8 @@ var ec2KeepS3Hooks = struct {
 var ec2KeepS3DefaultBuckets = struct {
 	sync.Mutex
 	verified map[ec2KeepS3BucketKey]struct{}
-}{verified: map[ec2KeepS3BucketKey]struct{}{}}
+	inflight map[ec2KeepS3BucketKey]chan struct{}
+}{verified: map[ec2KeepS3BucketKey]struct{}{}, inflight: map[ec2KeepS3BucketKey]chan struct{}{}}
 
 var ec2KeepS3BucketRegions = struct {
 	sync.Mutex
@@ -271,9 +272,22 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 			files = append(files, makeFile(file, previousBlobs[file.SHA256]))
 		}
 		slices.SortFunc(files, func(a, b store.KeepS3ManifestFile) int { return strings.Compare(a.Path, b.Path) })
+		metadataChanged := saved.Account != policy.ExpectedAccount || saved.IsDefaultBucket != policy.IsDefaultBucket || (saved.AwsProfile == nil) != (policy.AwsProfile == nil)
+		if saved.AwsProfile != nil && policy.AwsProfile != nil && *saved.AwsProfile != *policy.AwsProfile {
+			metadataChanged = true
+		}
+		if metadataChanged {
+			saved.Account = policy.ExpectedAccount
+			saved.IsDefaultBucket = policy.IsDefaultBucket
+			saved.AwsProfile = nil
+			if policy.AwsProfile != nil {
+				profile := *policy.AwsProfile
+				saved.AwsProfile = &profile
+			}
+		}
 		executor := ec2KeepS3Executor(nil)
 		var cleanupErr error
-		if slices.Equal(files, saved.Manifest.Files) {
+		if slices.Equal(files, saved.Manifest.Files) && !metadataChanged {
 			if saved.Manifest.PrunePending || len(saved.Manifest.PendingCleanup) > 0 {
 				live := map[string]bool{}
 				for _, file := range files {
@@ -660,8 +674,43 @@ func abortKeepS3Upload(s3 *core.S3Client, bucket string, upload *ec2KeepS3Active
 	}
 }
 
+func lockDefaultKeepBucket(ctx context.Context, key ec2KeepS3BucketKey) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ec2KeepS3DefaultBuckets.Lock()
+		if wait := ec2KeepS3DefaultBuckets.inflight[key]; wait != nil {
+			ec2KeepS3DefaultBuckets.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-wait:
+				continue
+			}
+		}
+		if ec2KeepS3DefaultBuckets.inflight == nil {
+			ec2KeepS3DefaultBuckets.inflight = map[ec2KeepS3BucketKey]chan struct{}{}
+		}
+		done := make(chan struct{})
+		ec2KeepS3DefaultBuckets.inflight[key] = done
+		ec2KeepS3DefaultBuckets.Unlock()
+		return func() {
+			ec2KeepS3DefaultBuckets.Lock()
+			delete(ec2KeepS3DefaultBuckets.inflight, key)
+			close(done)
+			ec2KeepS3DefaultBuckets.Unlock()
+		}, nil
+	}
+}
+
 func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core.Ec2KeepS3Policy) error {
 	key := ec2KeepS3BucketKey{endpoint: s3.Endpoint, account: policy.ExpectedAccount, region: policy.Region, bucket: policy.Bucket}
+	unlock, err := lockDefaultKeepBucket(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	ec2KeepS3DefaultBuckets.Lock()
 	_, cached := ec2KeepS3DefaultBuckets.verified[key]
 	ec2KeepS3DefaultBuckets.Unlock()
@@ -673,24 +722,53 @@ func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core
 		ec2KeepS3DefaultBuckets.verified[key] = struct{}{}
 		ec2KeepS3DefaultBuckets.Unlock()
 	}
-	if err := s3.HeadBucket(ctx, policy.Bucket); err == nil {
-		cache()
-		return nil
-	} else if !isMissingKeepS3Bucket(err) {
+	encoded, err := json.Marshal([4]string{s3.Endpoint, policy.ExpectedAccount, policy.Region, policy.Bucket})
+	if err != nil {
 		return err
 	}
-	if err := s3.CreateBucket(ctx, policy.Bucket); err != nil {
-		var s3Err *core.S3Error
-		if errors.As(err, &s3Err) && s3Err.Code == "BucketAlreadyExists" {
-			return errors.New("the default EC2 keep S3 bucket name belongs to another AWS account; set keep_bucket = \"s3://<your-bucket>\" on the target")
-		}
-		if errors.As(err, &s3Err) && s3Err.Code == "BucketAlreadyOwnedByYou" {
+	setupKey := string(encoded)
+	pending, err := store.HasPendingKeepS3BucketSetup(setupKey)
+	if err != nil {
+		return err
+	}
+	headErr := s3.HeadBucket(ctx, policy.Bucket)
+	if headErr == nil {
+		if !pending {
 			cache()
 			return nil
 		}
-		return err
+	} else if !isMissingKeepS3Bucket(headErr) {
+		return headErr
+	} else {
+		if !pending {
+			if err := store.MarkPendingKeepS3BucketSetup(setupKey, ec2KeepS3Now().UnixMilli()); err != nil {
+				return err
+			}
+		}
+		if createErr := s3.CreateBucket(ctx, policy.Bucket); createErr != nil {
+			var s3Err *core.S3Error
+			if errors.As(createErr, &s3Err) && s3Err.Code == "BucketAlreadyExists" {
+				_ = store.ClearPendingKeepS3BucketSetup(setupKey)
+				return errors.New("the default EC2 keep S3 bucket name belongs to another AWS account; set keep_bucket = \"s3://<your-bucket>\" on the target")
+			}
+			if errors.As(createErr, &s3Err) && s3Err.Code == "BucketAlreadyOwnedByYou" {
+				if !pending {
+					if err := store.ClearPendingKeepS3BucketSetup(setupKey); err != nil {
+						return err
+					}
+					cache()
+					return nil
+				}
+			} else {
+				if errors.As(createErr, &s3Err) && s3Err.Status >= 400 && s3Err.Status < 500 {
+					if err := store.ClearPendingKeepS3BucketSetup(setupKey); err != nil {
+						return errors.Join(createErr, err)
+					}
+				}
+				return createErr
+			}
+		}
 	}
-
 	if err := s3.PutPublicAccessBlock(ctx, policy.Bucket); err != nil {
 		return err
 	}
@@ -701,6 +779,9 @@ func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core
 		return err
 	}
 	if err := s3.PutBucketTagging(ctx, policy.Bucket, map[string]string{"mjolnir:managed": "true", "mjolnir:purpose": "keep"}); err != nil {
+		return err
+	}
+	if err := store.ClearPendingKeepS3BucketSetup(setupKey); err != nil {
 		return err
 	}
 	cache()
@@ -911,7 +992,7 @@ func pruneKeepS3Destination(ctx context.Context, dest store.KeepS3Destination, k
 		return err
 	}
 	for _, upload := range uploads {
-		if remove(upload.Key) {
+		if _, owned := keepS3OwnedBlobHash(dest.Prefix, upload.Key); owned {
 			if err := s3.AbortMultipartUpload(ctx, dest.Bucket, upload.Key, upload.UploadID); err != nil && !isMissingKeepS3Bucket(err) {
 				return err
 			}

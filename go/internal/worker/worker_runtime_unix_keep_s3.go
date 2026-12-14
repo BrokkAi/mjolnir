@@ -24,13 +24,14 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/unix"
 )
 
 func keepS3ValidPath(p string) bool {
-	return p != "" && p != "." && path.Clean(p) == p && !strings.HasPrefix(p, "/") && !strings.Contains(p, "\\") && !strings.ContainsRune(p, 0) && p != ".." && !strings.HasPrefix(p, "../")
+	return utf8.ValidString(p) && p != "" && p != "." && path.Clean(p) == p && !strings.HasPrefix(p, "/") && !strings.Contains(p, "\\") && !strings.ContainsRune(p, 0) && p != ".." && !strings.HasPrefix(p, "../")
 }
 
 // Open each component relative to a directory descriptor, never following a

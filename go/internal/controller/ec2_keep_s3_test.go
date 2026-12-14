@@ -58,22 +58,27 @@ type fakeKeepS3Bucket struct {
 }
 
 type fakeKeepS3Server struct {
-	mu              sync.Mutex
-	server          *httptest.Server
-	buckets         map[string]*fakeKeepS3Bucket
-	calls           map[string]int
-	authFailures    int
-	head404         bool
-	createResult    string
-	list500         bool
-	delete500       bool
-	lastDelete      string
-	versionDenied   bool
-	versionsDenied  bool
-	download500     map[string]bool
-	corruptDownload map[string]bool
-	nextUpload      int
-	region          string
+	mu               sync.Mutex
+	server           *httptest.Server
+	buckets          map[string]*fakeKeepS3Bucket
+	calls            map[string]int
+	authFailures     int
+	head404          bool
+	createResult     string
+	createCalls      int
+	setupWrites      int
+	lifecycleFail    bool
+	lifecycleStarted chan struct{}
+	lifecycleRelease chan struct{}
+	list500          bool
+	delete500        bool
+	lastDelete       string
+	versionDenied    bool
+	versionsDenied   bool
+	download500      map[string]bool
+	corruptDownload  map[string]bool
+	nextUpload       int
+	region           string
 }
 
 func newFakeKeepS3Server(t *testing.T) *fakeKeepS3Server {
@@ -206,6 +211,10 @@ func (f *fakeKeepS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bucketName, key := fakeKeepS3Path(r)
+	if r.Method == http.MethodPut && r.URL.Query().Has("lifecycle") && f.lifecycleStarted != nil {
+		close(f.lifecycleStarted)
+		<-f.lifecycleRelease
+	}
 	operation := r.Method + " " + key
 	f.mu.Lock()
 	f.calls[operation]++
@@ -345,6 +354,11 @@ func (f *fakeKeepS3Server) serveBucket(w http.ResponseWriter, r *http.Request, n
 			return
 		}
 	case r.Method == http.MethodPut && len(query) == 0:
+		f.createCalls++
+		if f.createResult == "denied" {
+			fakeKeepS3Error(w, http.StatusForbidden, "AccessDenied")
+			return
+		}
 		if f.createResult == "exists" {
 			fakeKeepS3Error(w, http.StatusConflict, "BucketAlreadyExists")
 			return
@@ -359,12 +373,20 @@ func (f *fakeKeepS3Server) serveBucket(w http.ResponseWriter, r *http.Request, n
 		}
 		f.buckets[name] = &fakeKeepS3Bucket{objects: map[string][]byte{}, etags: map[string]string{}, uploads: map[string]*fakeKeepS3Upload{}}
 	case r.Method == http.MethodPut && query.Has("publicAccessBlock"):
+		f.setupWrites++
 		bucket.publicAccessBlock = string(body)
 	case r.Method == http.MethodPut && query.Has("encryption"):
+		f.setupWrites++
 		bucket.encryption = string(body)
 	case r.Method == http.MethodPut && query.Has("lifecycle"):
+		f.setupWrites++
+		if f.lifecycleFail {
+			fakeKeepS3Error(w, http.StatusInternalServerError, "InternalError")
+			return
+		}
 		bucket.lifecycle = string(body)
 	case r.Method == http.MethodPut && query.Has("tagging"):
+		f.setupWrites++
 		bucket.tagging = string(body)
 	case r.Method == http.MethodGet && query.Has("versioning"):
 		if f.versionDenied {
@@ -2180,5 +2202,314 @@ func TestEc2KeepS3CleanAdditionAvoidsPruneListings(t *testing.T) {
 	saved, err := store.LoadSessionKeepS3(f.session.ID)
 	if err != nil || saved == nil || saved.Manifest.PrunePending {
 		t.Fatalf("prune pending %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3StoppedCommitSurvivesCrashBeforeCleanup(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["a"] = []byte("data")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	stopped := f.session
+	stopped.State = core.SessionStateStopped
+	if err := store.SaveClosedSessionWithCloseKind(&stopped, core.CloseKindSuspend); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.LoadSessionKeepS3(stopped.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 0 || !saved.Manifest.PrunePending {
+		t.Fatalf("retired %+v %v", saved, err)
+	}
+	exports := f.credentialExports
+	if err := f.controller.RestoreSessionKeepFromS3(t.Context(), stopped.ID, &f.locator, filepath.Join(t.TempDir(), "keep"), nil); err != nil || f.credentialExports != exports {
+		t.Fatal("discarded snapshot restored")
+	}
+	if err := f.controller.DeleteSessionKeepFromS3(t.Context(), stopped.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+		t.Fatal("cleanup left blobs")
+	}
+}
+
+func TestEc2KeepS3RetiredMoveRecoveryFinishesCleanup(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			f.relay.data["a"] = []byte("data")
+			if err := f.sync(t); err != nil {
+				t.Fatal(err)
+			}
+			dest := f.session
+			dest.TargetTemplateID = "local"
+			dest.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), dest.ID)}
+			runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+			dest.TargetRuntime = &runtime
+			f.controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
+			f.controller.State = core.NewStateState()
+			f.controller.State.Sessions.Insert(dest.ID, dest)
+			f.fake.list500 = fail
+			op := core.MoveOperation{Phase: core.MovePhaseSourceRetired, Selection: core.MoveSelection{SessionID: dest.ID}}
+			if err := f.controller.retireMoveSourceIfNeeded(t.Context(), &op, core.ProcessExecutor{}); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := store.LoadSessionKeepS3(dest.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fail {
+				if saved == nil || len(saved.Manifest.Files) != 0 {
+					t.Fatalf("record %+v", saved)
+				}
+				f.fake.list500 = false
+				if err := f.controller.DeleteSessionKeepFromS3(t.Context(), dest.ID, nil); err != nil {
+					t.Fatal(err)
+				}
+			} else if saved != nil {
+				t.Fatalf("record %+v", saved)
+			}
+			if len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+				t.Fatal("cleanup left blobs")
+			}
+		})
+	}
+}
+
+func TestEc2KeepS3BucketSetupRetriesAfterRestart(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.fake.lifecycleFail = true
+	f.relay.data["a"] = []byte("data")
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected setup failure")
+	}
+	policy, _, err := f.controller.resolveSessionKeepS3Policy(f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := json.Marshal([4]string{f.fake.server.URL, policy.ExpectedAccount, policy.Region, policy.Bucket})
+	pending, err := store.HasPendingKeepS3BucketSetup(string(key))
+	if err != nil || !pending {
+		t.Fatalf("pending=%v %v", pending, err)
+	}
+	f.fake.lifecycleFail = false
+	ec2KeepS3DefaultBuckets.Lock()
+	ec2KeepS3DefaultBuckets.verified = map[ec2KeepS3BucketKey]struct{}{}
+	ec2KeepS3DefaultBuckets.Unlock()
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = store.HasPendingKeepS3BucketSetup(string(key))
+	if err != nil || pending {
+		t.Fatalf("pending=%v %v", pending, err)
+	}
+	if f.fake.setupWrites != 7 || f.fake.createCalls != 1 {
+		t.Fatalf("setup calls=%d creates=%d", f.fake.setupWrites, f.fake.createCalls)
+	}
+	writes := f.fake.setupWrites
+	ec2KeepS3DefaultBuckets.Lock()
+	ec2KeepS3DefaultBuckets.verified = map[ec2KeepS3BucketKey]struct{}{}
+	ec2KeepS3DefaultBuckets.Unlock()
+	f.relay.data["b"] = []byte("new")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.setupWrites != writes {
+		t.Fatal("reconfigured previously completed bucket")
+	}
+}
+
+func TestEc2KeepS3BucketSetupSerializesConcurrentCallers(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.fake.lifecycleStarted = make(chan struct{})
+	f.fake.lifecycleRelease = make(chan struct{})
+	defer func() {
+		select {
+		case <-f.fake.lifecycleRelease:
+		default:
+			close(f.fake.lifecycleRelease)
+		}
+	}()
+	ec2KeepS3Hooks.exportCredentials = func(context.Context, *string, core.CommandExecutor) (core.S3Credentials, error) {
+		return core.S3Credentials{AccessKeyID: fakeKeepS3AccessKey, SecretAccessKey: fakeKeepS3Secret, SessionToken: fakeKeepS3Token}, nil
+	}
+	secondSession := f.session
+	secondSession.ID = "session-two"
+	if err := store.SaveSession(&secondSession); err != nil {
+		t.Fatal(err)
+	}
+	f.relay.data["a"] = []byte("first")
+	secondRelay := &fakeKeepS3Relay{protocol: core.RelayKeepS3Protocol, data: map[string][]byte{"b": []byte("second")}, mtime: map[string]int64{}, changed: map[string]bool{}, httpClient: f.fake.server.Client()}
+	first := make(chan error, 1)
+	second := make(chan error, 1)
+	started := make(chan struct{})
+	go func() { first <- f.controller.syncSessionKeepToS3(t.Context(), f.session.ID, f.relay) }()
+	select {
+	case <-f.fake.lifecycleStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("bucket setup did not reach lifecycle")
+	}
+	go func() {
+		close(started)
+		second <- f.controller.syncSessionKeepToS3(t.Context(), secondSession.ID, secondRelay)
+	}()
+	<-started
+	select {
+	case err := <-second:
+		t.Fatalf("second sync returned before setup: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(f.fake.lifecycleRelease)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.createCalls != 1 || f.fake.setupWrites != 4 {
+		t.Fatalf("creates=%d setup=%d", f.fake.createCalls, f.fake.setupWrites)
+	}
+	bucket := f.fake.snapshotBucket(f.bucket)
+	if !bytes.Equal(bucket.objects[testKeepS3Key(f.session.ID+"/", []byte("first"))], []byte("first")) || !bytes.Equal(bucket.objects[testKeepS3Key(secondSession.ID+"/", []byte("second"))], []byte("second")) {
+		t.Fatal("both sessions did not upload")
+	}
+}
+
+func TestEc2KeepS3BucketSetupDeniedDoesNotClaimExisting(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.fake.createResult = "denied"
+	f.relay.data["a"] = []byte("data")
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected denied")
+	}
+	policy, _, err := f.controller.resolveSessionKeepS3Policy(f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := json.Marshal([4]string{f.fake.server.URL, policy.ExpectedAccount, policy.Region, policy.Bucket})
+	pending, err := store.HasPendingKeepS3BucketSetup(string(key))
+	if err != nil || pending {
+		t.Fatalf("pending=%v %v", pending, err)
+	}
+	f.fake.createResult = ""
+	f.fake.createBucket(f.bucket)
+	bucket := f.fake.buckets[f.bucket]
+	bucket.encryption = "custom KMS"
+	bucket.tagging = "admin"
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if bucket.encryption != "custom KMS" || bucket.tagging != "admin" || f.fake.setupWrites != 0 {
+		t.Fatal("admin settings overwritten")
+	}
+}
+
+func TestEc2KeepS3PruneAbortsOrphanForLiveHash(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	data := []byte("live")
+	f.relay.data["a"] = data
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	key := testKeepS3Key(f.session.ID+"/", data)
+	f.fake.addUpload(f.bucket, "orphan", key)
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Manifest.PrunePending = true
+	if err := store.SaveSessionKeepS3(saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	bucket := f.fake.snapshotBucket(f.bucket)
+	if len(bucket.uploads) != 0 || !bytes.Equal(bucket.objects[key], data) {
+		t.Fatalf("uploads=%v object=%q", bucket.uploads, bucket.objects[key])
+	}
+	saved, err = store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved.Manifest.PrunePending {
+		t.Fatalf("pending %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3UnchangedSnapshotRefreshesAWSProfile(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	current := "old-prof"
+	lookup := ec2KeepS3Hooks.lookupEc2Host
+	ec2KeepS3Hooks.lookupEc2Host = func(locator *core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) {
+		ref, ok := lookup(locator)
+		ref.AwsProfile = &current
+		return ref, ok
+	}
+	var exports []string
+	ec2KeepS3Hooks.exportCredentials = func(_ context.Context, profile *string, _ core.CommandExecutor) (core.S3Credentials, error) {
+		if profile == nil {
+			exports = append(exports, "")
+		} else {
+			exports = append(exports, *profile)
+		}
+		return core.S3Credentials{AccessKeyID: fakeKeepS3AccessKey, SecretAccessKey: fakeKeepS3Secret, SessionToken: fakeKeepS3Token}, nil
+	}
+	f.relay.data["a"] = []byte("data")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.fake.callCount()
+	current = "new-prof"
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.callCount() != calls {
+		t.Fatal("unchanged metadata reached S3")
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved.AwsProfile == nil || *saved.AwsProfile != "new-prof" {
+		t.Fatalf("record %+v %v", saved, err)
+	}
+	ec2KeepS3Hooks.restoreViaWorker = func(*core.TargetsTargetLocator, string, []byte, core.CommandExecutor) error { return nil }
+	if err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, filepath.Join(t.TempDir(), "keep"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(exports) < 3 || exports[len(exports)-1] != "new-prof" || exports[len(exports)-2] != "new-prof" {
+		t.Fatalf("profiles %v", exports)
+	}
+}
+
+func TestEc2KeepS3BucketSetupLockCancellation(t *testing.T) {
+	key := ec2KeepS3BucketKey{bucket: "cancelled-test"}
+	unlock, err := lockDefaultKeepBucket(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := lockDefaultKeepBucket(ctx, key); !errors.Is(err, context.Canceled) {
+		t.Fatalf("lock cancellation: %v", err)
 	}
 }

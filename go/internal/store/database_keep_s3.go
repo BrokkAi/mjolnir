@@ -1,9 +1,12 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type KeepS3ManifestFile struct {
@@ -93,6 +96,57 @@ func SaveSessionKeepS3(record *SessionKeepS3Record) error {
 func DeleteSessionKeepS3(sessionID string) error {
 	_, err := submitDatabaseWrite("delete session keep S3", func(connection *Connection) (struct{}, error) {
 		_, err := connection.Exec(`DELETE FROM session_keep_s3 WHERE session_id=?1`, sessionID)
+		return struct{}{}, err
+	})
+	return err
+}
+
+func retireSessionKeepS3InTx(tx *Transaction, sessionID string) error {
+	var raw string
+	err := tx.QueryRow("SELECT manifest_json FROM session_keep_s3 WHERE session_id=?1", sessionID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var manifest KeepS3Manifest
+	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
+		return fmt.Errorf("decode keep S3 manifest: %w", err)
+	}
+	if len(manifest.Files) == 0 && manifest.PrunePending {
+		return nil
+	}
+	manifest.Files = []KeepS3ManifestFile{}
+	manifest.PrunePending = true
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE session_keep_s3 SET manifest_json=?1, updated_at_ms=?2 WHERE session_id=?3", string(encoded), time.Now().UnixMilli(), sessionID)
+	return err
+}
+
+func HasPendingKeepS3BucketSetup(bucketKey string) (bool, error) {
+	connection, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	var found bool
+	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM ec2_keep_s3_bucket_setup WHERE bucket_key=?1)", bucketKey).Scan(&found)
+	return found, err
+}
+func MarkPendingKeepS3BucketSetup(bucketKey string, createdAtMs int64) error {
+	_, err := submitDatabaseWrite("mark keep S3 bucket setup", func(c *Connection) (struct{}, error) {
+		_, err := c.Exec("INSERT OR REPLACE INTO ec2_keep_s3_bucket_setup(bucket_key, created_at_ms) VALUES (?1,?2)", bucketKey, createdAtMs)
+		return struct{}{}, err
+	})
+	return err
+}
+func ClearPendingKeepS3BucketSetup(bucketKey string) error {
+	_, err := submitDatabaseWrite("clear keep S3 bucket setup", func(c *Connection) (struct{}, error) {
+		_, err := c.Exec("DELETE FROM ec2_keep_s3_bucket_setup WHERE bucket_key=?1", bucketKey)
 		return struct{}{}, err
 	})
 	return err

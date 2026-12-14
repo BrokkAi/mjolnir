@@ -33,6 +33,7 @@ import (
 func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) error {
 	switch operation.Phase {
 	case core.MovePhaseSourceRetired, core.MovePhaseQueueAdmitted, core.MovePhaseCompleted:
+		c.cleanupSettledMoveKeepS3(ctx, operation.Selection.SessionID, executor)
 		return nil
 	default:
 	}
@@ -65,11 +66,7 @@ func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *co
 	if err := store.CommitMoveSourceRetired(operation); err != nil {
 		return err
 	}
-	if current := c.State.Sessions.GetShared(id); current != nil && current.Target != nil {
-		if backend, err := targets.BackendLocator(current.Target, current, &c.Config); err == nil {
-			c.cleanupSettledKeepS3(ctx, id, &backend, executor)
-		}
-	}
+	c.cleanupSettledMoveKeepS3(ctx, id, executor)
 	return nil
 }
 

@@ -24,6 +24,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+func (c *Controller) cleanupSettledMoveKeepS3(ctx context.Context, sessionID string, executor core.CommandExecutor) {
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil || current.Target == nil {
+		return
+	}
+	backend, err := targets.BackendLocator(current.Target, current, &c.Config)
+	if err == nil {
+		c.cleanupSettledKeepS3(ctx, sessionID, &backend, executor)
+	}
+}
+
 func (c *Controller) cleanupSettledKeepS3(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
@@ -569,6 +580,9 @@ func (c *Controller) SettleSupersededMoveForClose(ctx context.Context, sessionAd
 			return false, err
 		}
 		c.State.Sessions.Insert(sessionID, stopped)
+		if settlement.IsSuspendLike() {
+			c.deleteSessionKeepS3BestEffort(ctx, sessionID, executor, "suspend")
+		}
 	}
 	// Source ownership and the Move's resolution became durable together.
 	sessionruntime.ReleaseMoveQueueHold(sessionID)

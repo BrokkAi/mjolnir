@@ -414,7 +414,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			return ctx.Err()
 		}
 		name, configuredHere := configured[rec.Operation]
-		if configuredHere && rec.State == controller.Ec2RecordStateActive && rec.Spot && !rec.DestroyRequested && !rec.InstanceTerminated && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") {
+		if configuredHere && ec2ImdsTargetConfig(cfg, name, filepath.Join(s.cfg.recordsRoot, rec.Operation, "id_ed25519")) && ec2ImdsRecordEligible(&rec) {
 			if _, replacing := replacingOldOps[rec.Operation]; !replacing {
 				s.ensureImdsWatcher(name, rec.Operation)
 			}
