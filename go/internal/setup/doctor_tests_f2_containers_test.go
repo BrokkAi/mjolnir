@@ -348,6 +348,12 @@ func TestMissingPodmanNamesItsFixOnceAndLinksThePublishedGuide(t *testing.T) {
 		t.Skip("Rust: #[cfg(not(target_os = \"macos\"))]")
 	}
 	linux := targets.ApplePlatform{Kind: targets.ApplePlatformLinux}
+	// The probes describe this computer, and a Windows computer is fixed with
+	// Podman Desktop rather than Linux packages.
+	fix := "sudo apt install"
+	if runtime.GOOS == "windows" {
+		fix = "winget install"
+	}
 	for _, response := range []fakeResponse{
 		respondErr(errors.New("No such file or directory (os error 2)")),
 		respond(failed("podman: command not found")),
@@ -371,7 +377,7 @@ func TestMissingPodmanNamesItsFixOnceAndLinksThePublishedGuide(t *testing.T) {
 		if !strings.Contains(remediation, "https://mjolnir.brokk.ai/podman/") {
 			t.Fatal(remediation)
 		}
-		if got := strings.Count(rendered, "sudo apt install"); got != 1 {
+		if got := strings.Count(rendered, fix); got != 1 {
 			t.Fatalf("%d: %s", got, rendered)
 		}
 	}

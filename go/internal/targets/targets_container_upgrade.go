@@ -1793,13 +1793,13 @@ func RecoverRemovedContainer(locator *core.TargetsTargetLocator, template *core.
 			restoreRepositories = !existed
 		}
 	case storage != nil && storage.EffectiveKind() == core.TargetsPodmanWorkspaceLocatorHostPath:
-		command := host.Command([]string{
+		command := requireDirectory(&host, []string{
 			"sh",
 			"-c",
 			`test -d "$1"`,
 			"mj-retained-workspace",
 			storage.Path,
-		}, "find surviving helper workspace")
+		}, storage.Path, "find surviving helper workspace")
 		result, err := executor.Execute(&command)
 		if err != nil {
 			return false, err
@@ -1834,7 +1834,7 @@ func RecoverRemovedContainer(locator *core.TargetsTargetLocator, template *core.
 		if rest, ok := upgradePathStripPrefix(workspace, chosen.Destination); ok {
 			source = core.Join(chosen.Source, rest)
 		}
-		command := host.Command([]string{"test", "-d", source}, "verify surviving legacy workspace attachment")
+		command := requireDirectory(&host, []string{"test", "-d", source}, source, "verify surviving legacy workspace attachment")
 		result, err := executor.Execute(&command)
 		if err != nil {
 			return false, err
@@ -1858,6 +1858,16 @@ func RecoverRemovedContainer(locator *core.TargetsTargetLocator, template *core.
 		return false, err
 	}
 	return restoreRepositories, nil
+}
+
+// requireDirectory is the command that succeeds only when path is a directory
+// on the container host; args is its POSIX form.
+func requireDirectory(host *core.ImageHost, args []string, path, purpose string) core.CommandSpec {
+	command := host.Command(args, purpose)
+	if host.SSH == nil {
+		command = command.WithWindowsHostSteps(core.HostRequireDirectory{Path: path})
+	}
+	return command
 }
 
 // upgradeCloneLocator copies a locator without sharing its pointers or

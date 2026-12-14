@@ -4,9 +4,6 @@
 package daemon
 
 import (
-	"slices"
-	"testing"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -40,37 +37,5 @@ func runtimeTestSubagent(childSessionID string, parentSessionID string) core.Sub
 		InitialPrompt:   "do the task",
 		RequestKey:      "request-" + childSessionID,
 		CreatedAt:       "2026-09-03T00:00:00Z",
-	}
-}
-
-func TestCloseRootsDoNotSubmitChildrenTwiceOrTouchOtherWorkspaces(t *testing.T) {
-	state := core.NewStateState()
-	for _, entry := range []struct {
-		id        string
-		workspace string
-		status    core.SessionState
-	}{
-		{"parent", "a", core.SessionStateRunning},
-		{"child", "a", core.SessionStateRunning},
-		{"independent", "a", core.SessionStateRunning},
-		{"owner-child", "a", core.SessionStateParked},
-		{"history", "a", core.SessionStateStopped},
-		{"other", "b", core.SessionStateRunning},
-	} {
-		session := runtimeTestSession(entry.id, entry.workspace, entry.status)
-		state.Sessions.Insert(entry.id, session)
-		state.EnvironmentOwners.Insert(entry.id, entry.id)
-	}
-	child := runtimeTestSubagent("child", "parent")
-	state.Subagents.Insert("child", core.SubagentMetadataFrom(&child))
-	state.EnvironmentOwners.Insert("child", "parent")
-	owned := runtimeTestSubagent("owner-child", "parent")
-	state.Subagents.Insert("owner-child", core.SubagentMetadataFrom(&owned))
-	if got, want := closeRoots(&state, "a"), []string{"independent", "owner-child", "parent"}; !slices.Equal(got, want) {
-		t.Fatalf("close roots = %v, want %v", got, want)
-	}
-	state.Sessions.GetMut("parent").State = core.SessionStateStopped
-	if got, want := closeRoots(&state, "a"), []string{"child", "independent", "owner-child"}; !slices.Equal(got, want) {
-		t.Fatalf("close roots after the parent stopped = %v, want %v", got, want)
 	}
 }

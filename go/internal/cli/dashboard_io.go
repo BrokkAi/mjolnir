@@ -100,17 +100,6 @@ type dashboardIoUpdateRepositoryRemotesRepaired struct {
 	err        error
 }
 
-type dashboardIoUpdateWorkspaceClosed struct {
-	generation  uint64
-	workspaceID string
-	// err is the daemon's confirmation, nil when it closed the workspace.
-	// The dashboard removes the workspace from the manager it already shows
-	// instead of querying everything again.
-	err error
-}
-
-type dashboardIoUpdateWorkspaceCloseCancelled struct{ err error }
-
 // dashboardIoUpdateWorkspaceManagement is a workspace manager snapshot
 // loaded away from the event loop. The selection hint is set only by a
 // successful create; the dashboard must still verify the modal generation
@@ -727,8 +716,6 @@ func (dashboardIoUpdateOperatorAway) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateProfileHydration) isDashboardIoUpdate()              {}
 func (dashboardIoUpdateSessionUsageFinished) isDashboardIoUpdate()          {}
 func (dashboardIoUpdateRepositoryRemotesRepaired) isDashboardIoUpdate()     {}
-func (dashboardIoUpdateWorkspaceClosed) isDashboardIoUpdate()               {}
-func (dashboardIoUpdateWorkspaceCloseCancelled) isDashboardIoUpdate()       {}
 func (dashboardIoUpdateWorkspaceManagement) isDashboardIoUpdate()           {}
 func (dashboardIoUpdateWorkspacePaneSizes) isDashboardIoUpdate()            {}
 func (dashboardIoUpdateWorkspaceLayouts) isDashboardIoUpdate()              {}
@@ -1158,31 +1145,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.CacheWorkspaceLayout(workspaceID, layout)
 			c.layoutPersistence.remember(workspaceID, layout)
 		}
-	case dashboardIoUpdateWorkspaceClosed:
-		generation := update.generation
-		if finished, ok := c.dashboard.WorkspaceCloseFinished(update.workspaceID); ok {
-			generation = finished
-		}
-		deleted := update.err == nil
-		management := dashboardIoUpdateWorkspaceManagement{generation: generation, err: update.err}
-		if deleted {
-			entries := c.dashboard.WorkspaceEntriesWithout(update.workspaceID)
-			deletedWorkspaceID := update.workspaceID
-			management.result = workspaceManagementResult{
-				entries:            &entries,
-				deletedWorkspaceID: &deletedWorkspaceID,
-			}
-		}
-		c.applyDashboardIoUpdate(management)
-		if deleted {
-			c.dashboard.SetNotice(l10n.T("Workspace deleted."))
-		}
-	case dashboardIoUpdateWorkspaceCloseCancelled:
-		if update.err == nil {
-			c.dashboard.SetNotice(l10n.T("Workspace deletion cancellation requested; completed suspensions cannot be undone."))
-		} else {
-			c.dashboard.SetNotice(l10n.F("Could not cancel workspace close: %s", update.err.Error()))
-		}
 	case dashboardIoUpdateWorkspaceManagement:
 		if update.err != nil {
 			if !c.dashboard.FinishWorkspaceManagement(update.generation, nil, update.err, false).Foreground {
@@ -1204,6 +1166,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// A deletion owns only the composers, because the feed also hides an
 		// empty default it cannot tell apart from a deleted one.
 		if deleted := result.deletedWorkspaceID; deleted != nil {
+			c.dashboard.SetNotice(l10n.T("Workspace deleted."))
 			c.discardWorkspaceComposers(*deleted)
 			if pending := c.pendingWorkspaceSelection; pending != nil && *pending == *deleted {
 				c.pendingWorkspaceSelection = nil
@@ -1214,7 +1177,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// cannot switch another tab.
 		outcome := c.dashboard.FinishWorkspaceManagement(update.generation, *result.entries, nil, result.detailsPending)
 		if closing, ok := outcome.Action.(tui.DashboardActionCloseWorkspace); ok {
-			spawnWorkspaceClose(closing.Generation, closing.WorkspaceID, c.dashboardIoTx)
+			spawnWorkspaceClose(closing.Generation, closing.WorkspaceID, c.dashboardIoTx, c.criticalOperations)
 		}
 		if outcome.Foreground && result.selectWorkspace != nil {
 			workspaceID := *result.selectWorkspace

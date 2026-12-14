@@ -391,6 +391,8 @@ func TestCancelledContainerSuspendProbeRecordsRollbackForRecovery(t *testing.T) 
 root=$MJ_CANCELLED_CONTAINER_SUSPEND_FIXTURE
 cd "$root"
 case "$1 $2" in
+    # A Windows controller asks which machine connections Podman has.
+    "system connection") echo '[]' ;;
     # The existence check lists the engine's containers; the container is present.
     "container ls")
         if [ -f unreachable ]; then
