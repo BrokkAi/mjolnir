@@ -112,7 +112,7 @@ type lifecycleAdmissionOptions struct {
 // The work borrows its admission: the lifecycle releases it once the work
 // returns. It runs under the context the lifecycle gives it, which carries
 // the operation's worker permit, and not under the requester's.
-type lifecycleWork = func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)
+type lifecycleWork = func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission, *controller.PreparedWindowsWake) (daemonLifecycleResult, error)
 
 func moveLifecycleRequest(kind lifecycleKind) core.LifecycleRequest {
 	switch kind {
@@ -138,7 +138,9 @@ func moveLifecycleRequest(kind lifecycleKind) core.LifecycleRequest {
 // Go has no generic closure types to erase: the work is already the boxed
 // type.
 func boxedLifecycleWork(work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) lifecycleWork {
-	return work
+	return func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, _ *controller.PreparedWindowsWake) (daemonLifecycleResult, error) {
+		return work(ctx, state, id, control, admission)
+	}
 }
 
 func (r *RuntimeState) startOrJoinLifecycle(ctx context.Context, sessionID string, kind lifecycleKind, work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) (lifecycleWatch, error) {
@@ -161,6 +163,10 @@ func (r *RuntimeState) startOrJoinLifecycleWithKey(ctx context.Context, sessionI
 }
 
 func (r *RuntimeState) startOrJoinLifecycleControlled(ctx context.Context, sessionID string, kind lifecycleKind, resumeWorkspaceID *string, requestKey *string, control *LifecycleControl, work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) (lifecycleWatch, error) {
+	return r.startOrJoinLifecycleControlledWork(ctx, sessionID, kind, resumeWorkspaceID, requestKey, control, boxedLifecycleWork(work))
+}
+
+func (r *RuntimeState) startOrJoinLifecycleControlledWork(ctx context.Context, sessionID string, kind lifecycleKind, resumeWorkspaceID *string, requestKey *string, control *LifecycleControl, work lifecycleWork) (lifecycleWatch, error) {
 	origin := core.LifecycleOriginPerson
 	switch kind {
 	case lifecycleKindCleanup, lifecycleKindStartupCleanup, lifecycleKindPark, lifecycleKindUnpark, lifecycleKindStopSubagent:
@@ -172,7 +178,7 @@ func (r *RuntimeState) startOrJoinLifecycleControlled(ctx context.Context, sessi
 		label := "archive stopped session"
 		deferrable = &label
 	}
-	return r.admitLifecycle(ctx, sessionID, kind, lifecycleStart{
+	started, err := r.admitLifecycleMode(ctx, sessionID, kind, lifecycleStart{
 		origin:              origin,
 		resumeWorkspaceID:   resumeWorkspaceID,
 		requestKey:          requestKey,
@@ -181,7 +187,12 @@ func (r *RuntimeState) startOrJoinLifecycleControlled(ctx context.Context, sessi
 		moveOperationID:     nil,
 		deferrableAdmission: deferrable,
 		holdsThroughDrain:   false,
-	}, work)
+	}, nil, admissionModeReplay, false, work)
+	if err != nil {
+		return nil, err
+	}
+	started.destroyAdmission.Release()
+	return started.result, nil
 }
 
 func (r *RuntimeState) admitLifecycle(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) (lifecycleWatch, error) {
@@ -1073,10 +1084,9 @@ func (t *lifecycleTask) run() {
 		}
 		foregroundHold = admission
 		sessionAdmission := admission.Admission()
-		if kind == lifecycleKindUnpark {
-			ctx = context.WithValue(ctx, wakePreparedContextKey{}, preparedWake)
-		}
-		result = t.execute(ctx, sessionAdmission)
+		ownedWake := preparedWake
+		preparedWake = nil
+		result = t.execute(ctx, sessionAdmission, ownedWake)
 	}
 	if kind == lifecycleKindRestart || kind == lifecycleKindUpgradeContainer {
 		// End cancellation and decide durable release under the same owner
@@ -1398,9 +1408,33 @@ func (t *lifecycleTask) run() {
 	state.publishRevision()
 }
 
+// wakeExecutionLease gives the callback sole ownership even if runtime shutdown
+// returns from Join before the callback has unwound.
+type wakeExecutionLease struct {
+	claimed  atomic.Bool
+	prepared *controller.PreparedWindowsWake
+}
+
+func (l *wakeExecutionLease) claim() (*controller.PreparedWindowsWake, bool) {
+	if !l.claimed.CompareAndSwap(false, true) {
+		return nil, false
+	}
+	return l.prepared, true
+}
+func (l *wakeExecutionLease) closeUnclaimed() {
+	if l.claimed.CompareAndSwap(false, true) {
+		l.prepared.Close()
+	}
+}
+
 // execute runs the lifecycle's work under the session's foreground admission
 // and answers how it ended. The work runs off the async workers (see run).
-func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission) lifecycleResult {
+func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWindowsWake) lifecycleResult {
+	var lease *wakeExecutionLease
+	if t.kind == lifecycleKindUnpark {
+		lease = &wakeExecutionLease{prepared: prepared}
+		defer lease.closeUnclaimed()
+	}
 	state := t.state
 	sessionID := t.sessionID
 	kind := t.kind
@@ -1408,6 +1442,15 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 	executing := core.SpawnOffAsyncWorkers(func(ctx context.Context) lifecycleOutcome {
 		begun.Store(true)
 		defer sessionAdmission.Release()
+		var wake *controller.PreparedWindowsWake
+		if lease != nil {
+			var claimed bool
+			wake, claimed = lease.claim()
+			if !claimed {
+				return lifecycleOutcome{err: core.OperationCancelled("wake execution was abandoned")}
+			}
+			defer wake.Close()
+		}
 		if t.supersededRestartIntent != nil {
 			intentID := *t.supersededRestartIntent
 			if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
@@ -1455,7 +1498,7 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 			return lifecycleOutcome{err: err}
 		}
 		defer workerOwner.Release()
-		value, err := t.work(workerOwner.Scope(ctx), state, sessionID, t.operationControl, sessionAdmission)
+		value, err := t.work(workerOwner.Scope(ctx), state, sessionID, t.operationControl, sessionAdmission, wake)
 		return lifecycleOutcome{value: value, err: err}
 	})
 	var completed lifecycleOutcome

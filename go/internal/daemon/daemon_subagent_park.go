@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -312,10 +313,8 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	return parked.value, nil
 }
 
-type wakePreparedContextKey struct{}
-
 func wakePreparationHandoffRefusal() error {
-	return core.RefusalPrecondition("daemon upgrade is in progress; retry the wake after the upgrade").WithCode(core.HandoffRefusalCode)
+	return core.RefusalPrecondition(l10n.T("daemon upgrade is in progress; retry the wake after the upgrade")).WithCode(core.HandoffRefusalCode)
 }
 
 // prepareUnparkWorker runs on the joinable lifecycle before foreground admission.
@@ -410,16 +409,15 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 		return err
 	}
 	if _, life, _, found := r.ChildParkSnapshot(childSessionID); found && life == core.ChildLifeParked {
-		watch, err := r.startOrJoinLifecycle(ctx, childSessionID, lifecycleKindUnpark,
+		watch, err := r.startOrJoinLifecycleControlledWork(ctx, childSessionID, lifecycleKindUnpark, nil, nil, nil,
 			// A close cancels preparation or readiness observation, then
 			// settles the child through its ordinary lifecycle.
-			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWindowsWake) (daemonLifecycleResult, error) {
 				executor := newDaemonStageReportingExecutor(control.executor().WithDeadline(unparkTimeout), state, sessionID)
 				loaded, err := blocking(ctx, controller.ControllerLoad)
 				if err != nil {
 					return nil, err
 				}
-				prepared, _ := ctx.Value(wakePreparedContextKey{}).(*controller.PreparedWindowsWake)
 				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor, prepared); err != nil {
 					return nil, err
 				}

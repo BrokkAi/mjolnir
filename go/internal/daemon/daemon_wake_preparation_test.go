@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -46,7 +47,7 @@ func (e *wakePreparationExecutor) ExecuteWithoutDeadline(command *core.CommandSp
 	return e.Execute(command)
 }
 
-func TestWakeCandidateCloseReleasesStaging(t *testing.T) {
+func TestWakeExecutionLeaseKeepsClaimedCandidateUntilCallbackFinishes(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -69,13 +70,35 @@ func TestWakeCandidateCloseReleasesStaging(t *testing.T) {
 	if !slices.Contains(executor.live, first) {
 		t.Fatalf("candidate not registered: %v", executor.live)
 	}
-	candidate.Close()
+	lease := &wakeExecutionLease{prepared: &controller.PreparedWindowsWake{Backend: locator, Candidate: candidate}}
+	claimed, ok := lease.claim()
+	if !ok {
+		t.Fatal("callback could not claim candidate")
+	}
+	lease.closeUnclaimed()
+	if executor.cleaned != 0 {
+		t.Fatal("candidate was closed while callback still held it")
+	}
+	claimed.Close()
 	if executor.cleaned != 1 {
 		t.Fatalf("candidate cleanup calls = %d", executor.cleaned)
 	}
 	second := stage()
-	defer second.Close()
-	if slices.Contains(executor.live, first) || !slices.Contains(executor.live, second.Name()) {
-		t.Fatalf("staging registrations after cancellation = %v", executor.live)
+	if slices.Contains(executor.live, first) {
+		t.Fatalf("first staging survived: %v", executor.live)
+	}
+	secondName := second.Name()
+	abandoned := &wakeExecutionLease{prepared: &controller.PreparedWindowsWake{Backend: locator, Candidate: second}}
+	abandoned.closeUnclaimed()
+	if _, ok := abandoned.claim(); ok {
+		t.Fatal("abandoned callback claimed candidate")
+	}
+	if executor.cleaned != 2 {
+		t.Fatalf("abandoned cleanup calls = %d", executor.cleaned)
+	}
+	third := stage()
+	defer third.Close()
+	if slices.Contains(executor.live, secondName) || !slices.Contains(executor.live, third.Name()) {
+		t.Fatalf("staging after abandoned callback = %v", executor.live)
 	}
 }

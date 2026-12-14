@@ -556,7 +556,7 @@ esac
 	}
 }
 
-func TestUnfinishedOrchestratorReplayPreparesItsDestination(t *testing.T) {
+func TestWindowsOwnedOrchestratorRefusedBeforeRegistration(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -565,117 +565,48 @@ func TestUnfinishedOrchestratorReplayPreparesItsDestination(t *testing.T) {
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
-	marker, release, exited, pidPath := filepath.Join(dir, "upload"), filepath.Join(dir, "release"), filepath.Join(dir, "exited"), filepath.Join(dir, "pid")
-	for k, v := range map[string]string{"MJ_REPLAY_UPLOAD": marker, "MJ_REPLAY_RELEASE": release, "MJ_REPLAY_EXITED": exited, "MJ_REPLAY_PID": pidPath} {
-		t.Setenv(k, v)
-	}
-	releaseFakeSSH(t, release, marker, exited, pidPath)
+	marker := filepath.Join(dir, "ssh-called")
+	t.Setenv("MJ_ORCHESTRATOR_SSH_CALLED", marker)
 	script := `#!/bin/sh
-printf 'MJOLNIR-SSH-SESSION-STARTED\n'
-case "$*" in
- *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *tar.exe*) trap ': > "$MJ_REPLAY_EXITED"' 0; printf '%s' "$$" > "$MJ_REPLAY_PID"; : > "$MJ_REPLAY_UPLOAD"; cat >/dev/null; while [ ! -e "$MJ_REPLAY_RELEASE" ]; do sleep 1; done; exit 0;;
- *--hel-run*) exit 1;;
- *) exit 0;;
-esac
+: > "$MJ_ORCHESTRATOR_SSH_CALLED"
+exit 1
 `
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	source := filepath.Join(dir, "hel.exe")
-	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
-		t.Fatal(err)
-	}
-	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
-		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
-	}})
 	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
 	config := core.DefaultConfig()
 	config.Targets["win"] = win
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := store.CreateWorkspace("orchestrator replay")
+	workspace, err := store.CreateWorkspace("orchestrator refusal")
 	if err != nil {
 		t.Fatal(err)
 	}
 	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	parent.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)
 	}
-	child := runtimeTestSession("1123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateProvisioning)
-	child.TargetTemplateID = "win"
-	child.Target = nil
-	relation := runtimeTestSubagent(child.ID, parent.ID)
-	relation.RequestKey = "replay"
-	relation.Orchestrator = true
-	group := relation.StartupGroupID()
-	prompt := relation.InitialPrompt
-	entries := store.APIFollowupSteps(group, store.StartFollowup{Prompt: &prompt})
-	if len(entries) != 1 {
-		t.Fatalf("startup steps: %d", len(entries))
-	}
-	encoded, err := core.SerdeJSON(entries[0].Step)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows := []store.StartupDelivery{{SessionID: child.ID, CommandID: entries[0].CommandID, StepJSON: string(encoded), Phase: "pending", GroupID: &group}}
-	if err := store.RegisterSubagentWithStartup(&child, &relation, rows, nil, nil, true); err != nil {
-		t.Fatal(err)
-	}
 	state := testRuntimeStateLoadingTheStore(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	finished := make(chan struct{})
-	t.Cleanup(func() {
-		if err := os.WriteFile(release, nil, 0600); err != nil {
-			t.Errorf("release replay: %v", err)
-		}
-		cancel()
-		select {
-		case <-finished:
-		case <-time.After(10 * time.Second):
-			t.Error("replay did not finish")
-		}
-	})
-	request := core.SubagentToolRequest{RequestID: "replay", Action: core.SubagentToolActionSpawnOrchestrator{TaskName: "task", Instructions: "work"}}
-	go func() {
-		defer close(finished)
-		_, err := state.startOrchestratorSession(ctx, parent.ID, request, nil)
-		done <- err
-	}()
-	pollDaemonTest(t, daemonTestWait, "orchestrator replay preparation", func() bool { _, err := os.Stat(marker); return err == nil })
-	if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
-		t.Fatalf("replay preparation held admission: %v", labels)
+	target := "win"
+	request := core.SubagentToolRequest{RequestID: "windows-orchestrator", Action: core.SubagentToolActionSpawnOrchestrator{TaskName: "task", Instructions: "work", Target: &target}}
+	_, err = state.startOrchestratorSession(t.Context(), parent.ID, request, nil)
+	if err == nil || !strings.Contains(err.Error(), "#1791") {
+		t.Fatalf("Windows orchestrator error = %v", err)
 	}
 	children, err := store.ListSubagentIDs(parent.ID)
-	if err != nil || len(children) != 1 || children[0] != child.ID {
+	if err != nil || len(children) != 0 {
 		t.Fatalf("children=%v err=%v", children, err)
 	}
-	delivery, err := store.LoadLatestStartupGroup(child.ID)
-	if err != nil || len(delivery) != 1 || delivery[0].CommandID != entries[0].CommandID {
-		t.Fatalf("delivery=%+v err=%v", delivery, err)
+	deliveries, err := store.LoadStartupDeliveries()
+	if err != nil || len(deliveries) != 0 {
+		t.Fatalf("deliveries=%v err=%v", deliveries, err)
 	}
-	if err := os.WriteFile(release, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("replay: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("replay did not finish")
-	}
-	children, err = store.ListSubagentIDs(parent.ID)
-	if err != nil || len(children) != 1 || children[0] != child.ID {
-		t.Fatalf("children after replay=%v err=%v", children, err)
-	}
-	delivery, err = store.LoadLatestStartupGroup(child.ID)
-	if err != nil || len(delivery) != 1 || delivery[0].CommandID != entries[0].CommandID {
-		t.Fatalf("delivery after replay=%+v err=%v", delivery, err)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("Windows host was contacted: %v", err)
 	}
 }
 
@@ -931,5 +862,84 @@ esac
 	contents, err := os.ReadFile(marker)
 	if err != nil || string(contents) != "x" || launches.Load() != 1 {
 		t.Fatalf("uploads=%q launches=%d error=%v", contents, launches.Load(), err)
+	}
+}
+
+func TestWindowsWakePassesPreparedWorkerToRealCallback(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	linked, notice, cleaned := filepath.Join(dir, "linked"), filepath.Join(dir, "notice"), filepath.Join(dir, "cleaned")
+	for k, v := range map[string]string{"MJ_WAKE_REAL_LINKED": linked, "MJ_WAKE_REAL_NOTICE": notice, "MJ_WAKE_REAL_CLEANED": cleaned} {
+		t.Setenv(k, v)
+	}
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in *win.test*) ;; *) exit 6;; esac
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *windows-store*'"--operation" "digest"'*) printf '%064d\n' 0; exit 0;;
+ *windows-store*'"--operation" "link"'*) cat >/dev/null; : > "$MJ_WAKE_REAL_LINKED"; exit 0;;
+ *windows-store*'"--operation" "remove-pin"'*) : > "$MJ_WAKE_REAL_CLEANED"; exit 0;;
+ *remove-worker-root-file*) : > "$MJ_WAKE_REAL_NOTICE"; printf 'hel-run-start\nfixture notice failure\nhel-run-exit: 1\n' >&2; exit 1;;
+ *windows-store*'"--operation" "ensure"'*|*windows-store*'"--operation" "verify"'*) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+ *) exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	source := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := workerstaging.WorkerBinarySourceSnapshotCapture(filepath.Join(dir, "cache"), func(arch string, requirement workerstaging.WorkerBinaryRequirement) (workerstaging.WorkerBinaryAvailability, error) {
+		if arch == "x86_64" && requirement == workerstaging.WorkerBinaryRequirementWindows {
+			return workerstaging.WorkerBinaryAvailabilityLocal{Path: source}, nil
+		}
+		return nil, errors.New("fixture has only a Windows x86 worker")
+	})
+	workerstaging.PinnedWorkerBinarySources.Set(snapshot)
+	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = win
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("real wake callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("1123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateParked)
+	child.TargetTemplateID = "win"
+	child.NoProjectMemory = true
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `workspaces\` + parent.ID, WorkerID: &child.ID}
+	runtime := core.TargetRuntimeSettingsFromTemplate(win)
+	child.TargetRuntime = &runtime
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	err = state.UnparkSubagent(ctx, child.ID)
+	if err == nil || !strings.Contains(err.Error(), "fixture notice failure") {
+		t.Fatalf("wake did not reach notice removal: %v", err)
+	}
+	for _, path := range []string{linked, notice, cleaned} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("expected wake marker %s: %v", path, err)
+		}
 	}
 }

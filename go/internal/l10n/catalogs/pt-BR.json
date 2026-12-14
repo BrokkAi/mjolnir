@@ -4277,6 +4277,7 @@
     "daemon store is still owned after the stop deadline": "o armazenamento do daemon ainda está ocupado após o prazo de parada",
     "daemon upgrade handoff is underway": "a transferência de upgrade do daemon está em andamento",
     "daemon upgrade handoff is waiting; the queued lifecycle request was not started": "uma transferência de upgrade do daemon está aguardando; a solicitação de ciclo de vida na fila não foi iniciada",
+    "daemon upgrade is in progress; retry the wake after the upgrade": "a atualização do daemon está em andamento; tente reativar o subagente novamente após a atualização",
     "daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record (%s).": "daemon.json registra um daemon de contêiner (pid: 0) sem um registro de proprietário daemon-container.json correspondente (%s).",
     "daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record.": "daemon.json registra um daemon de contêiner (pid: 0) sem um registro de proprietário daemon-container.json correspondente.",
     "dashboard startup task failed: %w": "a tarefa de inicialização do dashboard falhou: %w",
