@@ -19589,11 +19589,6 @@
         "internal/daemon/daemon_lifecycle.go"
       ]
     },
-    "daemon upgrade is in progress; retry after the upgrade": {
-      "in": [
-        "internal/daemon/windows_cleanup_prepare.go"
-      ]
-    },
     "daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record (%s).": {
       "in": [
         "internal/cli/daemon.go"

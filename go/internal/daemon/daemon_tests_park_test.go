@@ -9,6 +9,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
@@ -650,5 +651,130 @@ func TestWakeAdmissionWaitDoesNotSpendCallbackDeadline(t *testing.T) {
 	released.Do(foreground.Release)
 	if _, err := runtimeStateWaitLifecycleResult(t.Context(), watch); err != nil {
 		t.Fatalf("wake after admission wait: %v", err)
+	}
+}
+
+func TestUnparkHandoffAtLaunchAdmissionHasNoFailureNotice(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("unpark handoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	parkedChild(t, t.TempDir(), parkTestChild, parkTestParent, workspace.ID)
+	state := testRuntimeStateLoadingTheStore(t)
+	logs := &lifecycleLogBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	work := func(_ context.Context, state *RuntimeState, id string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		executor := newDaemonStageReportingExecutor(core.ProcessExecutor{}, state, id)
+		if err := executor.BeginResumableWork(); err != nil {
+			return nil, err
+		}
+		close(entered)
+		<-release
+		if err := executor.EndResumableWork("subagent unpark launch"); err != nil {
+			return nil, err
+		}
+		return daemonLifecycleResultDone{}, nil
+	}
+	first, err := state.startOrJoinLifecycle(t.Context(), parkTestChild, lifecycleKindUnpark, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	parkTestWait(t, entered, "unpark resumable work")
+	second, err := state.startOrJoinLifecycle(t.Context(), parkTestChild, lifecycleKindUnpark, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	core.UpgradeGate().BeginDraining()
+	t.Cleanup(core.UpgradeGate().ExpireDrainForTest)
+	once.Do(func() { close(release) })
+	waitCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := core.UpgradeGate().WaitForResumableWaiterForTest(waitCtx); err != nil {
+		t.Fatal(err)
+	}
+	if !core.UpgradeGate().TryClose() {
+		t.Fatalf("gate still held: %v", core.UpgradeGate().ActiveLabels())
+	}
+	for i, watch := range []lifecycleWatch{first, second} {
+		_, err := runtimeStateWaitLifecycleResult(waitCtx, watch)
+		if !isUpgradeHandoffRefusal(err) {
+			t.Fatalf("waiter %d = %v", i, err)
+		}
+	}
+	if state, found, err := store.LoadSessionState(parkTestChild); err != nil || !found || state != core.SessionStateParked {
+		t.Fatalf("child state = %v, %v, %v", state, found, err)
+	}
+	if restart, err := store.LoadWorkerRestart(parkTestChild); err != nil || restart != nil {
+		t.Fatalf("worker boot intent = %v, %v", restart, err)
+	}
+	if notices, err := store.LoadSessionNotices(parkTestChild); err != nil || len(notices) != 0 {
+		t.Fatalf("notices = %v, %v", notices, err)
+	}
+	if text := logs.String(); strings.Contains(text, "level=WARN") || strings.Contains(text, "level=ERROR") {
+		t.Fatalf("handoff produced failure log: %s", text)
+	}
+}
+
+func TestUnparkHandoffWithOpenGateHasNoNoticeButFailureDoes(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("unpark notice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	parkedChild(t, t.TempDir(), parkTestChild, parkTestParent, workspace.ID)
+	state := testRuntimeStateLoadingTheStore(t)
+	for _, spec := range []struct {
+		name    string
+		result  error
+		notices int
+	}{
+		{"handoff", core.UpgradeHandoffWaitingRefusal(), 0},
+		{"failure", errors.New("ordinary wake failure"), 1},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			watch, err := state.startOrJoinLifecycle(t.Context(), parkTestChild, lifecycleKindUnpark, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+				return nil, spec.result
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer watch.Close()
+			_, err = runtimeStateWaitLifecycleResult(t.Context(), watch)
+			if err == nil {
+				t.Fatal("wake unexpectedly succeeded")
+			}
+			if spec.name == "handoff" && !isUpgradeHandoffRefusal(err) {
+				t.Fatalf("handoff = %v", err)
+			}
+			state.removeCompletedLifecycle(watch)
+			notices, err := store.LoadSessionNotices(parkTestChild)
+			if err != nil || len(notices) != spec.notices {
+				t.Fatalf("notices = %v, %v", notices, err)
+			}
+		})
 	}
 }

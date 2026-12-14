@@ -576,9 +576,6 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 		upgradeWork, err = core.UpgradeActivity("subagent admission")
 	} else {
 		upgradeWork, err = core.UpgradeActivityUnlessDraining("subagent admission")
-		if isUpgradeHandoffRefusal(err) {
-			return core.SubagentRecord{}, windowsPreparationHandoffRefusal()
-		}
 	}
 	if err != nil {
 		return core.SubagentRecord{}, err

@@ -1159,7 +1159,10 @@ func (t *lifecycleTask) run() {
 	}) {
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 	}
-	handedOff := kind == lifecycleKindUnpark && foregroundErr != nil && isUpgradeHandoffRefusal(foregroundErr)
+	// Unpark's last gate check is EndResumableWork("subagent unpark launch"),
+	// before BeginUnpark and StartWorkerDurably. A handoff refusal therefore
+	// means no launch was committed; wake does not re-enter the gate afterward.
+	handedOff := kind == lifecycleKindUnpark && result.Err != nil && isUpgradeHandoffRefusal(lifecycleResultError(result.Err))
 	switch kind {
 	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer, lifecycleKindCreate, lifecycleKindCleanup, lifecycleKindArchiveStopped:
 		handedOff = withOwner(state, func(owner *runtimeStateOwner) bool {

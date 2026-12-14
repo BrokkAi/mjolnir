@@ -45,7 +45,7 @@ type handoffWakeExports struct{ *parkingTestExports }
 func (e *handoffWakeExports) UnparkSubagent(ctx context.Context, id string) error {
 	if e.deferUnpark.Swap(false) {
 		core.UpgradeGate().BeginDraining()
-		return windowsPreparationHandoffRefusal()
+		return core.UpgradeHandoffWaitingRefusal()
 	}
 	return e.parkingTestExports.UnparkSubagent(ctx, id)
 }
@@ -60,7 +60,7 @@ func TestDurableOracleStartHandoffRemainsQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := newOracleTestExports()
-	exports := &handoffSpawnExports{oracleTestExports: base, fail: windowsPreparationHandoffRefusal()}
+	exports := &handoffSpawnExports{oracleTestExports: base, fail: core.UpgradeHandoffWaitingRefusal()}
 	backend := oracleTestBackend(t, base)
 	backend.exports = exports
 	request := askOracleRequest("handoff-start", "Choose A or B?")
@@ -87,7 +87,7 @@ func TestDurableBorrowedCloseHandoffRemainsQueued(t *testing.T) {
 	t.Cleanup(core.UpgradeGate().ExpireDrainForTest)
 	const child = "84296e42d46364080fb92a03e559d111"
 	storeParentAndChild(t, child)
-	exports := &handoffCloseExports{parkingTestExports: newParkingTestExports(core.SessionStateRunning, nil, false), fail: windowsPreparationHandoffRefusal()}
+	exports := &handoffCloseExports{parkingTestExports: newParkingTestExports(core.SessionStateRunning, nil, false), fail: core.UpgradeHandoffWaitingRefusal()}
 	backend := closeDryRunBackend(exports)
 	request := core.SubagentToolRequest{RequestID: "handoff-close", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionCloseAgent{ChildSessionID: child}}
 	_, err := backend.executeSubagentToolDurableWithPeer(t.Context(), "parent-1", request, core.PeerEvidenceFromMailbox(false), nil)

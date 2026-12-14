@@ -405,7 +405,7 @@ esac
 		t.Fatal("wake admitted during handoff")
 	} else if refusal, ok := core.RefusalOf(err); !ok {
 		t.Fatalf("wake during handoff = %v", err)
-	} else if code, _ := refusal.Code(); code != core.HandoffRefusalCode || !strings.Contains(err.Error(), "retry") {
+	} else if code, _ := refusal.Code(); code != core.HandoffRefusalCode {
 		t.Fatalf("wake during handoff = %v", err)
 	}
 	select {
@@ -415,7 +415,7 @@ esac
 			t.Fatalf("wake handoff error = %v", err)
 		}
 		code, _ := refusal.Code()
-		if code != core.HandoffRefusalCode || !strings.Contains(err.Error(), "retry") {
+		if code != core.HandoffRefusalCode {
 			t.Fatalf("wake handoff refusal = %v", err)
 		}
 	case <-time.After(10 * time.Second):
@@ -1046,7 +1046,7 @@ esac
 		if !ok {
 			t.Fatalf("start drain error = %v", err)
 		}
-		if code, _ := refusal.Code(); code != core.HandoffRefusalCode || !strings.Contains(err.Error(), "retry") {
+		if code, _ := refusal.Code(); code != core.HandoffRefusalCode {
 			t.Fatalf("start drain refusal = %v", err)
 		}
 	case <-time.After(10 * time.Second):
@@ -1166,7 +1166,7 @@ esac
 		if !ok {
 			t.Fatalf("close drain error = %v", err)
 		}
-		if code, _ := refusal.Code(); code != core.HandoffRefusalCode || !strings.Contains(err.Error(), "retry") {
+		if code, _ := refusal.Code(); code != core.HandoffRefusalCode {
 			t.Fatalf("close drain refusal = %v", err)
 		}
 	case <-time.After(10 * time.Second):

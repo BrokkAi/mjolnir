@@ -148,10 +148,6 @@ func loadPreparedCreateController(ctx context.Context, sessionID string, hosts w
 	return &loaded, nil
 }
 
-func windowsPreparationHandoffRefusal() error {
-	return core.RefusalPreconditionf("daemon upgrade is in progress; retry after the upgrade").WithCode(core.HandoffRefusalCode)
-}
-
 // prepareWindowsBeforeAdmission owns restartable target work until its subprocesses exit.
 func prepareWindowsBeforeAdmission(ctx context.Context, shutdown context.Context, cancelled *atomic.Bool, timeout time.Duration, bestEffort bool, step func(context.Context, core.CancellableProcessExecutor) error) error {
 	prepCtx, cancel := context.WithCancel(ctx)
@@ -176,7 +172,7 @@ func prepareWindowsBeforeAdmission(ctx context.Context, shutdown context.Context
 	default:
 	}
 	if handoff {
-		return windowsPreparationHandoffRefusal()
+		return core.UpgradeHandoffWaitingRefusal()
 	}
 	if joinErr != nil {
 		return joinErr

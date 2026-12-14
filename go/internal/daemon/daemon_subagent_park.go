@@ -340,7 +340,7 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Du
 	attempt, refusal := t.state.sessionGate().TryStart(t.sessionID, core.BackgroundWorkWorkerPreparation)
 	if refusal != nil {
 		if refusal.Cause == core.RefusalCauseDaemonDraining || core.UpgradeIsDraining() {
-			return nil, windowsPreparationHandoffRefusal()
+			return nil, core.UpgradeHandoffWaitingRefusal()
 		}
 		return nil, fmt.Errorf("cannot prepare parked worker while session is busy: %v", refusal.Holders)
 	}

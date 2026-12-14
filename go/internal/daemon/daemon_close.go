@@ -1520,9 +1520,6 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 			}
 			return state.suspendAdmitted(ctx, &sessionAdmission, sessionID, control, core.SuspendConsent{}, acceptedRecord, false, nil, core.CloseKindClose)
 		})
-	if isUpgradeHandoffRefusal(err) {
-		return windowsPreparationHandoffRefusal()
-	}
 	if err != nil {
 		return err
 	}
