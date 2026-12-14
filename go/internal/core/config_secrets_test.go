@@ -247,3 +247,31 @@ func TestASharedSecretsFileIsReported(t *testing.T) {
 		t.Fatalf("found %v, %v", found, err)
 	}
 }
+
+// A key saved from setup reads back through the same loader, keeps the other
+// entries of the file, and is private to its owner.
+func TestSavedSecretsReadBackAndStayPrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), SecretsFile)
+	if err := SaveSecrets(path, map[string]string{"STORED": "stored-value"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSecrets(path, map[string]string{"DEEPSEEK_API_KEY": "sk-test"}); err != nil {
+		t.Fatal(err)
+	}
+	secrets, err := LoadSecrets(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(secrets, map[string]string{"STORED": "stored-value", "DEEPSEEK_API_KEY": "sk-test"}) {
+		t.Fatalf("secrets = %v", secrets)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("mode = %o, want 600", mode)
+		}
+	}
+}
