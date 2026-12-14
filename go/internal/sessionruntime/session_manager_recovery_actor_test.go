@@ -167,6 +167,11 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	sshDir := t.TempDir()
 	sshTrace := filepath.Join(sshDir, "trace")
 	remoteRoot := ".local/share/hel/workers/" + core.LeasedRelaySession
+	shellRoot, err := core.POSIXShellPath(workerRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shellTrace := core.PosixQuote(filepath.ToSlash(sshTrace))
 	sshScript := fmt.Sprintf(`#!/bin/sh
  case " $* " in *" -O check "*) printf 'master check\n' >> %s; exit 0 ;; esac
  for arg do command="$arg"; done
@@ -176,10 +181,8 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
  status=$?
  printf 'status: %%s\n' "$status" >> %s
  exit "$status"
-`, core.PosixQuote(sshTrace), remoteRoot, workerRoot, core.PosixQuote(sshTrace), core.PosixQuote(sshTrace))
-	if err := os.WriteFile(filepath.Join(sshDir, "ssh"), []byte(sshScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+`, shellTrace, remoteRoot, shellRoot, shellTrace, shellTrace)
+	core.InstallFakeCommand(sshDir, "ssh", sshScript)
 	t.Setenv("PATH", sshDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	config, err := core.ConfigLoad()
 	if err != nil {
