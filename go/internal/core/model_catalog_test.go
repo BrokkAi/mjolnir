@@ -87,3 +87,26 @@ func TestMovingAliasResolvesOnceAndPreservesVersionsContextAndUnknownIDs(t *test
 		t.Fatalf("unknown: %q", got)
 	}
 }
+
+func TestModelIDPrefersValueAndIdentityOverDisplayName(t *testing.T) {
+	deepseek := SessionConfigChoice{Value: "deepseek-flash", Name: "deepseek-flash"}
+	minimax := SessionConfigChoice{Value: "m:minimax:deepseek-flash:v:thinking", Name: "DeepSeek-Flash"}
+	for _, choices := range [][]SessionConfigChoice{{deepseek, minimax}, {minimax, deepseek}} {
+		if got := ModelID(choices, "deepseek-flash"); got != "deepseek-flash" {
+			t.Fatalf("ModelID(%v, deepseek-flash) = %q", choices, got)
+		}
+	}
+
+	canonical := SessionConfigChoice{Value: "global.m:minimax:deepseek-flash:v:thinking", Name: "Thinking"}
+	displayCollision := SessionConfigChoice{Value: "unrelated-model", Name: "m:minimax:deepseek-flash:v:thinking"}
+	for _, choices := range [][]SessionConfigChoice{{displayCollision, canonical}, {canonical, displayCollision}} {
+		if got := ModelID(choices, "m:minimax:deepseek-flash:v:thinking"); got != "m:minimax:deepseek-flash:v:thinking" {
+			t.Fatalf("canonical identity lookup = %q", got)
+		}
+	}
+
+	thinking := SessionConfigChoice{Value: "m:minimax:deepseek-flash:v:thinking", Name: "M4"}
+	if got := ModelID([]SessionConfigChoice{thinking}, "M4"); got != "m:minimax:deepseek-flash:v:thinking" {
+		t.Fatalf("display-name lookup = %q", got)
+	}
+}

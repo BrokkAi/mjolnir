@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { Hammer, LoaderCircle } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
 import { afkExplanation, setOperatorAway, useOperatorAway } from '@/features/notifications/operatorPresence';
+import { countsDecisionCard } from '@/stores/selectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf, tn } from '@/l10n';
@@ -30,7 +31,7 @@ function useWaiting(): SessionRow[] {
   const rows = useSessionStore(state => state.sessionsById);
   const cards = useSessionStore(state => state.decisionCards);
   return useMemo(() => {
-    const ids = new Set(cards.filter(card => card.status === 'open').map(card => card.session_id));
+    const ids = new Set(cards.filter(card => countsDecisionCard(card, rows[card.session_id])).map(card => card.session_id));
     return Object.values(rows)
       .filter(row => row.attention === 'needs_input' || ids.has(row.id))
       .sort((a, b) => lastActivityMs(b) - lastActivityMs(a));

@@ -617,10 +617,33 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 	if err != nil {
 		return false, nil, "", err
 	}
+	useCapturedQueue := false
 	if operation != nil && operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
 		if !core.MoveSelectionEqual(&operation.Selection, selection) {
 			return false, nil, "", errors.New("queue admission is incomplete on the live destination; retry that move before selecting another destination")
 		}
+		useCapturedQueue = true
+	} else if operation != nil && !operation.InPlace && !operation.QueueAdmissionFinished {
+		generation, err := store.LoadSuspendGeneration(source.ID)
+		if err != nil {
+			return false, nil, "", err
+		}
+		retrySource := *source
+		if generation != nil {
+			retrySource.LifecycleGenerationPinned = true
+		}
+		if core.RetryMoveOperation(operation, &retrySource, selection) {
+			retained := false
+			if source.State == core.SessionStateParked && operation.RecoverySession != nil {
+				retained = operation.CheckpointRetained() || generation != nil
+			}
+			willRecapture := core.CrossTargetMoveCapturesSource(source.State) && !retained && operation.DestinationTarget == nil
+			if !willRecapture {
+				useCapturedQueue = operation.SourceSnapshot != nil || operation.RestoreArtifact() != nil || generation != nil
+			}
+		}
+	}
+	if useCapturedQueue {
 		var capturedPrompts []core.CanonicalQueuedPrompt
 		if snapshot := operation.SourceSnapshot; snapshot != nil {
 			capturedPrompts = snapshot.QueuedPrompts
@@ -634,7 +657,14 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 			}
 			capturedPrompts = verified.CanonicalSession.QueuedPrompts
 		} else {
-			prompts, _, err := c.moveMirrorQueue(operation)
+			mirrorOp := operation
+			if mirrorOp.RecoverySession == nil {
+				copied := *operation
+				recovery := *source
+				copied.RecoverySession = &recovery
+				mirrorOp = &copied
+			}
+			prompts, _, err := c.moveMirrorQueue(mirrorOp)
 			if err != nil {
 				return false, nil, "", err
 			}

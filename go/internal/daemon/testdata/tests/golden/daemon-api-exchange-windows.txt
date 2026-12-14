@@ -132,9 +132,8 @@
           {
             "kind": "podman",
             "label": "Podman",
-            "detail": "Mjolnir's local Podman target requires Linux or WSL2.",
-            "remediation": null,
-            "unsupported": true
+            "detail": "Podman preflight failed: could not run `podman --version` to check that Podman 4.0.0 or newer is installed: `podman` is not installed or not on PATH.",
+            "remediation": "Install Podman Desktop and let it set up Podman, or run `winget install -e --id RedHat.Podman`, then start a new terminal. See https://mjolnir.brokk.ai/podman/."
           }
         ],
         "machines": []

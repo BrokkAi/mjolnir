@@ -116,7 +116,7 @@ const originalDispatch = useSessionStore.getState().dispatchAction;
 beforeAll(loadScreens, 60_000);
 
 beforeEach(() => {
-  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
+  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, pendingDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
 });
 afterEach(() => {
   cleanup();
@@ -127,6 +127,20 @@ afterEach(() => {
 });
 
 describe('Priority feed', () => {
+  it('overrides the empty-state action for desktop and keeps workspace navigation by default', () => {
+    hydrate([], []);
+    const emptyAction = { label: 'Create desktop session', onClick: vi.fn() };
+    render(<NotificationsView emptyAction={emptyAction} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Create desktop session' }));
+    expect(emptyAction.onClick).toHaveBeenCalledTimes(1);
+    expect(useUiStore.getState().route).toEqual({ name: 'priority' });
+
+    cleanup();
+    render(<NotificationsView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open Workspaces' }));
+    expect(useUiStore.getState().route).toEqual({ name: 'workspace' });
+  });
+
   it('interleaves cards and notifications newest first, decisions before notifications on a tie', () => {
     const rows = [
       liveRow('s1', { title: 'Old failure', attention: 'failed', last_message_at_ms: NOW - 5_000 }),
@@ -1348,6 +1362,339 @@ describe('Decisions tab', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Next ›' }));
       expect(screen.getByText('4 / 4')).toBeInTheDocument();
     } finally { restore(); }
+  });
+
+  it('keeps a pending decision target across prior cursors and restored scroll until the card arrives', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW - 1_000)]);
+      useSessionStore.setState({ decisionCardsCursor: { incarnation: 'inc', sequence: 1 } });
+      useUiStore.setState({
+        priorityTab: 'decisions',
+        priorityScrollTop: { activity: 0, decisions: 50 },
+        pendingDecisionId: 'd3',
+      });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      const main = container.querySelector('main') as HTMLElement;
+      fireEvent.scroll(main);
+      expect(useUiStore.getState().pendingDecisionId).toBe('d3');
+
+      // An unrelated sync while d3 is still in flight keeps d3 armed.
+      act(() => {
+        useSessionStore.setState({
+          decisionCards: [decision('d1', 's1', NOW - 1_000), decision('d2', 's1', NOW - 2_000)],
+          decisionCardsCursor: { incarnation: 'inc', sequence: 2 },
+        });
+      });
+      expect(useUiStore.getState().pendingDecisionId).toBe('d3');
+
+      act(() => {
+        useSessionStore.setState({
+          decisionCards: [1, 2, 3].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+          decisionCardsCursor: { incarnation: 'inc', sequence: 3 },
+        });
+      });
+
+      expect(screen.getByText('3 / 3')).toBeInTheDocument();
+      expect(main.scrollTop).toBe(200);
+      expect(useUiStore.getState().activeDecisionId).toBe('d3');
+      expect(useUiStore.getState().pendingDecisionId).toBeNull();
+    } finally { restore(); }
+  });
+
+  it('cancels a pending decision target on manual scroll input so a late card does not hijack focus', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW - 1_000), decision('d2', 's1', NOW - 2_000)]);
+      useSessionStore.setState({ decisionCardsCursor: { incarnation: 'inc', sequence: 1 } });
+      useUiStore.setState({ priorityTab: 'decisions', pendingDecisionId: 'd3' });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      const main = container.querySelector('main') as HTMLElement;
+
+      fireEvent.wheel(main);
+      expect(useUiStore.getState().pendingDecisionId).toBeNull();
+
+      act(() => {
+        useSessionStore.setState({
+          decisionCards: [1, 2, 3].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+          decisionCardsCursor: { incarnation: 'inc', sequence: 2 },
+        });
+      });
+
+      expect(screen.getByText('1 / 3')).toBeInTheDocument();
+      expect(main.scrollTop).toBe(0);
+    } finally { restore(); }
+  });
+
+  it('cancels a pending decision target when the user interacts with controls outside main', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW - 1_000)]);
+      useSessionStore.setState({ decisionCardsCursor: { incarnation: 'inc', sequence: 1 } });
+      useUiStore.setState({ priorityTab: 'decisions', pendingDecisionId: 'd3' });
+      render(
+        <div>
+          <aside>
+            <input aria-label="Sidebar filter" />
+          </aside>
+          <main>
+            <NotificationsView />
+          </main>
+        </div>,
+      );
+      const filter = screen.getByLabelText('Sidebar filter');
+      filter.focus();
+      fireEvent.keyDown(filter, { key: 'a' });
+      expect(useUiStore.getState().pendingDecisionId).toBeNull();
+
+      // Re-arm and verify clicking outside main also cancels without stealing focus on late arrival.
+      act(() => {
+        useUiStore.setState({ pendingDecisionId: 'd3' });
+      });
+      fireEvent.pointerDown(filter);
+      expect(useUiStore.getState().pendingDecisionId).toBeNull();
+
+      act(() => {
+        useSessionStore.setState({
+          decisionCards: [decision('d1', 's1', NOW - 1_000), decision('d3', 's1', NOW - 3_000)],
+          decisionCardsCursor: { incarnation: 'inc', sequence: 2 },
+        });
+      });
+      expect(document.activeElement).toBe(filter);
+    } finally { restore(); }
+  });
+
+  it('cancels a pending decision target on input while Priority is still loading', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW - 1_000), decision('d3', 's1', NOW - 3_000)]);
+      useUiStore.setState({ route: { name: 'priority' }, priorityTab: 'decisions', pendingDecisionId: 'd3' });
+      const { rerender } = render(
+        <div>
+          <aside>
+            <input aria-label="Sidebar filter" />
+          </aside>
+          <AppShell>
+            <div role="status">Loading…</div>
+          </AppShell>
+        </div>,
+      );
+      const filter = screen.getByLabelText('Sidebar filter');
+      filter.focus();
+      fireEvent.keyDown(filter, { key: 'a' });
+      expect(useUiStore.getState().pendingDecisionId).toBeNull();
+
+      rerender(
+        <div>
+          <aside>
+            <input aria-label="Sidebar filter" />
+          </aside>
+          <AppShell>
+            <NotificationsView />
+          </AppShell>
+        </div>,
+      );
+      expect(document.activeElement).toBe(filter);
+    } finally { restore(); }
+  });
+
+  it('preserves topmost-visible recovery when the active card resolves while a pending target is absent', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate(
+        [liveRow('s1', { title: 'Decider' })],
+        [1, 2, 3, 4].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+      );
+      useUiStore.setState({ priorityTab: 'decisions', activeDecisionId: 'd3', pendingDecisionId: 'gone' });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      const main = container.querySelector('main') as HTMLElement;
+      main.scrollTop = 200; // d3 is at top of view, d4 below it
+      fireEvent.scroll(main);
+      expect(screen.getByText('3 / 4')).toBeInTheDocument();
+
+      // Active card d3 resolves while `gone` is still pending: falls through to topmost visible d4.
+      act(() => {
+        useSessionStore.setState({
+          decisionCards: [1, 2, 4].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+        });
+      });
+
+      expect(screen.getByText('3 / 3')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '‹ Previous' })).toBeEnabled();
+      expect(useUiStore.getState().activeDecisionId).toBe('d4');
+      expect(useUiStore.getState().pendingDecisionId).toBe('gone');
+    } finally { restore(); }
+  });
+
+  it('surfaces launch failures counted by attentionCount and lets them be dismissed', () => {
+    hydrate([], []);
+    useSessionStore.setState(state => ({
+      meta: {
+        ...state.meta!,
+        launch_failures: [{ id: 'lf-1', workspace_id: 'w1', error: 'Clone failed.' }],
+      },
+    }));
+    render(<NotificationsView />);
+    expect(useSessionStore.getState().attentionCount).toBe(1);
+    expect(screen.getByText('1 awaiting you')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (1)' })).toBeInTheDocument();
+    expect(screen.getByText('A session could not be started')).toBeInTheDocument();
+    expect(screen.getByText('Clone failed.')).toBeInTheDocument();
+    expect(screen.queryByText('All caught up')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss launch failure' }));
+    expect(useSessionStore.getState().attentionCount).toBe(0);
+    expect(screen.queryByText('A session could not be started')).not.toBeInTheDocument();
+    expect(screen.getByText('All caught up')).toBeInTheDocument();
+  });
+
+  it('anchors Activity scroll restoration on launch failures when opening one and returning', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      const failures = [1, 2, 3, 4, 5, 6].map(index => ({
+        id: `lf-${index}`,
+        workspace_id: 'w1',
+        error: `Failure ${index}.`,
+        ...(index === 3 ? { session_id: 's-fail-3' } : {}),
+      }));
+      hydrate(
+        [
+          liveRow('s-fail-3', { title: 'Failed launch' }),
+          liveRow('s-other', { title: 'Later activity', notification_card: notification({ since_ms: NOW - 60_000 }) }),
+        ],
+        [],
+      );
+      useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: failures } }));
+
+      const { unmount } = render(<main><NotificationsView /></main>);
+      const main = document.querySelector('main')!;
+      main.scrollTop = 150;
+      fireEvent.scroll(main);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+      expect(useUiStore.getState().priorityAnchor.activity).toEqual({
+        key: 'launch-failure:lf-3',
+        offset: 50,
+      });
+      expect(useUiStore.getState().route).toEqual({
+        name: 'conversation',
+        sessionId: 's-fail-3',
+        from: 'priority',
+      });
+
+      unmount();
+      // Remove the oldest failure while away; returning should keep lf-3 at offset 50 (scrollTop 50).
+      useSessionStore.setState(state => ({
+        meta: { ...state.meta!, launch_failures: failures.slice(1) },
+      }));
+      useUiStore.setState({ route: { name: 'priority' }, priorityTab: 'activity' });
+      render(<main><NotificationsView /></main>);
+      expect(document.querySelector('main')!.scrollTop).toBe(50);
+    } finally {
+      restore();
+    }
+  });
+
+  it('preserves a pending decision target across an initial 401 sign-in challenge', () => {
+    useUiStore.setState({ route: { name: 'priority' }, priorityTab: 'decisions', pendingDecisionId: 'd3' });
+    useSessionStore.getState().handleSignedOut();
+    expect(useUiStore.getState().pendingDecisionId).toBe('d3');
+  });
+
+  it('keeps in-memory launch-failure dismissals across same-daemon resets and clears on incarnation change or sign-out', () => {
+    const failure = { id: 'lf-1', workspace_id: 'w1', error: 'Clone failed.' };
+    const snapshot = (incarnation: string, sequence: number, launchFailures?: typeof failure[]) => ({
+      ...metadata(launchFailures ? { launch_failures: launchFailures } : {}),
+      sessions: [],
+      interned: {},
+      cursor: { incarnation, sequence },
+    });
+
+    useSessionStore.getState().handleSignedOut();
+    useSessionStore.getState().applySnapshot(snapshot('daemon-a', 1, [failure]));
+    expect(useSessionStore.getState().attentionCount).toBe(1);
+
+    // Dismissing for the first time during reset_required (when cursor is null)
+    // survives the replacement snapshot for the same daemon incarnation.
+    useSessionStore.getState().applyFrame({ kind: 'reset_required' });
+    expect(useSessionStore.getState().cursor).toBeNull();
+    useSessionStore.getState().dismissLaunchFailure('lf-1');
+    expect(useSessionStore.getState().attentionCount).toBe(0);
+    useSessionStore.getState().applySnapshot(snapshot('daemon-a', 2, [failure]));
+    expect(useSessionStore.getState().attentionCount).toBe(0);
+
+    // A replacement snapshot from a different daemon incarnation clears dismissals
+    // even if the new daemon reuses the same failure ID.
+    useSessionStore.getState().applyFrame({ kind: 'reset_required' });
+    useSessionStore.getState().applySnapshot(snapshot('daemon-b', 1, [failure]));
+    expect(useSessionStore.getState().attentionCount).toBe(1);
+
+    // Returning to daemon-a starts fresh (dismissals are in-memory per connection).
+    useSessionStore.getState().applySnapshot(snapshot('daemon-a', 3, [failure]));
+    expect(useSessionStore.getState().attentionCount).toBe(1);
+
+    // Sign-out clears in-memory dismissals for the same incarnation too.
+    useSessionStore.getState().dismissLaunchFailure('lf-1');
+    expect(useSessionStore.getState().attentionCount).toBe(0);
+    useSessionStore.getState().handleSignedOut();
+    useSessionStore.getState().applySnapshot(snapshot('daemon-a', 4, [failure]));
+    expect(useSessionStore.getState().attentionCount).toBe(1);
+  });
+
+  it('preserves launch-failure dismissals on unrelated deltas and prunes them when cleared by the daemon', () => {
+    const failure = { id: 'lf-1', workspace_id: 'w1', error: 'Clone failed.' };
+    useSessionStore.getState().handleSignedOut();
+    useSessionStore.getState().applySnapshot({
+      ...metadata({ launch_failures: [failure] }),
+      sessions: [],
+      interned: {},
+      cursor: { incarnation: 'daemon-a', sequence: 1 },
+    });
+    useSessionStore.getState().dismissLaunchFailure('lf-1');
+    expect(useSessionStore.getState().attentionCount).toBe(0);
+
+    // Delta omitting launch_failures leaves the dismissal intact.
+    useSessionStore.getState().applyFrame({
+      kind: 'delta',
+      from: { incarnation: 'daemon-a', sequence: 1 },
+      cursor: { incarnation: 'daemon-a', sequence: 2 },
+      metadata: { revision: 2, server_time_ms: NOW, generated_at: '2026-04-17T12:00:01Z' },
+      sessions: [],
+      detail_changed: [],
+      interned: {},
+    });
+    expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({ 'lf-1': true });
+    expect(useSessionStore.getState().attentionCount).toBe(0);
+
+    // Delta explicitly reporting an empty failure list prunes the dismissed ID.
+    useSessionStore.getState().applyFrame({
+      kind: 'delta',
+      from: { incarnation: 'daemon-a', sequence: 2 },
+      cursor: { incarnation: 'daemon-a', sequence: 3 },
+      metadata: { revision: 3, server_time_ms: NOW, generated_at: '2026-04-17T12:00:02Z', launch_failures: [] },
+      sessions: [],
+      detail_changed: [],
+      interned: {},
+    });
+    expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({});
+    expect(useSessionStore.getState().attentionCount).toBe(0);
+
+    // A full snapshot omitting launch_failures also prunes dismissed IDs.
+    useSessionStore.getState().applySnapshot({
+      ...metadata({ launch_failures: [failure] }),
+      sessions: [],
+      interned: {},
+      cursor: { incarnation: 'daemon-a', sequence: 4 },
+    });
+    useSessionStore.getState().dismissLaunchFailure('lf-1');
+    expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({ 'lf-1': true });
+    useSessionStore.getState().applySnapshot({
+      ...metadata({}),
+      sessions: [],
+      interned: {},
+      cursor: { incarnation: 'daemon-a', sequence: 5 },
+    });
+    expect(useSessionStore.getState().dismissedLaunchFailureIds).toEqual({});
   });
 
   it('does not swallow Alt+brackets when there is only one decision', () => {

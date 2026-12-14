@@ -99,14 +99,23 @@ var podmanChoice struct {
 }
 
 // localPodmanConnectionName is the machine connection for this computer, or
-// empty when there is none to choose, so Podman's own default applies.
-func localPodmanConnectionName() (string, error) {
+// empty when there is none to choose, so Podman's own default applies. Asking
+// Podman is part of starting the command that needs the answer, so it stops
+// once cancelled reports true. The lock is not held meanwhile: a Podman that
+// does not answer holds up no command but the one that asked.
+func localPodmanConnectionName(cancelled func() bool) (string, error) {
 	podmanChoice.Lock()
-	defer podmanChoice.Unlock()
-	if time.Now().Before(podmanChoice.expires) {
-		return podmanChoice.name, nil
+	name, expires := podmanChoice.name, podmanChoice.expires
+	podmanChoice.Unlock()
+	if time.Now().Before(expires) {
+		return name, nil
 	}
-	output, err := Capture(context.Background(), exec.Command("podman", PodmanConnectionListArgs...))
+	ctx, stop := ContextCancelledWhen(context.Background(), cancelled)
+	defer stop()
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("list Podman connections: %w", err)
+	}
+	output, err := Capture(ctx, exec.Command("podman", PodmanConnectionListArgs...))
 	if errors.Is(err, exec.ErrNotFound) {
 		// The command being started reports the missing Podman itself.
 		return "", nil
@@ -121,9 +130,11 @@ func localPodmanConnectionName() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	podmanChoice.name, _ = RootlessMachineConnection(connections)
-	podmanChoice.expires = time.Now().Add(podmanChoiceLifetime)
-	return podmanChoice.name, nil
+	name, _ = RootlessMachineConnection(connections)
+	podmanChoice.Lock()
+	defer podmanChoice.Unlock()
+	podmanChoice.name, podmanChoice.expires = name, time.Now().Add(podmanChoiceLifetime)
+	return name, nil
 }
 
 // PodmanConnectionChosen is whether environment names the person's own
@@ -137,8 +148,8 @@ func PodmanConnectionChosen(environment []string) bool {
 
 // ApplyLocalPodmanConnection points a process that drives this computer's
 // Podman at the machine's rootless connection. Every place that starts a
-// CommandSpec's process calls it.
-func ApplyLocalPodmanConnection(process *exec.Cmd, command *CommandSpec) {
+// CommandSpec's process calls it, with what cancels that start.
+func ApplyLocalPodmanConnection(process *exec.Cmd, command *CommandSpec, cancelled func() bool) {
 	if runtime.GOOS != "windows" || !command.drivesLocalPodman() {
 		return
 	}
@@ -149,7 +160,7 @@ func ApplyLocalPodmanConnection(process *exec.Cmd, command *CommandSpec) {
 	if PodmanConnectionChosen(environment) {
 		return
 	}
-	name, err := localPodmanConnectionName()
+	name, err := localPodmanConnectionName(cancelled)
 	switch {
 	case err != nil:
 		if process.Err == nil {

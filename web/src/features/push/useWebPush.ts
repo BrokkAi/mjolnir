@@ -74,9 +74,14 @@ function loadMjPush(): Promise<MjPushApi> {
   return request;
 }
 
+export function isDesktopApp(): boolean {
+  return typeof window !== 'undefined' &&
+    (Boolean((window as { mjDesktop?: unknown }).mjDesktop) || window.location?.protocol === 'mj:');
+}
+
 /** Whether this browser can subscribe at all. */
 export function pushSupported(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || isDesktopApp()) return false;
   return Boolean(
     window.isSecureContext &&
       'Notification' in window &&

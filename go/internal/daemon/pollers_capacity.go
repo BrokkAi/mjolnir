@@ -809,7 +809,7 @@ func runResourceCommand(ctx context.Context, command *core.CommandSpec, walk *co
 		spec = &prepared.command
 		sshSession = prepared.lease
 	}
-	stdio, err := targets.SpawnSessionProxy(spec, sshSession)
+	stdio, err := targets.SpawnSessionProxy(ctx, spec, sshSession)
 	if err != nil {
 		return core.CommandOutput{}, nil, fmt.Errorf("start %s: %w", spec.Purpose, err)
 	}
