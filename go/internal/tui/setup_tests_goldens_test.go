@@ -223,6 +223,12 @@ func TestGoldenSettingsRoot(t *testing.T) {
 	managed := setupAt(t, "profiles")
 	setupClick(managed, "Set up managed")
 	appendSetupState(&output, "managed agent buttons", managed, 100, 30)
+	// The last entry sits below the fold at this height; focusing it must
+	// scroll it into view.
+	for range len(managedSetupHarnesses) - 1 {
+		managed.HandleKey(key(tea.KeyDown))
+	}
+	appendSetupState(&output, "managed agent last entry", managed, 100, 30)
 	managed.HandleKey(key(tea.KeyEscape))
 	if setupDialog(t, managed).managedSetup != nil {
 		t.Fatal("Esc leaves the managed chooser")

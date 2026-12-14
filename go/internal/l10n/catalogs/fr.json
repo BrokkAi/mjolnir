@@ -2304,7 +2304,7 @@
     "Message the agent, or / for commands": "Écrire à l'agent, ou / pour les commandes",
     "Meta account through Muse Code's own `muse acp` server; container use is supported": "Compte Meta via le serveur `muse acp` propre à Muse Code ; l'utilisation en conteneur est prise en charge",
     "Meta account through the muse-acp bridge; container use is supported": "Compte Meta via le pont muse-acp ; l'utilisation en conteneur est prise en charge",
-    "MiniMax OAuth login": "Connexion OAuth MiniMax",
+    "MiniMax API key": "Clé d'API MiniMax",
     "Missing Git origin": "Origine Git manquante",
     "Mj-managed build cache (mbx)": "Cache de compilation géré par mj (mbx)",
     "Mjolnir Desktop is not published for %s on %s. On another computer, install it and connect to this daemon.": "Mjolnir Desktop n'est pas publié pour %s sur %s. Sur un autre ordinateur, installez-le et connectez-le à ce démon.",
