@@ -1057,6 +1057,128 @@ esac
 	}
 }
 
+func TestWindowsChildCloseDrainCancelsAndReapsUpload(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker, pidPath := filepath.Join(dir, "upload"), filepath.Join(dir, "pid")
+	t.Setenv("MJ_CLOSE_DRAIN_MARKER", marker)
+	t.Setenv("MJ_CLOSE_DRAIN_PID", pidPath)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *tar.exe*) cat >/dev/null; printf '%s' "$$" > "$MJ_CLOSE_DRAIN_PID"; : > "$MJ_CLOSE_DRAIN_MARKER"; exec sleep 60;;
+ *--hel-run*) exit 1;;
+ *) exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	source := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = win
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("child close drain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	parent.TargetTemplateID = "win"
+	parent.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `workspaces\` + parent.ID}
+	runtime := core.TargetRuntimeSettingsFromTemplate(win)
+	parent.TargetRuntime = &runtime
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("1123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateParked)
+	child.TargetTemplateID = "win"
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `workspaces\` + parent.ID, WorkerID: &child.ID}
+	child.TargetRuntime = &runtime
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-finished:
+			return
+		case <-time.After(2 * time.Second):
+		}
+		if text, err := os.ReadFile(pidPath); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(text))); err == nil {
+				if proc, err := os.FindProcess(pid); err == nil {
+					_ = proc.Kill()
+				}
+			}
+		}
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			t.Error("child close did not finish")
+		}
+	})
+	go func() {
+		defer close(finished)
+		err := state.CloseSubagentRequest(ctx, child.ID, parent.ID, "drain")
+		done <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "blocked close helper upload", func() bool { _, err := os.Stat(marker); return err == nil })
+	pidBytes, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.UpgradeGate().BeginDraining()
+	defer core.UpgradeGate().ExpireDrainForTest()
+	select {
+	case err := <-done:
+		refusal, ok := core.RefusalOf(err)
+		if !ok {
+			t.Fatalf("close drain error = %v", err)
+		}
+		if code, _ := refusal.Code(); code != core.HandoffRefusalCode || !strings.Contains(err.Error(), "retry") {
+			t.Fatalf("close drain refusal = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("drain did not cancel close upload")
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("upload process %d remains: %v", pid, err)
+	}
+	if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
+		t.Fatalf("close admitted during drain: %v", labels)
+	}
+	if state, found, err := store.LoadSessionState(child.ID); err != nil || !found || state != core.SessionStateParked {
+		t.Fatalf("child after drain: %v, %v, %v", state, found, err)
+	}
+}
+
 func TestWindowsChildCloseRetryJoinsBeforeHostPreparation(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -1175,5 +1297,69 @@ exec sleep 60
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("retry contacted Windows host: %v", err)
+	}
+}
+
+func TestWindowsWakeProbeDeadlineAllowsFreshWake(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "probes")
+	t.Setenv("MJ_WAKE_PROBES", marker)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*)
+   if [ ! -e "$MJ_WAKE_PROBES" ]; then printf x > "$MJ_WAKE_PROBES"; exec sleep 60; fi
+   printf x >> "$MJ_WAKE_PROBES"; exit 1;;
+ *) exit 1;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = win
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("wake timeout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("1123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateParked)
+	child.TargetTemplateID = "win"
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `workspaces\` + parent.ID, WorkerID: &child.ID}
+	runtime := core.TargetRuntimeSettingsFromTemplate(win)
+	child.TargetRuntime = &runtime
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	control := NewLifecycleControl()
+	task := lifecycleTask{state: state, sessionID: child.ID, operationControl: control, cancelled: control.Cancelled}
+	prepared, err := task.prepareUnparkWorker(t.Context(), core.NewProcessDeadline(time.Second))
+	prepared.Close()
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("wake preparation timeout = %v", err)
+	}
+	if err := state.UnparkSubagent(t.Context(), child.ID); err == nil {
+		t.Fatal("wake with failed probe unexpectedly succeeded")
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil || string(data) != "xx" {
+		t.Fatalf("fresh wake probes = %q, %v", data, err)
 	}
 }

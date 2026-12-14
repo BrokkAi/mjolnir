@@ -317,8 +317,19 @@ func wakePreparationHandoffRefusal() error {
 	return core.RefusalPrecondition(l10n.T("daemon upgrade is in progress; retry the wake after the upgrade")).WithCode(core.HandoffRefusalCode)
 }
 
+type wakePreparation struct {
+	prepared *controller.PreparedWindowsWake
+	deadline *core.ProcessDeadline
+}
+
+func (w *wakePreparation) Close() {
+	if w != nil {
+		w.prepared.Close()
+	}
+}
+
 // prepareUnparkWorker runs on the joinable lifecycle before foreground admission.
-func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context) (*controller.PreparedWindowsWake, error) {
+func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, deadline *core.ProcessDeadline) (*controller.PreparedWindowsWake, error) {
 	type placement struct {
 		windows bool
 		err     error
@@ -352,10 +363,6 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context) (*controller.Pr
 	defer attempt.Release()
 	prepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stopShutdown := context.AfterFunc(t.operationControl.shutdown, cancel)
-	defer stopShutdown()
-	draining, stopDraining := cancelOnDrain(prepCtx, cancel)
-	defer stopDraining()
 	cancelled, stopCancelled := watchCancelled(prepCtx, &t.operationControl)
 	defer stopCancelled()
 	go func() {
@@ -367,23 +374,15 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context) (*controller.Pr
 	}()
 	loaded, err := blocking(prepCtx, controller.ControllerLoad)
 	if err != nil {
-		if core.UpgradeIsDraining() {
-			return nil, wakePreparationHandoffRefusal()
-		}
 		return nil, err
 	}
-	executor := core.NewCancellableProcessExecutor(attempt.Cancellation()).WithCancellation(prepCtx).WithShutdownCancellation(t.operationControl.shutdown)
-	prepared, err := loaded.PrepareWindowsWake(prepCtx, t.sessionID, executor)
-	handoff := core.UpgradeIsDraining()
-	select {
-	case <-draining:
-		handoff = true
-	default:
-	}
-	if handoff {
-		prepared.Close()
-		return nil, wakePreparationHandoffRefusal()
-	}
+	var prepared *controller.PreparedWindowsWake
+	// The deadline covers preparation commands, while transfers remain untimed (#1571), as in the wake callback.
+	err = prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, attempt.Cancellation(), deadline, false, func(ctx context.Context, executor core.CancellableProcessExecutor) error {
+		var err error
+		prepared, err = loaded.PrepareWindowsWake(ctx, t.sessionID, executor)
+		return err
+	})
 	if err != nil {
 		prepared.Close()
 		return nil, err
@@ -410,13 +409,13 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 		watch, err := r.startOrJoinLifecycleControlledWork(ctx, childSessionID, lifecycleKindUnpark, nil, nil, nil,
 			// A close cancels preparation or readiness observation, then
 			// settles the child through its ordinary lifecycle.
-			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWindowsWake) (daemonLifecycleResult, error) {
-				executor := newDaemonStageReportingExecutor(control.executor().WithDeadline(unparkTimeout), state, sessionID)
+			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, wake *wakePreparation) (daemonLifecycleResult, error) {
+				executor := newDaemonStageReportingExecutor(control.executor().WithProcessDeadline(wake.deadline), state, sessionID)
 				loaded, err := blocking(ctx, controller.ControllerLoad)
 				if err != nil {
 					return nil, err
 				}
-				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor, prepared); err != nil {
+				if err := loaded.UnparkSubagentWorker(ctx, &sessionAdmission, sessionID, nil, &executor, wake.prepared); err != nil {
 					return nil, err
 				}
 				return daemonLifecycleResultDone{}, nil

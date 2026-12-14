@@ -10,6 +10,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -145,6 +146,42 @@ func loadPreparedCreateController(ctx context.Context, sessionID string, hosts w
 		return nil, errWindowsCreateDestinationChanged
 	}
 	return &loaded, nil
+}
+
+// prepareWindowsBeforeAdmission owns restartable target work until its subprocesses exit.
+func prepareWindowsBeforeAdmission(ctx context.Context, shutdown context.Context, cancelled *atomic.Bool, deadline *core.ProcessDeadline, bestEffort bool, step func(context.Context, core.CancellableProcessExecutor) error) error {
+	prepCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if shutdown != nil {
+		defer context.AfterFunc(shutdown, cancel)()
+	}
+	draining, stop := cancelOnDrain(prepCtx, cancel)
+	defer stop()
+	if cancelled == nil {
+		cancelled = new(atomic.Bool)
+	}
+	executor := core.NewCancellableProcessExecutor(cancelled).WithCancellation(prepCtx).WithShutdownCancellation(shutdown).WithProcessDeadline(deadline)
+	result, joinErr := core.SpawnBlockingIn(prepCtx, func() error { return step(prepCtx, executor) }).Join(context.Background())
+	handoff := core.UpgradeIsDraining()
+	select {
+	case <-draining:
+		handoff = true
+	default:
+	}
+	if handoff {
+		return core.RefusalPrecondition(l10n.T("daemon upgrade is in progress; retry after the upgrade")).WithCode(core.HandoffRefusalCode)
+	}
+	if joinErr != nil {
+		return joinErr
+	}
+	if prepCtx.Err() != nil {
+		return prepCtx.Err()
+	}
+	if result != nil && bestEffort && !errors.Is(result, context.Canceled) && !errors.Is(result, context.DeadlineExceeded) && !errors.Is(result, core.ErrOperationCancelled) && !core.IsRuntimeShuttingDown(result) {
+		slog.Warn("could not prepare Windows cleanup worker", "error", result)
+		return nil
+	}
+	return result
 }
 
 // prepareWindowsCleanupTree inventories hosts under short database admission,

@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type suspendInvocation string
@@ -1473,8 +1474,17 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 	if joined != nil {
 		return r.waitChildClose(ctx, *joined)
 	}
-	if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
+	hosts, err := windowsCleanupHosts(ctx, sessionID)
+	if err != nil {
 		return err
+	}
+	for i := range hosts {
+		err = prepareWindowsBeforeAdmission(ctx, nil, nil, nil, true, func(_ context.Context, executor core.CancellableProcessExecutor) error {
+			return workerstaging.PrepareWindowsCleanupWorker(executor, &hosts[i])
+		})
+		if err != nil {
+			return err
+		}
 	}
 	control := NewLifecycleControl()
 	started, err := r.admitPermanentCloseLifecycle(ctx, sessionID, lifecycleKindSuspend,

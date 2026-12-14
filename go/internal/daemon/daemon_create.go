@@ -513,10 +513,6 @@ func sameChildReportHost(a, b childReportPreparation) bool {
 	return reflect.DeepEqual(a.locator.SSH, b.locator.SSH)
 }
 
-func childStartHandoffRefusal() error {
-	return core.RefusalPrecondition(l10n.T("daemon upgrade is in progress; retry starting the child after the upgrade")).WithCode(core.HandoffRefusalCode)
-}
-
 func prepareChildReportHost(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (childReportPreparation, error) {
 	for {
 		location, err := blocking(ctx, func() (childReportPreparation, error) {
@@ -530,31 +526,9 @@ func prepareChildReportHost(ctx context.Context, request sessiontypes.RegisterSu
 			return childReportPreparation{}, err
 		}
 		if location.locator != nil {
-			prepCtx, cancel := context.WithCancel(ctx)
-			draining, stopWatching := cancelOnDrain(prepCtx, cancel)
-			executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(prepCtx)
-			task := core.SpawnBlockingIn(prepCtx, func() error {
+			err = prepareWindowsBeforeAdmission(ctx, nil, nil, nil, false, func(_ context.Context, executor core.CancellableProcessExecutor) error {
 				return workerstaging.PrepareWindowsCleanupWorker(executor, location.locator)
 			})
-			// The executor observes cancellation; wait for it to reap the upload.
-			result, joinErr := task.Join(context.Background())
-			handoff := core.UpgradeIsDraining()
-			select {
-			case <-draining:
-				handoff = true
-			default:
-			}
-			cancel()
-			stopWatching()
-			if handoff {
-				return childReportPreparation{}, childStartHandoffRefusal()
-			}
-			if joinErr != nil {
-				return childReportPreparation{}, joinErr
-			}
-			if result != nil {
-				err = fmt.Errorf("prepare Windows launch destination: %w", result)
-			}
 		}
 		current, checkErr := blocking(ctx, func() (childReportPreparation, error) {
 			loaded, loadErr := controller.ControllerLoad()

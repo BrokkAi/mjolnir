@@ -19589,9 +19589,9 @@
         "internal/daemon/daemon_lifecycle.go"
       ]
     },
-    "daemon upgrade is in progress; retry starting the child after the upgrade": {
+    "daemon upgrade is in progress; retry after the upgrade": {
       "in": [
-        "internal/daemon/daemon_create.go"
+        "internal/daemon/windows_cleanup_prepare.go"
       ]
     },
     "daemon upgrade is in progress; retry the wake after the upgrade": {
