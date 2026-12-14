@@ -13,8 +13,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -24,7 +24,7 @@ import (
 type cancelledRecoveryBackend struct {
 	*profileBackend
 	cancel    context.CancelFunc
-	destroyed atomic.Bool
+	destroyed chan struct{}
 }
 
 func (b *cancelledRecoveryBackend) PrepareDestroyRecovery(context.Context, client.DestroyRecoveryRequest) error {
@@ -33,22 +33,24 @@ func (b *cancelledRecoveryBackend) PrepareDestroyRecovery(context.Context, clien
 }
 
 func (b *cancelledRecoveryBackend) DestroyRecovery(context.Context, client.DestroyRecoveryRequest) error {
-	b.destroyed.Store(true)
+	close(b.destroyed)
 	return nil
 }
 
 func TestRecoveryDestroyCancelledBeforeAdmissionDoesNotStart(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	backend := &cancelledRecoveryBackend{profileBackend: &profileBackend{}, cancel: cancel}
+	backend := &cancelledRecoveryBackend{profileBackend: &profileBackend{}, cancel: cancel, destroyed: make(chan struct{})}
 	fixture := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: backend}, nil, absentPreferencesPath(t), nil)
 	fixture.options.SetLoopbackToken("terminal-token")
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/recovery/destroy", strings.NewReader(`{"session_id":"orphan01","target_id":"local","confirmation":"orphan01"}`)).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer terminal-token")
 	req.Header.Set("Content-Type", "application/json")
 	serve(fixture.options).ServeHTTP(httptest.NewRecorder(), req)
-	if backend.destroyed.Load() {
+	select {
+	case <-backend.destroyed:
 		t.Fatal("cancelled recovery destroy started")
+	case <-time.After(250 * time.Millisecond):
 	}
 	if labels := fixture.options.upgradeGate.ActiveLabels(); len(labels) != 0 {
 		t.Fatalf("cancelled recovery held admission: %v", labels)
