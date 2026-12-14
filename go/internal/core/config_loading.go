@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ConfigVersion is the config.toml schema version this build reads and writes.
@@ -765,7 +767,7 @@ func ValidateID(kind, id string) error {
 			b == '-' || b == '_' || b == '.'
 	}
 	if !valid {
-		return fmt.Errorf("invalid %s id %s; use 1-64 ASCII letters, digits, '.', '-' or '_'", kind, debugString(id))
+		return l10n.NewError("invalid %s id %s; use 1-64 ASCII letters, digits, '.', '-' or '_'", kind, debugString(id))
 	}
 	return nil
 }
@@ -773,10 +775,10 @@ func ValidateID(kind, id string) error {
 // ValidateRelativeDestination checks a destination inside a session workspace.
 func ValidateRelativeDestination(path string) error {
 	if path == "" || filepath.IsAbs(path) {
-		return errors.New("destination must be a non-empty relative path")
+		return l10n.NewError("destination must be a non-empty relative path")
 	}
 	if filepath.VolumeName(path) != "" || isSeparator(rune(path[0])) {
-		return errors.New("destination must not be absolute")
+		return l10n.NewError("destination must not be absolute")
 	}
 	for i, component := range strings.FieldsFunc(path, isSeparator) {
 		switch component {
@@ -784,10 +786,10 @@ func ValidateRelativeDestination(path string) error {
 			// Like Rust's Path::components, only a leading "." is a component;
 			// interior ones are dropped.
 			if i == 0 {
-				return errors.New("destination must not contain '.'")
+				return l10n.NewError("destination must not contain '.'")
 			}
 		case "..":
-			return errors.New("destination must not contain '..'")
+			return l10n.NewError("destination must not contain '..'")
 		}
 	}
 	return nil

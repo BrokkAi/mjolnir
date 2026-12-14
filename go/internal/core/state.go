@@ -4995,32 +4995,41 @@ func (s *StateState) BundleUsers(bundleID string) []*SessionRecord {
 
 // BundleRemovalRefusal is why bundleID cannot be removed from the config,
 // or false when no session uses it.
-func (s *StateState) BundleRemovalRefusal(bundleID string) (string, bool) {
+func (s *StateState) BundleRemovalRefusal(bundleID string) (Refusal, bool) {
 	users := s.BundleUsers(bundleID)
 	if len(users) == 0 {
-		return "", false
+		return Refusal{}, false
 	}
-	var names []string
+	var names []any
 	for _, session := range users[:min(3, len(users))] {
 		names = append(names, debugString(session.ListedTitle()))
 	}
-	if len(users) > 3 {
-		names = append(names, fmt.Sprintf("%d more", len(users)-3))
+	if more := len(users) - 3; more > 0 {
+		names = append(names, l10n.Msg("%d more", more))
 	}
-	usedBy := "sessions"
+	listed := listWords("%s, %s", names)
 	if len(users) == 1 {
-		usedBy = "a session"
+		return RefusalPreconditionf("Project %s is used by a session: %s. Destroy those sessions before removing it.",
+			debugString(bundleID), listed), true
 	}
-	return fmt.Sprintf("Project %s is used by %s: %s. Destroy those sessions before removing it.",
-		debugString(bundleID), usedBy, strings.Join(names, ", ")), true
+	return RefusalPreconditionf("Project %s is used by sessions: %s. Destroy those sessions before removing it.",
+		debugString(bundleID), listed), true
 }
 
 // ValidateSetupUpdate: setup may add replacements under new names, but must
-// not rewrite dependencies still owned by active sessions.
+// not rewrite dependencies still owned by active sessions. The error is a
+// Refusal.
 func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
 	// Every blocking session is gathered first, so one refusal names them
 	// all instead of the user meeting them one save at a time.
-	var used []string
+	var used []any
+	mentioned := map[string]bool{}
+	mention := func(item l10n.Message) {
+		if english := item.English(); !mentioned[english] {
+			mentioned[english] = true
+			used = append(used, item)
+		}
+	}
 	var blockers []*SessionRecord
 	for session := range s.Sessions.Values() {
 		if !session.State.IsActive() {
@@ -5065,38 +5074,41 @@ func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
 		// project by its name rather than the internal bundle id, and only
 		// the parts this change touches.
 		if protected {
-			used = appendUnique(used, "agent profile "+debugString(session.LastProfile))
+			mention(l10n.MsgC("setup change", "agent profile %s", debugString(session.LastProfile)))
 		}
 		if bundleChanged {
-			used = appendUnique(used, "project "+debugString(session.ProjectName(before)))
+			mention(l10n.MsgC("setup change", "project %s", debugString(session.ProjectName(before))))
 		}
 		if targetChanged {
-			used = appendUnique(used, "runtime "+debugString(session.TargetTemplateID))
+			mention(l10n.MsgC("setup change", "runtime %s", debugString(session.TargetTemplateID)))
 		}
 		blockers = append(blockers, session)
 	}
 	if len(blockers) == 0 {
 		return nil
 	}
-	usedText := used[0]
-	if len(used) > 1 {
-		usedText = strings.Join(used[:len(used)-1], ", ") + " and " + used[len(used)-1]
-	}
-	// Live covers parked sessions too: their worker is stopped, but they
-	// come back on the next message, so they still hold their settings.
-	usedBy := "a live session still uses"
-	if len(blockers) > 1 {
-		usedBy = fmt.Sprintf("%d live sessions still use", len(blockers))
+	changed := used[0]
+	if last := len(used) - 1; last > 0 {
+		changed = l10n.Msg("%s and %s", listWords("%s, %s", used[:last]), used[last])
 	}
 	paths, nested := s.setupBlockerPaths(blockers, before)
-	listed := "Sessions using it"
+	listed := l10n.Msg("Sessions using it: %s.", listWords("%s; %s", paths))
 	if nested {
-		listed = "Sessions using it, each after the sessions you open to reach it"
+		listed = l10n.Msg("Sessions using it, each after the sessions you open to reach it: %s.", listWords("%s; %s", paths))
 	}
 	// The action comes first: the terminal notice cuts off what does not
 	// fit its height, and a long list must not hide what to do.
-	return fmt.Errorf("Setup would change the %s, which %s. Stop those sessions first, or save the new settings under a new name. %s: %s.",
-		usedText, usedBy, listed, strings.Join(paths, "; "))
+	//
+	// Live covers parked sessions too: their worker is stopped, but they
+	// come back on the next message, so they still hold their settings.
+	if len(blockers) == 1 {
+		return RefusalPreconditionf("Setup would change the %s, which a live session still uses. Stop those sessions first, or save the new settings under a new name. %s",
+			changed, listed)
+	}
+	return RefusalPreconditionMsg(l10n.CountMsg(len(blockers),
+		"Setup would change the %s, which %d live session still uses. Stop those sessions first, or save the new settings under a new name. %s",
+		"Setup would change the %s, which %d live sessions still use. Stop those sessions first, or save the new settings under a new name. %s",
+		changed, len(blockers), listed))
 }
 
 // setupBlockerPaths names every blocking session by the path the user
@@ -5104,15 +5116,15 @@ func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
 // and a session's sub-agent view lists only its direct children, so a
 // sub-agent is named after each of its parents, starting at the top-level
 // one. nested reports whether any path has more than one session.
-func (s *StateState) setupBlockerPaths(blockers []*SessionRecord, config *Config) (paths []string, nested bool) {
-	name := func(session *SessionRecord) string {
+func (s *StateState) setupBlockerPaths(blockers []*SessionRecord, config *Config) (paths []any, nested bool) {
+	name := func(session *SessionRecord) any {
 		if session.IsNamedByID() {
-			return "a session in project " + debugString(session.ProjectName(config))
+			return l10n.Msg("a session in project %s", debugString(session.ProjectName(config)))
 		}
 		return debugString(session.ListedTitle())
 	}
 	for _, session := range blockers {
-		path := []string{name(session)}
+		path := []any{name(session)}
 		for relation := s.Subagents.GetShared(session.ID); relation != nil; relation = s.Subagents.GetShared(relation.ParentSessionID) {
 			parent := s.Sessions.GetShared(relation.ParentSessionID)
 			if parent == nil {
@@ -5122,17 +5134,11 @@ func (s *StateState) setupBlockerPaths(blockers []*SessionRecord, config *Config
 		}
 		slices.Reverse(path)
 		nested = nested || len(path) > 1
-		paths = append(paths, strings.Join(path, " › "))
+		paths = append(paths, listWords("%s › %s", path))
 	}
-	slices.Sort(paths)
+	// In the order of their English, whatever language reads them.
+	slices.SortFunc(paths, func(a, b any) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
 	return paths, nested
-}
-
-func appendUnique(items []string, item string) []string {
-	if slices.Contains(items, item) {
-		return items
-	}
-	return append(items, item)
 }
 
 // ValidateAgainstConfig is strict validation for callers that need all

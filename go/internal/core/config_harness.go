@@ -1122,16 +1122,22 @@ func (k HarnessKind) APIKeyVariable() (string, bool) {
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
 
+// LaunchOwnedVariable is a variable Mjolnir sets on every launch of a
+// harness, with where its value comes from instead.
+type LaunchOwnedVariable struct {
+	Name    string
+	Instead l10n.Text
+}
+
 // LaunchOwnedEnvironment is the variables Mjolnir sets on every launch of
-// this harness, each with where its value comes from instead. A profile's
-// `environment` cannot set them, because the launch would silently replace
-// the value.
-func (k HarnessKind) LaunchOwnedEnvironment() [][2]string {
+// this harness. A profile's `environment` cannot set them, because the launch
+// would silently replace the value.
+func (k HarnessKind) LaunchOwnedEnvironment() []LaunchOwnedVariable {
 	if k == HarnessKindDsh {
-		return [][2]string{
-			{"DSH_ACP_DSH_HOME", "native DSH state lives under the profile home"},
-			{"DSH_ACP_SYSTEM_PROMPT", "put DSH's instructions in AGENTS.md in the profile home"},
-			{"DSH_ACP_PERMISSION_MODE", "the target's permission mode decides it"},
+		return []LaunchOwnedVariable{
+			{Name: "DSH_ACP_DSH_HOME", Instead: "native DSH state lives under the profile home"},
+			{Name: "DSH_ACP_SYSTEM_PROMPT", Instead: "put DSH's instructions in AGENTS.md in the profile home"},
+			{Name: "DSH_ACP_PERMISSION_MODE", Instead: "the target's permission mode decides it"},
 		}
 	}
 	return nil
@@ -2627,59 +2633,59 @@ func (h HarnessProfile) validate(id string) error {
 		leaf := h.Kind.ProductLeaf()
 		name := h.Kind.DisplayName()
 		if part, _ := pathFileName(h.Home); part != leaf {
-			return fmt.Errorf("%s profile %s home must end in /%s (its XDG configuration directory)", name, debugString(id), leaf)
+			return l10n.NewError("%s profile %s home must end in /%s (its XDG configuration directory)", name, debugString(id), leaf)
 		}
 		if h.Environment.ContainsKey("XDG_DATA_HOME") {
-			return fmt.Errorf("%s profile %s must not override its managed XDG_DATA_HOME", name, debugString(id))
+			return l10n.NewError("%s profile %s must not override its managed XDG_DATA_HOME", name, debugString(id))
 		}
 	}
 	if h.Home == "" {
-		return fmt.Errorf("profile %s has an empty home path", debugString(id))
+		return l10n.NewError("profile %s has an empty home path", debugString(id))
 	}
 	// The entries as written, so one whose reference did not resolve is
 	// checked too.
 	environment := h.Environment.Sources()
 	for key := range environment {
 		if strings.TrimSpace(key) == "" || strings.Contains(key, "=") {
-			return fmt.Errorf("profile %s contains an invalid environment variable name", debugString(id))
+			return l10n.NewError("profile %s contains an invalid environment variable name", debugString(id))
 		}
 	}
 	if _, ok := environment[h.Kind.HomeEnv()]; ok {
-		return fmt.Errorf("profile %s must use `home`, not override %s in `environment`", debugString(id), h.Kind.HomeEnv())
+		return l10n.NewError("profile %s must use `home`, not override %s in `environment`", debugString(id), h.Kind.HomeEnv())
 	}
 	for _, owned := range h.Kind.LaunchOwnedEnvironment() {
-		if _, ok := environment[owned[0]]; ok {
-			return fmt.Errorf("profile %s must not set %s in `environment`; %s", debugString(id), owned[0], owned[1])
+		if _, ok := environment[owned.Name]; ok {
+			return l10n.NewError("profile %s must not set %s in `environment`; %s", debugString(id), owned.Name, l10n.Msg(owned.Instead))
 		}
 	}
 	if h.ContextWindowBytes != nil && *h.ContextWindowBytes < 32*1024 {
-		return fmt.Errorf("profile %s: `context_window_bytes` must be at least 32768", debugString(id))
+		return l10n.NewError("profile %s: `context_window_bytes` must be at least 32768", debugString(id))
 	}
 	if name := h.CodexProfile; name != nil {
 		if h.Kind != HarnessKindCodex {
-			return fmt.Errorf("profile %s: `codex_profile` applies only to a Codex profile", debugString(id))
+			return l10n.NewError("profile %s: `codex_profile` applies only to a Codex profile", debugString(id))
 		}
 		if !IsOverlayName(*name) {
-			return fmt.Errorf("profile %s: `codex_profile` %s must be a plain name of ASCII letters, digits, '-' or '_', naming <home>/<name>%s",
+			return l10n.NewError("profile %s: `codex_profile` %s must be a plain name of ASCII letters, digits, '-' or '_', naming <home>/<name>%s",
 				debugString(id), debugString(*name), OverlaySuffix)
 		}
 	}
 	if reviewer := h.GuardianReviewModel; reviewer != nil {
 		if strings.TrimSpace(*reviewer) == "" {
-			return fmt.Errorf("profile %s: `guardian_review_model` must be %s, %s, or a model slug from the provider's catalog",
+			return l10n.NewError("profile %s: `guardian_review_model` must be %s, %s, or a model slug from the provider's catalog",
 				debugString(id), debugString(GuardianReviewNewestFlash), debugString(GuardianReviewSession))
 		}
 		// Whether a Codex profile names a custom provider is up to its home,
 		// which EnsureReady reads; another harness never does.
 		if h.Kind != HarnessKindCodex {
-			return fmt.Errorf("profile %s: `guardian_review_model` applies only to a Codex profile whose config.toml names a custom model provider, because Mjolnir generates the model catalog only for those", debugString(id))
+			return l10n.NewError("profile %s: `guardian_review_model` applies only to a Codex profile whose config.toml names a custom model provider, because Mjolnir generates the model catalog only for those", debugString(id))
 		}
 	}
 	if h.ClaudePermissionMode != nil && h.Kind != HarnessKindClaude {
-		return fmt.Errorf("profile %s: `claude_permission_mode` applies only to a Claude profile", debugString(id))
+		return l10n.NewError("profile %s: `claude_permission_mode` applies only to a Claude profile", debugString(id))
 	}
 	if !h.ThirdPartyModels && h.Kind != HarnessKindAntigravity {
-		return fmt.Errorf("profile %s: `third_party_models` applies only to an Antigravity profile", debugString(id))
+		return l10n.NewError("profile %s: `third_party_models` applies only to an Antigravity profile", debugString(id))
 	}
 	if h.AWS != nil {
 		if err := h.AWS.Validate(id); err != nil {
@@ -2779,10 +2785,10 @@ func (h *HarnessProfile) resolveDshKey() {
 	// A DSH file Mjolnir cannot use keeps a lower source usable: the session
 	// sends only the key, so DSH's own refusal of the file does not stop it.
 	// It is the reason when no source has a key.
-	var problems []string
+	var problems []error
 	usable := func(key *string, err error) *string {
 		if err != nil {
-			problems = append(problems, err.Error())
+			problems = append(problems, err)
 			return nil
 		}
 		if key == nil || strings.TrimSpace(*key) == "" {
@@ -2802,7 +2808,7 @@ func (h *HarnessProfile) resolveDshKey() {
 		key = usable(dshDotenv(home, envKey))
 	}
 	if len(problems) > 0 {
-		slog.Warn("DSH credentials have problems", "problems", strings.Join(problems, "; "), "home", home)
+		slog.Warn("DSH credentials have problems", "problems", joinedReasons(problems), "home", home)
 	}
 	if key != nil {
 		h.Environment.supply(envKey, *key)
@@ -2812,12 +2818,12 @@ func (h *HarnessProfile) resolveDshKey() {
 		return
 	}
 	if accountSignedIn {
-		problems = append(problems, fmt.Sprintf(
+		problems = append(problems, l10n.NewError(
 			"DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `mj daemon restart`",
 			home, envKey))
 	}
 	if len(problems) > 0 {
-		h.Environment.refuse(envKey, strings.Join(problems, "; "))
+		h.Environment.refuse(envKey, joinedReasons(problems))
 	}
 }
 
@@ -2885,16 +2891,16 @@ func (h HarnessProfile) ready(id string) error {
 	}
 	if needsKey && !h.SuppliesAPIKey(envKey) {
 		if h.Kind == HarnessKindDsh {
-			return fmt.Errorf(
+			return l10n.NewError(
 				"DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `mj daemon restart`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]",
 				envKey, filepath.Join(h.Home, dshCredentialsFile), filepath.Join(h.Home, dshDotenvFile), id)
 		}
-		return fmt.Errorf(
+		return l10n.NewError(
 			"%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `mj daemon restart`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]",
 			source, envKey, id)
 	}
 	if h.GuardianReviewModel != nil && (provider == nil || provider.Custom() == nil) {
-		return fmt.Errorf(
+		return l10n.NewError(
 			"`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those",
 			h.DescribeCodexConfig())
 	}
@@ -2917,14 +2923,14 @@ func (h HarnessProfile) ensureDshProfilePatchValid() error {
 	}
 	path := filepath.Join(home, DshSdkProfilePatchPath)
 	unreadable := func(err error) error {
-		return fmt.Errorf("read DSH profile patch %s: %s; fix the file's permissions or contents", path, ioErrorDisplay(err))
+		return l10n.NewError("read DSH profile patch %s: %s; fix the file's permissions or contents", path, ioErrorDisplay(err))
 	}
 	// Look before reading: opening a FIFO would wait for a writer.
 	info, err := os.Stat(path)
 	switch {
 	case err == nil && info.Mode().IsRegular():
 	case err == nil:
-		return fmt.Errorf("DSH profile patch %s is not a regular file; replace it with a regular YAML file", path)
+		return l10n.NewError("DSH profile patch %s is not a regular file; replace it with a regular YAML file", path)
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	default:
@@ -2946,7 +2952,7 @@ func (h HarnessProfile) ensureDshProfilePatchValid() error {
 		}
 		if err != nil {
 			line, column, info := yamlErrorPosition(err)
-			return fmt.Errorf("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", path, line, column, info)
+			return l10n.NewError("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", path, line, column, info)
 		}
 	}
 }
@@ -2980,31 +2986,29 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
 	}
 	problem, err := FindUndeliverableDshInstructions(checked)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", checked, err)
+		return l10n.NewError("read %s: %s", checked, err)
 	}
 	switch problem := problem.(type) {
 	case nil:
 		return nil
 	case UndeliverableDshInstructionsNotRegularFile:
-		return fmt.Errorf("%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.", own)
+		return l10n.NewError("%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.", own)
 	case UndeliverableDshInstructionsNotUtf8:
-		return fmt.Errorf("%s is not UTF-8 text (line %d has the first byte that is not), but dsh-acp accepts only UTF-8 instructions. Save the file as UTF-8.", own, problem.Line)
+		return l10n.NewError("%s is not UTF-8 text (line %d has the first byte that is not), but dsh-acp accepts only UTF-8 instructions. Save the file as UTF-8.", own, problem.Line)
 	case UndeliverableDshInstructionsTooLong:
 		limit := uint64(DshACPInstructionsLimit)
 		var ownBytes uint64
 		if info, err := os.Stat(own); err == nil {
 			ownBytes = uint64(info.Size())
 		}
-		size := fmt.Sprintf("%s is %d bytes", own, problem.Bytes)
+		size := l10n.Msg("%s is %d bytes", own, problem.Bytes)
 		if problem.Bytes > ownBytes {
-			size = fmt.Sprintf("%s is %d bytes, and with the %d bytes Mjolnir adds to describe this session's environment, DSH's instructions would be %d bytes",
+			size = l10n.Msg("%s is %d bytes, and with the %d bytes Mjolnir adds to describe this session's environment, DSH's instructions would be %d bytes",
 				own, ownBytes, problem.Bytes-ownBytes, problem.Bytes)
 		}
-		excess := "1 byte"
-		if problem.Bytes-limit != 1 {
-			excess = fmt.Sprintf("%d bytes", problem.Bytes-limit)
-		}
-		return fmt.Errorf("%s, but dsh-acp loads at most %d bytes from each instruction file. Shorten the file by at least %s.", size, limit, excess)
+		over := int(problem.Bytes - limit)
+		excess := l10n.CountMsg(over, "%d byte", "%d bytes", over)
+		return l10n.NewError("%s, but dsh-acp loads at most %d bytes from each instruction file. Shorten the file by at least %s.", size, limit, excess)
 	}
 	panic(fmt.Sprintf("unknown undeliverable instructions %T", problem))
 }
@@ -3012,7 +3016,7 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
 // profileRefusal is a profile that cannot start, as the reason its client is
 // given.
 func profileRefusal(id string, err error) error {
-	return RefusalPreconditionf("profile %s: %s", debugString(id), err.Error())
+	return RefusalPreconditionf("profile %s: %s", debugString(id), err)
 }
 
 // ModelService is the service a profile's harness sends model requests to,

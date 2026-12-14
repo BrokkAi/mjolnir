@@ -43,6 +43,8 @@ import (
 	"sync/atomic"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SecretsFile is the secrets file's name, beside config.toml.
@@ -161,7 +163,7 @@ func EnvironmentValueTypedReference(text string) (value EnvironmentValue, ok boo
 		parsed = environmentValueFromTOMLTable("value = " + text)
 	}
 	if parsed == nil || !parsed.IsReference() {
-		return nil, true, errors.New("Enter a reference like { from_secret = \"NAME\" } or { from_env = \"NAME\" }.")
+		return nil, true, l10n.NewError("Enter a reference like { from_secret = \"NAME\" } or { from_env = \"NAME\" }.")
 	}
 	return parsed, true, nil
 }
@@ -200,7 +202,7 @@ type Environment struct {
 	resolved map[string]string
 	// unresolved holds each entry whose reference did not resolve, with what
 	// it needs. Such an entry has no resolved value.
-	unresolved map[string]string
+	unresolved map[string]error
 }
 
 func NewEnvironment() Environment { return Environment{} }
@@ -209,11 +211,11 @@ func NewEnvironment() Environment { return Environment{} }
 // recording the ones that do not resolve rather than failing the read.
 func EnvironmentFromSources(sources map[string]EnvironmentValue) Environment {
 	resolved := map[string]string{}
-	unresolved := map[string]string{}
+	unresolved := map[string]error{}
 	for _, key := range sortedKeys(sources) {
 		value, err := resolveActive(key, sources[key])
 		if err != nil {
-			unresolved[key] = err.Error()
+			unresolved[key] = err
 			continue
 		}
 		resolved[key] = value
@@ -276,10 +278,10 @@ func (e *Environment) supply(key, value string) {
 }
 
 // refuse makes key unusable for reason, whatever the table says.
-func (e *Environment) refuse(key, reason string) {
+func (e *Environment) refuse(key string, reason error) {
 	delete(e.resolved, key)
 	if e.unresolved == nil {
-		e.unresolved = map[string]string{}
+		e.unresolved = map[string]error{}
 	}
 	e.unresolved[key] = reason
 }
@@ -292,11 +294,21 @@ func (e Environment) EnsureResolved() error {
 		return nil
 	}
 	keys := sortedKeys(e.unresolved)
-	reasons := make([]string, len(keys))
+	reasons := make([]error, len(keys))
 	for i, key := range keys {
 		reasons[i] = e.unresolved[key]
 	}
-	return errors.New(strings.Join(reasons, "; "))
+	return joinedReasons(reasons)
+}
+
+// joinedReasons is reasons, of which there is at least one, as one error
+// worded as their list.
+func joinedReasons(reasons []error) error {
+	joined := reasons[0]
+	for _, reason := range reasons[1:] {
+		joined = l10n.NewError("%s; %s", joined, reason)
+	}
+	return joined
 }
 
 func (e Environment) IsEmpty() bool { return len(e.sources) == 0 }
@@ -498,7 +510,7 @@ func (r SecretResolver) resolve(key string, value EnvironmentValue) (string, err
 		if ok && strings.TrimSpace(found) != "" {
 			return found, nil
 		}
-		return "", fmt.Errorf("%s = { from_env = %s } needs %s set, and not empty, in the environment of the process reading the configuration",
+		return "", l10n.NewError("%s = { from_env = %s } needs %s set, and not empty, in the environment of the process reading the configuration",
 			key, debugString(name), name)
 	case EnvironmentValueFromSecret:
 		name := value.Value
@@ -507,16 +519,16 @@ func (r SecretResolver) resolve(key string, value EnvironmentValue) (string, err
 			if found, ok := store.Value[name]; ok {
 				return found, nil
 			}
-			return "", fmt.Errorf("%s = { from_secret = %s } names a secret that is not defined", key, debugString(name))
+			return "", l10n.NewError("%s = { from_secret = %s } names a secret that is not defined", key, debugString(name))
 		case SecretStoreFile:
 			secrets, err := LoadSecrets(store.Value)
 			if err != nil {
-				return "", fmt.Errorf("%s = { from_secret = %s } needs %s: %w", key, debugString(name), store.Value, err)
+				return "", l10n.NewError("%s = { from_secret = %s } needs %s: %s", key, debugString(name), store.Value, err)
 			}
 			if found, ok := secrets[name]; ok && strings.TrimSpace(found) != "" {
 				return found, nil
 			}
-			return "", fmt.Errorf("%s = { from_secret = %s } needs `%s = \"...\"` in %s", key, debugString(name), name, store.Value)
+			return "", l10n.NewError("%s = { from_secret = %s } needs `%s = \"...\"` in %s", key, debugString(name), name, store.Value)
 		}
 		panic(fmt.Sprintf("unknown secret store %T", r.secrets))
 	}
@@ -622,18 +634,17 @@ func resolveActive(key string, value EnvironmentValue) (string, error) {
 func LoadSecrets(path string) (map[string]string, error) {
 	contents, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read secrets file %s: %w", path, err)
+		return nil, l10n.NewError("read secrets file %s: %s", path, err)
 	}
 	table, err := decodeTOMLDocument(string(contents))
 	if err != nil {
 		// The parser displays the source line, which can contain a secret.
 		// (Ported from the Rust source after this package's base.)
-		location := ""
 		var parseError toml.ParseError
 		if errors.As(err, &parseError) {
-			location = fmt.Sprintf(" at byte %d", parseError.Position.Start)
+			return nil, l10n.NewError("invalid TOML in secrets file %s at byte %d", path, parseError.Position.Start)
 		}
-		return nil, fmt.Errorf("invalid TOML in secrets file %s%s", path, location)
+		return nil, l10n.NewError("invalid TOML in secrets file %s", path)
 	}
 	secrets := make(map[string]string, len(table))
 	for _, name := range sortedKeys(table) {

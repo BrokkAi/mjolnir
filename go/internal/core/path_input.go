@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // UserHome is this user's home directory: the one owner of that answer in mj.
@@ -52,7 +54,7 @@ func NeedsHome(path string) (bool, error) {
 		return true, nil
 	}
 	if first.kind == pathComponentNormal && strings.HasPrefix(first.text, "~") {
-		return false, errors.New("Named-user paths are unsupported; use ~/ or an explicit path.")
+		return false, l10n.NewError("Named-user paths are unsupported; use ~/ or an explicit path.")
 	}
 	return false, nil
 }
@@ -103,12 +105,12 @@ func ValidateAbsoluteInput(path string) error {
 			return err
 		}
 		if !needs {
-			return errors.New("Enter an absolute path or a path starting with ~/.")
+			return l10n.NewError("Enter an absolute path or a path starting with ~/.")
 		}
 	}
 	for _, component := range pathComponents(path) {
 		if component.kind == pathComponentParentDir {
-			return errors.New("Path must not contain '..'.")
+			return l10n.NewError("Path must not contain '..'.")
 		}
 	}
 	return nil

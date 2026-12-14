@@ -466,7 +466,7 @@ func RemoveBundle(bundleID string) (core.Config, error) {
 		return core.Config{}, err
 	}
 	if refusal, ok := state.BundleRemovalRefusal(bundleID); ok {
-		return core.Config{}, errors.New(refusal)
+		return core.Config{}, refusal
 	}
 	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		if _, ok := config.Bundles[bundleID]; !ok {
