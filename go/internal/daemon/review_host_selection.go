@@ -143,42 +143,35 @@ func configuredChoices(ctx context.Context, settings core.ReviewConfig, config *
 	var choices []core.SubagentChoice
 	if autoconfigured {
 		var pinned *string
+		var pinnedHarness core.HarnessKind
 		if settings.Legacy.Profile != nil {
-			if _, enabled := config.EnabledProfile(*settings.Legacy.Profile); enabled {
+			if profile, enabled := config.EnabledProfile(*settings.Legacy.Profile); enabled {
 				pinned = settings.Legacy.Profile
+				pinnedHarness = profile.Kind
 			}
 		}
-		ready, err := backend.ReviewerReadyCandidates(ctx, "", nil)
-		if err != nil {
-			return nil, false, err
-		}
-		usagePriced := accounts.UsagePricedProfiles(&ready)
+		usagePriced := map[string]bool{}
 		var available []accounts.AvailableProfile
 		if pinned != nil {
-			found := false
-			for _, candidate := range ready.Offered {
-				if candidate.ProfileID == *pinned {
-					available = []accounts.AvailableProfile{{ID: candidate.ProfileID, Harness: candidate.Harness, Choices: candidate.Choices}}
-					found = true
-					break
+			// Only the discovery's own deadline is a timeout; an error the
+			// backend answers within it is the profile being unavailable.
+			timed, cancel := context.WithTimeout(ctx, 30*time.Second)
+			discovered, discoverErr := backend.ProfileConfig(timed, *pinned, nil, false)
+			timedOut := timed.Err() != nil && ctx.Err() == nil
+			cancel()
+			if discoverErr != nil {
+				if timedOut {
+					return nil, false, fmt.Errorf("review profile %s did not become available within 30 seconds", core.RustDebugString(*pinned))
 				}
+				return nil, false, fmt.Errorf("review profile %s is unavailable: %s", core.RustDebugString(*pinned), strings.Join(core.ErrorChain(discoverErr), ": "))
 			}
-			if !found {
-				// Only the discovery's own deadline is a timeout; an error the
-				// backend answers within it is the profile being unavailable.
-				timed, cancel := context.WithTimeout(ctx, 30*time.Second)
-				discovered, discoverErr := backend.ProfileConfig(timed, *pinned, nil, false)
-				timedOut := timed.Err() != nil && ctx.Err() == nil
-				cancel()
-				if discoverErr != nil {
-					if timedOut {
-						return nil, false, fmt.Errorf("review profile %s did not become available within 30 seconds", core.RustDebugString(*pinned))
-					}
-					return nil, false, fmt.Errorf("review profile %s is unavailable: %s", core.RustDebugString(*pinned), strings.Join(core.ErrorChain(discoverErr), ": "))
-				}
-				available = []accounts.AvailableProfile{{ID: *pinned, Harness: config.Profiles[*pinned].Kind, Choices: discovered}}
-			}
+			available = []accounts.AvailableProfile{{ID: *pinned, Harness: pinnedHarness, Choices: discovered}}
 		} else {
+			ready, err := backend.ReviewerReadyCandidates(ctx, "", nil)
+			if err != nil {
+				return nil, false, err
+			}
+			usagePriced = accounts.UsagePricedProfiles(&ready)
 			profiles := make([]core.AutoconfigureProfileModels, 0, len(ready.Offered))
 			for _, candidate := range ready.Offered {
 				profiles = append(profiles, core.AutoconfigureProfileModels{

@@ -573,6 +573,10 @@ func attribute(usage *core.TokenUsage, selected core.UsageSelection, groups *usa
 }
 
 func attributedTurnCostTicks(usage *core.TokenUsage, selected core.UsageSelection) (*uint64, error) {
+	return attributedTurnCostTicksWithModel(usage, selected, nil, "turn cost overflow")
+}
+
+func attributedTurnCostTicksWithModel(usage *core.TokenUsage, selected core.UsageSelection, resolveModel func(*string) *string, overflowMsg string) (*uint64, error) {
 	var attributed usageGroups
 	if err := attribute(usage, selected, &attributed); err != nil {
 		return nil, err
@@ -580,7 +584,11 @@ func attributedTurnCostTicks(usage *core.TokenUsage, selected core.UsageSelectio
 	var sum uint64
 	known := len(attributed) > 0
 	for _, group := range attributed {
-		part, err := estimateModelCost(usage, group.selection.Model, group.totals)
+		model := group.selection.Model
+		if resolveModel != nil {
+			model = resolveModel(model)
+		}
+		part, err := estimateModelCost(usage, model, group.totals)
 		if err != nil {
 			return nil, err
 		}
@@ -589,7 +597,7 @@ func attributedTurnCostTicks(usage *core.TokenUsage, selected core.UsageSelectio
 			continue
 		}
 		if sum > math.MaxUint64-*part {
-			return nil, errors.New("turn cost overflow")
+			return nil, errors.New(overflowMsg)
 		}
 		sum += *part
 	}
@@ -597,6 +605,29 @@ func attributedTurnCostTicks(usage *core.TokenUsage, selected core.UsageSelectio
 		return nil, nil
 	}
 	return &sum, nil
+}
+
+// snapshotBreakdownResolver maps breakdown entries keyed by the recorded launch
+// alias to the turn's immutable model_identity snapshot while leaving other
+// breakdown models untouched.
+func snapshotBreakdownResolver(rawModel, snapshotIdentity *string) func(*string) *string {
+	if snapshotIdentity == nil {
+		return nil
+	}
+	resolved := strings.TrimSpace(*snapshotIdentity)
+	if resolved == "" || rawModel == nil {
+		return nil
+	}
+	raw := strings.TrimSpace(*rawModel)
+	if raw == "" {
+		return nil
+	}
+	return func(model *string) *string {
+		if model != nil && strings.EqualFold(strings.TrimSpace(*model), raw) {
+			return &resolved
+		}
+		return model
+	}
 }
 
 func sessionSummary(connection Queryer, session string) (core.UsageSummary, error) {
@@ -999,7 +1030,7 @@ type CellCostObservation struct {
 	SampleCount int
 }
 
-func turnCostTicks(usage *core.TokenUsage, model *string) (*uint64, error) {
+func turnCostTicks(usage *core.TokenUsage, model *string, resolveModel func(*string) *string) (*uint64, error) {
 	if usage.Scope != core.UsageScopeTurn {
 		return nil, nil
 	}
@@ -1012,7 +1043,7 @@ func turnCostTicks(usage *core.TokenUsage, model *string) (*uint64, error) {
 		owned := *model
 		selection.Model = &owned
 	}
-	return attributedTurnCostTicks(usage, selection)
+	return attributedTurnCostTicksWithModel(usage, selection, resolveModel, "turn cost overflow")
 }
 
 func LoadCellCostObservations(maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
@@ -1049,18 +1080,19 @@ nextSession:
 		sessionID := session[0]
 		categories := map[string]bool{}
 		models := map[string]bool{}
+		snapshottedRawAliases := map[string]bool{}
 		efforts := map[string]bool{}
 		var sessionHarness *core.HarnessKind
 		harnessUnknown := false
 		err := func() error {
-			rows, err := connection.Query("SELECT category, COALESCE(model_identity, model), effort, harness_kind FROM session_turn_selections WHERE session_id = ?1", sessionID)
+			rows, err := connection.Query("SELECT category, model, model_identity, effort, harness_kind FROM session_turn_selections WHERE session_id = ?1", sessionID)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var category, model, effort, harnessText *string
-				if err := rows.Scan(&category, &model, &effort, &harnessText); err != nil {
+				var category, rawModel, modelIdentity, effort, harnessText *string
+				if err := rows.Scan(&category, &rawModel, &modelIdentity, &effort, &harnessText); err != nil {
 					return err
 				}
 				if harnessText == nil {
@@ -1077,8 +1109,17 @@ nextSession:
 						categories[canonical] = true
 					}
 				}
-				if model != nil && sessionHarness != nil && !harnessUnknown {
-					launchModel := strings.TrimSpace(*model)
+				effectiveModel := rawModel
+				if modelIdentity != nil && strings.TrimSpace(*modelIdentity) != "" {
+					effectiveModel = modelIdentity
+					if rawModel != nil {
+						if raw := strings.TrimSpace(*rawModel); raw != "" {
+							snapshottedRawAliases[usageASCIILower(raw)] = true
+						}
+					}
+				}
+				if effectiveModel != nil && sessionHarness != nil && !harnessUnknown {
+					launchModel := strings.TrimSpace(*effectiveModel)
 					if normalized := core.UsagePricingNormalizeModel(launchModel); normalized != "" {
 						models[normalized] = true
 					}
@@ -1133,7 +1174,16 @@ nextSession:
 				// A quota interruption can have no usage of its own.
 				continue
 			}
-			ticks, err := turnCostTicks(outcome.Usage, &model)
+			var resolveBreakdown func(*string) *string
+			if len(snapshottedRawAliases) > 0 {
+				resolveBreakdown = func(breakdownModel *string) *string {
+					if breakdownModel != nil && snapshottedRawAliases[usageASCIILower(strings.TrimSpace(*breakdownModel))] {
+						return &model
+					}
+					return breakdownModel
+				}
+			}
+			ticks, err := turnCostTicks(outcome.Usage, &model, resolveBreakdown)
 			if err != nil || ticks == nil {
 				continue nextSession
 			}
@@ -1472,35 +1522,19 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 		}
 		var priced *uint64
 		if usage := turn.Usage; usage != nil && usage.Scope == core.UsageScopeTurn {
-			var attributed usageGroups
 			selection := row.selection
 			selection.Model = resolved
-			if err := attribute(usage, selection, &attributed); err != nil {
+			var resolveBreakdown func(*string) *string
+			if hasSnapshot {
+				resolveBreakdown = snapshotBreakdownResolver(row.selection.Model, resolved)
+			} else {
+				resolveBreakdown = func(model *string) *string { return pricedModel(row.profileID, model) }
+			}
+			sum, err := attributedTurnCostTicksWithModel(usage, selection, resolveBreakdown, "hourly demand cost overflow")
+			if err != nil {
 				return nil, err
 			}
-			var sum uint64
-			known := len(attributed) > 0
-			for _, group := range attributed {
-				model := group.selection.Model
-				if !hasSnapshot {
-					model = pricedModel(row.profileID, model)
-				}
-				part, err := estimateModelCost(usage, model, group.totals)
-				if err != nil {
-					return nil, err
-				}
-				if part == nil {
-					known = false
-					continue
-				}
-				if sum > math.MaxUint64-*part {
-					return nil, errors.New("hourly demand cost overflow")
-				}
-				sum += *part
-			}
-			if known {
-				priced = &sum
-			}
+			priced = sum
 		}
 		if priced != nil {
 			if bucket.pricedTicks > math.MaxUint64-*priced {
@@ -1584,12 +1618,13 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 				durationHours = append(durationHours, float64(seconds)/3600.0)
 			}
 			type turnRow struct {
-				body  string
-				model *string
+				body          string
+				model         *string
+				modelIdentity *string
 			}
 			var turns []turnRow
 			err := func() error {
-				rows, err := connection.Query(`SELECT u.body, sts.model
+				rows, err := connection.Query(`SELECT u.body, sts.model, sts.model_identity
          FROM session_turn_usage u
          LEFT JOIN session_turn_selections sts
            ON sts.session_id = u.session_id AND sts.command_id = u.command_id
@@ -1600,7 +1635,7 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 				defer rows.Close()
 				for rows.Next() {
 					var row turnRow
-					if err := rows.Scan(&row.body, &row.model); err != nil {
+					if err := rows.Scan(&row.body, &row.model, &row.modelIdentity); err != nil {
 						return err
 					}
 					turns = append(turns, row)
@@ -1618,7 +1653,12 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 					continue
 				}
 				if usage := outcome.Usage; usage != nil {
-					if estimate, err := turnCostTicks(usage, turn.model); err == nil && estimate != nil {
+					effective := turn.model
+					if turn.modelIdentity != nil && strings.TrimSpace(*turn.modelIdentity) != "" {
+						trimmed := strings.TrimSpace(*turn.modelIdentity)
+						effective = &trimmed
+					}
+					if estimate, err := turnCostTicks(usage, effective, snapshotBreakdownResolver(turn.model, turn.modelIdentity)); err == nil && estimate != nil {
 						if sessionTicks > math.MaxUint64-*estimate {
 							sessionTicks = math.MaxUint64
 						} else {

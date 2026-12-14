@@ -1312,3 +1312,74 @@ func TestHourlyRoleDemandGroupsHarnessAndEffort(t *testing.T) {
 		t.Fatalf("buckets = %+v, want %+v", buckets, expected)
 	}
 }
+
+func TestHourlyRoleDemandSnapshotPricesAliasKeyedBreakdownAndKeepsOtherModels(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snapshot-breakdown.sqlite3")
+	const hour int64 = 1_800_000_000_000
+	record := session("claude-breakdown", "project")
+	record.State = core.SessionStateStopped
+	usageMust(t, SaveSessionTo(path, &record))
+	connection, err := open(path)
+	usageMust(t, err)
+	var workspace string
+	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
+	_, err = connection.Exec(`INSERT OR IGNORE INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
+                 VALUES ('claude-breakdown', 'b1', ?1, '2026-11-23T00:00:00Z', 'profile')`, workspace)
+	usageMust(t, err)
+	_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, model_identity, effort, profile, category, harness_kind)
+                 VALUES ('claude-breakdown', 'turn-1', 'opus', 'claude-opus-5-5', 'high', 'profile', 'reviewer', 'claude')`)
+	usageMust(t, err)
+	usage := map[string]any{
+		"scope":         "turn",
+		"total_tokens":  2_000_000,
+		"input_tokens":  2_000_000,
+		"output_tokens": 0,
+		"provider_details": map[string]any{
+			"model_usage": map[string]any{
+				"opus":             map[string]any{"scope": "turn", "total_tokens": 1_000_000, "input_tokens": 1_000_000, "output_tokens": 0},
+				"claude-haiku-4-5": map[string]any{"scope": "turn", "total_tokens": 1_000_000, "input_tokens": 1_000_000, "output_tokens": 0},
+			},
+		},
+	}
+	insertDemandTurn(t, connection, "claude-breakdown", "turn-1", 1, hour+100, usage)
+	usageMust(t, connection.Close())
+
+	// Even with a newer live catalog mapping opus -> Opus 5.6, the stored
+	// claude-opus-5-5 snapshot prices the "opus" entry while preserving
+	// claude-haiku-4-5's own rate.
+	buckets, err := LoadHourlyRoleDemandBucketsFrom(path, hour, hour+core.HourMs-1, core.ModelCatalogs{
+		"profile": {{Value: "opus", Name: "Opus 5.6"}},
+	})
+	usageMust(t, err)
+	if len(buckets) != 1 {
+		t.Fatalf("buckets = %+v", buckets)
+	}
+	bucket := buckets[0]
+	if bucket.ModelIdentity == nil || *bucket.ModelIdentity != "claude-opus-5-5" {
+		t.Fatalf("model identity = %v, want claude-opus-5-5", bucket.ModelIdentity)
+	}
+	if bucket.PricedTurns != 1 || bucket.UnpricedTurns != 0 {
+		t.Fatalf("priced=%d unpriced=%d, want 1/0", bucket.PricedTurns, bucket.UnpricedTurns)
+	}
+	opusRate, ok := core.Rates("claude-opus-5-5")
+	if !ok {
+		t.Fatal("missing claude-opus-5-5 rate")
+	}
+	haikuRate, ok := core.Rates("claude-haiku-4-5")
+	if !ok {
+		t.Fatal("missing claude-haiku-4-5 rate")
+	}
+	wantUsd := float64(opusRate[0]+haikuRate[0]) / 1000.0
+	if math.Abs(bucket.PricedUsd-wantUsd) > 1e-6 {
+		t.Fatalf("pricedUsd = %g, want %g", bucket.PricedUsd, wantUsd)
+	}
+
+	// Empirical cell cost observations apply the exact same snapshot pricing.
+	cells, err := LoadCellCostObservationsFrom(path, 10)
+	usageMust(t, err)
+	cellKey := NewHarnessCellCostKey("reviewer", core.HarnessKindClaude, "claude-opus-5-5", demandText("high"))
+	cell, ok := cells[cellKey]
+	if !ok || cell.SampleCount != 1 || math.Abs(cell.TotalAPIUsd-wantUsd) > 1e-6 {
+		t.Fatalf("cell = %+v (ok=%v), want sample=1 usd=%g (all=%+v)", cell, ok, wantUsd, cells)
+	}
+}
