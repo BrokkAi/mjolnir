@@ -371,7 +371,7 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 		d.notices.Set(notice)
 		return DashboardActionNone{}
 	}
-	choice := ProfileChoice{}
+	var choice ProfileChoice
 	if retained != nil {
 		choice = *retained
 	} else {

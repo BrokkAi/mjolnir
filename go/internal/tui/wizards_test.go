@@ -7775,7 +7775,6 @@ func TestMoveAddMachineRetainsUnavailableChoiceWithoutFallback(t *testing.T) {
 			d.FocusSessions()
 			wzAction(t, d.beginMove(), DashboardActionNone{})
 			wzAction(t, readyKey(d, key(tea.KeyEnter)), DashboardActionNone{})
-			w := resumeWizard(d)
 			wzPressAddMachine(t, d)
 			config := *d.config.Get()
 			config.Profiles = maps.Clone(config.Profiles)
@@ -7794,7 +7793,7 @@ func TestMoveAddMachineRetainsUnavailableChoiceWithoutFallback(t *testing.T) {
 			if _, ok := d.TakeWizardReturn(); !ok {
 				t.Fatal("Move did not reopen")
 			}
-			w = resumeWizard(d)
+			w := resumeWizard(d)
 			if w.step != WizardStepProfile || w.destinationProfile() != "codex-1" || !w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
 				t.Fatal("unavailable choice must remain on Profile without fallback")
 			}
