@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -82,4 +83,21 @@ func (e *fenceFixtureExecutor) ExecuteWithStdin(command *core.CommandSpec, input
 		}
 	}
 	return output, err
+}
+
+// requireDetachedWorkerStarted waits for the marker a fake worker writes when
+// it runs. A local worker is started with `nohup ... &`, so the start command
+// returns before the worker has run, and these fixtures' relays answer without
+// it.
+func requireDetachedWorkerStarted(t *testing.T, marker string) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		_, err := os.Stat(marker)
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the worker was not started again: %v", err)
+		}
+	}
 }
