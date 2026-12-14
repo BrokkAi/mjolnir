@@ -19589,6 +19589,11 @@
         "internal/daemon/daemon_lifecycle.go"
       ]
     },
+    "daemon upgrade is in progress; retry starting the child after the upgrade": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
     "daemon upgrade is in progress; retry the wake after the upgrade": {
       "in": [
         "internal/daemon/daemon_subagent_park.go"

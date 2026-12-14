@@ -4277,6 +4277,7 @@
     "daemon store is still owned after the stop deadline": "le stockage du démon est toujours détenu après le délai d'arrêt",
     "daemon upgrade handoff is underway": "le transfert de mise à niveau du démon est en cours",
     "daemon upgrade handoff is waiting; the queued lifecycle request was not started": "un transfert de mise à niveau du démon est en attente ; la demande de cycle de vie en file d'attente n'a pas démarré",
+    "daemon upgrade is in progress; retry starting the child after the upgrade": "la mise à niveau du daemon est en cours ; réessayez de démarrer le sous-agent après la mise à niveau",
     "daemon upgrade is in progress; retry the wake after the upgrade": "la mise à niveau du daemon est en cours ; réessayez de réactiver le sous-agent après la mise à niveau",
     "daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record (%s).": "daemon.json enregistre un démon de conteneur (pid: 0) sans enregistrement de propriétaire daemon-container.json correspondant (%s).",
     "daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record.": "daemon.json enregistre un démon de conteneur (pid: 0) sans enregistrement de propriétaire daemon-container.json correspondant.",

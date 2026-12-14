@@ -1460,6 +1460,16 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	joined, err := r.joinAcceptedChildClose(sessionID, string(encoded))
+	if err != nil {
+		return err
+	}
+	if joined != nil {
+		return r.waitChildClose(ctx, *joined)
+	}
 	if err := prepareWindowsCleanupTree(ctx, sessionID); err != nil {
 		return err
 	}
@@ -1495,6 +1505,10 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 	if err != nil {
 		return err
 	}
+	return r.waitChildClose(ctx, started)
+}
+
+func (r *RuntimeState) waitChildClose(ctx context.Context, started startedLifecycle) error {
 	completed := started.result.Clone()
 	defer completed.Close()
 	_, outcomeErr := waitStartedLifecycle(ctx, started)

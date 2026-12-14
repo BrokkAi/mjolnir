@@ -354,14 +354,12 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context) (*controller.Pr
 	defer cancel()
 	stopShutdown := context.AfterFunc(t.operationControl.shutdown, cancel)
 	defer stopShutdown()
-	draining, stopDraining := watchDraining(prepCtx, true)
+	draining, stopDraining := cancelOnDrain(prepCtx, cancel)
 	defer stopDraining()
 	cancelled, stopCancelled := watchCancelled(prepCtx, &t.operationControl)
 	defer stopCancelled()
 	go func() {
 		select {
-		case <-draining:
-			cancel()
 		case <-cancelled:
 			cancel()
 		case <-prepCtx.Done():

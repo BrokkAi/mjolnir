@@ -227,6 +227,33 @@ func handoffNotStartedRefusal() error {
 	return core.RefusalPreconditionf("daemon upgrade handoff is waiting; the queued lifecycle request was not started").WithCode(core.HandoffRefusalCode)
 }
 
+// joinAcceptedChildClose reuses the lifecycle registry's existing join decision
+// before a retry performs any target preparation.
+func (r *RuntimeState) joinAcceptedChildClose(sessionID, key string) (*startedLifecycle, error) {
+	return withOwner2(r, func(owner *runtimeStateOwner) (*startedLifecycle, error) {
+		active := owner.lifecycle[sessionID]
+		if active == nil || active.kind != lifecycleKindSuspend || !active.permanentClose {
+			return nil, nil
+		}
+		if active.isRunning() {
+			if !active.isJoinable() {
+				return nil, nil
+			}
+		} else if !optionalStringsEqual(active.requestKey, &key) {
+			return nil, nil
+		}
+		if active.checkRequest(sessionID, lifecycleKindSuspend, &key, nil, true, true) != nil {
+			return nil, nil
+		}
+		start := lifecycleStartRequest(key, nil, nil).automatic()
+		joined, err := r.admitLifecycleLocked(owner, sessionID, lifecycleKindSuspend, start, lifecycleAdmissionOptions{mode: admissionModeReplay, permanentClose: true}, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &joined, nil
+	})
+}
+
 // watchDraining reports on the returned channel once the daemon upgrade
 // handoff starts draining. The watcher ends when stop is called, which also
 // waits for it, so nothing keeps waiting on the gate after the caller moved
@@ -250,6 +277,19 @@ func watchDraining(ctx context.Context, enabled bool) (drained <-chan struct{}, 
 		cancel()
 		joined.Wait()
 	}
+}
+
+// cancelOnDrain cancels restartable preparation as soon as handoff drains.
+func cancelOnDrain(ctx context.Context, cancel context.CancelFunc) (<-chan struct{}, func()) {
+	draining, stop := watchDraining(ctx, true)
+	go func() {
+		select {
+		case <-draining:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return draining, stop
 }
 
 // watchCancelled reports on the returned channel once the control's cancel
