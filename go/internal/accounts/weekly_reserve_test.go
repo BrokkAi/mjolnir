@@ -1280,3 +1280,23 @@ func TestHistoricalReviewerDemandDoesNotCrossPinnedHarnesses(t *testing.T) {
 		t.Fatal("a matching Claude turn no longer reserves its own pool")
 	}
 }
+
+func TestLegacyReviewerDemandIgnoresReusedProfileHarness(t *testing.T) {
+	profiles := []ReserveProfileInput{
+		subProfile("claude", core.HarnessKindClaude, []string{"claude-opus-5-5"},
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-claude"), reservePrice(200)),
+		subProfile("reused", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+			[]wiretypes.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-codex"), reservePrice(200)),
+	}
+	roles := []ReserveRoleInput{reserveRole("reviewer", reserveChoiceSpec{"claude-opus-5-5", core.HarnessKindClaude}, reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex})}
+	buckets := spreadBuckets("reviewer", "reused", "claude-opus-5-5", 100.0, 168, nil)
+	plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+		map[ProfilePoolKey]map[int64]bool{}, reserveBudgets(reserveBudgetSpec{"Anthropic", reservePrice(200), 1000}, reserveBudgetSpec{"OpenAI", reservePrice(200), 1000}),
+		map[string]PinnedSession{}, 0.5, reserveTestNow)
+	if got := plan.Pools[PoolIdentity{AccountKey: "acct:hash-claude"}].TotalReservedPct; got <= 0 {
+		t.Fatalf("matching Claude reserve = %v", got)
+	}
+	if got := plan.Pools[PoolIdentity{AccountKey: "acct:hash-codex"}].TotalReservedPct; got != 0 {
+		t.Fatalf("unrelated Codex reserve = %v", got)
+	}
+}

@@ -35,8 +35,11 @@ func parseModelSelection(value any) (*core.HarnessKind, string, error) {
 	if !ok || len(object) != 2 {
 		return nil, "", settingsError(settingsHere().loc.T("That is not one of this setting's choices."))
 	}
-	h, hok := object.Get("harness")
-	m, mok := object.Get("model")
+	h, hFound := object.Get("harness")
+	m, mFound := object.Get("model")
+	if !hFound || !mFound {
+		return nil, "", settingsError(settingsHere().loc.T("That is not one of this setting's choices."))
+	}
 	hs, hok := h.(string)
 	ms, mok := m.(string)
 	if !hok || !mok || hs == "" || ms == "" {

@@ -66,3 +66,26 @@ func TestAReviewerThatCannotBeResolvedReleasesTheReservationsChosenBeforeIt(t *t
 		t.Errorf("%d placements are still held after the resolution failed", got)
 	}
 }
+
+func TestReviewChoicesRetainSelectedHarness(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, _ := reviewerSelectionBackend(t)
+	choice := core.SubagentChoice{Model: "luna"}
+	reviewers, err := resolveReviewers(t.Context(), backend, []core.SubagentChoice{choice}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reviewers[0].Reservation.Release()
+	brief, err := resolveChoice(t.Context(), backend, choice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer brief.Reservation.Release()
+	for _, selection := range []core.ResolvedReviewSettings{reviewers[0], brief} {
+		if selection.Harness == nil || *selection.Harness != core.HarnessKindCodex {
+			t.Fatalf("selection %s harness = %v, want Codex", selection.Profile, selection.Harness)
+		}
+	}
+}

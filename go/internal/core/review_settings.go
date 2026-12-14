@@ -148,6 +148,7 @@ type ResolvedReviewSettings struct {
 	// equal.
 	Reservation    ReviewReservation   `json:"-"`
 	Profile        string              `json:"profile"`
+	Harness        *HarnessKind        `json:"harness,omitempty"`
 	Main           ReviewModelSettings `json:"main"`
 	Autoconfigured bool                `json:"autoconfigured"`
 }

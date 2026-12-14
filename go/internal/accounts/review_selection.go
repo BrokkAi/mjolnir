@@ -100,12 +100,6 @@ func reviewProfileModels(available []AvailableProfile, usagePriced map[string]bo
 	return profiles
 }
 
-// reviewModelOffers is the offers of every available profile, flagged
-// usage-priced or not.
-func reviewModelOffers(available []AvailableProfile, usagePriced map[string]bool) []core.AutoconfigureModelOffer {
-	return core.ModelOffers(reviewProfileModels(available, usagePriced))
-}
-
 func reviewHarnessModels(profiles []core.AutoconfigureProfileModels, harness core.HarnessKind) []core.SessionConfigChoice {
 	var models []core.SessionConfigChoice
 	for _, profile := range profiles {

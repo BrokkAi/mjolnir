@@ -151,7 +151,11 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			applyChosenProfile(&request, selected.ProfileID)
 		}
 	}
-	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, request.ProviderOfProfile != nil, nil)
+	var expectedHarness *core.HarnessKind
+	if primary != nil {
+		expectedHarness = core.CloneHarness(&primary.selected.SelectedHarness)
+	}
+	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, request.ProviderOfProfile != nil, expectedHarness)
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}

@@ -91,6 +91,7 @@ func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choic
 		selections = append(selections, core.ResolvedReviewSettings{
 			Reservation: core.NewReviewReservation(selected.Reservation),
 			Profile:     selected.ProfileID,
+			Harness:     core.CloneHarness(&selected.SelectedHarness),
 			Main: core.ReviewModelSettings{
 				Model:    &model,
 				Effort:   selected.Effort,
@@ -123,6 +124,7 @@ func resolveChoice(ctx context.Context, backend server.SubagentBackend, choice c
 	return core.ResolvedReviewSettings{
 		Reservation: core.NewReviewReservation(selected.Reservation),
 		Profile:     selected.ProfileID,
+		Harness:     core.CloneHarness(&selected.SelectedHarness),
 		Main: core.ReviewModelSettings{
 			Model:    &model,
 			Effort:   selected.Effort,

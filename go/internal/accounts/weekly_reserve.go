@@ -2055,18 +2055,17 @@ func BuildCrossRoleReservePlan(
 	// API-USD to the role's configured model.
 	var groupBuckets GroupMap[[]store.HourlyRoleDemandBucket]
 	for _, bucket := range demandBuckets {
-		sourceHarness := core.CloneHarness(bucket.Harness)
-		hasHarness := sourceHarness != nil
-		if !hasHarness && bucket.ProfileID != nil {
+		knownHarness := core.CloneHarness(bucket.Harness)
+		scaleHarness := core.CloneHarness(knownHarness)
+		if scaleHarness == nil && bucket.ProfileID != nil {
 			if harness, ok := harnessByProfile[*bucket.ProfileID]; ok {
-				sourceHarness = &harness
-				hasHarness = true
+				scaleHarness = &harness
 			}
 		}
 		attribute := func(key ProtectedGroupKey, target *reserveTarget, bucket store.HourlyRoleDemandBucket) {
 			scale := 1.0
-			if hasHarness {
-				scale = benchmarkScale(powerRanking, target, bucket.Model, *sourceHarness)
+			if scaleHarness != nil {
+				scale = benchmarkScale(powerRanking, target, bucket.Model, *scaleHarness)
 			}
 			scaled := bucket
 			scaled.PricedUsd = float64(scaled.PricedUsd * scale)
@@ -2106,14 +2105,14 @@ func BuildCrossRoleReservePlan(
 				var bucketIdentity *string
 				if bucket.Model != nil {
 					catalogs := allChoices
-					if hasHarness {
-						catalogs = modelsByHarness[*sourceHarness]
+					if knownHarness != nil {
+						catalogs = modelsByHarness[*knownHarness]
 					}
 					identity := core.ModelID(catalogs, *bucket.Model)
 					bucketIdentity = &identity
 				}
 				harnessMatches := func(leg *roleResolution) bool {
-					return !hasHarness || leg.requestedHarness == nil || *leg.requestedHarness == *sourceHarness
+					return knownHarness == nil || leg.requestedHarness == nil || *leg.requestedHarness == *knownHarness
 				}
 				effortMatches := func(leg *roleResolution) bool {
 					return bucket.Effort == nil || leg.requestedEffort == nil || strings.EqualFold(strings.TrimSpace(*bucket.Effort), strings.TrimSpace(*leg.requestedEffort))
