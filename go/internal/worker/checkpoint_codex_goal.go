@@ -178,7 +178,9 @@ func codexGoalSchemaVersion(connection codexGoalQueryer) (int, error) {
 			return 0, fmt.Errorf("unsupported Codex goal migration %d", version)
 		}
 		digest := sha512.Sum384([]byte(codexGoalMigrations[count][1]))
-		if !bytes.Equal(checksum, digest[:]) {
+		// Windows Codex builds embed migration files with CRLF line endings.
+		windowsDigest := sha512.Sum384([]byte(strings.ReplaceAll(codexGoalMigrations[count][1], "\n", "\r\n")))
+		if !bytes.Equal(checksum, digest[:]) && !bytes.Equal(checksum, windowsDigest[:]) {
 			return 0, fmt.Errorf("Codex goal migration %d does not match the supported schema", version)
 		}
 		count++

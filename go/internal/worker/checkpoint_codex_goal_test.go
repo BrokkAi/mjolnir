@@ -4,6 +4,7 @@ package worker
 
 import (
 	"database/sql"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +13,32 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestCodexGoalMigrationChecksums(t *testing.T) {
+	home := t.TempDir()
+	codexGoalTestFixture(t, home, "selected", "objective")
+	db := codexGoalTestOpen(t, filepath.Join(home, codexGoalDatabase))
+	if version, err := codexGoalSchemaVersion(db); err != nil || version != 2 {
+		t.Fatalf("LF schema version = %d, %v", version, err)
+	}
+	// Digests of the migration bytes embedded in the pinned Windows Codex.
+	checksums := []string{
+		"9d4af4ba7688052dd22a508b567b977e6d79ba20cd49c8989e7bc828ac947cd7344be7d2559d3e901cc81a3793ea66d2",
+		"718f2d3d4978fc29ed7aa50024ad30cdd172ab3c8cc7b0d572318350df529870ca9458f832def9aff634a0378addedd9",
+	}
+	for i, encoded := range checksums {
+		checksum, err := hex.DecodeString(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE _sqlx_migrations SET checksum = ? WHERE version = ?", checksum, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if version, err := codexGoalSchemaVersion(db); err != nil || version != 2 {
+		t.Fatalf("CRLF schema version = %d, %v", version, err)
+	}
+}
 
 // codexGoalTestOpen is rusqlite's Connection::open: read-write, creating the
 // database when it is missing.
