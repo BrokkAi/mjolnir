@@ -101,6 +101,7 @@ case "$last" in
   *write-suspend-record*suspend-request.json*) cat > "$MJ_TEST_WINDOWS_AUDIT_STATE/suspend-request.json"; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
   *write-suspend-record*suspend-receipt.json*) cat > "$MJ_TEST_WINDOWS_AUDIT_STATE/suspend-receipt.json"; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
   *write-suspend-record*suspend-restart.json*) cat > "$MJ_TEST_WINDOWS_AUDIT_STATE/suspend-restart.json"; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+  *write-private-file*restore.hel.zip*) cat > "$MJ_TEST_WINDOWS_AUDIT_STATE/restore.hel.zip"; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
   *clear-suspend-records*) rm -f "$MJ_TEST_WINDOWS_AUDIT_STATE/suspend-operation.json" "$MJ_TEST_WINDOWS_AUDIT_STATE/suspend-request.json" "$MJ_TEST_WINDOWS_AUDIT_STATE/suspend-receipt.json" "$MJ_TEST_WINDOWS_AUDIT_STATE/suspend-restart.json"; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
   *'"build-id"'*) printf '%s\n' "$MJ_TEST_WINDOWS_AUDIT_BUILD_ID"; exit 0;;
   *'identity-alive'*|*'liveness'*) printf 'alive\n'; exit 0;;
@@ -418,6 +419,11 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning bool) {
 	liveMust(t, err)
 	if !strings.Contains(string(transcript), "while this session was stopped") {
 		t.Fatalf("resume divergence notice is missing: %s", transcript)
+	}
+	archive, err := checkpoint.ReadCheckpointManifest(filepath.Join(workerRoot, "restore.hel.zip"))
+	liveMust(t, err)
+	if len(archive.Repositories) != 1 || archive.Repositories[0].Metadata.RelativeDestination != "checkout" {
+		t.Fatalf("restore archive repositories = %+v", archive.Repositories)
 	}
 	commands, err := os.ReadFile(log)
 	liveMust(t, err)
