@@ -655,6 +655,7 @@ export interface ViewerSession {
   prompt_images_supported: boolean;
   incompatible_resume_targets?: string[];
   compatible_resume_targets?: string[];
+  move_excluded_harnesses?: string[];
   project_label?: string;
   project_key?: string;
   display_location: string;

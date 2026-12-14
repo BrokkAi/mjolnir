@@ -100,10 +100,17 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const [profileId, setProfileId] = useState('');
   const [targetId, setTargetId] = useState('');
-  const profiles = useMemo(() => (meta?.profiles ?? []).map(profile => ({ id: profile.id, harness: profile.harness_kind })), [meta?.profiles]);
-  const catalogRevision = useMemo(() => JSON.stringify((meta?.profiles ?? [])
+  const eligibleProfiles = useMemo(() => {
+    const excluded = new Set(detail?.move_excluded_harnesses ?? []);
+    return (meta?.profiles ?? []).filter(profile => !excluded.has(profile.harness_kind));
+  }, [meta?.profiles, detail?.move_excluded_harnesses]);
+  const profiles = useMemo(
+    () => eligibleProfiles.map(profile => ({ id: profile.id, harness: profile.harness_kind })),
+    [eligibleProfiles],
+  );
+  const catalogRevision = useMemo(() => JSON.stringify(eligibleProfiles
     .map(profile => [profile.id, profile.harness_kind, profile.capabilities_key])
-    .sort((a, b) => a[0].localeCompare(b[0]))), [meta?.profiles]);
+    .sort((a, b) => a[0].localeCompare(b[0]))), [eligibleProfiles]);
   const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision });
   const profileOffered = profiles.some(profile => profile.id === profileId);
   const profileValid = Boolean(profileId) && profileOffered && !picker.pending;
@@ -138,21 +145,21 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [sessionId]);
 
   useEffect(() => {
-    if (!detail || initialized.current === detail.id) return;
+    if (!detail || !meta || initialized.current === detail.id) return;
     initialized.current = detail.id;
     const compatible = detail.compatible_resume_targets ?? [];
     setTargetId(
       compatible.includes(detail.target_id) ? detail.target_id : (compatible[0] ?? detail.target_id),
     );
     picker.chooseProfile(
-      meta?.profiles.some(profile => profile.id === detail.profile_id)
+      profiles.some(profile => profile.id === detail.profile_id)
         ? detail.profile_id
-        : (meta?.profiles[0]?.id ?? ''),
+        : (profiles[0]?.id ?? ''),
     );
     setMounts((detail.additional_mounts ?? []).map(normalizeMountAccess));
     setSubagentMode(normalizeSubagents(detail.subagents));
     setQueueChoice('discard');
-  }, [detail, meta]);
+  }, [detail, meta, profiles]);
 
   const destinationTarget = useMemo(
     () => meta?.targets.find(target => target.id === targetId),
@@ -460,7 +467,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1 text-xs text-muted">
                 <span>{t('Profile')}</span>
-                {profiles.length === 0 && <p>{t('No profiles configured')}</p>}
+                {profiles.length === 0 && (
+                  <p>{meta?.profiles.length ? t('No eligible profiles available.') : t('No profiles configured')}</p>
+                )}
                 {!picker.autoProvider && profileId && !profileOffered && (
                   <p role="alert" className="text-danger">{profileId}: {t('The selected account is no longer available.')}</p>
                 )}

@@ -118,15 +118,26 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 	}
 }
 
+// ensureMoveAccount is shared by preparation, preparation replies and
+// confirmation so a changed provider cannot reuse an earlier decision.
+func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
+	wizard.picker.observeMoveAccount(d)
+	if wizard.picker.focusedProvider == nil && wizard.picker.moveAccountEligible(d) {
+		return true
+	}
+	invalidateMovePreparation(wizard)
+	wizard.step = WizardStepProfile
+	wizard.profileStepSkipped = false
+	wizard.form.Focus(WizardControlProfileList)
+	d.mode = ModeResume{wizard}
+	return false
+}
+
 func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAction {
-	profileID := wizard.destinationProfile()
-	if wizard.picker.focusedProvider != nil || profileID == "" || !d.profileOffered(profileID) {
-		invalidateMovePreparation(wizard)
-		wizard.step = WizardStepProfile
-		wizard.form.Focus(WizardControlProfileList)
-		d.mode = ModeResume{wizard}
+	if !d.ensureMoveAccount(wizard) {
 		return DashboardActionNone{}
 	}
+	profileID := wizard.destinationProfile()
 	if wizard.subagentChange(d) != nil {
 		if _, failed := wizard.subagents.error(); failed {
 			d.mode = ModeResume{wizard}
@@ -210,6 +221,9 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 		queue = core.ResumeQueueDispositionDiscard
 	}
 	if wizard.moving {
+		if !d.ensureMoveAccount(wizard) {
+			return DashboardActionNone{}
+		}
 		if wizard.preparing {
 			d.mode = ModeResume{wizard}
 			return DashboardActionNone{}
@@ -378,6 +392,9 @@ func (d *DashboardState) ApplyMovePreparation(requestID uint64, preparation core
 		(wizard.step != WizardStepReview && wizard.step != WizardStepLaunching) ||
 		!wizard.preparing ||
 		wizard.preparationRequestID == nil || *wizard.preparationRequestID != requestID {
+		return false
+	}
+	if !d.ensureMoveAccount(wizard) {
 		return false
 	}
 	if hint, ok := preparation.RecoveryHint(); ok {

@@ -17,6 +17,7 @@ When moving a session, choose an account the same way as in Create. Pick a provi
 - [x] (2026-12-14) Received approval at the review check-in to repair terminal destination ownership and publish the three interfaces together.
 - [x] (2026-12-14) Stored the terminal destination by account ID or provider, and required a fresh Move choice when that destination becomes unavailable. The focused Move, Resume, Restore and picker tests passed.
 - [x] (2026-12-14) Filtered automatic reviewer accounts by harness, displayed prepared transcript loss during terminal Move review, and reconciled unavailable browser accounts and refreshed provider groups. Focused checks passed.
+- [x] (2026-12-14) Used the same source-dependent eligibility in every picker and in the scheduler, and retained the chosen provider through terminal review. Focused Go and full browser checks passed.
 - [ ] Complete integrated validation and review, then push the current branch to `origin/master`.
 
 ## Surprises & Discoveries
@@ -34,6 +35,8 @@ The same review found two discovery issues. The terminal could silently switch f
 Third review traced two terminal paths to competing destination state. A direct configuration reload can reorder account rows while the picker retains an ID and preparation retains an index. A lost provider can clear the picker focus while leaving a previously selected account in the wizard. Both paths can prepare a different account from the one the user selected.
 
 Review after the terminal redesign found that preparation can report transcript loss for an automatic Move and the terminal must show that result during review. It also found that a provider can contain accounts for multiple harnesses, while a reviewer session must keep its source harness. The browser picker needs to discard stale preparations when an account disappears or its provider membership is refreshed, and provider lookup must read only entries actually returned by the service.
+
+The next review traced apparent choices that preparation would always refuse. A reviewer cannot change harness, and Muse ACP requires one workspace root. A shared source-based restriction now determines which accounts the pickers can offer and the scheduler can draw. The terminal also needs to keep the original provider attached to an automatically chosen account so provider reassignment invalidates that choice.
 
 ## Decision Log
 
@@ -62,6 +65,8 @@ In the shared terminal `ResumeWizard`, store the account ID at initialization an
 
 Pass the Move session ID to the existing provider selection request. Reuse the controller's reviewer harness constraint to filter candidates before the quota scheduler chooses an account. Render the terminal transcript-loss warning from the preparation that powers confirmation. In the browser and desktop, refresh the provider map when configured account discovery inputs change. Keep named profiles visible during refresh and require the restored provider map to resolve an automatic choice before preparing again.
 
+Share the reviewer and workspace-root restriction through `go/internal/core/move_profile_eligibility.go`. Browser and desktop read the service's excluded harness IDs from the session detail. Terminal uses the same restriction against its projected checkout and reviewer role. Both render only eligible account rows and provider groups. Terminal preparation and confirmation recheck the account and any provider attached to its selection so the user can choose again when the account moves to a different provider.
+
 ## Milestones
 
 The terminal milestone is complete when an automatic or explicit selection advances to a Move review using its concrete account, and stale replies cannot change that choice. The browser milestone is complete when the shared React pages offer the same choices and a Move preparation is available only after the currently selected provider resolves. The publication milestone includes regenerating the embedded browser bundle, passing focused and broader checks, and receiving a clean review.
@@ -84,7 +89,7 @@ Canceling or retrying a provider lookup leaves the session intact. The lookup on
 
 Focused terminal tests passed with `go/scripts/go-dev test ./internal/tui -run 'Test.*(Move|Wizard|ProfilePicker)' -count=1`. The focused browser and Create/Move React suites passed with two and twenty tests respectively. The browser test uses Chromium against the fixture server and checks the concrete destination through the preparation handed to confirmation.
 
-The full web suite passed 481 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, the reviewer-specific quota pool, and the provider request's client and server contracts.
+The full web suite passed 482 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, and eligibility propagation into viewer session detail. The previous full Go package validation passed for the terminal, CLI, daemon, controller, server and client. Final terminal, core and server rechecks are in progress.
 
 ## Interfaces and Dependencies
 

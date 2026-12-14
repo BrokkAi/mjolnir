@@ -40,9 +40,16 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 	}
 	config := core.DefaultConfig()
 	config.Profiles = map[string]core.HarnessProfile{
-		"codex":    core.NewHarnessProfile(core.HarnessKindCodex, codexHome),
-		"opencode": core.NewHarnessProfile(core.HarnessKindOpenCode, openCodeHome),
+		"codex":       core.NewHarnessProfile(core.HarnessKindCodex, codexHome),
+		"opencode":    core.NewHarnessProfile(core.HarnessKindOpenCode, openCodeHome),
+		"muse":        core.NewHarnessProfile(core.HarnessKindMuse, filepath.Join(root, "muse")),
+		"muse-native": core.NewHarnessProfile(core.HarnessKindMuseNative, filepath.Join(root, "native", "muse")),
 	}
+	first, second := "example/first", "example/second"
+	config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "first", Repositories: []core.ProjectRepository{
+		{ID: "first", Github: &first, Destination: "first"},
+		{ID: "second", Github: &second, Destination: "second"},
+	}}
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
@@ -103,6 +110,23 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 	request.Provider = core.QuotaProviderAnthropic{}
 	if _, err := runtime.SelectProviderProfile(t.Context(), request); err == nil {
 		t.Fatal("move accepted a pinned profile from a different provider")
+	}
+	museProvider := config.Profiles["muse"].QuotaProvider()
+	if museProvider != config.Profiles["muse-native"].QuotaProvider() {
+		t.Fatal("Muse profiles should share their provider")
+	}
+	for _, id := range []string{"muse", "muse-native"} {
+		if !slices.ContainsFunc(candidates.Offered, func(candidate accounts.SubagentCandidate) bool { return candidate.ProfileID == id }) {
+			t.Fatalf("%s is not an offered candidate: %+v", id, candidates)
+		}
+	}
+	request.Provider, request.ProfileID = museProvider, nil
+	if got, err := runtime.SelectProviderProfile(t.Context(), request); err != nil || got != "muse-native" {
+		t.Fatalf("multi-root move selection = %q, %v; want muse-native", got, err)
+	}
+	request.MoveSessionID = &child.ID
+	if _, err := runtime.SelectProviderProfile(t.Context(), request); err == nil {
+		t.Fatal("reviewer selection accepted a provider with no eligible harness")
 	}
 }
 

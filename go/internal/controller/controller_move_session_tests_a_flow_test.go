@@ -258,6 +258,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	}
 
 	reviewer := relation
+	reviewer.Kind = core.SubagentKindReviewer
 	launch, err := controller.ReviewerLaunchConfig(session.ID, "source", 0, []core.ReviewMcpServer{})
 	requireNoError(t, err)
 	reviewer.ReviewerLaunch = &launch

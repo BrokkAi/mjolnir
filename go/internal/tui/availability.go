@@ -274,7 +274,7 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	for _, profile := range d.resumeWizardProfiles(mode.ResumeWizard) {
 		profiles = append(profiles, profile.ID)
 	}
-	launching := mode.step == WizardStepLaunching
+	launching := mode.step == WizardStepLaunching || (mode.moving && mode.form.SubmissionPending())
 	targetKeys := availabilityTargetKeys(d.config.Get())
 	firstTarget := slices.IndexFunc(targetKeys, d.targetOffered)
 	if !launching && ((!mode.moving && len(profiles) == 0) || firstTarget < 0) {
@@ -286,8 +286,13 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 		profile = slices.Index(profiles, *profileID)
 	}
 	profileGone := profile < 0
-	if mode.moving && mode.picker.focusedProvider != nil {
-		profileGone = !mode.picker.providerOffered(d, mode.picker.focusedProvider)
+	if mode.moving {
+		mode.picker.observeMoveAccount(d)
+		if mode.picker.focusedProvider != nil {
+			profileGone = !mode.picker.providerOffered(d, mode.picker.focusedProvider)
+		} else {
+			profileGone = !mode.picker.moveAccountEligible(d)
+		}
 	}
 	targetIndex := slices.Index(targetKeys, targetID)
 	target := -1

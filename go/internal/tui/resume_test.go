@@ -367,7 +367,9 @@ func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T)
 		session := runningSession()
 		recorded := policy
 		session.Subagents = &recorded
-		dashboard := resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{session}))
+		state := resumeStateWith([]core.SessionRecord{session})
+		state.EnvironmentOwners.Insert(session.ID, session.ID)
+		dashboard := resumeNewDashboard(config(), state)
 		operation := resumeIncompleteMove()
 		operation.Selection.Subagents = retained
 		target := "podman"

@@ -193,7 +193,7 @@ func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profil
 			d.notices.Set(l10n.F("Could not select profile: %s", err))
 			return DashboardActionNone{}
 		}
-		picker.setProfileChoice(profileChoiceProfile(profileID))
+		picker.setProfileChoice(ProfileChoice{ID: profileID, ExpectedProvider: stamp.Request.Provider})
 		d.notices.Clear()
 		return d.advanceResumeWizard(wizard)
 	}

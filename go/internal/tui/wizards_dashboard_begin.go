@@ -354,7 +354,7 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 	d.wantAvailabilityCheck()
 	isSubagent := d.state.Get().Subagents.ContainsKey(session.ID)
 	lockedTarget := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), session.TargetTemplateID)
-	compatible := d.compatibleProfiles(session.ID)
+	compatible := d.moveProfiles(session.ID)
 	noTarget := len(d.offeredTargetIndices()) == 0
 	if isSubagent {
 		noTarget = lockedTarget < 0
@@ -393,7 +393,7 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 		workspaceID:        workspaceID,
 		moving:             true,
 		step:               WizardStepProfile,
-		picker:             profilePicker{forMove: true, profile: profileChoiceProfile(compatible[profile].ID)},
+		picker:             profilePicker{moveSessionID: session.ID, profile: profileChoiceProfile(compatible[profile].ID)},
 		target:             target,
 		mounts:             mountWizardWithMounts(nil, slices.Clone(session.AdditionalMounts)),
 		resourceAllocation: session.ResourceAllocation,
@@ -432,7 +432,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		return
 	}
 	targetID := *operation.Selection.TargetTemplateID
-	profile := slices.IndexFunc(d.compatibleProfiles(session.ID), func(candidate CompatibleProfile) bool {
+	profile := slices.IndexFunc(d.moveProfiles(session.ID), func(candidate CompatibleProfile) bool {
 		return candidate.ID == profileID
 	})
 	if profile < 0 {
@@ -473,7 +473,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		workspaceID:        workspaceID,
 		moving:             true,
 		step:               WizardStepProfile,
-		picker:             profilePicker{forMove: true, profile: profileChoiceProfile(profileID)},
+		picker:             profilePicker{moveSessionID: session.ID, profile: profileChoiceProfile(profileID)},
 		target:             target,
 		mounts:             mountWizardWithMounts(nil, slices.Clone(mounts)),
 		resourceAllocation: allocation,

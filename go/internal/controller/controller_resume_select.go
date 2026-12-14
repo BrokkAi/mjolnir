@@ -755,9 +755,7 @@ func (c *Controller) validateMuseResumeDestinationOf(source *core.SessionRecord,
 	if err != nil {
 		return err
 	}
-	_, hasDirectory := checkout.ProjectDirectory()
-	bundle := source.ProjectBundle(&c.Config)
-	if !hasDirectory && bundle != nil && len(bundle.Repositories) != 1 {
+	if !core.SessionSupportsMuseACP(source, checkout, &c.Config) {
 		return fmt.Errorf("%s ACP supports one workspace root; use a single-repository bundle", destinationHarness.DisplayName())
 	}
 	return nil

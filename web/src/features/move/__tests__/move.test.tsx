@@ -136,6 +136,42 @@ afterEach(() => {
 });
 
 describe('move session', () => {
+  it('offers only eligible accounts in provider groups and defaults to an eligible profile', async () => {
+    const targets = [viewerTarget('t1'), viewerTarget('t2')];
+    const profiles = [
+      viewerProfile('p1'),
+      { ...viewerProfile('p2'), harness_kind: 'codex' },
+      { ...viewerProfile('p3'), harness_kind: 'muse' },
+    ];
+    const row = liveRow('s1', { ...SESSION, move_excluded_harnesses: ['claude', 'muse'] });
+    useSessionStore.getState().applySnapshot(snapshot([row], { meta: { profiles, targets, bundles: [] } }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: {
+        p1: 'Anthropic', p2: 'Anthropic', p3: 'Google',
+      } }),
+      '/api/v1/moves/prepare': (_url, init) => {
+        selections.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    await screen.findByRole('button', { name: 'Auto (Anthropic)' });
+    expect(await screen.findByRole('button', { name: 'p2 (codex)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: 'p1 (claude)' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Auto (Google)' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Collapse Anthropic accounts' })).toHaveTextContent('1 account');
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(selections).toHaveLength(1));
+    expect(selections[0].profile_id).toBe('p2');
+
+    const none = liveRow('s1', { ...row, move_excluded_harnesses: ['claude', 'codex', 'muse'] });
+    act(() => useSessionStore.getState().applySnapshot(snapshot([none], { meta: { profiles, targets, bundles: [] } })));
+    expect(screen.getByText('No eligible profiles available.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Confirm move' })).not.toBeInTheDocument();
+  });
+
   it('prepares a named account while provider discovery is pending and keeps it afterwards', async () => {
     useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
       profiles: [viewerProfile('p1'), viewerProfile('p2')],

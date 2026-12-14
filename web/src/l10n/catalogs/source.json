@@ -3994,6 +3994,11 @@
         "desktop/src/app/SidePanel.tsx"
       ]
     },
+    "No eligible profiles available.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "No history available yet.": {
       "in": [
         "web/src/features/conversation/SubagentsSheet.tsx"

@@ -252,6 +252,9 @@ func (d *DashboardState) targetRow(target int) int {
 // resume is limited to the profiles compatible with it; an archived session
 // has no record, so every enabled profile can carry its summary.
 func (d *DashboardState) resumeWizardProfiles(wizard *ResumeWizard) []CompatibleProfile {
+	if wizard.moving {
+		return d.moveProfiles(wizard.sessionID)
+	}
 	if wizard.source == ResumeSourceSession {
 		return d.compatibleProfiles(wizard.sessionID)
 	}

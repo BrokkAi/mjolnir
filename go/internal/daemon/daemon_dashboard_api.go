@@ -31,7 +31,32 @@ func (r *RuntimeState) ProfileProviders(ctx context.Context) (map[string]core.Qu
 
 // Rust: `DashboardBackend::select_provider_profile`.
 func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client.ProviderProfileSelectionRequest) (string, error) {
-	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
+	type selectionContext struct {
+		config      core.Config
+		eligibility core.MoveProfileRestrictions
+	}
+	current, err := withOwner2(r, func(owner *runtimeStateOwner) (selectionContext, error) {
+		ctl := owner.controller()
+		result := selectionContext{config: ctl.Config}
+		if request.MoveSessionID == nil {
+			return result, nil
+		}
+		session := ctl.State.Sessions.GetShared(*request.MoveSessionID)
+		if session == nil {
+			return result, fmt.Errorf("unknown session %s", *request.MoveSessionID)
+		}
+		checkout, err := ctl.State.Checkout(session.ID)
+		if err != nil {
+			return result, err
+		}
+		meta := ctl.State.Subagents.GetShared(session.ID)
+		result.eligibility = core.MoveProfileEligibility(session, checkout, &ctl.Config, meta != nil && meta.Kind == core.SubagentKindReviewer)
+		return result, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	config := current.config
 	if request.TargetTemplateID != nil {
 		id := *request.TargetTemplateID
 		if _, configured := config.Targets[id]; !configured {
@@ -39,27 +64,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		}
 	}
 	if request.MoveSessionID != nil {
-		type moveSource struct {
-			session  *core.SessionRecord
-			relation *core.SubagentRecord
-		}
-		source, err := blocking(ctx, func() (moveSource, error) {
-			session, err := store.ReadDurableSessionRecord(*request.MoveSessionID)
-			if err != nil {
-				return moveSource{}, err
-			}
-			if session == nil {
-				return moveSource{}, fmt.Errorf("unknown session %s", *request.MoveSessionID)
-			}
-			relation, err := store.LoadSubagent(session.ID)
-			return moveSource{session: session, relation: relation}, err
-		})
-		if err != nil {
-			return "", err
-		}
 		profiles := make(map[string]core.HarnessProfile)
 		for id, profile := range config.EnabledProfiles() {
-			if controller.MoveProfileHarnessAllowed(source.session.HarnessKind, source.relation, profile.Kind) {
+			if current.eligibility.Allows(profile.Kind) {
 				profiles[id] = profile
 			}
 		}

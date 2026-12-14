@@ -548,7 +548,7 @@ func (w *profilePicker) handleProviderShortcut(dashboard *DashboardState, key te
 			delete(w.expandedProviders, provider)
 		} else if provider := w.providerOfChoice(dashboard); provider != nil {
 			delete(w.expandedProviders, provider)
-			if w.forMove {
+			if w.moveSessionID != "" {
 				w.profile = ProfileChoice{}
 			}
 			w.focusedProvider = provider
@@ -583,7 +583,7 @@ func (w *NewWizard) ReconcileProfilePicker(dashboard *DashboardState) {
 
 func (w *profilePicker) reconcile(dashboard *DashboardState) {
 	w.focusedProvider = w.effectiveFocusedProvider(dashboard)
-	if !w.forMove {
+	if w.moveSessionID == "" {
 		w.expandedProviders = w.effectiveExpandedProviders(dashboard)
 	}
 }
@@ -611,9 +611,10 @@ func (w *profilePicker) ProfileListSelected(dashboard *DashboardState) int {
 			return ok
 		})
 	} else {
+		unavailable := w.moveSessionID != "" && !w.moveAccountEligible(dashboard)
 		chosen = slices.IndexFunc(items, func(item ProfilePickerItem) bool {
 			profile, ok := item.(ProfilePickerItemProfile)
-			return ok && profile.ID == w.profile.ID
+			return ok && profile.ID == w.profile.ID && profile.Unavailable == unavailable
 		})
 	}
 	if chosen >= 0 {
@@ -635,11 +636,11 @@ func (w *profilePicker) ProfileAdvanceEnabled(dashboard *DashboardState) bool {
 	if w.profileSelectionRequest != nil {
 		return false
 	}
-	if w.forMove {
+	if w.moveSessionID != "" {
 		if provider != nil {
 			return !newWizardIsResolvingProvider(provider) && w.providerOffered(dashboard, provider)
 		}
-		return w.profile.ID != "" && dashboard.profileOffered(w.profile.ID)
+		return w.moveAccountEligible(dashboard)
 	}
 	return provider == nil || !newWizardIsResolvingProvider(provider)
 }
@@ -657,11 +658,14 @@ func (w *profilePicker) SelectProfileRow(dashboard *DashboardState, row int, tog
 		w.focusedProvider = nil
 		w.profile = profileChoiceAutoPrimary()
 	case ProfilePickerItemProfile:
+		if item.Unavailable {
+			return
+		}
 		w.focusedProvider = nil
 		w.profile = profileChoiceProfile(item.ID)
 	case ProfilePickerItemProvider:
 		w.expandedProviders = expanded
-		if w.forMove {
+		if w.moveSessionID != "" {
 			w.profile = ProfileChoice{}
 		}
 		w.focusedProvider = item.Provider
@@ -1064,7 +1068,7 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 	}
 	_, subagentError := w.subagents.error()
 	return (w.subagentChange(dashboard) == nil || !subagentError) &&
-		(!w.moving || w.preparation != nil || w.preparationError != nil)
+		(!w.moving || (w.picker.focusedProvider == nil && w.picker.moveAccountEligible(dashboard) && (w.preparation != nil || w.preparationError != nil)))
 }
 
 func (w *ResumeWizard) noteDestinationChange() {

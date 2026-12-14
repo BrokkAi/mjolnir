@@ -22,11 +22,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
-// MoveProfileHarnessAllowed keeps a reviewer's launch harness across a Move.
-func MoveProfileHarnessAllowed(source core.HarnessKind, relation *core.SubagentRecord, destination core.HarnessKind) bool {
-	return relation == nil || relation.ReviewerLaunch == nil || destination == source
-}
-
 // Limits are the destination host's latest totals when a reading is
 // available, so a destination-default size is clamped exactly as a new
 // launch on that target is; nil leaves it unclamped.
@@ -189,7 +184,12 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
-	if !MoveProfileHarnessAllowed(source.HarnessKind, subagentRecord, profile.Kind) {
+	checkout, err := c.State.Checkout(source.ID)
+	if err != nil {
+		return none, err
+	}
+	eligibility := core.MoveProfileEligibility(source, checkout, &c.Config, subagentRecord != nil && subagentRecord.Kind == core.SubagentKindReviewer)
+	if eligibility.Rejection(profile.Kind) == core.MoveProfileReviewerHarness {
 		return none, core.RefusalPreconditionf("reviewer sessions cannot move to a different harness")
 	}
 	nonOrchestrator := isSubagent && !(subagentRecord != nil && subagentRecord.Orchestrator)
@@ -228,12 +228,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
-	if err := c.validateMuseResumeDestination(source, profile.Kind, targetID); err != nil {
-		return none, err
-	}
-	checkout, err := c.State.Checkout(source.ID)
-	if err != nil {
-		return none, err
+	if eligibility.Rejection(profile.Kind) == core.MoveProfileMuseWorkspace {
+		return none, fmt.Errorf("%s ACP supports one workspace root; use a single-repository bundle", profile.Kind.DisplayName())
 	}
 	if _, err := client.ResumeCompatibilityWithCheckout(source, checkout, &c.Config, targetID); err != nil {
 		return none, err
