@@ -901,6 +901,12 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 			}
 		}
 	}
+	if _, err := tx.Exec("DELETE FROM materialized_accepted_commands WHERE session_id = ?1 AND accepted_ordinal > ?2", sessionID, materialized.AppliedEventOrdinal); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE materialized_accepted_commands SET terminal_ordinal = NULL WHERE session_id = ?1 AND terminal_ordinal > ?2", sessionID, materialized.AppliedEventOrdinal); err != nil {
+		return err
+	}
 	if !preserveQueue {
 		return replaceMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts)
 	}

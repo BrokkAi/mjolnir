@@ -276,6 +276,12 @@ type MaterializedAcceptedCommand struct {
 	CommandDigest   string
 }
 
+// MaterializedCompletedCommand records the event that made a command terminal.
+type MaterializedCompletedCommand struct {
+	CommandID       string
+	TerminalOrdinal uint64
+}
+
 // MaterializedSessionMutation is the changes derived from one relay event.
 // nil leaves a scalar untouched; the double pointer on SessionTitle permits
 // explicitly clearing it.
@@ -305,14 +311,14 @@ type MaterializedSessionMutation struct {
 	ClearTurnOutcome bool
 	// ClearMailbox discards pending mailbox delivery when a new conversation
 	// is adopted.
-	ClearMailbox        bool
-	LastTurnOutcome     *MaterializedTurnOutcome
-	LastCommandResult   *CommandResult
-	ConfigResults       []MaterializedConfigResult
-	AcceptedCommands    []MaterializedAcceptedCommand
-	CompletedCommandIDs []string
-	ProviderCost        *ProviderCost
-	APIEvents           []ApiEventData
+	ClearMailbox      bool
+	LastTurnOutcome   *MaterializedTurnOutcome
+	LastCommandResult *CommandResult
+	ConfigResults     []MaterializedConfigResult
+	AcceptedCommands  []MaterializedAcceptedCommand
+	CompletedCommands []MaterializedCompletedCommand
+	ProviderCost      *ProviderCost
+	APIEvents         []ApiEventData
 }
 
 // ClientSessionState is one viewer's stored state for one session.

@@ -3754,8 +3754,12 @@ func TestTerminalCommandProjection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(projected.Mutation.CompletedCommandIDs, tc.want) {
-				t.Fatalf("got %v want %v", projected.Mutation.CompletedCommandIDs, tc.want)
+			want := make([]core.MaterializedCompletedCommand, 0, len(tc.want))
+			for _, id := range tc.want {
+				want = append(want, core.MaterializedCompletedCommand{CommandID: id, TerminalOrdinal: event.Ordinal})
+			}
+			if !reflect.DeepEqual(projected.Mutation.CompletedCommands, want) {
+				t.Fatalf("got %v want %v", projected.Mutation.CompletedCommands, want)
 			}
 		})
 	}

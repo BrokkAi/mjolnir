@@ -45,16 +45,21 @@ func (MailboxSubmissionStateUncertain) isMailboxSubmissionState() {}
 //sumtype:decl
 type CommandSubmissionState interface{ isCommandSubmissionState() }
 
+type CommandSubmissionStateUnverifiable struct{}
+
 type CommandSubmissionStateConflict struct{}
 
 type CommandSubmissionStatePending struct{}
 type CommandSubmissionStateAccepted struct{ Value uint64 }
 type CommandSubmissionStateDeliveredWithoutOrdinal struct{}
 
+func (CommandSubmissionStateUnverifiable) isCommandSubmissionState()            {}
 func (CommandSubmissionStateConflict) isCommandSubmissionState()                {}
 func (CommandSubmissionStatePending) isCommandSubmissionState()                 {}
 func (CommandSubmissionStateAccepted) isCommandSubmissionState()                {}
 func (CommandSubmissionStateDeliveredWithoutOrdinal) isCommandSubmissionState() {}
+
+const UnverifiableLegacyCommandMessage = "command ID was already recorded without verifiable payload; refusing to send it twice"
 
 const CommandIDConflictMessage = "command ID was already used for a different command"
 

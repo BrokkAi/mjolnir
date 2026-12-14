@@ -768,9 +768,12 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal) VALUES (?1,?2,?3,?4,1)`, core.LeasedRelaySession, row.id, row.ordinal, digest); err != nil {
+		if _, err := db.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal_ordinal) VALUES (?1,?2,?3,?4,72)`, core.LeasedRelaySession, row.id, row.ordinal, digest); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES (?1,'shell:old-shell',62,1,1,'{"kind":"system","text":"Shell · done\n$ old"}')`, core.LeasedRelaySession); err != nil {
+		t.Fatal(err)
 	}
 	latest := func() uint64 { relay.mu.Lock(); defer relay.mu.Unlock(); return relay.relay.LatestOrdinal() }
 	gate := core.NewRecoveryGate()
@@ -809,6 +812,10 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	var rejected *RelayRejected
 	if !IsFinalRejection(err) || !errors.As(err, &rejected) || rejected.Err.Code != core.RelayErrorCodeInvalidRequest || rejected.Err.Message != store.CommandIDConflictMessage {
 		t.Fatalf("conflict: %v", err)
+	}
+	_, err = SubmitActorCommand(ctx, gate, &target, &connection, "old-shell", core.RelayCommandRunUserShell{Command: "other"}, &repairWaiting)
+	if !IsFinalRejection(err) || !errors.As(err, &rejected) || rejected.Err.Message != store.UnverifiableLegacyCommandMessage || rejected.Err.Code != core.RelayErrorCodeInvalidState || connection == nil || submissionDropsConnection(err) {
+		t.Fatalf("unverifiable: %v", err)
 	}
 	_, err = SubmitActorCommand(ctx, gate, &target, &connection, "legacy", smPrompt("duplicate"), &repairWaiting)
 	if !IsFinalRejection(err) {

@@ -6094,7 +6094,7 @@ PRAGMA user_version=%[1]d;`, phoneEligibleRevision)); err != nil {
                 command_id TEXT NOT NULL CHECK(length(trim(command_id)) > 0),
                 accepted_ordinal INTEGER NOT NULL CHECK(accepted_ordinal > 0),
                 command_digest TEXT NOT NULL,
-                terminal INTEGER NOT NULL DEFAULT 0 CHECK(terminal IN (0, 1)),
+                terminal_ordinal INTEGER CHECK(terminal_ordinal IS NULL OR terminal_ordinal > 0),
                 PRIMARY KEY(session_id, command_id)
             ) STRICT;
 INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
