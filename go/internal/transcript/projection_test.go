@@ -3708,3 +3708,27 @@ func TestFinishedPinsProjectFromBothDeliveryPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestCommandQueuedRecordsAcceptanceIdentity(t *testing.T) {
+	session := core.MaterializedSessionEmpty("accepted-command")
+	commands := []core.RelayCommand{
+		core.RelayCommandPrompt{Prompt: []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "hello"}}}},
+		core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "first"},
+		core.RelayCommandClearQueuedPrompts{},
+	}
+	for _, command := range commands {
+		event := projectionEvent(t, &session, core.RelayObservationCommandQueued{CommandID: "command", Command: command, CreatedAtMs: 1})
+		projected, err := ProjectRelayEvent(&session, &event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := core.RelayCommandIdentityDigest(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []core.MaterializedAcceptedCommand{{CommandID: "command", AcceptedOrdinal: event.Ordinal, CommandDigest: digest}}
+		if !reflect.DeepEqual(projected.Mutation.AcceptedCommands, want) {
+			t.Fatalf("%T: got %#v, want %#v", command, projected.Mutation.AcceptedCommands, want)
+		}
+	}
+}

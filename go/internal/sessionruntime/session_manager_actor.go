@@ -2854,6 +2854,8 @@ func SubmitActorCommand(ctx context.Context, gate *core.RecoveryGate, target *se
 				switch status := snapshot.Command.(type) {
 				case store.CommandSubmissionStateAccepted:
 					return status.Value, nil
+				case store.CommandSubmissionStateConflict:
+					return 0, &RelayRejected{Err: core.RelayProtocolError{Code: core.RelayErrorCodeInvalidRequest, Retryable: false, Message: store.CommandIDConflictMessage}}
 				case store.CommandSubmissionStatePending:
 				case store.CommandSubmissionStateDeliveredWithoutOrdinal:
 					return 0, &RelayRejected{Err: core.RelayProtocolError{Code: core.RelayErrorCodeInvalidState, Retryable: false, Message: store.DeliveredWithoutOrdinalMessage}}

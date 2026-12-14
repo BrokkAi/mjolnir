@@ -4,8 +4,10 @@ import (
 	"os"
 	"testing"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 func TestCommandSubmissionDurableAcceptance(t *testing.T) {
@@ -27,11 +29,32 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 	defer db.Close()
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','historical',30,'{"accepted_ordinal":17}')`)
 	mailboxTestExec(t, db, `INSERT INTO materialized_queued_prompts(session_id,ordinal,command_id,content_json,queued_at_ms) VALUES ('session',0,'mixed','[]',1), ('session',1,'queued-legacy','[]',1)`)
+	mailboxTestExec(t, db, `INSERT INTO materialized_queued_prompts(session_id,ordinal,command_id,content_json,queued_at_ms,kind_json) VALUES ('session',2,'config','[]',1,'{"set_config":{"key":"model","value":"x"}}')`)
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','mixed',31,'{"accepted_ordinal":19}'), ('session','usage-legacy',32,'{}')`)
 	for i, id := range []string{"user:legacy", core.HarnessTurnItemPrefix + "steered", core.ClearContextQueuedItemPrefix + "clear", core.ContextBoundaryPrefix + "oldclear", core.UserShellItemPrefix + "shell"} {
 		mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session',?1,?2,1,1,'{}')`, id, i+40)
 	}
+	mailboxTestExec(t, db, `UPDATE materialized_transcript_items SET body_json='{"kind":"user","content":[]}' WHERE stable_id='user:legacy'`)
 	prompt := core.RelayCommandPrompt{}
+	textPrompt := func(text string) core.RelayCommandPrompt {
+		return core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}}}
+	}
+	clearPrompt := textPrompt("/clear")
+	for _, row := range []struct {
+		id      string
+		command core.RelayCommand
+		ordinal int
+	}{
+		{"removed", textPrompt("hello"), 50}, {"clear-all", core.RelayCommandClearQueuedPrompts{}, 51}, {"new-clear", core.RelayCommandClearContext{}, 52},
+	} {
+		digest, err := core.RelayCommandIdentityDigest(row.command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES ('session',?1,?2,?3)`, row.id, row.ordinal, digest)
+	}
+	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','old-prompt',60,'{"accepted_ordinal":59}')`)
+	mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session','user:old-prompt',60,1,1,'{"kind":"user","content":[{"type":"text","text":"old"}]}')`)
 	cases := []struct {
 		id      string
 		command core.RelayCommand
@@ -41,14 +64,23 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		{"mixed", prompt, CommandSubmissionStateAccepted{Value: 19}},
 		{"queued-legacy", prompt, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"usage-legacy", prompt, CommandSubmissionStateDeliveredWithoutOrdinal{}},
+		{"config", prompt, CommandSubmissionStateConflict{}},
+		{"config", core.RelayCommandSetConfig{Key: "model", Value: "x"}, nil},
 		{"legacy", prompt, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"steered", prompt, CommandSubmissionStateDeliveredWithoutOrdinal{}},
-		{"clear", prompt, CommandSubmissionStateAccepted{Value: 42}},
+		{"clear", clearPrompt, CommandSubmissionStateAccepted{Value: 42}},
 		{"clear", core.RelayCommandClearContext{}, CommandSubmissionStateAccepted{Value: 42}},
-		{"oldclear", prompt, CommandSubmissionStateDeliveredWithoutOrdinal{}},
+		{"oldclear", clearPrompt, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"oldclear", core.RelayCommandClearContext{}, CommandSubmissionStateDeliveredWithoutOrdinal{}},
 		{"shell", core.RelayCommandRunUserShell{}, CommandSubmissionStateAccepted{Value: 44}},
 		{"new", prompt, CommandSubmissionStatePending{}},
+		{"removed", textPrompt("hello"), CommandSubmissionStateAccepted{Value: 50}},
+		{"removed", textPrompt("different"), CommandSubmissionStateConflict{}},
+		{"clear-all", core.RelayCommandClearQueuedPrompts{}, CommandSubmissionStateAccepted{Value: 51}},
+		{"clear-all", textPrompt("hello"), CommandSubmissionStateConflict{}},
+		{"new-clear", clearPrompt, CommandSubmissionStateAccepted{Value: 52}},
+		{"new-clear", textPrompt("hello"), CommandSubmissionStateConflict{}},
+		{"old-prompt", textPrompt("different"), CommandSubmissionStateConflict{}},
 	}
 	for _, tc := range cases {
 		snapshot, err := ActorSubmissionCheckForCommand("session", nil, tc.id, tc.command)
@@ -66,11 +98,82 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 				if err == nil || err.Error() != DeliveredWithoutOrdinalMessage || found {
 					t.Errorf("%s load: %d %v %v", tc.id, ordinal, found, err)
 				}
+			case CommandSubmissionStateConflict:
+				continue
 			case CommandSubmissionStatePending:
 				if err != nil || found {
 					t.Errorf("%s load: %d %v %v", tc.id, ordinal, found, err)
 				}
 			}
 		}
+	}
+}
+
+func TestAcceptedCommandsSurviveQueueRemoval(t *testing.T) {
+	database := dtDatabase(t, "acceptance.sqlite")
+	record := session("acceptance", "project")
+	if err := SaveSessionTo(database, &record); err != nil {
+		t.Fatal(err)
+	}
+	command := core.RelayCommandClearQueuedPrompts{}
+	digest, err := core.RelayCommandIdentityDigest(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := []core.MaterializedQueuedPrompt{{CommandID: "queued", Content: []any{}, QueuedAtMs: 1}}
+	first := core.MaterializedSessionMutation{QueuedPrompts: &queue, AcceptedCommands: []core.MaterializedAcceptedCommand{{CommandID: "clear", AcceptedOrdinal: 1, CommandDigest: digest}}}
+	if _, err := applyProjectionEventTest(database, "acceptance", 1, core.RelayEventGenesisDigest, EventDigest(1), &first); err != nil {
+		t.Fatal(err)
+	}
+	empty := []core.MaterializedQueuedPrompt{}
+	second := core.MaterializedSessionMutation{QueuedPrompts: &empty, AcceptedCommands: []core.MaterializedAcceptedCommand{{CommandID: "clear", AcceptedOrdinal: 2, CommandDigest: "different"}}}
+	if _, err := applyProjectionEventTest(database, "acceptance", 2, EventDigest(1), EventDigest(2), &second); err != nil {
+		t.Fatal(err)
+	}
+	db, err := open(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	got, err := loadCommandAcceptanceStateWith(db, "acceptance", "clear", command)
+	if err != nil || got != (CommandSubmissionStateAccepted{Value: 1}) {
+		t.Fatalf("acceptance = %#v, %v", got, err)
+	}
+}
+
+func TestProjectedPromptAcceptanceSurvivesQueueRemoval(t *testing.T) {
+	database := dtDatabase(t, "projected.sqlite")
+	record := session("projected", "project")
+	if err := SaveSessionTo(database, &record); err != nil {
+		t.Fatal(err)
+	}
+	command := core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "queued text"}}}}
+	current := core.MaterializedSessionEmpty("projected")
+	event := core.RelayEvent{Format: core.RelayEventFormatV1, Ordinal: 1, PreviousDigest: core.RelayEventGenesisDigest, Observation: core.RelayObservationCommandQueued{CommandID: "queued", Command: command, CreatedAtMs: 1}}
+	var err error
+	event.Digest, err = core.RelayEventDigest(&event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected, err := transcript.ProjectRelayEvent(&current, &event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyProjectionEventTest(database, "projected", 1, event.PreviousDigest, event.Digest, &projected.Mutation); err != nil {
+		t.Fatal(err)
+	}
+	empty := []core.MaterializedQueuedPrompt{}
+	removal := core.MaterializedSessionMutation{QueuedPrompts: &empty}
+	if _, err := applyProjectionEventTest(database, "projected", 2, event.Digest, EventDigest(2), &removal); err != nil {
+		t.Fatal(err)
+	}
+	db, err := open(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	got, err := loadCommandAcceptanceStateWith(db, "projected", "queued", command)
+	if err != nil || got != (CommandSubmissionStateAccepted{Value: 1}) {
+		t.Fatalf("acceptance = %#v, %v", got, err)
 	}
 }

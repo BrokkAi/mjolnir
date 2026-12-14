@@ -580,6 +580,11 @@ func projectCommandQueued(
 	mutation *core.MaterializedSessionMutation,
 ) error {
 	commandID := observation.CommandID
+	digest, err := core.RelayCommandIdentityDigest(observation.Command)
+	if err != nil {
+		return err
+	}
+	mutation.AcceptedCommands = append(mutation.AcceptedCommands, core.MaterializedAcceptedCommand{CommandID: commandID, AcceptedOrdinal: event.Ordinal, CommandDigest: digest})
 	mutation.FinishedKeyPins = append(mutation.FinishedKeyPins, observation.FinishedKeyPins...)
 	switch command := observation.Command.(type) {
 	case core.RelayCommandInstallPromptContext:

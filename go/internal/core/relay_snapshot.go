@@ -1909,6 +1909,31 @@ func RelayCommandsEqual(a, b RelayCommand) bool {
 	return err == nil && bytes.Equal(left, right)
 }
 
+// NormalizeRelayCommand applies the worker's context-command normalization so
+// command identity comparisons match what the worker accepts.
+func NormalizeRelayCommand(command RelayCommand) RelayCommand {
+	if prompt, ok := command.(RelayCommandPrompt); ok && len(prompt.Prompt) == 1 {
+		if maintenance, args, isContext := ContextCommandOf(prompt.Prompt); isContext {
+			if maintenance == ContextCommandClear && args == "" {
+				return RelayCommandClearContext{}
+			}
+			if maintenance == ContextCommandCompact {
+				text := "/compact"
+				if args != "" {
+					text += " " + args
+				}
+				return RelayCommandPrompt{Prompt: []acpschema.ContentBlock{relayTextBlock(text)}}
+			}
+		}
+	}
+	return command
+}
+
+// RelayCommandIdentityDigest identifies a command after worker context normalization.
+func RelayCommandIdentityDigest(command RelayCommand) (string, error) {
+	return relayCommandDigest(NormalizeRelayCommand(command))
+}
+
 func relayCommandDigest(command RelayCommand) (string, error) {
 	// Object insertion order is not part of command equality, including ACP
 	// extension metadata.

@@ -45,13 +45,18 @@ func (MailboxSubmissionStateUncertain) isMailboxSubmissionState() {}
 //sumtype:decl
 type CommandSubmissionState interface{ isCommandSubmissionState() }
 
+type CommandSubmissionStateConflict struct{}
+
 type CommandSubmissionStatePending struct{}
 type CommandSubmissionStateAccepted struct{ Value uint64 }
 type CommandSubmissionStateDeliveredWithoutOrdinal struct{}
 
+func (CommandSubmissionStateConflict) isCommandSubmissionState()                {}
 func (CommandSubmissionStatePending) isCommandSubmissionState()                 {}
 func (CommandSubmissionStateAccepted) isCommandSubmissionState()                {}
 func (CommandSubmissionStateDeliveredWithoutOrdinal) isCommandSubmissionState() {}
+
+const CommandIDConflictMessage = "command ID was already used for a different command"
 
 const DeliveredWithoutOrdinalMessage = "input was delivered but its acceptance ordinal is unavailable; refusing to send it twice"
 

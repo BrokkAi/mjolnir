@@ -754,16 +754,61 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES (?1,'completed',60,'{"accepted_ordinal":37}')`, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES (?1,'user:legacy',61,1,1,'{}')`, core.LeasedRelaySession); err != nil {
+	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES (?1,'user:legacy',61,1,1,'{"kind":"user","content":[{"type":"text","text":"duplicate"}]}')`, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
+	for _, row := range []struct {
+		id      string
+		command core.RelayCommand
+		ordinal int
+	}{
+		{"removed", smPrompt("old queued"), 70}, {"clear-all", core.RelayCommandClearQueuedPrompts{}, 71},
+	} {
+		digest, err := core.RelayCommandIdentityDigest(row.command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES (?1,?2,?3,?4)`, core.LeasedRelaySession, row.id, row.ordinal, digest); err != nil {
+			t.Fatal(err)
+		}
+	}
 	latest := func() uint64 { relay.mu.Lock(); defer relay.mu.Unlock(); return relay.relay.LatestOrdinal() }
-	before := latest()
 	gate := core.NewRecoveryGate()
 	var repairWaiting *core.RefusalCause
+	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, "12345678-1234-4234-8234-123456789abd", smPrompt("active prompt"), &repairWaiting); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SubmitActorCommand(ctx, gate, &target, &connection, "12345678-1234-4234-8234-123456789abc", smPrompt("new queued prompt"), &repairWaiting); err != nil {
+		t.Fatal(err)
+	}
+	before := latest()
+	func() {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		if len(relay.relay.OperationalState().QueuedPrompts) != 1 {
+			t.Fatal("fresh prompt was not queued")
+		}
+	}()
 	ordinal, err := SubmitActorCommand(ctx, gate, &target, &connection, "completed", smPrompt("duplicate"), &repairWaiting)
 	if err != nil || ordinal != 37 {
 		t.Fatalf("completed: ordinal %d, error %v", ordinal, err)
+	}
+	for _, row := range []struct {
+		id      string
+		command core.RelayCommand
+		ordinal uint64
+	}{
+		{"removed", smPrompt("old queued"), 70}, {"clear-all", core.RelayCommandClearQueuedPrompts{}, 71},
+	} {
+		got, err := SubmitActorCommand(ctx, gate, &target, &connection, row.id, row.command, &repairWaiting)
+		if err != nil || got != row.ordinal {
+			t.Fatalf("%s: %d %v", row.id, got, err)
+		}
+	}
+	_, err = SubmitActorCommand(ctx, gate, &target, &connection, "removed", smPrompt("different"), &repairWaiting)
+	var rejected *RelayRejected
+	if !IsFinalRejection(err) || !errors.As(err, &rejected) || rejected.Err.Code != core.RelayErrorCodeInvalidRequest || rejected.Err.Message != store.CommandIDConflictMessage {
+		t.Fatalf("conflict: %v", err)
 	}
 	_, err = SubmitActorCommand(ctx, gate, &target, &connection, "legacy", smPrompt("duplicate"), &repairWaiting)
 	if !IsFinalRejection(err) {
@@ -772,6 +817,14 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	if connection == nil || submissionDropsConnection(err) {
 		t.Fatal("rejection dropped connection")
 	}
+	func() {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		queue := relay.relay.OperationalState().QueuedPrompts
+		if len(queue) != 1 || queue[0].CommandID != "12345678-1234-4234-8234-123456789abc" {
+			t.Fatalf("queue after retry = %#v", queue)
+		}
+	}()
 	if got := latest(); got != before {
 		t.Fatalf("worker ordinal changed from %d to %d", before, got)
 	}
