@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -786,6 +787,7 @@ func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
 		"aged-out-before-seed",
 		"legacy-null-ordinal",
 		"discarded",
+		"discarded-after-seed",
 		"failed",
 	} {
 		mailboxTestEnqueue(t, connection, record.ID, key)
@@ -794,9 +796,9 @@ func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
 		}
 	}
 	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET failure='terminal' WHERE event_key='failed'")
-	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET accepted_ordinal=10 WHERE event_key='aged-out-before-seed'")
+	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET accepted_ordinal=10 WHERE event_key IN ('aged-out-before-seed','discarded')")
 	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET accepted_ordinal=NULL WHERE event_key='legacy-null-ordinal'")
-	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES (?1,'discarded',1,?2)",
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES (?1,'discarded',1,?2),(?1,'discarded-after-seed',1,?2)",
 		record.ID, MailboxClearedReason)
 	retained := map[string]struct{}{"pending-in-seed": {}, "delivered-in-seed": {}}
 	if err := reofferMirrorMailboxEventsWith(connection, record.ID, retained, 20); err != nil {
@@ -811,6 +813,7 @@ func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
 		{"after-seed", false},
 		{"aged-out-before-seed", true},
 		{"discarded", true},
+		{"discarded-after-seed", false},
 		{"failed", true},
 	} {
 		var acceptedAt, commandID *string
@@ -2217,7 +2220,7 @@ func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup
 	entries := []struct {
 		key     string
 		ordinal uint64
-	}{{"pre-cut", 10}, {"post-cut-retained", 25}, {"post-cut-lost", 26}, {"post-cut-discarded", 27}}
+	}{{"pre-cut", 10}, {"pre-cut-discarded", 15}, {"post-cut-retained", 25}, {"post-cut-lost", 26}, {"post-cut-discarded", 27}}
 	var deliveries []core.MaterializedMailboxDeliveryEvent
 	for _, entry := range entries {
 		deliveries = append(deliveries, core.MaterializedMailboxDeliveryEventAccepted{EventKey: entry.key, FromParent: true, Ordinal: entry.ordinal})
@@ -2227,10 +2230,10 @@ func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup
 		t.Fatal(err)
 	}
 	connection := mailboxTestOpenDefault(t)
-	mailboxTestExec(t, connection, "UPDATE mailbox_delivery_state SET discarded_reason=?2 WHERE session_id=?1 AND event_key='post-cut-discarded'", record.ID, MailboxClearedReason)
+	mailboxTestExec(t, connection, "UPDATE mailbox_delivery_state SET discarded_reason=?2 WHERE session_id=?1 AND event_key IN ('pre-cut-discarded','post-cut-discarded')", record.ID, MailboxClearedReason)
 	mailboxTestMust(t, reofferMirrorMailboxEventsWith(connection, record.ID, map[string]struct{}{"post-cut-retained": {}}, 20))
 	preserved := mailboxTestColumn(t, connection, "SELECT event_key FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key", record.ID)
-	if !reflect.DeepEqual(preserved, []string{"post-cut-discarded", "post-cut-retained", "pre-cut"}) {
+	if !reflect.DeepEqual(preserved, []string{"post-cut-retained", "pre-cut", "pre-cut-discarded"}) {
 		t.Fatalf("preserved %v", preserved)
 	}
 	for _, entry := range entries {
@@ -2242,9 +2245,10 @@ func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup
 		state MailboxDeliveryState
 	}{
 		{"pre-cut", MailboxDeliveryStateAccepted{Value: 10}},
+		{"pre-cut-discarded", MailboxDeliveryStateDiscarded{}},
 		{"post-cut-retained", MailboxDeliveryStateAccepted{Value: 25}},
 		{"post-cut-lost", MailboxDeliveryStatePending{}},
-		{"post-cut-discarded", MailboxDeliveryStateDiscarded{}},
+		{"post-cut-discarded", MailboxDeliveryStatePending{}},
 	} {
 		state, uncertainty := mailboxTestStateAndUncertainty(t, record.ID, expected.key)
 		if state != expected.state || uncertainty != nil {
@@ -2253,8 +2257,49 @@ func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup
 	}
 	pending, err := PendingMailboxEvents(10)
 	mailboxTestMust(t, err)
-	if len(pending) != 1 || pending[0].EventKey != "post-cut-lost" {
-		t.Fatalf("pending %+v", pending)
+	gotPending := make([]string, 0, len(pending))
+	for _, item := range pending {
+		gotPending = append(gotPending, item.EventKey)
+	}
+	slices.Sort(gotPending)
+	if !reflect.DeepEqual(gotPending, []string{"post-cut-discarded", "post-cut-lost"}) {
+		t.Fatalf("pending %+v", gotPending)
+	}
+
+	// Outbox rows already accepted after S (both normal and uncertain-discarded)
+	// and cleared by a post-S /clear must also be re-offered on mirror restore,
+	// while a pre-S cleared outbox row stays discarded.
+	for _, tc := range []struct {
+		key       string
+		ordinal   uint64
+		clearFail bool
+		want      MailboxDeliveryState
+	}{
+		{"outbox-pre-clear", 12, true, MailboxDeliveryStateDiscarded{}},
+		{"outbox-post-clear-delivery", 26, false, MailboxDeliveryStatePending{}},
+		{"outbox-post-clear-failure", 27, true, MailboxDeliveryStatePending{}},
+	} {
+		event := mailboxTestParentEvent(tc.key)
+		mailboxTestEnqueuePeer(t, event, record.ID, true, "attempt-"+tc.key)
+		mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(tc.key, core.MailboxCommandID(tc.key), tc.ordinal, "attempt-"+tc.key))
+		mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,discarded_reason) VALUES (?1,?2,?3,0,?4)", record.ID, tc.key, tc.ordinal, MailboxClearedReason)
+		if tc.clearFail {
+			mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET failure=?2 WHERE event_key=?1", tc.key, MailboxClearedReason)
+		}
+	}
+	mailboxTestMust(t, reofferMirrorMailboxEventsWith(connection, record.ID, map[string]struct{}{}, 20))
+	for _, tc := range []struct {
+		key  string
+		want MailboxDeliveryState
+	}{
+		{"outbox-pre-clear", MailboxDeliveryStateDiscarded{}},
+		{"outbox-post-clear-delivery", MailboxDeliveryStatePending{}},
+		{"outbox-post-clear-failure", MailboxDeliveryStatePending{}},
+	} {
+		state, uncertainty := mailboxTestStateAndUncertainty(t, record.ID, tc.key)
+		if state != tc.want || uncertainty != nil {
+			t.Fatalf("%s: %#v %v; want %#v", tc.key, state, uncertainty, tc.want)
+		}
 	}
 }
 

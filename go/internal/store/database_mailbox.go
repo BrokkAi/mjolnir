@@ -1069,8 +1069,8 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
              SELECT o.event_key, 1, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.discarded_reason
              FROM mailbox_outbox AS o LEFT JOIN mailbox_delivery_attempts AS a ON a.event_key=o.event_key
              LEFT JOIN mailbox_delivery_state AS d ON d.session_id=o.target_session_id AND d.event_key=o.event_key
-             WHERE o.target_session_id=?1 AND o.failure IS NULL AND o.accepted_at IS NOT NULL AND o.accepted_ordinal>?2 AND a.uncertain_reason IS NULL`,
-		[]any{sessionID, fieldsOrdinal}, func(rows *sql.Rows) (candidate, error) {
+             WHERE o.target_session_id=?1 AND (o.failure IS NULL OR o.failure=?3) AND o.accepted_at IS NOT NULL AND o.accepted_ordinal>?2 AND a.uncertain_reason IS NULL`,
+		[]any{sessionID, fieldsOrdinal, MailboxClearedReason}, func(rows *sql.Rows) (candidate, error) {
 			var row candidate
 			dests := append([]any{&row.key}, outboxRowDests(&row.row)...)
 			dests = append(dests, &row.discarded)
@@ -1080,6 +1080,7 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
 	if err != nil {
 		return err
 	}
+	var rolledBack []string
 	for _, row := range keys {
 		row := row
 		_, isRetained := retained[row.key]
@@ -1091,17 +1092,34 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
 			}
 			delivered = &core.RowDelivered{CommandID: commandID, Ordinal: ordinal}
 		}
-		if err := writeRowDecision(tx, row.key, core.ApplyRow(&row.row, core.RowEventRestore{
+		// A /clear discard on a message accepted after the restore point S
+		// happened after S as well; restoring to S must re-offer post-S mail
+		// while still preserving pre-S /clear discards.
+		postCutClear := !isRetained &&
+			row.row.Accepted && row.row.AcceptedOrdinal != nil && *row.row.AcceptedOrdinal > uint64(fieldsOrdinal) &&
+			((row.discarded != nil && *row.discarded == MailboxClearedReason) ||
+				(row.row.Failure != nil && *row.row.Failure == MailboxClearedReason))
+		restoreRow := row.row
+		if postCutClear && restoreRow.Failure != nil && *restoreRow.Failure == MailboxClearedReason {
+			restoreRow.Failure = nil
+		}
+		decision := core.ApplyRow(&restoreRow, core.RowEventRestore{
 			CutOrdinal: uint64(fieldsOrdinal),
 			Retained:   isRetained,
 			Delivered:  delivered,
-			Discarded:  row.discarded != nil,
-		})); err != nil {
+			Discarded:  row.discarded != nil && !postCutClear,
+		})
+		if err := writeRowDecision(tx, row.key, decision); err != nil {
 			return err
 		}
+		if postCutClear {
+			if _, reoffered := decision.(core.RowDecisionReoffer); reoffered {
+				rolledBack = append(rolledBack, row.key)
+			}
+		}
 	}
-	rolledBackKeys, err := valuesQueryMap(tx, "SELECT event_key FROM mailbox_delivery_state WHERE session_id=?1 AND discarded_reason IS NULL AND accepted_ordinal>?2",
-		[]any{sessionID, fieldsOrdinal}, func(rows *sql.Rows) (string, error) {
+	rolledBackKeys, err := valuesQueryMap(tx, "SELECT event_key FROM mailbox_delivery_state WHERE session_id=?1 AND (discarded_reason IS NULL OR discarded_reason=?3) AND accepted_ordinal>?2",
+		[]any{sessionID, fieldsOrdinal, MailboxClearedReason}, func(rows *sql.Rows) (string, error) {
 			var key string
 			err := rows.Scan(&key)
 			return key, err
@@ -1109,7 +1127,6 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
 	if err != nil {
 		return err
 	}
-	var rolledBack []string
 	for _, key := range rolledBackKeys {
 		if _, kept := retained[key]; !kept {
 			rolledBack = append(rolledBack, key)
@@ -1593,7 +1610,7 @@ func writeRowDecision(conn Queryer, key string, decision core.RowDecision) error
 			return err
 		}
 	case core.RowDecisionReoffer:
-		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=NULL, accepted_command_id=NULL, accepted_ordinal=NULL WHERE event_key=?1", key); err != nil {
+		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=NULL, accepted_command_id=NULL, accepted_ordinal=NULL, failure=NULL WHERE event_key=?1", key); err != nil {
 			return err
 		}
 		if _, err := conn.Exec("DELETE FROM mailbox_delivery_attempts WHERE event_key=?1", key); err != nil {
