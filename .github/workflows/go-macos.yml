@@ -1,8 +1,9 @@
 name: Go macOS
 
 # The Go build's one macOS job: the only place its code runs on a Mac before a
-# release (go.yml, the check-in lane, is Linux only and cross-compiles and
-# vets for macOS). nightly.yml calls it every night and on manual dispatch,
+# release (the check-in lanes go.yml and go-windows.yml run on Linux and
+# Windows and cross-compile and vet for macOS). nightly.yml calls it every
+# night and on manual dispatch,
 # release.yml calls it for the commit it releases, and it can be dispatched
 # alone (`gh workflow run go-macos.yml --ref master`).
 #

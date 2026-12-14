@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -32,6 +33,53 @@ type AuthDotJSON struct {
 	OpenAIAPIKey *string    `json:"OPENAI_API_KEY,omitempty"`
 	Tokens       *TokenData `json:"tokens,omitempty"`
 	LastRefresh  *time.Time `json:"last_refresh,omitempty"`
+	// Extra keeps fields this client does not interpret across a refresh.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+type AccountOAuthProvenance struct {
+	Issuer   string `json:"issuer"`
+	ClientID string `json:"client_id"`
+	// Extra keeps fields of the record this client does not interpret.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (p *AccountOAuthProvenance) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, name := range []string{"issuer", "client_id"} {
+		if _, ok := fields[name]; !ok {
+			return fmt.Errorf("missing field `%s`", name)
+		}
+	}
+	var parsed struct {
+		Issuer   string `json:"issuer"`
+		ClientID string `json:"client_id"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return err
+	}
+	*p = AccountOAuthProvenance{Issuer: parsed.Issuer, ClientID: parsed.ClientID}
+	for key, value := range fields {
+		switch key {
+		case "issuer", "client_id":
+		default:
+			if p.Extra == nil {
+				p.Extra = map[string]json.RawMessage{}
+			}
+			p.Extra[key] = bytes.Clone(value)
+		}
+	}
+	return nil
+}
+
+func (p AccountOAuthProvenance) MarshalJSON() ([]byte, error) {
+	return marshalSerdeObject([]orderedJSONField{
+		{key: "issuer", present: true, value: p.Issuer},
+		{key: "client_id", present: true, value: p.ClientID},
+	}, p.Extra)
 }
 
 type TokenData struct {
@@ -39,21 +87,180 @@ type TokenData struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	AccountID    string `json:"account_id"`
+	// OAuthProvenance records the authority that issued the refresh token.
+	// Legacy records have none and use OpenAI's fixed authority.
+	OAuthProvenance *AccountOAuthProvenance `json:"oauth_provenance,omitempty"`
+	// LoginOwnerID identifies one completed login; token rotation preserves it.
+	LoginOwnerID *string `json:"login_owner_id,omitempty"`
+	// Extra keeps token fields this client does not interpret across a refresh.
+	Extra map[string]json.RawMessage `json:"-"`
 }
 
-// UnmarshalJSON requires every field, as serde does.
+func cloneRawFields(fields map[string]json.RawMessage) map[string]json.RawMessage {
+	if len(fields) == 0 {
+		return nil
+	}
+	cloned := make(map[string]json.RawMessage, len(fields))
+	for key, value := range fields {
+		cloned[key] = bytes.Clone(value)
+	}
+	return cloned
+}
+
+func cloneStringPointer(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
+}
+
+func cloneProvenance(value *AccountOAuthProvenance) *AccountOAuthProvenance {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	cloned.Extra = cloneRawFields(value.Extra)
+	return &cloned
+}
+
+type orderedJSONField struct {
+	key     string
+	present bool
+	value   any
+}
+
+func marshalSerdeObject(fields []orderedJSONField, extra map[string]json.RawMessage) ([]byte, error) {
+	var buffer bytes.Buffer
+	buffer.WriteByte('{')
+	first := true
+	write := func(key string, value []byte) error {
+		encodedKey, err := marshalSerdeJSON(key)
+		if err != nil {
+			return err
+		}
+		if !first {
+			buffer.WriteByte(',')
+		}
+		first = false
+		buffer.Write(encodedKey)
+		buffer.WriteByte(':')
+		buffer.Write(value)
+		return nil
+	}
+	for _, field := range fields {
+		if !field.present {
+			continue
+		}
+		encoded, err := marshalSerdeJSON(field.value)
+		if err != nil {
+			return nil, err
+		}
+		if err := write(field.key, encoded); err != nil {
+			return nil, err
+		}
+	}
+	if len(extra) > 0 {
+		keys := make([]string, 0, len(extra))
+		for key := range extra {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if err := write(key, extra[key]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	buffer.WriteByte('}')
+	return buffer.Bytes(), nil
+}
+
+func (a *AuthDotJSON) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	type wire struct {
+		AuthMode     *string    `json:"auth_mode"`
+		OpenAIAPIKey *string    `json:"OPENAI_API_KEY"`
+		Tokens       *TokenData `json:"tokens"`
+		LastRefresh  *time.Time `json:"last_refresh"`
+	}
+	var parsed wire
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return err
+	}
+	*a = AuthDotJSON{
+		AuthMode:     parsed.AuthMode,
+		OpenAIAPIKey: parsed.OpenAIAPIKey,
+		Tokens:       parsed.Tokens,
+		LastRefresh:  parsed.LastRefresh,
+	}
+	for key, value := range raw {
+		switch key {
+		case "auth_mode", "OPENAI_API_KEY", "tokens", "last_refresh":
+		default:
+			if a.Extra == nil {
+				a.Extra = map[string]json.RawMessage{}
+			}
+			a.Extra[key] = bytes.Clone(value)
+		}
+	}
+	return nil
+}
+
+// UnmarshalJSON requires every field, as serde does, and keeps unknown ones.
 func (t *TokenData) UnmarshalJSON(data []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
+	}
+	known := []string{
+		"id_token", "access_token", "refresh_token", "account_id",
+		"oauth_provenance", "login_owner_id",
 	}
 	for _, name := range []string{"id_token", "access_token", "refresh_token", "account_id"} {
 		if _, ok := fields[name]; !ok {
 			return fmt.Errorf("missing field `%s`", name)
 		}
 	}
-	type plain TokenData
-	return json.Unmarshal(data, (*plain)(t))
+	type wire struct {
+		IDToken         string                  `json:"id_token"`
+		AccessToken     string                  `json:"access_token"`
+		RefreshToken    string                  `json:"refresh_token"`
+		AccountID       string                  `json:"account_id"`
+		OAuthProvenance *AccountOAuthProvenance `json:"oauth_provenance"`
+		LoginOwnerID    *string                 `json:"login_owner_id"`
+	}
+	var parsed wire
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return err
+	}
+	*t = TokenData{
+		IDToken:         parsed.IDToken,
+		AccessToken:     parsed.AccessToken,
+		RefreshToken:    parsed.RefreshToken,
+		AccountID:       parsed.AccountID,
+		OAuthProvenance: parsed.OAuthProvenance,
+		LoginOwnerID:    parsed.LoginOwnerID,
+	}
+	for key, value := range fields {
+		keep := true
+		for _, name := range known {
+			if key == name {
+				keep = false
+				break
+			}
+		}
+		if keep {
+			if t.Extra == nil {
+				t.Extra = map[string]json.RawMessage{}
+			}
+			t.Extra[key] = bytes.Clone(value)
+		}
+	}
+	return nil
 }
 
 // ReadAuthDotJSONAt reads a Codex `auth.json`, or nil when there is none.
@@ -90,20 +297,30 @@ const (
 )
 
 // MarshalJSON writes the file as serde does: `auth_mode` always, the rest
-// only when present, and `last_refresh` as chrono writes a DateTime<Utc>.
+// only when present, `last_refresh` as chrono writes a DateTime<Utc>, and
+// unknown fields preserved.
 func (a AuthDotJSON) MarshalJSON() ([]byte, error) {
-	type wire struct {
-		AuthMode     *string    `json:"auth_mode"`
-		OpenAIAPIKey *string    `json:"OPENAI_API_KEY,omitempty"`
-		Tokens       *TokenData `json:"tokens,omitempty"`
-		LastRefresh  *string    `json:"last_refresh,omitempty"`
-	}
-	value := wire{AuthMode: a.AuthMode, OpenAIAPIKey: a.OpenAIAPIKey, Tokens: a.Tokens}
+	var lastRefresh any
 	if a.LastRefresh != nil {
-		text := chronoUTCText(*a.LastRefresh)
-		value.LastRefresh = &text
+		lastRefresh = chronoUTCText(*a.LastRefresh)
 	}
-	return marshalSerdeJSON(value)
+	return marshalSerdeObject([]orderedJSONField{
+		{key: "auth_mode", present: true, value: a.AuthMode},
+		{key: "OPENAI_API_KEY", present: a.OpenAIAPIKey != nil, value: a.OpenAIAPIKey},
+		{key: "tokens", present: a.Tokens != nil, value: a.Tokens},
+		{key: "last_refresh", present: a.LastRefresh != nil, value: lastRefresh},
+	}, a.Extra)
+}
+
+func (t TokenData) MarshalJSON() ([]byte, error) {
+	return marshalSerdeObject([]orderedJSONField{
+		{key: "id_token", present: true, value: t.IDToken},
+		{key: "access_token", present: true, value: t.AccessToken},
+		{key: "refresh_token", present: true, value: t.RefreshToken},
+		{key: "oauth_provenance", present: t.OAuthProvenance != nil, value: t.OAuthProvenance},
+		{key: "login_owner_id", present: t.LoginOwnerID != nil, value: t.LoginOwnerID},
+		{key: "account_id", present: true, value: t.AccountID},
+	}, t.Extra)
 }
 
 // chronoUTCText is chrono's serde form of a DateTime<Utc>: as many
@@ -232,8 +449,8 @@ func readResponseTextBounded(response *http.Response) string {
 	return string(body)
 }
 
-func postTokenForm(ctx context.Context, client *http.Client, form url.Values, failure string) (*http.Response, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, codexTokenURL, strings.NewReader(form.Encode()))
+func postTokenForm(ctx context.Context, client *http.Client, endpoint string, form url.Values, failure string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", failure, err)
 	}
@@ -245,10 +462,19 @@ func postTokenForm(ctx context.Context, client *http.Client, form url.Values, fa
 	return response, nil
 }
 
-func exchangeRefreshToken(ctx context.Context, client *http.Client, refreshToken string) (*oidcTokenResponse, error) {
-	response, err := postTokenForm(ctx, client, url.Values{
+// codexRefreshAuthority is the OAuth endpoint and client ID a login uses:
+// its recorded provenance when present, otherwise OpenAI's fixed authority.
+func codexRefreshAuthority(provenance *AccountOAuthProvenance) (endpoint, clientID string) {
+	if provenance != nil {
+		return strings.TrimRight(provenance.Issuer, "/") + "/oauth/token", provenance.ClientID
+	}
+	return codexTokenURL, codexClientID
+}
+
+func exchangeRefreshToken(ctx context.Context, client *http.Client, endpoint, clientID, refreshToken string) (*oidcTokenResponse, error) {
+	response, err := postTokenForm(ctx, client, endpoint, url.Values{
 		"grant_type":    {"refresh_token"},
-		"client_id":     {codexClientID},
+		"client_id":     {clientID},
 		"refresh_token": {refreshToken},
 		// Ask the server to keep issuing an id_token alongside the new
 		// access/refresh pair so the API key can be re-derived.
@@ -276,10 +502,10 @@ func exchangeRefreshToken(ctx context.Context, client *http.Client, refreshToken
 // tokenExchangeIDToken is the RFC 8693 token exchange that converts an
 // OpenID id_token into a regular `OPENAI_API_KEY`, as Codex CLI does after
 // OAuth completes.
-func tokenExchangeIDToken(ctx context.Context, client *http.Client, idToken string) (string, error) {
-	response, err := postTokenForm(ctx, client, url.Values{
+func tokenExchangeIDToken(ctx context.Context, client *http.Client, endpoint, clientID, idToken string) (string, error) {
+	response, err := postTokenForm(ctx, client, endpoint, url.Values{
 		"grant_type":         {"urn:ietf:params:oauth:grant-type:token-exchange"},
-		"client_id":          {codexClientID},
+		"client_id":          {clientID},
 		"requested_token":    {"openai-api-key"},
 		"subject_token":      {idToken},
 		"subject_token_type": {"urn:ietf:params:oauth:token-type:id_token"},
@@ -325,7 +551,8 @@ func refreshIfStaleAt(ctx context.Context, path string, auth *AuthDotJSON) (bool
 	}
 	tokens := auth.Tokens
 	client := codexAuthHTTPClient()
-	refreshed, err := exchangeRefreshToken(ctx, client, tokens.RefreshToken)
+	endpoint, clientID := codexRefreshAuthority(tokens.OAuthProvenance)
+	refreshed, err := exchangeRefreshToken(ctx, client, endpoint, clientID, tokens.RefreshToken)
 	if err != nil {
 		return false, err
 	}
@@ -340,7 +567,7 @@ func refreshIfStaleAt(ctx context.Context, path string, auth *AuthDotJSON) (bool
 	// Refresh stays successful even if the account can't mint an
 	// OPENAI_API_KEY; a transient failure keeps any stored key.
 	apiKey := auth.OpenAIAPIKey
-	if key, err := tokenExchangeIDToken(ctx, client, idToken); err == nil {
+	if key, err := tokenExchangeIDToken(ctx, client, endpoint, clientID, idToken); err == nil {
 		apiKey = &key
 	} else {
 		slog.Debug("token-exchange skipped during refresh", "error", err)
@@ -351,17 +578,18 @@ func refreshIfStaleAt(ctx context.Context, path string, auth *AuthDotJSON) (bool
 	}
 	chatgpt := "chatgpt"
 	now := time.Now().UTC()
-	*auth = AuthDotJSON{
-		AuthMode:     &chatgpt,
-		OpenAIAPIKey: apiKey,
-		Tokens: &TokenData{
-			IDToken:      idToken,
-			AccessToken:  refreshed.AccessToken,
-			RefreshToken: refreshToken,
-			AccountID:    accountID,
-		},
-		LastRefresh: &now,
+	auth.AuthMode = &chatgpt
+	auth.OpenAIAPIKey = apiKey
+	auth.Tokens = &TokenData{
+		IDToken:         idToken,
+		AccessToken:     refreshed.AccessToken,
+		RefreshToken:    refreshToken,
+		AccountID:       accountID,
+		OAuthProvenance: cloneProvenance(tokens.OAuthProvenance),
+		LoginOwnerID:    cloneStringPointer(tokens.LoginOwnerID),
+		Extra:           cloneRawFields(tokens.Extra),
 	}
+	auth.LastRefresh = &now
 	if err := writeAuthDotJSONAt(path, auth); err != nil {
 		return false, err
 	}

@@ -5,7 +5,8 @@ name: Go
 # embeds) or this workflow. Other commits do not start it. release.yml calls
 # it for the commit it releases, and publishes only when it passes.
 #
-# Linux only, like the other check-in lanes. The main go/ module is pure Go
+# Linux only; go-windows.yml runs the native Windows checks on check-in, and
+# go-macos.yml runs nightly and on release. The main go/ module is pure Go
 # (CGO_ENABLED=0): tree-sitter-bash was replaced by mvdan.cc/sh/v3/syntax and
 # the cgo voice-worker moved into its own module, go/voice-worker. That lets
 # the static job cross-compile mj and mj-worker for macOS, Windows and Linux

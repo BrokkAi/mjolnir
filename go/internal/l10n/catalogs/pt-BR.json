@@ -5018,7 +5018,6 @@
     "render %s: %s": "gerar %s: %s",
     "rendering": "renderização",
     "repairing Git tracking": "reparo do rastreamento do Git",
-    "replace daemon metadata %s: %w": "substituir os metadados do daemon %s: %w",
     "repo values must use OWNER/NAME form": "os valores de repo devem usar o formato OWNER/NAME",
     "report the export: %w": "informar a exportação: %w",
     "repository %s has invalid mbx_namespace %s": "o repositório %s tem um mbx_namespace %s inválido",

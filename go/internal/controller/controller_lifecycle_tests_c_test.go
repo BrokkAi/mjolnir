@@ -204,15 +204,20 @@ func TestSuspendWithoutCheckpointRefusalDoesNotInvokeBeforeClose(t *testing.T) {
 
 	session := store.CheckpointTestSession(sessionID)
 	session.State = core.SessionStateRunning
-	session.TargetTemplateID = "local"
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + sessionID)}
+	// A container placement: a local one is a Windows session on a Windows
+	// host, which refuses suspend before it looks at the checkpoint.
+	session.TargetTemplateID = "remote"
+	session.Target = core.TargetLocatorLocalPodman{
+		ContainerID:      "mj-refusal",
+		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+	}
 	session.Checkpoint = &core.CheckpointMetadata{
 		ArchivePath:   archivePath,
 		Sha256:        "0000000000000000000000000000000000000000000000000000000000000000",
 		CreatedAt:     "2026-11-21T00:00:00Z",
 		EventFrontier: 1,
 	}
-	controller := lifecycleCController(lifecycleCLocalBareConfig("local"), sessionID, session)
+	controller := lifecycleCController(core.DefaultConfig(), sessionID, session)
 	PersistControllerFixture(&controller)
 
 	var called atomic.Bool

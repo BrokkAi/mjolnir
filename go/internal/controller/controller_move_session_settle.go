@@ -200,14 +200,11 @@ func (c *Controller) committedInPlaceFailure(operation *core.MoveOperation, exec
 	if layout.RequireLaunchID && (record.State != worker.LaunchAccepted || record.OperationID == "") {
 		return committedReloadFailure{}, false, nil
 	}
-	exit, found, err := readWire[struct {
-		LaunchID              string                            `json:"launch_id"`
-		HarnessStartupFailure *core.WorkerHarnessStartupFailure `json:"harness_startup_failure"`
-	}](&backend, id, root, layout.ExitEvidence, executor)
+	exit, found, err := readWorkerExitRecord(&backend, id, root, layout.ExitEvidence, executor)
 	if err != nil {
 		return committedReloadFailure{}, false, err
 	}
-	if !found || (layout.RequireLaunchID && exit.LaunchID != record.OperationID) || exit.HarnessStartupFailure == nil {
+	if !found || exit == nil || (layout.RequireLaunchID && exit.LaunchID != record.OperationID) || exit.HarnessStartupFailure == nil {
 		return committedReloadFailure{}, false, nil
 	}
 	failure := exit.HarnessStartupFailure

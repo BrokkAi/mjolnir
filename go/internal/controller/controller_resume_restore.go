@@ -715,7 +715,7 @@ func (c *Controller) runRestoreCommand(sessionID string, backend *core.TargetsTa
 			_, _ = executor.ExecuteCleanup(&removal)
 		}
 	} else {
-		LoadSnapshotPackIntoCloneCacheBestEffort(backend, fresh.restore.RestoredArchive, &restoring)
+		LoadSnapshotPackIntoCloneCacheBestEffort(backend, fresh.restore.RestoredArchive, fresh.restore.RestoredArchiveManifest, &restoring)
 	}
 	trimmed := strings.TrimSpace(core.LossyUTF8(output.Stdout))
 	if trimmed != "" {
