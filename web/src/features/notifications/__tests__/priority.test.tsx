@@ -116,6 +116,7 @@ const originalDispatch = useSessionStore.getState().dispatchAction;
 beforeAll(loadScreens, 60_000);
 
 beforeEach(() => {
+  localStorage.removeItem('mj.web.dismissed_launch_failures');
   useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, pendingDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
 });
 afterEach(() => {
@@ -1474,6 +1475,35 @@ describe('Decisions tab', () => {
     expect(useSessionStore.getState().attentionCount).toBe(0);
     expect(screen.queryByText('A session could not be started')).not.toBeInTheDocument();
     expect(screen.getByText('All caught up')).toBeInTheDocument();
+  });
+
+  it('preserves a pending decision target across an initial 401 sign-in challenge', () => {
+    useUiStore.setState({ route: { name: 'priority' }, priorityTab: 'decisions', pendingDecisionId: 'd3' });
+    useSessionStore.getState().handleSignedOut();
+    expect(useUiStore.getState().pendingDecisionId).toBe('d3');
+  });
+
+  it('scopes persisted launch-failure dismissals to each daemon incarnation', () => {
+    const snapshot = (incarnation: string) => ({
+      ...metadata({ launch_failures: [{ id: 'lf-1', workspace_id: 'w1', error: 'Clone failed.' }] }),
+      sessions: [],
+      interned: {},
+      cursor: { incarnation, sequence: 1 },
+    });
+    useSessionStore.getState().handleSignedOut();
+    useSessionStore.getState().applySnapshot(snapshot('daemon-a'));
+    expect(useSessionStore.getState().attentionCount).toBe(1);
+
+    useSessionStore.getState().dismissLaunchFailure('lf-1');
+    expect(useSessionStore.getState().attentionCount).toBe(0);
+
+    // Switching to another daemon with the same failure ID must not hide its failure.
+    useSessionStore.getState().applySnapshot(snapshot('daemon-b'));
+    expect(useSessionStore.getState().attentionCount).toBe(1);
+
+    // Returning to daemon-a preserves its dismissal across reconnects/reloads.
+    useSessionStore.getState().applySnapshot(snapshot('daemon-a'));
+    expect(useSessionStore.getState().attentionCount).toBe(0);
   });
 
   it('does not swallow Alt+brackets when there is only one decision', () => {

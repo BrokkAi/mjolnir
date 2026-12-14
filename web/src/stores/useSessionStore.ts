@@ -368,15 +368,17 @@ export function pruneElicitationSubmissionsForSessions(
 
 const DISMISSED_LAUNCH_FAILURES_KEY = 'mj.web.dismissed_launch_failures';
 
-function readDismissedFailures(): Record<string, true> {
+function readDismissedMap(): Record<string, string[]> {
   try {
     const raw = localStorage.getItem(DISMISSED_LAUNCH_FAILURES_KEY);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return {};
-    const out: Record<string, true> = {};
-    for (const id of parsed) {
-      if (typeof id === 'string' && id) out[id] = true;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string[]> = {};
+    for (const [incarnation, ids] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!incarnation || !Array.isArray(ids)) continue;
+      const valid = ids.filter((id): id is string => typeof id === 'string' && id.length > 0);
+      if (valid.length > 0) out[incarnation] = valid;
     }
     return out;
   } catch {
@@ -384,11 +386,24 @@ function readDismissedFailures(): Record<string, true> {
   }
 }
 
-function writeDismissedFailures(dismissed: Record<string, true>): void {
+function readDismissedFailures(incarnation: string | undefined): Record<string, true> {
+  if (!incarnation) return {};
+  const ids = readDismissedMap()[incarnation];
+  if (!ids?.length) return {};
+  const out: Record<string, true> = {};
+  for (const id of ids) out[id] = true;
+  return out;
+}
+
+function writeDismissedFailures(incarnation: string | undefined, dismissed: Record<string, true>): void {
+  if (!incarnation) return;
   try {
+    const map = readDismissedMap();
     const keys = Object.keys(dismissed);
-    if (keys.length === 0) localStorage.removeItem(DISMISSED_LAUNCH_FAILURES_KEY);
-    else localStorage.setItem(DISMISSED_LAUNCH_FAILURES_KEY, JSON.stringify(keys));
+    if (keys.length === 0) delete map[incarnation];
+    else map[incarnation] = keys;
+    if (Object.keys(map).length === 0) localStorage.removeItem(DISMISSED_LAUNCH_FAILURES_KEY);
+    else localStorage.setItem(DISMISSED_LAUNCH_FAILURES_KEY, JSON.stringify(map));
   } catch {
     // Storage can be unavailable in private browsing.
   }
@@ -404,7 +419,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   decisionCardsCursor: null,
   sessionsById: {},
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
-  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: readDismissedFailures(), attentionCount: 0,
+  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, attentionCount: 0,
   interned: {},
   cursor: null,
   conversationVersions: {},
@@ -462,6 +477,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       useUiStore.getState().pushToast('error', tf('Could not sign out: %s', describe(error)));
       return;
     }
+    useUiStore.getState().setPendingDecisionId(null);
     get().handleSignedOut();
   },
 
@@ -473,13 +489,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       detail.request?.abort();
     }
     decisionCardBatch = null;
-    // Nothing from the previous viewer survives a sign-out in this tab.
+    // Nothing from the previous viewer survives a sign-out in this tab, except
+    // UI navigation intent (route, tab, pending decision target) across an
+    // initial 401 sign-in prompt.
     useTranscriptStore.getState().clearAll();
     clearAllDraftState();
     clearAllElicitationDrafts();
     useUiStore.getState().clearElicitationSubmissions();
-    useUiStore.getState().setPendingDecisionId(null);
-    writeDismissedFailures({});
+    writeDismissedFailures(get().cursor?.incarnation, {});
     set({
       auth: 'signed_out',
       streamStatus: 'idle',
@@ -520,7 +537,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         else if (detail.row && state.meta !== null) detail.stale = true;
         putDetail(details, id, detail, Boolean(rows[id]));
       }
-      const dismissedLaunchFailureIds = pruneDismissedFailures(state.dismissedLaunchFailureIds, meta.launch_failures);
+      const incarnation = cursor?.incarnation;
+      const baseDismissed =
+        incarnation && incarnation === state.cursor?.incarnation
+          ? state.dismissedLaunchFailureIds
+          : readDismissedFailures(incarnation);
+      const dismissedLaunchFailureIds = pruneDismissedFailures(baseDismissed, meta.launch_failures, incarnation);
       return {
       ...catalog,
       catalogResetEpoch: state.catalogResetEpoch + (state.meta !== null ? 1 : 0),
@@ -715,7 +737,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         frame.metadata.launch_failures !== undefined;
       const nextFailures = frame.metadata.launch_failures ?? current.meta?.launch_failures;
       const dismissedLaunchFailureIds = frame.metadata.launch_failures !== undefined
-        ? pruneDismissedFailures(current.dismissedLaunchFailureIds, nextFailures)
+        ? pruneDismissedFailures(current.dismissedLaunchFailureIds, nextFailures, frame.cursor.incarnation)
         : current.dismissedLaunchFailureIds;
       return {
         sessionsById, details, onDemandOrder, sessionRemovalEpoch, dismissedLaunchFailureIds,
@@ -844,7 +866,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set(state => {
       if (state.dismissedLaunchFailureIds[id]) return state;
       const dismissedLaunchFailureIds: Record<string, true> = { ...state.dismissedLaunchFailureIds, [id]: true };
-      writeDismissedFailures(dismissedLaunchFailureIds);
+      writeDismissedFailures(state.cursor?.incarnation, dismissedLaunchFailureIds);
       return {
         dismissedLaunchFailureIds,
         ...derived(state, state.sessionsById, [], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, dismissedLaunchFailureIds)),
@@ -943,6 +965,7 @@ function derived(state: SessionState, rows: Record<string, SessionRow>, ids: str
 function pruneDismissedFailures(
   dismissed: Record<string, true>,
   failures: SnapshotMetadata['launch_failures'] | undefined,
+  incarnation: string | undefined,
 ): Record<string, true> {
   const keys = Object.keys(dismissed);
   if (keys.length === 0) return dismissed;
@@ -952,7 +975,7 @@ function pruneDismissedFailures(
   for (const id of keys) {
     if (active.has(id)) next[id] = true;
   }
-  writeDismissedFailures(next);
+  writeDismissedFailures(incarnation, next);
   return next;
 }
 
