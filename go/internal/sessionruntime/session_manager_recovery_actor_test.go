@@ -125,6 +125,7 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 //
 // Hard-won: 540c9202: The actor must wait for measured space before resuming worker recovery.
 // Hard-won: #2118: The fake SSH must answer shared-connection checks, not execute the hostname.
+// Hard-won: #2121: Fake SSH cleanup killed its locally detached worker before it touched the restart marker.
 func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	const child = "MJ_TEST_FULL_DISK_RECOVERY_CHILD"
 	if !smIsChild(child) {
@@ -161,13 +162,15 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Run this synthetic SSH target locally, mapping its worker root into the fixture.
+	// A real SSH command leaves the remote worker outside the local process group.
+	// The stand-in worker is short-lived, so wait for it before fake SSH exits.
 	sshDir := t.TempDir()
 	sshTrace := filepath.Join(sshDir, "trace")
 	remoteRoot := ".local/share/hel/workers/" + core.LeasedRelaySession
 	sshScript := fmt.Sprintf(`#!/bin/sh
  case " $* " in *" -O check "*) printf 'master check\n' >> %s; exit 0 ;; esac
  for arg do command="$arg"; done
- command=$(printf '%%s' "$command" | sed 's|%s|%s|g')
+ command=$(printf '%%s' "$command" | sed 's|%s|%s|g; s|</dev/null &|</dev/null|')
  printf 'command: %%s\n' "$command" >> %s
  sh -c "$command"
  status=$?
