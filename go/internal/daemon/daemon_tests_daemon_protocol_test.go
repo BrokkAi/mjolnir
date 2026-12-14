@@ -754,6 +754,11 @@ var releasedProtocolTranscripts = []protocolTranscript{
 			`{"protocol_version":123,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-10-27T00:00:00Z","build_version":"2.74.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
 			`{"protocol_version":123,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
 		}},
+	{134, "3.5.0",
+		[2]string{
+			`{"protocol_version":134,"request_id":1,"result":{"Ok":{"reply":"status","value":{"pid":4242,"started_at":"2026-12-14T00:00:00Z","build_version":"3.5.0","attached_clients":1,"phone_status":{"state":"disabled"}}}}}`,
+			`{"protocol_version":134,"request_id":2,"result":{"Ok":{"reply":"done"}}}`,
+		}},
 }
 
 func TestManagementClientTalksToEveryReleasedProtocolVersion(t *testing.T) {

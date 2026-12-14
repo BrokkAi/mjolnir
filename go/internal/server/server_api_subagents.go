@@ -202,11 +202,12 @@ func (s ReservationSlot) Commit(childSessionID string) {
 // SubagentSelection is the profile, model and effort a spawn runs its child
 // with.
 type SubagentSelection struct {
-	ProfileID   string
-	Model       string
-	Effort      *string
-	FastMode    bool
-	Reservation ReservationSlot
+	SelectedHarness core.HarnessKind
+	ProfileID       string
+	Model           string
+	Effort          *string
+	FastMode        bool
+	Reservation     ReservationSlot
 }
 
 // ProviderSessionSelection is a profile chosen by load-balancing across a
@@ -267,8 +268,14 @@ func cloneOptionalString(value *string) *string {
 // drawAndReserve draws candidates in place through the backend's shared
 // telemetry store and wraps the reservation of the first one in a slot (empty
 // when none survived).
-func drawAndReserve[T accounts.ScheduledCandidateRef](ctx context.Context, store *accounts.QuotaTelemetryStore, candidates *[]T, placement accounts.Placement, category, anchor *string, powerRanking *accounts.PowerRankingSnapshot) (ReservationSlot, error) {
-	reservation, err := accounts.DrawAndReserve(store, candidates, placement, category, anchor, powerRanking, nowEpochSeconds())
+func drawAndReserve[T accounts.ScheduledCandidateRef](ctx context.Context, store *accounts.QuotaTelemetryStore, candidates *[]T, placement accounts.Placement, category, anchor *string, powerRanking *accounts.PowerRankingSnapshot, reviewerChoice *core.SubagentChoice) (ReservationSlot, error) {
+	var reservation *accounts.PlacementReservation
+	var err error
+	if reviewerChoice != nil {
+		reservation, err = accounts.DrawAndReserveForReviewer(store, candidates, placement, category, anchor, powerRanking, nowEpochSeconds(), reviewerChoice)
+	} else {
+		reservation, err = accounts.DrawAndReserve(store, candidates, placement, category, anchor, powerRanking, nowEpochSeconds())
+	}
 	if err != nil {
 		return ReservationSlot{}, ApiFailureFromError(ctx, err)
 	}
@@ -392,7 +399,7 @@ type poolRefusal struct{ failure *ApiFailure }
 func (r poolRefusal) Error() string { return r.failure.Message }
 
 func loadSessionProfileCandidates(ctx context.Context, backend SubagentBackend) (accounts.SubagentCandidates, error) {
-	candidates, err := backend.SessionProfileCandidates(ctx)
+	candidates, err := backend.SessionProfileCandidates(ctx, nil)
 	if err != nil {
 		var none *NoAvailableProfilesError
 		if !errors.As(err, &none) {
@@ -445,14 +452,18 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 		case len(candidate.Choices.Models) > 0:
 			currentModel = candidate.Choices.Models[0].Value
 		}
-		if reason, ineligible := accounts.Ineligibility(candidate, currentModel, now); ineligible {
-			excluded = append(excluded, reason.Describe(candidate.ProfileID, currentModel))
+		identity := currentModel
+		if strings.TrimSpace(currentModel) != "" {
+			identity = core.ModelID(candidate.Choices.Models, currentModel)
+		}
+		if reason, ineligible := accounts.Ineligibility(candidate, identity, now); ineligible {
+			excluded = append(excluded, reason.Describe(candidate.ProfileID, identity))
 			continue
 		}
 		eligible = append(eligible, eligibleProfile{
 			candidate: *candidate,
 			model:     currentModel,
-			scheduled: scheduledCandidate(candidate, currentModel, nil),
+			scheduled: scheduledCandidate(candidate, identity, nil),
 		})
 	}
 	if !matchedAny {
@@ -511,7 +522,7 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 	for index := range eligible {
 		drawPool[index] = &eligible[index].scheduled
 	}
-	reservation, err := drawAndReserve(ctx, telemetryStore, &drawPool, accounts.PlacementTopLevel, nil, nil, &powerRanking)
+	reservation, err := drawAndReserve(ctx, telemetryStore, &drawPool, accounts.PlacementTopLevel, nil, nil, &powerRanking, nil)
 	if err != nil {
 		return ProviderSessionSelection{}, err
 	}
@@ -629,6 +640,42 @@ type choiceKey struct {
 	hasEffort                bool
 }
 
+func categoryRequiresDelegationTools(category *string) bool {
+	return category != nil && (*category == "orchestrator" || *category == "supervisor")
+}
+func delegationCapableHarnesses() []core.HarnessKind {
+	var result []core.HarnessKind
+	for _, h := range core.HarnessKindAll {
+		if h.SupportsDelegationTools() {
+			result = append(result, h)
+		}
+	}
+	return result
+}
+
+// selectionHarnesses narrows discovery when every choice pins a harness, or
+// to delegation-capable harnesses for orchestrator/supervisor spawns.
+func selectionHarnesses(choices []core.SubagentChoice, category *string) ([]core.HarnessKind, bool) {
+	var harnesses []core.HarnessKind
+	for _, choice := range choices {
+		if choice.Harness == nil {
+			if categoryRequiresDelegationTools(category) {
+				delegating := delegationCapableHarnesses()
+				return delegating, len(delegating) > 0
+			}
+			return nil, true
+		}
+		h := *choice.Harness
+		if categoryRequiresDelegationTools(category) && !h.SupportsDelegationTools() {
+			continue
+		}
+		if !slices.Contains(harnesses, h) {
+			harnesses = append(harnesses, h)
+		}
+	}
+	return harnesses, len(harnesses) > 0
+}
+
 func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choices []core.SubagentChoice, source modelProfileCandidateSource, category *string) (SubagentSelection, error) {
 	for _, choice := range choices {
 		if choice.Effort != nil && *choice.Effort == "adaptive" {
@@ -641,42 +688,46 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		if single.Effort != nil {
 			requirement = effortRequirement{kind: effortRequirementExact, exact: *single.Effort}
 		}
-		return resolveModelProfileSelectionMatching(ctx, backend, nil, single.Model, requirement, nil, source, category)
+		return resolveModelProfileSelectionMatching(ctx, backend, nil, single.Model, requirement, nil, source, category, &single)
 	}
 	if len(choices) == 0 {
 		return SubagentSelection{}, ApiFailureBadRequestf("no model choices configured")
 	}
+	harnesses, possible := selectionHarnesses(choices, category)
 	var (
 		candidates accounts.SubagentCandidates
 		err        error
 	)
-	switch source.kind {
-	case candidateSourceSession:
-		candidates, err = backend.SessionProfileCandidates(ctx)
-	case candidateSourceReviewers:
-		candidates, err = backend.ReviewerCandidates(ctx)
-	case candidateSourceReviewersReady:
-		candidates, err = backend.ReviewerReadyCandidates(ctx, choices[0].Model)
-	case candidateSourceSubagents:
-		candidates, err = backend.SubagentCandidates(ctx, source.parentProfile)
-	}
-	if err != nil {
-		return SubagentSelection{}, ApiFailureFromError(ctx, err)
+	if possible {
+		switch source.kind {
+		case candidateSourceSession:
+			candidates, err = backend.SessionProfileCandidates(ctx, harnesses)
+		case candidateSourceReviewers:
+			candidates, err = backend.ReviewerCandidates(ctx, harnesses)
+		case candidateSourceReviewersReady:
+			candidates, err = backend.ReviewerReadyCandidates(ctx, choices[0].Model, choices[0].Harness)
+		case candidateSourceSubagents:
+			candidates, err = backend.SubagentCandidates(ctx, source.parentProfile, harnesses)
+		}
+		if err != nil {
+			return SubagentSelection{}, ApiFailureFromError(ctx, err)
+		}
 	}
 	offered, unavailable := candidates.Offered, candidates.Unavailable
-	var allModels []core.SessionConfigChoice
-	for index := range offered {
-		allModels = append(allModels, offered[index].Choices.Models...)
-	}
 	now := nowEpochSeconds()
 	matchedAny := false
 	var excluded []string
 	seenPairs := map[choiceKey]struct{}{}
 	var eligible []*choiceCandidate
 	for _, choice := range choices {
+		filtered := filterSelectionCandidates(offered, choice.Harness, category)
+		var allModels []core.SessionConfigChoice
+		for _, candidate := range filtered {
+			allModels = append(allModels, candidate.Choices.Models...)
+		}
 		identity := core.ModelID(allModels, choice.Model)
-		for index := range offered {
-			candidate := &offered[index]
+		for index := range filtered {
+			candidate := &filtered[index]
 			offer, ok := core.Offer(candidate.Choices.Models, identity, choice.Model)
 			if !ok {
 				continue
@@ -705,7 +756,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	modelNames := func() string {
 		names := make([]string, len(choices))
 		for index, choice := range choices {
-			names[index] = choice.Model
+			names[index] = core.FormatHarnessModelLabel(choice.Model, choice.Harness)
 		}
 		return strings.Join(names, ", ")
 	}
@@ -740,7 +791,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	var selectionErrors []string
 	for len(eligible) > 0 {
 		drawPool := slices.Clone(eligible)
-		reservation, err := drawAndReserve(ctx, telemetryStore, &drawPool, placement, category, anchor, &powerRanking)
+		reservation, err := drawAndReserve(ctx, telemetryStore, &drawPool, placement, category, anchor, &powerRanking, nil)
 		if err != nil {
 			return SubagentSelection{}, err
 		}
@@ -770,7 +821,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 			}
 			effort = &requested
 		}
-		selected := selection(entry.candidate.ProfileID, entry.model.Value, effort)
+		selected := selection(entry.candidate.Harness, entry.candidate.ProfileID, entry.model.Value, effort)
 		selected.Reservation = reservation
 		return selected, nil
 	}
@@ -791,7 +842,7 @@ func equalOptionalString(left, right *string) bool {
 
 // resolveSessionModelProfileSelection chooses a profile for a user-created
 // session from all enabled, usable profiles and validates its effort.
-func resolveSessionModelProfileSelection(ctx context.Context, backend SubagentBackend, rankingAnchor *string, model string, effort *string) (SubagentSelection, error) {
+func resolveSessionModelProfileSelection(ctx context.Context, backend SubagentBackend, rankingAnchor *string, model string, effort *string, harness *core.HarnessKind) (SubagentSelection, error) {
 	if effort != nil && *effort == "adaptive" {
 		return SubagentSelection{}, ApiFailureBadRequestf("adaptive effort is no longer supported")
 	}
@@ -801,7 +852,7 @@ func resolveSessionModelProfileSelection(ctx context.Context, backend SubagentBa
 	}
 	category := "primary"
 	return resolveModelProfileSelectionMatching(ctx, backend, nil, model, requirement, nil,
-		modelProfileCandidateSource{kind: candidateSourceSession, rankingAnchor: rankingAnchor}, &category)
+		modelProfileCandidateSource{kind: candidateSourceSession, rankingAnchor: rankingAnchor}, &category, &core.SubagentChoice{Model: model, Harness: harness})
 }
 
 // candidateSourceKind is which candidate set a selection draws from.
@@ -840,7 +891,7 @@ func (s modelProfileCandidateSource) anchorAndPlacement(category *string) (*stri
 	case candidateSourceSubagents:
 		anchor := s.parentProfile
 		placement := accounts.PlacementChild
-		if category != nil && (*category == "supervisor" || *category == "orchestrator") {
+		if categoryRequiresDelegationTools(category) {
 			placement = accounts.PlacementOrchestrator
 		}
 		return &anchor, placement
@@ -871,13 +922,19 @@ type effortRequirement struct {
 // ResolveReviewerModelProfileSelection: a reviewer uses the same
 // enabled-profile chooser and effort validation as spawn.
 func ResolveReviewerModelProfileSelection(ctx context.Context, backend SubagentBackend, model string, effort *string, category string) (SubagentSelection, error) {
+	return ResolveReviewerChoiceProfileSelection(ctx, backend, core.SubagentChoice{Model: model, Effort: effort}, category)
+}
+
+// ResolveReviewerChoiceProfileSelection preserves the requested leg for quota
+// reserve membership in addition to resolving its model and effort.
+func ResolveReviewerChoiceProfileSelection(ctx context.Context, backend SubagentBackend, choice core.SubagentChoice, category string) (SubagentSelection, error) {
 	requirement := effortRequirement{kind: effortRequirementDefault}
-	if effort != nil {
-		requirement = effortRequirement{kind: effortRequirementExact, exact: *effort}
+	if choice.Effort != nil {
+		requirement = effortRequirement{kind: effortRequirementExact, exact: *choice.Effort}
 	}
 	timed, cancel := context.WithTimeout(ctx, reviewerDiscoveryTimeout)
 	defer cancel()
-	selected, err := resolveReviewerSelectionWithin(timed, backend, model, requirement, category)
+	selected, err := resolveReviewerSelectionWithin(timed, backend, choice, requirement, category)
 	if err == nil {
 		return selected, nil
 	}
@@ -885,14 +942,15 @@ func ResolveReviewerModelProfileSelection(ctx context.Context, backend SubagentB
 	// because it ran out, whatever the backend reported.
 	if timed.Err() != nil && ctx.Err() == nil {
 		return SubagentSelection{}, ApiFailureUnavailablef(
-			"reviewer model discovery timed out for model %s", core.RustDebugString(model))
+			"reviewer model discovery timed out for model %s", core.RustDebugString(choice.Model))
 	}
 	return SubagentSelection{}, err
 }
 
-func resolveReviewerSelectionWithin(ctx context.Context, backend SubagentBackend, model string, requirement effortRequirement, category string) (SubagentSelection, error) {
+func resolveReviewerSelectionWithin(ctx context.Context, backend SubagentBackend, choice core.SubagentChoice, requirement effortRequirement, category string) (SubagentSelection, error) {
+	model := choice.Model
 	ready := modelProfileCandidateSource{kind: candidateSourceReviewersReady}
-	if selected, err := resolveModelProfileSelectionMatching(ctx, backend, nil, model, requirement, nil, ready, &category); err == nil {
+	if selected, err := resolveModelProfileSelectionMatching(ctx, backend, nil, model, requirement, nil, ready, &category, &choice); err == nil {
 		return selected, nil
 	}
 	// A profile that offers the model but cannot serve this slot does not
@@ -905,7 +963,7 @@ func resolveReviewerSelectionWithin(ctx context.Context, backend SubagentBackend
 	// later refusal for one profile never hides the others.
 	var unavailableProfiles [][2]string
 	for {
-		candidates, err := backend.ReviewerCandidatesForModel(ctx, model, slices.Clone(tried))
+		candidates, err := backend.ReviewerCandidatesForModel(ctx, model, slices.Clone(tried), &choice)
 		if err != nil {
 			failure := lastError
 			if failure == nil {
@@ -949,7 +1007,7 @@ func resolveReviewerSelectionWithin(ctx context.Context, backend SubagentBackend
 			checkedIDs[index] = entry[0]
 		}
 		selected, err := resolveModelProfileSelectionFrom(ctx, backend, candidates, nil, model, requirement, nil,
-			modelProfileCandidateSource{kind: candidateSourceReviewers}, &category)
+			modelProfileCandidateSource{kind: candidateSourceReviewers}, &category, &choice)
 		if err == nil {
 			return selected, nil
 		}
@@ -994,7 +1052,7 @@ func withCouldNotCheck(failure *ApiFailure, unavailable [][2]string, alreadyList
 // only a model its profile offers, as the profile's allow-list filters it.
 // Its configured effort needs no discovery: the harness reports a value it
 // rejects.
-func ResolvePinnedReviewerModelProfileSelection(ctx context.Context, backend SubagentBackend, profile, model string, effort *string) (SubagentSelection, error) {
+func ResolvePinnedReviewerModelProfileSelection(ctx context.Context, backend SubagentBackend, profile string, harness core.HarnessKind, model string, effort *string) (SubagentSelection, error) {
 	timed, cancel := context.WithTimeout(ctx, reviewerDiscoveryTimeout)
 	defer cancel()
 	choices, err := backend.ProfileConfig(timed, profile, nil, false)
@@ -1009,7 +1067,7 @@ func ResolvePinnedReviewerModelProfileSelection(ctx context.Context, backend Sub
 	if err := ValidateSelectors(&choices, &model, nil); err != nil {
 		return SubagentSelection{}, ApiFailureFromError(ctx, err)
 	}
-	return selection(profile, model, cloneOptionalString(effort)), nil
+	return selection(harness, profile, model, cloneOptionalString(effort)), nil
 }
 
 func resolveModelProfileSelectionMatching(
@@ -1021,25 +1079,37 @@ func resolveModelProfileSelectionMatching(
 	inheritedEffort *string,
 	source modelProfileCandidateSource,
 	category *string,
+	reviewerChoice *core.SubagentChoice,
 ) (SubagentSelection, error) {
+	choices := []core.SubagentChoice{{}}
+	if reviewerChoice != nil {
+		choices[0] = *reviewerChoice
+	}
+	harnesses, possible := selectionHarnesses(choices, category)
 	var (
 		candidates accounts.SubagentCandidates
 		err        error
 	)
-	switch source.kind {
-	case candidateSourceSession:
-		candidates, err = backend.SessionProfileCandidates(ctx)
-	case candidateSourceReviewers:
-		candidates, err = backend.ReviewerCandidatesForModel(ctx, model, []string{})
-	case candidateSourceReviewersReady:
-		candidates, err = backend.ReviewerReadyCandidates(ctx, model)
-	case candidateSourceSubagents:
-		candidates, err = backend.SubagentCandidates(ctx, source.parentProfile)
+	if possible {
+		switch source.kind {
+		case candidateSourceSession:
+			candidates, err = backend.SessionProfileCandidates(ctx, harnesses)
+		case candidateSourceReviewers:
+			candidates, err = backend.ReviewerCandidatesForModel(ctx, model, []string{}, reviewerChoice)
+		case candidateSourceReviewersReady:
+			var harness *core.HarnessKind
+			if reviewerChoice != nil {
+				harness = reviewerChoice.Harness
+			}
+			candidates, err = backend.ReviewerReadyCandidates(ctx, model, harness)
+		case candidateSourceSubagents:
+			candidates, err = backend.SubagentCandidates(ctx, source.parentProfile, harnesses)
+		}
+		if err != nil {
+			return SubagentSelection{}, ApiFailureFromError(ctx, err)
+		}
 	}
-	if err != nil {
-		return SubagentSelection{}, ApiFailureFromError(ctx, err)
-	}
-	return resolveModelProfileSelectionFrom(ctx, backend, candidates, profileID, model, requirement, inheritedEffort, source, category)
+	return resolveModelProfileSelectionFrom(ctx, backend, candidates, profileID, model, requirement, inheritedEffort, source, category, reviewerChoice)
 }
 
 func resolveModelProfileSelectionFrom(
@@ -1052,6 +1122,7 @@ func resolveModelProfileSelectionFrom(
 	inheritedEffort *string,
 	source modelProfileCandidateSource,
 	category *string,
+	reviewerChoice *core.SubagentChoice,
 ) (SubagentSelection, error) {
 	offered, unavailable := slices.Clone(candidates.Offered), candidates.Unavailable
 	if profileID != nil {
@@ -1078,6 +1149,11 @@ func resolveModelProfileSelectionFrom(
 			return SubagentSelection{}, ApiFailureBadRequest(message)
 		}
 	}
+	var harness *core.HarnessKind
+	if reviewerChoice != nil {
+		harness = reviewerChoice.Harness
+	}
+	offered = filterSelectionCandidates(offered, harness, category)
 	allOffered := slices.Clone(offered)
 	var models []core.SessionConfigChoice
 	for index := range offered {
@@ -1111,15 +1187,17 @@ func resolveModelProfileSelectionFrom(
 				return SubagentSelection{}, ApiFailureFromError(ctx, err)
 			}
 		}
-		return SubagentSelection{}, ApiFailureBadRequest(noProfileOffers(model, allOffered, unavailable, source.profileDescription()))
+		return SubagentSelection{}, ApiFailureBadRequest(noProfileOffers(core.FormatHarnessModelLabel(model, harness), allOffered, unavailable, source.profileDescription()))
 	}
 	var unhealthy []string
 	type drawContext struct {
-		store        *accounts.QuotaTelemetryStore
-		powerRanking accounts.PowerRankingSnapshot
-		anchor       *string
-		placement    accounts.Placement
+		store          *accounts.QuotaTelemetryStore
+		powerRanking   accounts.PowerRankingSnapshot
+		anchor         *string
+		placement      accounts.Placement
+		reviewerChoice *core.SubagentChoice
 	}
+	reviewerSource := source.kind == candidateSourceReviewers || source.kind == candidateSourceReviewersReady
 	var draw *drawContext
 	if profileID == nil {
 		// Load balancing offers only profiles that may still run the model
@@ -1156,15 +1234,17 @@ func resolveModelProfileSelectionFrom(
 			return SubagentSelection{}, ApiFailureFromError(ctx, err)
 		}
 		anchor, placement := source.anchorAndPlacement(category)
-		draw = &drawContext{store: backend.QuotaTelemetryStore(), powerRanking: powerRanking, anchor: anchor, placement: placement}
+		if !reviewerSource {
+			reviewerChoice = nil
+		}
+		draw = &drawContext{store: backend.QuotaTelemetryStore(), powerRanking: powerRanking, anchor: anchor, placement: placement, reviewerChoice: reviewerChoice}
 	}
-	reviewerSource := source.kind == candidateSourceReviewers || source.kind == candidateSourceReviewersReady
 	offeredAnyEffort := false
 	var selectionErrors []string
 	for len(matching) > 0 {
 		var reservation ReservationSlot
 		if draw != nil {
-			slot, err := drawAndReserve(ctx, draw.store, &matching, draw.placement, category, draw.anchor, &draw.powerRanking)
+			slot, err := drawAndReserve(ctx, draw.store, &matching, draw.placement, category, draw.anchor, &draw.powerRanking, draw.reviewerChoice)
 			if err != nil {
 				return SubagentSelection{}, err
 			}
@@ -1187,7 +1267,7 @@ func resolveModelProfileSelectionFrom(
 			reservation.Release()
 			continue
 		}
-		selected := selection(candidate.candidate.ProfileID, candidate.model.Value, effort)
+		selected := selection(candidate.candidate.Harness, candidate.candidate.ProfileID, candidate.model.Value, effort)
 		selected.Reservation = reservation
 		return selected, nil
 	}
@@ -1290,13 +1370,14 @@ func modelEfforts(ctx context.Context, backend SubagentBackend, candidate *accou
 	return choices.Efforts, nil
 }
 
-func selection(profileID, model string, effort *string) SubagentSelection {
+func selection(harness core.HarnessKind, profileID, model string, effort *string) SubagentSelection {
 	return SubagentSelection{
-		ProfileID:   profileID,
-		Model:       model,
-		Effort:      effort,
-		FastMode:    core.IsLunaModel(model),
-		Reservation: ReservationSlot{},
+		SelectedHarness: harness,
+		ProfileID:       profileID,
+		Model:           model,
+		Effort:          effort,
+		FastMode:        core.IsLunaModel(model),
+		Reservation:     ReservationSlot{},
 	}
 }
 
@@ -1588,4 +1669,11 @@ func subagentSourceLines(text string) []string {
 		}
 	}
 	return lines
+}
+
+// filterSelectionCandidates scopes identity resolution to eligible harnesses.
+func filterSelectionCandidates(offered []accounts.SubagentCandidate, harness *core.HarnessKind, category *string) []accounts.SubagentCandidate {
+	return slices.DeleteFunc(slices.Clone(offered), func(candidate accounts.SubagentCandidate) bool {
+		return (harness != nil && candidate.Harness != *harness) || (categoryRequiresDelegationTools(category) && !candidate.Harness.SupportsDelegationTools())
+	})
 }

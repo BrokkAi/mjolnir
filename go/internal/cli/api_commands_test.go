@@ -1031,8 +1031,8 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 			return newSubagentPolicy(&parsed.args)
 		case commandMove:
 			args := parsed.args
-			return subagentPolicy(args.subagents, args.subagentStraightforward, args.subagentStraightforwardEffort,
-				args.subagentSubtle, args.subagentSubtleEffort, args.subagentModel, args.subagentEffort, args.orchestrators)
+			return subagentPolicy(args.subagents, args.subagentStraightforward, args.subagentStraightforwardEffort, args.subagentStraightforwardHarness,
+				args.subagentSubtle, args.subagentSubtleEffort, args.subagentSubtleHarness, args.subagentModel, args.subagentEffort, args.orchestrators)
 		default:
 			t.Fatalf("new or move command, got %T", parsed)
 			return nil, nil
@@ -1045,9 +1045,9 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 		}
 		switch parsed := parsed.command.(type) {
 		case commandNew:
-			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort)
+			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort, parsed.args.subagentOracleHarness)
 		case commandMove:
-			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort)
+			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort, parsed.args.subagentOracleHarness)
 		default:
 			t.Fatalf("new or move command, got %T", parsed)
 			return nil, nil
@@ -2073,9 +2073,14 @@ func TestAPIModelsAggregateMatchesCLIGolden(t *testing.T) {
 		return config
 	}
 	results := []profileModels{
-		{profile: "claude-main", config: choices([2]string{"claude-opus-4-7", "Claude Opus 4.7"}, [2]string{"claude-sonnet-4-6", "Claude Sonnet 4.6"})},
-		{profile: "claude-backup", config: choices([2]string{"anthropic.claude-opus-4-7", "Opus"})},
-		{profile: "codex", config: choices([2]string{"gpt-5.3-codex", "GPT-5.3 Codex"})},
+		{profile: "claude-main", harness: core.HarnessKindClaude, config: choices([2]string{"claude-opus-4-7", "Claude Opus 4.7"}, [2]string{"claude-sonnet-4-6", "Claude Sonnet 4.6"})},
+		{profile: "claude-backup", harness: core.HarnessKindClaude, config: choices([2]string{"anthropic.claude-opus-4-7", "Opus"})},
+		{profile: "codex", harness: core.HarnessKindCodex, config: choices([2]string{"gpt-5.3-codex", "GPT-5.3 Codex"})},
+		{profile: "claude-old", harness: core.HarnessKindClaude, config: choices([2]string{"sonnet", "Sonnet 4.5"})},
+		{profile: "claude-new", harness: core.HarnessKindClaude, config: choices([2]string{"sonnet", "Sonnet 4.6"}, [2]string{"sonnet", "Sonnet 4.6"}, [2]string{"opus", "Opus 5.5"})},
+		{profile: "agy", harness: core.HarnessKindAntigravity, config: choices([2]string{"claude-opus-5-5", "Opus 5.5"})},
+		{profile: "dsh", harness: core.HarnessKindDsh, config: choices([2]string{"deepseek-flash", "DeepSeek"})},
+		{profile: "mcode", harness: core.HarnessKindMcode, config: choices([2]string{"m:minimax:deepseek-flash:v:thinking", "DeepSeek"})},
 		{profile: "grok", err: fmt.Errorf("profile discovery failed: login expired")},
 	}
 	text, err := renderModelsAggregate(results, false)
@@ -2770,5 +2775,146 @@ func samplePurgeReport(dryRun bool) server.PurgeUntrackedResponse {
 		},
 		TotalBytesReclaimed: 4096,
 		DryRun:              dryRun,
+	}
+}
+
+func TestReviewerHarnessOnNewAndImport(t *testing.T) {
+	cases := []struct {
+		input, harness, model, effort string
+		bad                           bool
+	}{
+		{"dsh:deepseek-flash:max", "dsh", "deepseek-flash", "max", false},
+		{"mcode:m:minimax:deepseek-flash:v:thinking:high", "mcode", "m:minimax:deepseek-flash:v:thinking", "high", false},
+		{"mcode:m:minimax:deepseek-flash:v::", "mcode", "m:minimax:deepseek-flash:v:", "", false},
+		{"m:minimax:deepseek-flash:v:thinking", "", "m:minimax:deepseek-flash:v:thinking", "", false},
+		{"antigravity:claude-opus-5-5:high", "antigravity", "claude-opus-5-5", "high", false},
+		{"opencode:deepseek/deepseek-flash:high", "open-code", "deepseek/deepseek-flash", "high", false},
+		{":claude:private:high", "", "claude:private", "high", false},
+		{"claude:", "", "claude", "", false}, {"claude:opus:", "claude", "opus", "", false},
+		{"claude-sonnet-5-5:high", "", "claude-sonnet-5-5", "high", false}, {"claude::high", "", "", "", true},
+	}
+	for _, command := range []string{"new", "import"} {
+		for _, tc := range cases {
+			t.Run(command+"/"+tc.input, func(t *testing.T) {
+				argv := []string{command}
+				if command == "import" {
+					argv = append(argv, "codex", "--session", "native-1")
+				}
+				argv = append(argv, "--reviewer", tc.input)
+				parsed, err := parseCommandLine(argv)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var review core.SessionReview
+				switch c := parsed.command.(type) {
+				case commandNew:
+					review, err = newSessionReview(&c.args)
+				case commandImport:
+					review, err = sessionReview(c.args.args.review, c.args.args.reviewers)
+				default:
+					t.Fatalf("unexpected command %T", c)
+				}
+				if tc.bad {
+					if err == nil {
+						t.Fatal("expected error")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := (*review.(core.SessionReviewInherit).Reviewers)[0]
+				harness, effort := "", ""
+				if got.Harness != nil {
+					harness = string(*got.Harness)
+				}
+				if got.Effort != nil {
+					effort = *got.Effort
+				}
+				if harness != tc.harness || got.Model != tc.model || effort != tc.effort {
+					t.Fatalf("got %+v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestHarnessFlags(t *testing.T) {
+	for _, command := range []string{"new", "move"} {
+		for _, task := range []string{"straightforward", "subtle", "oracle"} {
+			for _, spelling := range []string{"opencode", "open-code"} {
+				args := []string{command}
+				if command == "move" {
+					args = append(args, "--session", "s")
+				}
+				flag := "--subagent-" + task
+				args = append(args, flag, "model", flag+"-harness", spelling)
+				parsed, err := parseCommandLine(args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var choice *core.SubagentChoice
+				switch c := parsed.command.(type) {
+				case commandNew:
+					if task == "oracle" {
+						choice, err = oracleOverride(c.args.subagentOracle, c.args.subagentOracleEffort, c.args.subagentOracleHarness)
+					} else {
+						var policy *core.SubagentPolicy
+						policy, err = newSubagentPolicy(&c.args)
+						if err == nil {
+							if task == "straightforward" {
+								choice = policy.Straightforward
+							} else {
+								choice = policy.Subtle
+							}
+						}
+					}
+				case commandMove:
+					a := c.args
+					if task == "oracle" {
+						choice, err = oracleOverride(a.subagentOracle, a.subagentOracleEffort, a.subagentOracleHarness)
+					} else {
+						var policy *core.SubagentPolicy
+						policy, err = subagentPolicy(a.subagents, a.subagentStraightforward, a.subagentStraightforwardEffort, a.subagentStraightforwardHarness, a.subagentSubtle, a.subagentSubtleEffort, a.subagentSubtleHarness, a.subagentModel, a.subagentEffort, a.orchestrators)
+						if err == nil {
+							if task == "straightforward" {
+								choice = policy.Straightforward
+							} else {
+								choice = policy.Subtle
+							}
+						}
+					}
+				default:
+					t.Fatalf("unexpected command %T", c)
+				}
+				if err != nil || choice == nil || choice.Harness == nil || *choice.Harness != core.HarnessKindOpenCode {
+					t.Fatalf("%s %s %s: %+v %v", command, task, spelling, choice, err)
+				}
+				missing := []string{command}
+				if command == "move" {
+					missing = append(missing, "--session", "s")
+				}
+				missing = append(missing, flag+"-harness", spelling)
+				if _, err = parseCommandLine(missing); err == nil {
+					t.Fatalf("%s: missing model accepted", flag)
+				}
+			}
+		}
+	}
+	for _, spelling := range []string{"opencode", "open-code", "OpenCode"} {
+		parsed, err := parseCommandLine([]string{"new", "--model", "m", "--harness", spelling})
+		if err != nil {
+			t.Fatal(err)
+		}
+		value := parsed.command.(commandNew).args.harness
+		kind, err := optionalHarness(value)
+		if err != nil || *kind != core.HarnessKindOpenCode {
+			t.Fatalf("%s: %v %v", spelling, kind, err)
+		}
+	}
+	for _, args := range [][]string{{"new", "--harness", "dsh"}, {"new", "--model", "m", "--harness", "dsh", "--profile", "p"}} {
+		if _, err := parseCommandLine(args); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
 	}
 }

@@ -35,7 +35,7 @@ func TestSpawnRefusesAProfileWhoseLoginIsKnownToBeRefused(t *testing.T) {
 	registry.Logins.Observe(&result, &profile)
 	backend, exports := selectionBackend(t, sameModels)
 	*backend = backend.WithRejectedLogins(registry)
-	candidates, err := backend.SubagentCandidates(t.Context(), "parent")
+	candidates, err := backend.SubagentCandidates(t.Context(), "parent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,9 +81,9 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 		label string
 		call  func() (accounts.SubagentCandidates, error)
 	}{{"spawn", func() (accounts.SubagentCandidates, error) {
-		return backend.SubagentCandidates(t.Context(), "codex-healthy")
-	}}, {"parked/quota", func() (accounts.SubagentCandidates, error) { return backend.SessionProfileCandidates(t.Context()) }}, {"reviewer-ready", func() (accounts.SubagentCandidates, error) {
-		return backend.ReviewerReadyCandidates(t.Context(), "luna")
+		return backend.SubagentCandidates(t.Context(), "codex-healthy", nil)
+	}}, {"parked/quota", func() (accounts.SubagentCandidates, error) { return backend.SessionProfileCandidates(t.Context(), nil) }}, {"reviewer-ready", func() (accounts.SubagentCandidates, error) {
+		return backend.ReviewerReadyCandidates(t.Context(), "luna", nil)
 	}}}
 	for _, check := range checks {
 		c, err := check.call()
@@ -101,7 +101,7 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	if err := os.WriteFile(missing, []byte(`{"auth_mode":"chatgpt"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := backend.SubagentCandidates(t.Context(), "codex-healthy")
+	restored, err := backend.SubagentCandidates(t.Context(), "codex-healthy", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

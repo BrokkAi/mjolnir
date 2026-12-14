@@ -708,6 +708,19 @@ func renderSubagentControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rect
 	}
 	inline := body.Dx() >= 60
 	if inline {
+		modelWidth := body.Dx() - (4 + 28 + chat.RawLine(l10n.T("Remove")).Width() + 4 + 2)
+		for _, entry := range rows {
+			if choices, ok := entry.model.kind.(SettingKindChoices); ok {
+				for _, choice := range choices.values {
+					if chat.RawLine(dialog.choiceLabel(entry.model.path, choice)).Width()+2 > modelWidth {
+						inline = false
+						break
+					}
+				}
+			}
+		}
+	}
+	if inline {
 		const indexWidth = 4
 		removeWidth := chat.RawLine(l10n.T("Remove")).Width() + 4
 		const effortWidth = 28

@@ -2621,12 +2621,12 @@ func (c *DaemonClient) WebAccess(ctx context.Context) (WebViewerAccess, error) {
 	return api.WebAccess(ctx)
 }
 
-func (c *DaemonClient) SubagentOptions(ctx context.Context, profile string, model *string, config *core.Config) (core.SubagentOptions, error) {
+func (c *DaemonClient) SubagentOptions(ctx context.Context, profile string, model *string, harness *core.HarnessKind, config *core.Config) (core.SubagentOptions, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return core.SubagentOptions{}, err
 	}
-	return api.SubagentOptions(ctx, profile, model, config)
+	return api.SubagentOptions(ctx, profile, model, harness, config)
 }
 
 func (c *DaemonClient) WarmProfileCapabilities(ctx context.Context, config core.Config) error {
@@ -3325,8 +3325,12 @@ const (
 	// FailureCodeProtocol: a failed reply names its reason with
 	// `failure_code`, which an older client's strict reader rejects.
 	FailureCodeProtocol = providerOfProfileProtocol + 1
-	ProtocolVersion     = FailureCodeProtocol
-	MaxFrameBytes       = 8 * 1024 * 1024
+	// Version 134, HarnessScopedChoicesProtocol: SubagentChoice and
+	// BriefWriterConfig add an optional harness qualifier, which older strict
+	// decoders reject.
+	HarnessScopedChoicesProtocol = FailureCodeProtocol + 1
+	ProtocolVersion              = HarnessScopedChoicesProtocol
+	MaxFrameBytes                = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//

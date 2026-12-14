@@ -6,19 +6,29 @@ import (
 	"bytes"
 	"encoding/json"
 	"sort"
+	"strings"
 )
 
 // SessionConfiguration: adapter settings and projected goal state have
 // independent owners. Keep the existing flat JSON shape for stores, clients
 // and checkpoints: the goal under "mj_goal_state" beside the flattened
 // values (serde flatten).
+const ModelIdentityProjectionKey = "mj_model_identity"
+
+type SessionModelIdentity struct {
+	OptionID string `json:"option_id,omitempty"`
+	Value    string `json:"value"`
+	Identity string `json:"identity"`
+}
+
 type SessionConfiguration struct {
-	Goal   *GoalState
-	Values map[string]any
+	Goal          *GoalState
+	ModelIdentity *SessionModelIdentity
+	Values        map[string]any
 }
 
 func (c *SessionConfiguration) IsEmpty() bool {
-	return len(c.Values) == 0 && c.Goal == nil
+	return len(c.Values) == 0 && c.Goal == nil && c.ModelIdentity == nil
 }
 
 // MarshalJSON writes the goal first, then the flattened values in key order.
@@ -49,6 +59,11 @@ func (c SessionConfiguration) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
+	if c.ModelIdentity != nil {
+		if err := write(ModelIdentityProjectionKey, c.ModelIdentity); err != nil {
+			return nil, err
+		}
+	}
 	keys := make([]string, 0, len(c.Values))
 	for key := range c.Values {
 		keys = append(keys, key)
@@ -69,6 +84,7 @@ func (c *SessionConfiguration) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	c.Goal = nil
+	c.ModelIdentity = nil
 	c.Values = map[string]any{}
 	for key, raw := range fields {
 		if key == ProjectionKey {
@@ -82,6 +98,16 @@ func (c *SessionConfiguration) UnmarshalJSON(data []byte) error {
 			c.Goal = &goal
 			continue
 		}
+		if key == ModelIdentityProjectionKey {
+			if string(bytes.TrimSpace(raw)) != "null" {
+				var identity SessionModelIdentity
+				if err := json.Unmarshal(raw, &identity); err != nil {
+					return err
+				}
+				c.ModelIdentity = &identity
+			}
+			continue
+		}
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.UseNumber()
 		var value any
@@ -91,4 +117,15 @@ func (c *SessionConfiguration) UnmarshalJSON(data []byte) error {
 		c.Values[key] = value
 	}
 	return nil
+}
+
+func (c SessionConfiguration) ResolvedModelIdentity(rawModel string) *string {
+	if c.ModelIdentity == nil || strings.TrimSpace(c.ModelIdentity.Value) != strings.TrimSpace(rawModel) {
+		return nil
+	}
+	identity := strings.TrimSpace(c.ModelIdentity.Identity)
+	if identity == "" {
+		return nil
+	}
+	return &identity
 }

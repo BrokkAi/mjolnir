@@ -6166,6 +6166,44 @@ PRAGMA user_version=%[1]d;`, acceptedCommandsRevision))
 		}
 	}
 
+	// Breaking: older readers reject the optional harness key inside persisted SubagentChoice JSON (sessions.subagents, sessions.review_json, sessions.oracle_choice, oracle_pool_members.choice_json, subagent_preference.policy, role_assignment_state.snapshot_json).
+	if version < harnessScopedChoicesRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			present, err := tableHasColumn(tx, "session_turn_selections", "harness_kind")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.Exec("ALTER TABLE session_turn_selections ADD COLUMN harness_kind TEXT"); err != nil {
+					return err
+				}
+			}
+			present, err = tableHasColumn(tx, "session_turn_selections", "model_identity")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.Exec("ALTER TABLE session_turn_selections ADD COLUMN model_identity TEXT"); err != nil {
+					return err
+				}
+			}
+			_, err = tx.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, harnessScopedChoicesRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	// Compatible: the replacement index changes no data or reader contract.
 	if version < startupStepsMetadataIndexRevision {
 		if err := func() error {

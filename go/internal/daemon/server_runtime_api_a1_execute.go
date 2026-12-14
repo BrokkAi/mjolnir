@@ -344,6 +344,7 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 			return nil, errors.New(apiFailureText(err))
 		}
 		selected := store.PreparedSpawn{
+			Harness:   &resolved.SelectedHarness,
 			ProfileID: resolved.ProfileID,
 			Model:     resolved.Model,
 			Effort:    resolved.Effort,
@@ -370,6 +371,7 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 		ReviewerLaunch:      nil,
 		ParentSessionID:     parentSessionID,
 		TaskName:            action.TaskName,
+		ExpectedHarness:     selection.Harness,
 		ProfileID:           selection.ProfileID,
 		Model:               &model,
 		Effort:              selection.Effort,

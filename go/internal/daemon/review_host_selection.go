@@ -53,12 +53,14 @@ func resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, s
 		}
 	}
 	var pinnedProfile *string
+	var pinnedHarness core.HarnessKind
 	if autoconfigured && review.Legacy != nil && review.Legacy.Profile != nil {
-		if _, enabled := controllerArg.Config.EnabledProfile(*review.Legacy.Profile); enabled {
+		if profile, enabled := controllerArg.Config.EnabledProfile(*review.Legacy.Profile); enabled {
+			pinnedHarness = profile.Kind
 			pinnedProfile = review.Legacy.Profile
 		}
 	}
-	return resolveReviewers(ctx, backend, choices, pinnedProfile, autoconfigured)
+	return resolveReviewers(ctx, backend, choices, pinnedProfile, pinnedHarness, autoconfigured)
 }
 
 // resolveReviewers resolves each choice to a profile, reserving a placement
@@ -66,7 +68,7 @@ func resolve(ctx context.Context, handle *sessionruntime.ManagedSessionHandle, s
 // placements reserved for the choices before it go back: Rust drops the
 // vector of them, and a Go slice has no drop. The one deferred release
 // covers every exit that does not hand the reviewers on, a panic included.
-func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choices []core.SubagentChoice, pinnedProfile *string, autoconfigured bool) ([]core.ResolvedReviewSettings, error) {
+func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choices []core.SubagentChoice, pinnedProfile *string, pinnedHarness core.HarnessKind, autoconfigured bool) ([]core.ResolvedReviewSettings, error) {
 	selections := make([]core.ResolvedReviewSettings, 0, len(choices))
 	handedOn := false
 	defer func() {
@@ -80,17 +82,20 @@ func resolveReviewers(ctx context.Context, backend server.SubagentBackend, choic
 		var selected server.SubagentSelection
 		var selectErr error
 		if pinnedProfile != nil {
-			selected, selectErr = server.ResolvePinnedReviewerModelProfileSelection(ctx, backend, *pinnedProfile, choice.Model, choice.Effort)
+			selected, selectErr = server.ResolvePinnedReviewerModelProfileSelection(ctx, backend, *pinnedProfile, pinnedHarness, choice.Model, choice.Effort)
 		} else {
-			selected, selectErr = server.ResolveReviewerModelProfileSelection(ctx, backend, choice.Model, choice.Effort, "reviewer")
+			selected, selectErr = server.ResolveReviewerChoiceProfileSelection(ctx, backend, choice, "reviewer")
 		}
 		if selectErr != nil {
 			return nil, fmt.Errorf("reviewer model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(selectErr))
 		}
 		model := selected.Model
+		requested := choice.Clone()
 		selections = append(selections, core.ResolvedReviewSettings{
-			Reservation: core.NewReviewReservation(selected.Reservation),
-			Profile:     selected.ProfileID,
+			RequestedChoice: &requested,
+			Reservation:     core.NewReviewReservation(selected.Reservation),
+			Profile:         selected.ProfileID,
+			Harness:         core.CloneHarness(&selected.SelectedHarness),
 			Main: core.ReviewModelSettings{
 				Model:    &model,
 				Effort:   selected.Effort,
@@ -115,14 +120,17 @@ func apiFailureMessage(err error) string {
 // Resolves one model choice, such as the brief writer's, to a profile the
 // way every reviewer is resolved.
 func resolveChoice(ctx context.Context, backend server.SubagentBackend, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
-	selected, err := server.ResolveReviewerModelProfileSelection(ctx, backend, choice.Model, choice.Effort, "brief_writer")
+	selected, err := server.ResolveReviewerChoiceProfileSelection(ctx, backend, choice, "brief_writer")
 	if err != nil {
 		return core.ResolvedReviewSettings{}, fmt.Errorf("model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(err))
 	}
 	model := selected.Model
+	requested := choice.Clone()
 	return core.ResolvedReviewSettings{
-		Reservation: core.NewReviewReservation(selected.Reservation),
-		Profile:     selected.ProfileID,
+		RequestedChoice: &requested,
+		Reservation:     core.NewReviewReservation(selected.Reservation),
+		Profile:         selected.ProfileID,
+		Harness:         core.CloneHarness(&selected.SelectedHarness),
 		Main: core.ReviewModelSettings{
 			Model:    &model,
 			Effort:   selected.Effort,
@@ -139,49 +147,44 @@ func configuredChoices(ctx context.Context, settings core.ReviewConfig, config *
 	var choices []core.SubagentChoice
 	if autoconfigured {
 		var pinned *string
+		var pinnedHarness core.HarnessKind
 		if settings.Legacy.Profile != nil {
-			if _, enabled := config.EnabledProfile(*settings.Legacy.Profile); enabled {
+			if profile, enabled := config.EnabledProfile(*settings.Legacy.Profile); enabled {
 				pinned = settings.Legacy.Profile
+				pinnedHarness = profile.Kind
 			}
 		}
-		ready, err := backend.ReviewerReadyCandidates(ctx, "")
-		if err != nil {
-			return nil, false, err
-		}
-		usagePriced := accounts.UsagePricedProfiles(&ready)
+		usagePriced := map[string]bool{}
 		var available []accounts.AvailableProfile
 		if pinned != nil {
-			found := false
-			for _, candidate := range ready.Offered {
-				if candidate.ProfileID == *pinned {
-					available = []accounts.AvailableProfile{{ID: candidate.ProfileID, Choices: candidate.Choices}}
-					found = true
-					break
+			// Only the discovery's own deadline is a timeout; an error the
+			// backend answers within it is the profile being unavailable.
+			timed, cancel := context.WithTimeout(ctx, 30*time.Second)
+			discovered, discoverErr := backend.ProfileConfig(timed, *pinned, nil, false)
+			timedOut := timed.Err() != nil && ctx.Err() == nil
+			cancel()
+			if discoverErr != nil {
+				if timedOut {
+					return nil, false, fmt.Errorf("review profile %s did not become available within 30 seconds", core.RustDebugString(*pinned))
 				}
+				return nil, false, fmt.Errorf("review profile %s is unavailable: %s", core.RustDebugString(*pinned), strings.Join(core.ErrorChain(discoverErr), ": "))
 			}
-			if !found {
-				// Only the discovery's own deadline is a timeout; an error the
-				// backend answers within it is the profile being unavailable.
-				timed, cancel := context.WithTimeout(ctx, 30*time.Second)
-				discovered, discoverErr := backend.ProfileConfig(timed, *pinned, nil, false)
-				timedOut := timed.Err() != nil && ctx.Err() == nil
-				cancel()
-				if discoverErr != nil {
-					if timedOut {
-						return nil, false, fmt.Errorf("review profile %s did not become available within 30 seconds", core.RustDebugString(*pinned))
-					}
-					return nil, false, fmt.Errorf("review profile %s is unavailable: %s", core.RustDebugString(*pinned), strings.Join(core.ErrorChain(discoverErr), ": "))
-				}
-				available = []accounts.AvailableProfile{{ID: *pinned, Choices: discovered}}
-			}
+			available = []accounts.AvailableProfile{{ID: *pinned, Harness: pinnedHarness, Choices: discovered}}
 		} else {
-			var readyModels []core.SessionConfigChoice
+			ready, err := backend.ReviewerReadyCandidates(ctx, "", nil)
+			if err != nil {
+				return nil, false, err
+			}
+			usagePriced = accounts.UsagePricedProfiles(&ready)
+			profiles := make([]core.AutoconfigureProfileModels, 0, len(ready.Offered))
 			for _, candidate := range ready.Offered {
-				readyModels = append(readyModels, candidate.Choices.Models...)
+				profiles = append(profiles, core.AutoconfigureProfileModels{
+					Harness: candidate.Harness, Models: candidate.Choices.Models, UsagePriced: usagePriced[candidate.ProfileID],
+				})
 			}
 			candidates := ready
-			noEfforts := func(string) ([]core.SessionConfigChoice, bool) { return nil, false }
-			if _, ok := core.Autoconfigure(core.MergedModelOffers(readyModels), noEfforts); !ok {
+			noEfforts := func(core.HarnessKind, string) ([]core.SessionConfigChoice, bool) { return nil, false }
+			if _, ok := core.Autoconfigure(core.ModelOffers(profiles), noEfforts); !ok {
 				candidates, err = backend.ReviewerAutoconfigureCandidates(ctx)
 				if err != nil {
 					return nil, false, err
@@ -192,7 +195,7 @@ func configuredChoices(ctx context.Context, settings core.ReviewConfig, config *
 			}
 			unavailableProfiles = candidates.Unavailable
 			for _, candidate := range candidates.Offered {
-				available = append(available, accounts.AvailableProfile{ID: candidate.ProfileID, Choices: candidate.Choices})
+				available = append(available, accounts.AvailableProfile{ID: candidate.ProfileID, Harness: candidate.Harness, Choices: candidate.Choices})
 			}
 		}
 		if pinned != nil {

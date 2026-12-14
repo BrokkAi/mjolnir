@@ -68,7 +68,7 @@ function describe(error: unknown): string {
 }
 
 function choiceKey(value: JsonValue): string {
-  return JSON.stringify(value);
+  return JSON.stringify(normalized(value));
 }
 
 function normalized(value: JsonValue, top = false): JsonValue {

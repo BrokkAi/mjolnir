@@ -514,7 +514,7 @@ CREATE TABLE session_turn_selections (
                 session_id TEXT NOT NULL REFERENCES session_contexts(session_id),
                 command_id TEXT NOT NULL,
                 model TEXT,
-                effort TEXT, profile TEXT, category TEXT, started_at_ms INTEGER,
+                effort TEXT, profile TEXT, category TEXT, started_at_ms INTEGER, harness_kind TEXT, model_identity TEXT,
                 PRIMARY KEY(session_id, command_id)
             ) STRICT;
 

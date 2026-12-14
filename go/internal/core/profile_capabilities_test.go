@@ -321,18 +321,18 @@ func TestAliasEffortsUseProfileLaunchKeysAndExcludeStaleVersions(t *testing.T) {
 		}
 		config.Profiles[c.id] = profile
 	}
-	if got := DaemonCapabilitiesView(&snapshot, &config).ModelID("sonnet"); got != "claude-sonnet-5-5" {
+	if got := DaemonCapabilitiesView(&snapshot, &config).ModelID(nil, "sonnet"); got != "claude-sonnet-5-5" {
 		t.Fatalf("model id %q", got)
 	}
 	sonnet, high := "sonnet", "high"
-	options := DaemonCapabilitiesView(&snapshot, &config).Options(&sonnet)
+	options := DaemonCapabilitiesView(&snapshot, &config).Options(nil, &sonnet)
 	if options == nil {
 		t.Fatal("no options")
 	}
 	if err := options.Validate(&SubagentChoice{Model: "sonnet", Effort: &high}); err != nil {
 		t.Fatal(err)
 	}
-	if got := DaemonCapabilitiesView(&snapshot, &config).EffortBlockers("sonnet"); !slices.Equal(got, []DiscoveryBlocker{{Profile: "claude", Kind: DiscoveryBlockerEffortPending}}) {
+	if got := DaemonCapabilitiesView(&snapshot, &config).EffortBlockers(nil, "sonnet"); !slices.Equal(got, []DiscoveryBlocker{{Profile: "claude", Kind: DiscoveryBlockerEffortPending}}) {
 		t.Fatalf("blockers %+v", got)
 	}
 	setEnabled := func(id string, enabled bool) {
@@ -342,7 +342,7 @@ func TestAliasEffortsUseProfileLaunchKeysAndExcludeStaleVersions(t *testing.T) {
 	}
 	setEnabled("claude", false)
 	setEnabled("a-stale", false)
-	options = DaemonCapabilitiesView(&snapshot, &config).Options(&sonnet)
+	options = DaemonCapabilitiesView(&snapshot, &config).Options(nil, &sonnet)
 	if options == nil {
 		t.Fatal("no options")
 	}
@@ -355,14 +355,18 @@ func TestAliasEffortsUseProfileLaunchKeysAndExcludeStaleVersions(t *testing.T) {
 	setEnabled("a-stale", true)
 	setEnabled("gemini", false)
 	explicit := "claude-sonnet-5-5"
-	options = DaemonCapabilitiesView(&snapshot, &config).Options(&explicit)
+	options = DaemonCapabilitiesView(&snapshot, &config).Options(nil, &explicit)
 	if options == nil {
 		t.Fatal("no options")
 	}
 	if err := options.Validate(&SubagentChoice{Model: "claude-sonnet-5-5"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := ModelID(options.Models, "sonnet"); got != "claude-sonnet-5-5" {
+	var merged []SessionConfigChoice
+	for _, option := range options.Models {
+		merged = append(merged, option.SessionConfigChoice)
+	}
+	if got := ModelID(merged, "sonnet"); got != "claude-sonnet-5-5" {
 		t.Fatalf("merged model id %q", got)
 	}
 }
@@ -406,7 +410,7 @@ func TestDefaultsAndEligibilityChangeViewsWithoutChangingProfileIdentity(t *test
 		t.Fatal("discovery key changed")
 	}
 	a := "a"
-	if DaemonCapabilitiesView(&snapshot, &config).Options(&a) == nil {
+	if DaemonCapabilitiesView(&snapshot, &config).Options(nil, &a) == nil {
 		t.Fatal("no options")
 	}
 	profile = config.Profiles["parent"]
@@ -415,7 +419,7 @@ func TestDefaultsAndEligibilityChangeViewsWithoutChangingProfileIdentity(t *test
 	if config.ProfilesDiscoveryKey() == original {
 		t.Fatal("discovery key unchanged")
 	}
-	if DaemonCapabilitiesView(&snapshot, &config).Options(nil) != nil {
+	if DaemonCapabilitiesView(&snapshot, &config).Options(nil, nil) != nil {
 		t.Fatal("options for a changed profile")
 	}
 }
@@ -423,11 +427,11 @@ func TestDefaultsAndEligibilityChangeViewsWithoutChangingProfileIdentity(t *test
 func TestCompletedProfileRemainsUsableWhileAnotherProfileIsPending(t *testing.T) {
 	config, snapshot := profileCapabilitiesFixture()
 	config.Profiles["other"] = config.Profiles["parent"]
-	models := DaemonCapabilitiesView(&snapshot, &config).Options(nil)
+	models := DaemonCapabilitiesView(&snapshot, &config).Options(nil, nil)
 	if models == nil {
 		t.Fatal("no options")
 	}
-	if !slices.ContainsFunc(models.Models, func(choice SessionConfigChoice) bool { return choice.Value == "a" }) {
+	if !slices.ContainsFunc(models.Models, func(choice ModelOption) bool { return choice.Value == "a" }) {
 		t.Fatalf("models %+v", models.Models)
 	}
 	// The English sentence stays on the wire for older readers; the typed
@@ -436,7 +440,7 @@ func TestCompletedProfileRemainsUsableWhileAnotherProfileIsPending(t *testing.T)
 		t.Fatalf("unavailable %q, pending %q, failed %q", models.Unavailable, models.Pending, models.Failed)
 	}
 	a := "a"
-	efforts := DaemonCapabilitiesView(&snapshot, &config).Options(&a)
+	efforts := DaemonCapabilitiesView(&snapshot, &config).Options(nil, &a)
 	if efforts == nil || !slices.Equal(efforts.Pending, []string{"other"}) {
 		t.Fatalf("efforts %+v", efforts)
 	}
@@ -447,16 +451,16 @@ func TestCapabilityViewWaitsForItsCapturedKeys(t *testing.T) {
 	old := snapshot.Profiles[config.Profiles["grok1"].CapabilitiesKey("grok1")]
 	keys := map[string]string{"grok1": "daemon-captured-key"}
 	view := ProfileCapabilitiesView{Snapshot: &snapshot, Config: &config, Keys: keys}
-	if view.Options(nil) != nil {
+	if view.Options(nil, nil) != nil {
 		t.Fatal("unsynced catalog did not stay pending")
 	}
 	snapshot.Profiles["daemon-captured-key"] = old
-	if choices := view.Options(nil); choices == nil || len(choices.Models) == 0 {
+	if choices := view.Options(nil, nil); choices == nil || len(choices.Models) == 0 {
 		t.Fatal("catalog catch-up did not fill captured keys")
 	}
 	view.Keys = nil
 	snapshot.Profiles[""] = old
-	if view.Options(nil) != nil {
+	if view.Options(nil, nil) != nil {
 		t.Fatal("missing key must stay pending")
 	}
 
@@ -497,5 +501,57 @@ func TestOrphanedModelUsesBindsBothVersionsOfSameProfileID(t *testing.T) {
 	lost := OrphanedModelUses(beforeView, afterView)
 	if len(lost) != 1 || lost[0].Model != "grok-4.7" {
 		t.Fatalf("orphaned selection = %+v", lost)
+	}
+}
+
+func TestOptionsDistinguishAbsentHarnessFromPendingDiscovery(t *testing.T) {
+	config, snapshot := profileCapabilitiesFixture()
+	claude, codex := HarnessKindClaude, HarnessKindCodex
+	view := DaemonCapabilitiesView(&snapshot, &config)
+	if options := view.Options(&claude, nil); options == nil || len(options.Models) != 0 || len(options.Unavailable) != 0 {
+		t.Fatalf("absent harness options = %+v", options)
+	}
+	view.Keys = nil
+	if options := view.Options(&codex, nil); options != nil {
+		t.Fatalf("pending harness options = %+v", options)
+	}
+	if options := view.Options(&claude, nil); options == nil || len(options.Models) != 0 {
+		t.Fatalf("absent harness with missing keys = %+v", options)
+	}
+}
+
+func TestOrphanedModelUsesTreatsSameIDHarnessReplacementAsRemoval(t *testing.T) {
+	claude, antigravity := HarnessKindClaude, HarnessKindAntigravity
+	before := DefaultConfig()
+	before.Profiles = map[string]HarnessProfile{
+		"shared": NewHarnessProfile(HarnessKindClaude, "/profiles/shared"),
+	}
+	before.Subagents.Straightforward = []SubagentChoice{{Harness: &claude, Model: "opus"}}
+	snapshot := ProfileCapabilitiesSnapshot{Profiles: map[string]ProfileCapabilities{
+		before.Profiles["shared"].CapabilitiesKey("shared"): {
+			Choices: orphanReady(orphanModelChoice("opus")),
+			Efforts: map[string]CapabilityState[[]SessionConfigChoice]{},
+		},
+	}}
+	after := DeepClone(before)
+	replacement := NewHarnessProfile(antigravity, "/profiles/shared")
+	replacement.Models = []string{"opus"}
+	after.Profiles["shared"] = replacement
+	after.Profiles["pending"] = NewHarnessProfile(HarnessKindAntigravity, "/profiles/pending")
+	snapshot.Profiles[replacement.CapabilitiesKey("shared")] = ProfileCapabilities{
+		Choices: orphanReady(orphanModelChoice("opus")),
+		Efforts: map[string]CapabilityState[[]SessionConfigChoice]{},
+	}
+
+	lost := OrphanedModelUses(DaemonCapabilitiesView(&snapshot, &before), DaemonCapabilitiesView(&snapshot, &after))
+	if len(lost) != 1 {
+		t.Fatalf("lost = %+v", lost)
+	}
+	if !HarnessEqual(lost[0].Harness, &claude) || lost[0].Model != "opus" ||
+		!ValueEqual(lost[0].Profiles, []ProfileChange{{ID: "shared", Kind: ProfileChangeKindRemoved}}) {
+		t.Fatalf("lost = %+v", lost)
+	}
+	if got := lost[0].selection().English(); got != `"opus [Claude Code]"` {
+		t.Fatalf("selection = %q", got)
 	}
 }

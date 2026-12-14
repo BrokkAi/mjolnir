@@ -31,6 +31,7 @@ import {
   type SessionRow,
   type SubagentChoice,
   type SubagentOptions,
+  type SessionConfigChoice,
   type SubagentPolicy,
   type ViewerProfile,
   type ViewerTarget,
@@ -681,7 +682,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   useEffect(() => {
     setSubagentOptions(null);
     setSubagentOptionsError('');
-    if (delegationMode !== 'mjolnir' || !profileId) return undefined;
+    setSubagentOptionsLoading(false);
+    if (delegationMode !== 'mjolnir') return undefined;
     const controller = new AbortController();
     setSubagentOptionsLoading(true);
     getSubagentOptions(profileId, {}, controller.signal)
@@ -696,6 +698,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       });
     return () => controller.abort();
   }, [delegationMode, profileId]);
+
+  const straightforwardEfforts = useSubagentEfforts(profileId, delegationMode, straightforwardModel);
+  const subtleEfforts = useSubagentEfforts(profileId, delegationMode, subtleModel);
 
   const provider = autoProvider ?? ownEntry(providers, profileId);
   // The preference maps share a namespace with legacy profile IDs.
@@ -832,10 +837,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (delegationMode === 'native') return { mode: 'native' };
     if (delegationMode === 'none') return { mode: 'none' };
     const straightforward: SubagentChoice | undefined = straightforwardModel
-      ? { model: straightforwardModel, ...(straightforwardEffort ? { effort: straightforwardEffort } : {}) }
+      ? { ...JSON.parse(straightforwardModel), ...(straightforwardEffort ? { effort: straightforwardEffort } : {}) }
       : undefined;
     const subtle: SubagentChoice | undefined = subtleModel
-      ? { model: subtleModel, ...(subtleEffort ? { effort: subtleEffort } : {}) }
+      ? { ...JSON.parse(subtleModel), ...(subtleEffort ? { effort: subtleEffort } : {}) }
       : undefined;
     return {
       mode: 'mjolnir',
@@ -1414,7 +1419,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             <Field label={t('Sub-agent policy')}>
               <select
                 value={delegationMode}
-                onChange={event => setDelegationMode(event.target.value as DelegationMode)}
+                onChange={event => {
+                  setDelegationMode(event.target.value as DelegationMode);
+                  setStraightforwardModel(''); setStraightforwardEffort('');
+                  setSubtleModel(''); setSubtleEffort('');
+                }}
                 className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
               >
                 <option value="default">
@@ -1434,9 +1443,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                     {t('Loading delegation choices…')}
                   </p>
                 )}
-                {subagentOptionsError && (
+                {(subagentOptionsError || straightforwardEfforts.error || subtleEfforts.error) && (
                   <p className="text-xs text-danger" role="alert">
-                    {subagentOptionsError}
+                    {subagentOptionsError || straightforwardEfforts.error || subtleEfforts.error}
                   </p>
                 )}
                 <div className="grid gap-2 sm:grid-cols-2">
@@ -1444,24 +1453,26 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                     label={t('Straightforward model')}
                     value={straightforwardModel}
                     choices={subagentOptions?.models ?? []}
-                    onChange={setStraightforwardModel}
+                    model
+                    onChange={value => { setStraightforwardModel(value); setStraightforwardEffort(''); }}
                   />
                   <ChoiceSelect
                     label={t('Straightforward effort')}
                     value={straightforwardEffort}
-                    choices={subagentOptions?.efforts ?? []}
+                    choices={straightforwardEfforts.efforts}
                     onChange={setStraightforwardEffort}
                   />
                   <ChoiceSelect
                     label={t('Subtle model')}
                     value={subtleModel}
                     choices={subagentOptions?.models ?? []}
-                    onChange={setSubtleModel}
+                    model
+                    onChange={value => { setSubtleModel(value); setSubtleEffort(''); }}
                   />
                   <ChoiceSelect
                     label={t('Subtle effort')}
                     value={subtleEffort}
-                    choices={subagentOptions?.efforts ?? []}
+                    choices={subtleEfforts.efforts}
                     onChange={setSubtleEffort}
                   />
                 </div>
@@ -1672,10 +1683,12 @@ function ChoiceSelect({
   value,
   choices,
   onChange,
+  model = false,
 }: {
   label: string;
   value: string;
-  choices: { value: string; name: string }[];
+  choices: { value: string; name: string; harness?: string; harness_name?: string }[];
+  model?: boolean;
   onChange: (value: string) => void;
 }) {
   return (
@@ -1686,10 +1699,11 @@ function ChoiceSelect({
         onChange={event => onChange(event.target.value)}
         className="min-w-0 rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
       >
-        <option value="">{t('Profile default')}</option>
+        <option value="">{model ? t('Global default') : t('Default')}</option>
         {choices.map(choice => (
-          <option key={choice.value} value={choice.value}>
-            {choice.name || choice.value}
+          <option key={model ? JSON.stringify([choice.harness, choice.value]) : choice.value}
+            value={model ? JSON.stringify(choice.harness ? { harness: choice.harness, model: choice.value } : { model: choice.value }) : choice.value}>
+            {model ? `${choice.value}${choice.harness_name || choice.harness ? ` [${choice.harness_name || choice.harness}]` : ''}` : choice.name || choice.value}
           </option>
         ))}
       </select>
@@ -1697,3 +1711,20 @@ function ChoiceSelect({
   );
 }
 
+
+function useSubagentEfforts(profileId: string, mode: DelegationMode, selection: string): { efforts: SessionConfigChoice[]; error: string } {
+  const [result, setResult] = useState<{ key: string; efforts: SessionConfigChoice[]; error: string }>({ key: '', efforts: [], error: '' });
+  const key = JSON.stringify([profileId, mode, selection]);
+  useEffect(() => {
+    if (mode !== 'mjolnir' || !selection) return undefined;
+    const controller = new AbortController();
+    const choice = JSON.parse(selection) as { harness?: string; model: string };
+    getSubagentOptions(profileId, choice, controller.signal).then(options => {
+      if (!controller.signal.aborted) setResult({ key, efforts: options.efforts, error: '' });
+    }).catch(error => {
+      if (!controller.signal.aborted) setResult({ key, efforts: [], error: describe(error) });
+    });
+    return () => controller.abort();
+  }, [profileId, mode, selection, key]);
+  return result.key === key ? result : { efforts: [], error: '' };
+}

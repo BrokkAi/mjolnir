@@ -3330,7 +3330,7 @@ func TestOracleConfigurationIsIndependentAndRejectsAdaptiveEffort(t *testing.T) 
 	if err := decoded.UnmarshalJSON(encoded); err != nil {
 		t.Fatal(err)
 	}
-	if len(decoded.Subagents.Oracle) != 1 || !decoded.Subagents.Oracle[0].equal(config.Subagents.Oracle[0]) {
+	if len(decoded.Subagents.Oracle) != 1 || !decoded.Subagents.Oracle[0].Equal(config.Subagents.Oracle[0]) {
 		t.Fatal("the oracle survives JSON")
 	}
 	config.Subagents.Oracle[0].Effort = configTestPtr("adaptive")
@@ -3978,5 +3978,133 @@ func TestWindowsTargetNestedHarnessEnvironmentUsesTargetPaths(t *testing.T) {
 				t.Fatalf("%s %q: got %#v, want config %q and data %q", kind, tc.home, environment, tc.config, tc.data)
 			}
 		}
+	}
+}
+
+func TestSubagentCategoryValidationScopesQuotaPoolsByHarness(t *testing.T) {
+	choice := func(harness HarnessKind, model string) SubagentChoice {
+		if harness == "" {
+			return SubagentChoice{Model: model}
+		}
+		return SubagentChoice{Harness: &harness, Model: model}
+	}
+	for _, test := range []struct {
+		name    string
+		choices []SubagentChoice
+		valid   bool
+	}{
+		{name: "antigravity claude and gpt share a pool", choices: []SubagentChoice{
+			choice(HarnessKindAntigravity, "opus"), choice(HarnessKindAntigravity, "gpt-6"),
+		}},
+		{name: "antigravity gemini and claude are independent", valid: true, choices: []SubagentChoice{
+			choice(HarnessKindAntigravity, "gemini-4"), choice(HarnessKindAntigravity, "opus"),
+		}},
+		{name: "claude and antigravity opus are independent", valid: true, choices: []SubagentChoice{
+			choice(HarnessKindClaude, "opus"), choice(HarnessKindAntigravity, "claude-opus-5-5"),
+		}},
+		{name: "dsh and mcode deepseek are independent", valid: true, choices: []SubagentChoice{
+			choice(HarnessKindDsh, "deepseek-flash"), choice(HarnessKindMcode, "m:minimax:deepseek-flash:v:thinking"),
+		}},
+		{name: "unknown opencode routers stay unconstrained", valid: true, choices: []SubagentChoice{
+			choice(HarnessKindOpenCode, "openrouter/vendor/model-a"), choice(HarnessKindOpenCode, "openrouter/vendor/model-b"),
+		}},
+		{name: "unknown antigravity models stay unconstrained", valid: true, choices: []SubagentChoice{
+			choice(HarnessKindAntigravity, "opaque-a"), choice(HarnessKindAntigravity, "opaque-b"),
+		}},
+		{name: "same single-provider harness conflicts", choices: []SubagentChoice{
+			choice(HarnessKindClaude, "opus"), choice(HarnessKindClaude, "sonnet"),
+		}},
+		{name: "qualified then legacy same provider conflicts", choices: []SubagentChoice{
+			choice(HarnessKindClaude, "opus"), choice("", "sonnet"),
+		}},
+		{name: "legacy then qualified same provider conflicts", choices: []SubagentChoice{
+			choice("", "sonnet"), choice(HarnessKindClaude, "opus"),
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := DefaultConfig()
+			config.Subagents.Straightforward = test.choices
+			err := config.Validate()
+			if test.valid && err != nil {
+				t.Fatal(err)
+			}
+			if !test.valid && err == nil {
+				t.Fatal("conflicting choices were accepted")
+			}
+		})
+	}
+}
+
+func TestConfigVersion25UpgradesTo26OnSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	configTestWrite(t, path, "version = 25\n")
+	config := configTestLoad(t, path)
+	if config.Version != 26 || ConfigVersion != 26 {
+		t.Fatalf("loaded version = %d, schema = %d", config.Version, ConfigVersion)
+	}
+	configTestSave(t, config, path)
+	if saved := configTestReadFile(t, path); !strings.HasPrefix(saved, "version = 26") {
+		t.Fatal(saved)
+	}
+}
+
+func TestHarnessChoiceDecodingReportsTheVariantError(t *testing.T) {
+	for _, document := range []string{
+		`{"straightforward":{"model":"opus","harness":"bogus"}}`,
+		`{"straightforward":[{"model":"opus","harness":"bogus"}]}`,
+	} {
+		var config SubagentConfig
+		err := json.Unmarshal([]byte(document), &config)
+		if err == nil || !strings.Contains(err.Error(), "unknown variant `bogus`") {
+			t.Fatalf("error = %v", err)
+		}
+		if strings.Contains(err.Error(), "did not match any variant") {
+			t.Fatalf("underlying error was hidden: %v", err)
+		}
+	}
+	var config SubagentConfig
+	if err := json.Unmarshal([]byte(`{"straightforward":{"harness":"open-code","model":"router/model"}}`), &config); err != nil {
+		t.Fatal(err)
+	}
+	if len(config.Straightforward) != 1 || config.Straightforward[0].Harness == nil ||
+		*config.Straightforward[0].Harness != HarnessKindOpenCode {
+		t.Fatalf("choices = %+v", config.Straightforward)
+	}
+	for _, text := range []string{"open-code", "OPENCODE", "OpEn-CoDe"} {
+		if got, err := ParseHarnessFlag(text); err != nil || got != HarnessKindOpenCode {
+			t.Fatalf("ParseHarnessFlag(%q) = %q, %v", text, got, err)
+		}
+	}
+}
+
+func TestRoleAssignmentSnapshotsAndDiffsCarryHarness(t *testing.T) {
+	claude, antigravity := HarnessKindClaude, HarnessKindAntigravity
+	before := DefaultConfig()
+	before.Review.Reviewers = []SubagentChoice{{Harness: &claude, Model: "opus"}}
+	before.Review.BriefWriter = &BriefWriterConfig{Enabled: true, Harness: &claude, Model: "sonnet"}
+	oldSnapshot := RoleAssignmentSnapshotFromConfig(&before)
+	if oldSnapshot.BriefWriter == nil || !HarnessEqual(oldSnapshot.BriefWriter.Harness, &claude) {
+		t.Fatalf("brief writer = %+v", oldSnapshot.BriefWriter)
+	}
+	after := DeepClone(before)
+	after.Review.Reviewers[0].Harness = &antigravity
+	newSnapshot := RoleAssignmentSnapshotFromConfig(&after)
+	if oldSnapshot.Equal(newSnapshot) {
+		t.Fatal("harness-only role change was lost")
+	}
+	diff, changed := DiffRoleAssignments(&oldSnapshot, &newSnapshot)
+	if !changed || !strings.Contains(diff, "opus [Claude Code]") || !strings.Contains(diff, "opus [Antigravity]") {
+		t.Fatalf("diff = %q, %v", diff, changed)
+	}
+
+	before.Profiles["claude"] = NewHarnessProfile(HarnessKindClaude, "/profiles/claude")
+	before.Profiles["antigravity"] = NewHarnessProfile(HarnessKindAntigravity, "/profiles/antigravity")
+	before.Subagents.Straightforward = []SubagentChoice{
+		{Model: "shared"},
+		{Harness: &claude, Model: "opus"},
+		{Harness: &antigravity, Model: "gpt-6"},
+	}
+	if got := before.SelectedModels("claude"); !slices.Equal(got, []string{"opus", "shared", "sonnet"}) {
+		t.Fatalf("selected models = %v", got)
 	}
 }

@@ -16,7 +16,7 @@ type autoconfigureRow struct {
 	effort string
 }
 
-func autoconfigureNoEfforts(string) ([]SessionConfigChoice, bool) { return nil, false }
+func autoconfigureNoEfforts(HarnessKind, string) ([]SessionConfigChoice, bool) { return nil, false }
 
 // Hard-won: #1534: alias spellings hid shared capacity and could double-count a profile.
 func TestModelOffersCountEachProfileOncePerIdentityAcrossHarnessAliases(t *testing.T) {
@@ -30,27 +30,31 @@ func TestModelOffersCountEachProfileOncePerIdentityAcrossHarnessAliases(t *testi
 	}
 	claude := append(slices.Clone(recorded["claude"]), recorded["antigravity"][2])
 	offers := ModelOffers([]AutoconfigureProfileModels{
-		{Models: claude},
-		{Models: recorded["antigravity"]},
+		{Harness: HarnessKindClaude, Models: claude},
+		{Harness: HarnessKindAntigravity, Models: recorded["antigravity"]},
 	})
-	find := func(offers []AutoconfigureModelOffer, identity string) AutoconfigureModelOffer {
-		index := slices.IndexFunc(offers, func(offer AutoconfigureModelOffer) bool { return offer.Identity == identity })
+	find := func(offers []AutoconfigureModelOffer, harness HarnessKind, identity string) AutoconfigureModelOffer {
+		index := slices.IndexFunc(offers, func(offer AutoconfigureModelOffer) bool {
+			return offer.Harness == harness && offer.Identity == identity
+		})
 		if index < 0 {
-			t.Fatalf("no offer for %s", identity)
+			t.Fatalf("no offer for %s on %s", identity, harness)
 		}
 		return offers[index]
 	}
-	if sonnet := find(offers, "claude-sonnet-5-5"); sonnet.Profiles != 2 || sonnet.SubscriptionProfiles != 2 {
-		t.Fatalf("sonnet = %+v", sonnet)
+	for _, harness := range []HarnessKind{HarnessKindClaude, HarnessKindAntigravity} {
+		if sonnet := find(offers, harness, "claude-sonnet-5-5"); sonnet.Profiles != 1 || sonnet.SubscriptionProfiles != 1 {
+			t.Fatalf("sonnet on %s = %+v", harness, sonnet)
+		}
 	}
-	if got := find(offers, "claude-sonnet-5").Profiles; got != 1 {
+	if got := find(offers, HarnessKindClaude, "claude-sonnet-5").Profiles; got != 1 {
 		t.Fatalf("claude-sonnet-5 profiles = %d", got)
 	}
 	// An older, more widely offered alias must remain pinned to that version
 	// when Autoconfigure prefers its larger subscription pool.
 	stale := slices.Clone(recorded["claude"])
 	stale[1].Name = "Sonnet 5"
-	offers = ModelOffers([]AutoconfigureProfileModels{{Models: stale}, {Models: stale}, {Models: claude}})
+	offers = ModelOffers([]AutoconfigureProfileModels{{Harness: HarnessKindClaude, Models: stale}, {Harness: HarnessKindClaude, Models: stale}, {Harness: HarnessKindClaude, Models: claude}})
 	configured, ok := Autoconfigure(offers, autoconfigureNoEfforts)
 	if !ok || configured.Reviewers[0].Model != "claude-sonnet-5" {
 		t.Fatalf("configured = %+v, %v", configured, ok)
@@ -78,11 +82,11 @@ func autoconfigureModels(result Autoconfigured, ok bool) []autoconfigureRow {
 
 func TestKnownEmptySonnetEffortsUseHarnessDefaultButUnknownKeepsTableEffort(t *testing.T) {
 	models := autoconfigureChoices("claude-sonnet-4.5")
-	known, ok := Autoconfigure(MergedModelOffers(models), func(string) ([]SessionConfigChoice, bool) { return []SessionConfigChoice{}, true })
+	known, ok := Autoconfigure(MergedModelOffers(HarnessKindCodex, models), func(HarnessKind, string) ([]SessionConfigChoice, bool) { return []SessionConfigChoice{}, true })
 	if !ok {
 		t.Fatal("no answer for known efforts")
 	}
-	unknown, ok := Autoconfigure(MergedModelOffers(models), autoconfigureNoEfforts)
+	unknown, ok := Autoconfigure(MergedModelOffers(HarnessKindCodex, models), autoconfigureNoEfforts)
 	if !ok {
 		t.Fatal("no answer for unknown efforts")
 	}
@@ -100,7 +104,7 @@ func TestKnownEmptySonnetEffortsUseHarnessDefaultButUnknownKeepsTableEffort(t *t
 
 func TestKnownEffortsChooseNearestLowerThenLowestAndReportAdjustments(t *testing.T) {
 	models := autoconfigureChoices("gpt-6-terra", "gpt-6-sol")
-	configured, ok := Autoconfigure(MergedModelOffers(models), func(model string) ([]SessionConfigChoice, bool) {
+	configured, ok := Autoconfigure(MergedModelOffers(HarnessKindCodex, models), func(_ HarnessKind, model string) ([]SessionConfigChoice, bool) {
 		if len(model) >= 5 && model[len(model)-5:] == "terra" {
 			return autoconfigureChoices("low", "max"), true
 		}
@@ -179,7 +183,7 @@ func TestAutoconfigureUsesFirstMatchingRowAndNewestFamilyVersions(t *testing.T) 
 		},
 	}
 	for _, c := range cases {
-		got := autoconfigureModels(Autoconfigure(MergedModelOffers(autoconfigureChoices(c.ids...)), autoconfigureNoEfforts))
+		got := autoconfigureModels(Autoconfigure(MergedModelOffers(HarnessKindCodex, autoconfigureChoices(c.ids...)), autoconfigureNoEfforts))
 		if !reflect.DeepEqual(got, c.expected) {
 			t.Fatalf("%q: got %v, want %v", c.ids, got, c.expected)
 		}
@@ -195,7 +199,7 @@ type autoconfigureProfile struct {
 func autoconfigurePick(profiles ...autoconfigureProfile) []autoconfigureRow {
 	lists := make([]AutoconfigureProfileModels, 0, len(profiles))
 	for _, profile := range profiles {
-		lists = append(lists, AutoconfigureProfileModels{Models: autoconfigureChoices(profile.ids...), UsagePriced: profile.usagePriced})
+		lists = append(lists, AutoconfigureProfileModels{Harness: HarnessKindCodex, Models: autoconfigureChoices(profile.ids...), UsagePriced: profile.usagePriced})
 	}
 	return autoconfigureModels(Autoconfigure(ModelOffers(lists), autoconfigureNoEfforts))
 }
@@ -214,7 +218,7 @@ func autoconfigurePickNamed(profiles ...autoconfigureNamedProfile) []autoconfigu
 		for _, item := range profile.items {
 			models = append(models, SessionConfigChoice{Value: item[0], Name: item[1]})
 		}
-		lists = append(lists, AutoconfigureProfileModels{Models: models, UsagePriced: profile.usagePriced})
+		lists = append(lists, AutoconfigureProfileModels{Harness: HarnessKindCodex, Models: models, UsagePriced: profile.usagePriced})
 	}
 	return autoconfigureModels(Autoconfigure(ModelOffers(lists), autoconfigureNoEfforts))
 }
@@ -339,11 +343,53 @@ func TestFlagshipProBeatsFlashEvenWhenFlashIsSubscribedOrMoreOffered(t *testing.
 }
 
 func TestAValueListedTwiceByOneProfileCountsOnce(t *testing.T) {
-	offers := ModelOffers([]AutoconfigureProfileModels{{Models: autoconfigureChoices("a", "a")}})
+	offers := ModelOffers([]AutoconfigureProfileModels{{Harness: HarnessKindCodex, Models: autoconfigureChoices("a", "a")}})
 	if len(offers) != 1 {
 		t.Fatalf("offers = %+v", offers)
 	}
 	if offers[0].Profiles != 1 || offers[0].SubscriptionProfiles != 1 {
 		t.Fatalf("offer = %+v", offers[0])
+	}
+}
+
+func TestAutoconfigureSeparatesHarnessesAndEmitsConcretePins(t *testing.T) {
+	profiles := []AutoconfigureProfileModels{
+		{Harness: HarnessKindClaude, Models: []SessionConfigChoice{{Value: "opus", Name: "Claude Opus 5.5"}}},
+		{Harness: HarnessKindAntigravity, Models: []SessionConfigChoice{{Value: "claude-opus-5-5", Name: "Claude Opus 5.5"}}},
+	}
+	offers := ModelOffers(profiles)
+	if len(offers) != 2 {
+		t.Fatalf("offers = %+v", offers)
+	}
+	for _, offer := range offers {
+		if offer.Identity != "claude-opus-5-5" || offer.Profiles != 1 {
+			t.Fatalf("offer = %+v", offer)
+		}
+	}
+	configured, ok := Autoconfigure(offers, func(harness HarnessKind, _ string) ([]SessionConfigChoice, bool) {
+		if harness != HarnessKindClaude {
+			t.Fatalf("effort lookup crossed to %s", harness)
+		}
+		return autoconfigureChoices("high"), true
+	})
+	if !ok || len(configured.Reviewers) != 2 {
+		t.Fatalf("configured = %+v, %v", configured, ok)
+	}
+	for _, choice := range configured.Reviewers {
+		if choice.Harness == nil || *choice.Harness != HarnessKindClaude || choice.Model != "opus" {
+			t.Fatalf("choice = %+v", choice)
+		}
+	}
+}
+
+func TestOffersDraftedFamilyChecksCompetingHarnessInOwnCatalog(t *testing.T) {
+	claude := HarnessKindClaude
+	profiles := []AutoconfigureProfileModels{
+		{Harness: HarnessKindClaude, Models: []SessionConfigChoice{{Value: "opus", Name: "Claude Opus 5.5"}}},
+		{Harness: HarnessKindAntigravity, Models: []SessionConfigChoice{{Value: "claude-opus-5-5", Name: "Claude Opus 5.5"}}},
+	}
+	drafted := []SubagentChoice{{Harness: &claude, Model: "opus"}}
+	if !OffersDraftedFamily(profiles[1], profiles, drafted) {
+		t.Fatal("Antigravity's billing-uncertain Opus offer was not detected")
 	}
 }

@@ -158,6 +158,9 @@ func TestADrivePathKeepsItsRootAndReadsBothSeparators(t *testing.T) {
 		{`D:\`, "", false, "", false},
 		{`D:\x`, `D:\`, true, "x", true},
 		{"D://", "", false, "", false},
+		{`\\server\share`, "", false, "share", true},
+		{`\\server\share\`, "", false, "share", true},
+		{`\\server\share\checkout`, `\\server\share`, true, "checkout", true},
 		{"/srv/repo/.git", "/srv/repo", true, ".git", true},
 	} {
 		parent, hasParent := ProjectParent(r.path)

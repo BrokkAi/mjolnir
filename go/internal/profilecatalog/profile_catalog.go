@@ -869,7 +869,7 @@ func (c *ProfileCatalog) upgradeLegacyReview(ctx context.Context, attempt int) e
 			slog.Warn("profile discovery failed during legacy review upgrade", "profile_id", id, "error", result.err.Error())
 			omitted = append(omitted, id)
 		default:
-			available = append(available, accounts.AvailableProfile{ID: id, Choices: result.choices})
+			available = append(available, accounts.AvailableProfile{ID: id, Harness: discoveryConfig.Profiles[id].Kind, Choices: result.choices})
 		}
 	}
 	pinnedAvailable := legacy.Profile != nil && slices.ContainsFunc(available, func(profile accounts.AvailableProfile) bool {
@@ -2141,7 +2141,7 @@ func (c *ProfileCatalog) ReadyCandidates(model string) ([]ProfileCandidate, erro
 	}
 	snapshot := c.Snapshot()
 	published := snapshot.Get()
-	identity := core.DaemonCapabilitiesView(published, &config).ModelID(model)
+	identity := core.DaemonCapabilitiesView(published, &config).ModelID(nil, model)
 	candidates := []ProfileCandidate{}
 	for id, profile := range config.EnabledProfiles() {
 		capabilities, ok := published.Profiles[profile.CapabilitiesKey(id)]
@@ -2245,10 +2245,9 @@ func (c *ProfileCatalog) Capabilities(ctx context.Context, profiles []string) ([
 	return capabilities, nil
 }
 
-// AdmissionOptions is the sub-agent options for each of models (a set),
-// read from the warm owners. On failure the error is that of the first
-// failing model in sorted order.
-func (c *ProfileCatalog) AdmissionOptions(ctx context.Context, config *core.Config, parent string, models map[string]bool) (map[string]core.SubagentOptions, error) {
+// AdmissionOptions reads each selection from the warm owners. Profiles for
+// unrequested harnesses are filtered out before their default probes start.
+func (c *ProfileCatalog) AdmissionOptions(ctx context.Context, config *core.Config, parent string, models map[ModelSelectionKey]bool) (map[ModelSelectionKey]core.SubagentOptions, error) {
 	if _, err := config.NamedProfile(parent); err != nil {
 		return nil, err
 	}
@@ -2256,9 +2255,20 @@ func (c *ProfileCatalog) AdmissionOptions(ctx context.Context, config *core.Conf
 		choices core.ProfileConfig
 		err     error
 	}
+	wildcard := false
+	harnesses := map[core.HarnessKind]bool{}
+	for selection := range models {
+		if selection.Harness == "" {
+			wildcard = true
+		} else {
+			harnesses[selection.Harness] = true
+		}
+	}
 	ids := []string{}
-	for id := range config.EnabledProfiles() {
-		ids = append(ids, id)
+	for id, profile := range config.EnabledProfiles() {
+		if wildcard || harnesses[profile.Kind] {
+			ids = append(ids, id)
+		}
 	}
 	reads := make([]read, len(ids))
 	var waiting sync.WaitGroup
@@ -2273,15 +2283,17 @@ func (c *ProfileCatalog) AdmissionOptions(ctx context.Context, config *core.Conf
 	for index, id := range ids {
 		defaults[id] = reads[index]
 	}
-	sorted := slices.Sorted(maps.Keys(models))
+	sorted := slices.SortedFunc(maps.Keys(models), func(left, right ModelSelectionKey) int {
+		return cmp.Or(cmp.Compare(left.Harness, right.Harness), cmp.Compare(left.Model, right.Model))
+	})
 	type admitted struct {
 		options core.SubagentOptions
 		err     error
 	}
 	results := make([]admitted, len(sorted))
-	for index, model := range sorted {
+	for index, selection := range sorted {
 		waiting.Go(func() {
-			options, err := SubagentOptionsWith(ctx, config, parent, &model,
+			options, err := SubagentOptionsWith(ctx, config, parent, selection,
 				func(ctx context.Context, id string, selected *string) (core.ProfileConfig, error) {
 					if selected == nil {
 						result := defaults[id]
@@ -2296,18 +2308,18 @@ func (c *ProfileCatalog) AdmissionOptions(ctx context.Context, config *core.Conf
 		})
 	}
 	waiting.Wait()
-	options := make(map[string]core.SubagentOptions, len(sorted))
-	for index, model := range sorted {
+	options := make(map[ModelSelectionKey]core.SubagentOptions, len(sorted))
+	for index, selection := range sorted {
 		if results[index].err != nil {
 			return nil, results[index].err
 		}
-		options[model] = results[index].options
+		options[selection] = results[index].options
 	}
 	return options, nil
 }
 
-func (c *ProfileCatalog) OptionsFor(ctx context.Context, config *core.Config, parent string, model *string) (core.SubagentOptions, error) {
-	return SubagentOptionsWith(ctx, config, parent, model, func(ctx context.Context, id string, model *string) (core.ProfileConfig, error) {
+func (c *ProfileCatalog) OptionsFor(ctx context.Context, config *core.Config, parent string, selection ModelSelectionKey) (core.SubagentOptions, error) {
+	return SubagentOptionsWith(ctx, config, parent, selection, func(ctx context.Context, id string, model *string) (core.ProfileConfig, error) {
 		return c.fetch(ctx, config, id, model)
 	})
 }

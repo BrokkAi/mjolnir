@@ -77,13 +77,26 @@ func discoveryFailure(ctx context.Context, context string, err error) *ApiFailur
 // Extractors: Path<String>, Query<ProfileConfigQuery>.
 func subagentOptions(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	profileID := r.PathValue("profile_id")
-	query, err := ExtractQuery[profileConfigQuery](r, true)
+	query, err := ExtractQuery[subagentOptionsQuery](r, true)
 	if err != nil {
 		return nil, err
 	}
+	selection := profilecatalog.ModelSelectionKey{}
+	if query.Harness != nil {
+		harness, err := core.ParseHarnessFlag(*query.Harness)
+		if err != nil {
+			return nil, ApiFailureBadRequest(err.Error())
+		}
+		selection.Harness = harness
+	}
+	if query.Model != nil {
+		selection.Model = *query.Model
+	}
 	snapshot := state.snapshotRx.Borrow()
-	if err := requireNamedProfile(&snapshot, profileID); err != nil {
-		return nil, err
+	if profileID != "" {
+		if err := requireNamedProfile(&snapshot, profileID); err != nil {
+			return nil, err
+		}
 	}
 	config, err := core.ConfigLoad()
 	if err != nil {
@@ -93,7 +106,7 @@ func subagentOptions(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	options, err := profilecatalog.SubagentOptionsWith(ctx, &config, profileID, query.Model,
+	options, err := profilecatalog.SubagentOptionsWith(ctx, &config, profileID, selection,
 		func(ctx context.Context, id string, model *string) (core.ProfileConfig, error) {
 			return backend.ProfileConfig(ctx, id, model, false)
 		})

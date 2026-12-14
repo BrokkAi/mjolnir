@@ -912,33 +912,63 @@ func IsWindowsTargetUnsupported(err error) bool {
 	return errors.As(err, &unsupported)
 }
 
-// EnsureSupportedOnWindowsTarget refuses operation for a session that runs on
-// a Windows host, or for a move or resume toward one (destination), before
-// anything is mutated or probed. A Windows worker cannot yet checkpoint,
-// suspend, resume or move, and their POSIX commands would only fail later.
+// EnsureSupportedOnWindowsTarget decides whether an operation is supported on
+// the recorded placement and requested destination before target work.
 func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destination *string, operation string) error {
-	sourceIsWindows := false
-	if session := c.State.Sessions.GetShared(sessionID); session != nil {
+	session := c.State.Sessions.GetShared(sessionID)
+	sourceWindows, sourceKnown := false, false
+	if session != nil {
 		if session.TargetRuntime != nil {
-			sourceIsWindows = session.TargetRuntime.HostOS().IsWindows()
-		}
-		if session.Target != nil {
-			// Unknown target access is not evidence of Windows. Operations
-			// that need the source resolve it in their own path.
+			sourceWindows, sourceKnown = session.TargetRuntime.HostOS().IsWindows(), true
+		} else if session.Target != nil {
 			if backend, err := targets.BackendLocator(session.Target, session, &c.Config); err == nil {
-				sourceIsWindows = sourceIsWindows || backend.HostOS().IsWindows()
+				sourceWindows, sourceKnown = backend.HostOS().IsWindows(), true
 			}
 		}
 	}
-	destinationIsWindows := false
-	if destination != nil {
-		if template, ok := c.Config.Targets[*destination]; ok {
-			destinationIsWindows = template.HostOS().IsWindows()
+	destinationWindows := sourceWindows
+	var target core.TargetTemplate
+	if destination != nil && *destination != "" {
+		if selected, ok := c.Config.Targets[*destination]; ok {
+			target = selected
+			destinationWindows = selected.HostOS().IsWindows()
 		}
 	}
-	if sourceIsWindows || destinationIsWindows {
-		// The person asked for it, so they are told why it cannot run.
-		return windowsTargetUnsupported{core.RefusalUnusablef("%s is not yet supported on Windows targets", operation)}
+	if operation == "move" && (sourceWindows || destinationWindows) {
+		return windowsTargetUnsupported{core.RefusalPreconditionf("Move is not yet supported on Windows targets")}
+	}
+	if operation == "resume" && (sourceKnown && sourceWindows != destinationWindows || !sourceKnown && destinationWindows) {
+		return windowsTargetUnsupported{core.RefusalPreconditionf("Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.")}
+	}
+	if sourceWindows && c.State.Subagents.ContainsKey(sessionID) {
+		if owns, known := c.State.OwnsEnvironment(sessionID); known && owns {
+			return windowsTargetUnsupported{core.RefusalPreconditionf("Orchestrators with their own placement are not yet supported on Windows targets (#1791)")}
+		}
+	}
+	if operation == "resume" && sourceWindows && session != nil && target != nil {
+		same := destination != nil && *destination == session.TargetTemplateID
+		connectionChanged := false
+		if session.TargetRuntime != nil {
+			switch connection := session.TargetRuntime.Connection.(type) {
+			case core.TargetConnectionSsh:
+				if ssh := target.SSHConnection(); ssh != nil {
+					same = core.SameSshConnection(connection.SSH, *ssh)
+					connectionChanged = !same
+				} else {
+					same = false
+				}
+			case core.TargetConnectionLocal:
+				_, same = target.(core.TargetTemplateLocalBare)
+			default:
+				same = false
+			}
+		}
+		if connectionChanged {
+			return windowsTargetUnsupported{core.RefusalPreconditionf("The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session")}
+		}
+		if !same {
+			return windowsTargetUnsupported{core.RefusalPreconditionf("Resuming a Windows session on another target is not yet supported; resume on its original target")}
+		}
 	}
 	return nil
 }
