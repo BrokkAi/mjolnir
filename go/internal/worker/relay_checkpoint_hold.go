@@ -47,6 +47,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -309,6 +310,25 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 	if r.snapshot.ActivePrompt != nil {
 		activeID := r.snapshot.ActivePrompt.CommandID
 		fields.ActivePromptID = &activeID
+		// When the active turn at capture is a mailbox wake, its mail lives in
+		// the wake dispatch rather than MailboxPromptContexts and its event keys
+		// are already in DeliveredEventKeys. Carry the rendered wake mail under
+		// PromptContexts[activeID] so restore prepends it to PendingPromptContext
+		// alongside any other claimed mail for the interrupted active turn.
+		if core.CarriesMailboxWake(activeID) {
+			if dispatch, ok := r.snapshot.Dispatches[activeID]; ok {
+				if wakeText := activeMailboxWakeText(dispatch.Command); wakeText != "" {
+					if fields.Mailbox.Mailbox.PromptContexts == nil {
+						fields.Mailbox.Mailbox.PromptContexts = map[string]string{}
+					}
+					if existing, ok := fields.Mailbox.Mailbox.PromptContexts[activeID]; ok && strings.TrimSpace(existing) != "" {
+						fields.Mailbox.Mailbox.PromptContexts[activeID] = wakeText + "\n\n" + existing
+					} else {
+						fields.Mailbox.Mailbox.PromptContexts[activeID] = wakeText
+					}
+				}
+			}
+		}
 	}
 	if evidence := r.snapshot.NativeUseEvidence; evidence != nil {
 		copied := *evidence
@@ -319,6 +339,20 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 		fields.PendingPromptContext = &text
 	}
 	return fields, nil
+}
+
+func activeMailboxWakeText(command core.RelayCommand) string {
+	blocks, ok := core.RelayCommandPromptBlocks(command)
+	if !ok {
+		return ""
+	}
+	parts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		if block.Text != nil && strings.TrimSpace(block.Text.Text) != "" {
+			parts = append(parts, block.Text.Text)
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // checkpointMailboxText is the serialized CheckpointMailboxRead for one

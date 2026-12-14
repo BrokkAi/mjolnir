@@ -5,12 +5,15 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -213,6 +216,9 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	droppedWakes := restoreQueue(&canonical.QueuedPrompts, fields.Mailbox.WakePrompts)
 	seedMailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
 	reconcileMirrorMailbox(&seedMailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, activeToSettle)
+	if fields.QueuedPrompts != nil {
+		dedupeMirrorReplayQueuedPrompts(&projection, canonical.QueuedPrompts, &seedMailbox)
+	}
 	droppedMailboxKeys := []string{}
 	if len(droppedWakes) != 0 {
 		deliveries, err := store.ProjectedMailboxDeliveries(sessionID)
@@ -416,4 +422,205 @@ func reconcileMirrorMailbox(mailbox *core.CanonicalMailbox, pendingContext **str
 	pruneStringMap(&mailbox.QuotaInput.FrozenPromptContexts)
 	pruneBlockMap(&mailbox.QuotaInput.Claimed)
 	pruneBlockMap(&mailbox.QuotaInput.Steered)
+}
+
+// dedupeMirrorReplayQueuedPrompts gives any queued prompt restored from S whose
+// command ID already appears in SQLite's monotonic transcript through F a
+// deterministic, collision-free command ID so replaying it on the restored
+// worker never collides with immutable transcript item identity fields in
+// upsertTranscriptItem. Per-command mailbox entries move with the renamed ID.
+func dedupeMirrorReplayQueuedPrompts(projection *core.MaterializedSession, queuedPrompts []core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox) {
+	if len(queuedPrompts) == 0 || projection == nil {
+		return
+	}
+	used := projectionUsedCommandIDs(projection)
+	if len(used) == 0 {
+		return
+	}
+	reserved := maps.Clone(used)
+	for i := range queuedPrompts {
+		reserved[queuedPrompts[i].CommandID] = struct{}{}
+	}
+	renames := map[string]string{}
+	for i := range queuedPrompts {
+		if queuedPrompts[i].Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
+			continue
+		}
+		oldID := queuedPrompts[i].CommandID
+		if _, collides := used[oldID]; !collides {
+			continue
+		}
+		newID := mintMirrorReplayCommandID(oldID, reserved)
+		queuedPrompts[i].CommandID = newID
+		renames[oldID] = newID
+	}
+	rekeyMirrorMailboxCommands(mailbox, renames)
+}
+
+func projectionUsedCommandIDs(projection *core.MaterializedSession) map[string]struct{} {
+	used := map[string]struct{}{}
+	prefixes := []string{
+		"user:",
+		core.HarnessTurnItemPrefix,
+		core.ContextBoundaryPrefix,
+		core.ClearContextQueuedItemPrefix,
+		core.UserShellItemPrefix,
+		core.TurnInterruptedItemPrefix,
+		core.WorkInterruptedItemPrefix,
+	}
+	for _, item := range projection.Transcript {
+		for _, prefix := range prefixes {
+			if id, ok := strings.CutPrefix(item.StableID, prefix); ok && id != "" {
+				used[id] = struct{}{}
+				break
+			}
+		}
+	}
+	if projection.ActiveTurn != nil {
+		if projection.ActiveTurn.CommandID != "" {
+			used[projection.ActiveTurn.CommandID] = struct{}{}
+		}
+		if projection.ActiveTurn.SteeredInto != nil && *projection.ActiveTurn.SteeredInto != "" {
+			used[*projection.ActiveTurn.SteeredInto] = struct{}{}
+		}
+	}
+	if projection.LastTurnOutcome != nil && projection.LastTurnOutcome.CommandID != "" {
+		used[projection.LastTurnOutcome.CommandID] = struct{}{}
+	}
+	return used
+}
+
+func mintMirrorReplayCommandID(oldID string, reserved map[string]struct{}) string {
+	producer, generated := core.GeneratedPromptOf(oldID)
+	useRestartEnvelope := core.IsRestartContinuation(oldID) ||
+		(generated && (producer.IsRetry() || producer == core.GeneratedPromptQuotaRetry))
+	if useRestartEnvelope {
+		candidate := oldID
+		for {
+			candidate = core.RestartContinuationID(candidate)
+			if _, taken := reserved[candidate]; !taken {
+				reserved[candidate] = struct{}{}
+				return candidate
+			}
+		}
+	}
+	for attempt := 1; ; attempt++ {
+		suffix := fmt.Sprintf("-replay-%d", attempt)
+		var candidate string
+		if len(oldID)+len(suffix) <= 128 {
+			candidate = oldID + suffix
+		} else {
+			sum := sha256.Sum256([]byte(oldID))
+			tag := "-" + hex.EncodeToString(sum[:6]) + suffix
+			keep := 128 - len(tag)
+			candidate = oldID[:keep] + tag
+		}
+		if _, taken := reserved[candidate]; !taken {
+			reserved[candidate] = struct{}{}
+			return candidate
+		}
+	}
+}
+
+func isMirrorReplayAlias(candidate, original string) bool {
+	if candidate == original {
+		return true
+	}
+	if core.IsRestartContinuation(candidate) && core.CarriedCommand(candidate) == core.CarriedCommand(original) {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(candidate, original+"-replay-"); ok {
+		return isPositiveReplayDecimal(rest)
+	}
+	sum := sha256.Sum256([]byte(original))
+	marker := "-" + hex.EncodeToString(sum[:6]) + "-replay-"
+	if idx := strings.LastIndex(candidate, marker); idx > 0 && idx < len(original) && len(candidate) == 128 && candidate[:idx] == original[:idx] {
+		return isPositiveReplayDecimal(candidate[idx+len(marker):])
+	}
+	return false
+}
+
+func isPositiveReplayDecimal(text string) bool {
+	if text == "" || text[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] < '0' || text[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func adoptConfirmedMirrorReplayIDs(accepted *core.MovePreparation, queued []core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox) bool {
+	if accepted == nil || len(accepted.QueuedCommands) != len(queued) {
+		return false
+	}
+	seen := make(map[string]struct{}, len(queued))
+	for i := range queued {
+		acceptedID := accepted.QueuedCommands[i].CommandID
+		if acceptedID == "" {
+			return false
+		}
+		if queued[i].Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
+			if acceptedID != queued[i].CommandID {
+				return false
+			}
+		} else if !core.ValidCommandID(acceptedID) || !isMirrorReplayAlias(acceptedID, queued[i].CommandID) {
+			return false
+		}
+		if _, duplicate := seen[acceptedID]; duplicate {
+			return false
+		}
+		seen[acceptedID] = struct{}{}
+	}
+	renames := map[string]string{}
+	for i := range queued {
+		oldID := queued[i].CommandID
+		acceptedID := accepted.QueuedCommands[i].CommandID
+		if oldID != acceptedID {
+			queued[i].CommandID = acceptedID
+			renames[oldID] = acceptedID
+		}
+	}
+	rekeyMirrorMailboxCommands(mailbox, renames)
+	return true
+}
+
+func rekeyMirrorMailboxCommands(mailbox *core.CanonicalMailbox, renames map[string]string) {
+	if mailbox == nil || len(renames) == 0 {
+		return
+	}
+	rekeyStrings := func(values *map[string]string) {
+		if len(*values) == 0 {
+			return
+		}
+		updated := make(map[string]string, len(*values))
+		for id, value := range *values {
+			if next, ok := renames[id]; ok {
+				updated[next] = value
+			} else {
+				updated[id] = value
+			}
+		}
+		*values = updated
+	}
+	rekeyBlocks := func(values *map[string][]json.RawMessage) {
+		if len(*values) == 0 {
+			return
+		}
+		updated := make(map[string][]json.RawMessage, len(*values))
+		for id, value := range *values {
+			if next, ok := renames[id]; ok {
+				updated[next] = value
+			} else {
+				updated[id] = value
+			}
+		}
+		*values = updated
+	}
+	rekeyStrings(&mailbox.PromptContexts)
+	rekeyStrings(&mailbox.QuotaInput.FrozenPromptContexts)
+	rekeyBlocks(&mailbox.QuotaInput.Claimed)
+	rekeyBlocks(&mailbox.QuotaInput.Steered)
 }

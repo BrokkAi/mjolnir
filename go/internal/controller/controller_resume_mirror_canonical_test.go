@@ -676,6 +676,11 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				Mailbox: core.CanonicalMailbox{
 					DeliveredEventKeys: map[string]uint64{beforeS.Key: sOrdinal},
 					PromptContexts:     map[string]string{"queued-at-s": "mail-for-s"},
+					QuotaInput: core.CanonicalQuotaInput{
+						Claimed:              map[string][]json.RawMessage{"queued-at-s": {rawBlock("claimed-for-s")}},
+						Steered:              map[string][]json.RawMessage{"queued-at-s": {rawBlock("steered-for-s")}},
+						FrozenPromptContexts: map[string]string{"queued-at-s": "frozen-for-s"},
+					},
 				},
 				WakePrompts: map[string][]json.RawMessage{},
 			},
@@ -687,11 +692,16 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
 		requireNoError(t, err)
 		requireNoError(t, seed.Validate())
-		if len(result.Canonical.QueuedPrompts) != 1 || result.Canonical.QueuedPrompts[0].CommandID != "queued-at-s" {
-			t.Fatalf("QueuedPrompts = %+v, want only queued-at-s", result.Canonical.QueuedPrompts)
+		const wantReplayedID = "queued-at-s-replay-1"
+		if len(result.Canonical.QueuedPrompts) != 1 || result.Canonical.QueuedPrompts[0].CommandID != wantReplayedID {
+			t.Fatalf("QueuedPrompts = %+v, want re-keyed %q", result.Canonical.QueuedPrompts, wantReplayedID)
 		}
-		if result.Canonical.Mailbox == nil || result.Canonical.Mailbox.PromptContexts["queued-at-s"] != "mail-for-s" {
-			t.Fatalf("Mailbox = %+v, want PromptContexts[queued-at-s]", result.Canonical.Mailbox)
+		if result.Canonical.Mailbox == nil ||
+			result.Canonical.Mailbox.PromptContexts[wantReplayedID] != "mail-for-s" ||
+			result.Canonical.Mailbox.QuotaInput.FrozenPromptContexts[wantReplayedID] != "frozen-for-s" ||
+			len(result.Canonical.Mailbox.QuotaInput.Claimed[wantReplayedID]) != 1 ||
+			len(result.Canonical.Mailbox.QuotaInput.Steered[wantReplayedID]) != 1 {
+			t.Fatalf("Mailbox = %+v, want re-keyed entries under %q", result.Canonical.Mailbox, wantReplayedID)
 		}
 
 		mirrorCut := struct {
@@ -700,10 +710,28 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		}{V0: result.SeedMailbox, V1: fields.Ordinal}
 		requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &result.Canonical, nil, false, false, &mirrorCut))
 
-		reloaded, err := store.LoadMaterializedSession(id)
+		reloaded, generation, err := store.LoadMaterializedSessionWithGeneration(id)
 		requireNoError(t, err)
-		if len(reloaded.QueuedPrompts) != 1 || reloaded.QueuedPrompts[0].CommandID != "queued-at-s" {
-			t.Fatalf("SQLite QueuedPrompts after restore = %+v, want only queued-at-s", reloaded.QueuedPrompts)
+		if len(reloaded.QueuedPrompts) != 1 || reloaded.QueuedPrompts[0].CommandID != wantReplayedID {
+			t.Fatalf("SQLite QueuedPrompts after restore = %+v, want %q", reloaded.QueuedPrompts, wantReplayedID)
+		}
+		// Projecting CommandStarted for the replayed prompt on the restored
+		// worker must succeed without colliding with user:queued-at-s in SQLite.
+		replayStart := core.RelayEvent{
+			Format:       core.RelayEventFormatV2,
+			Ordinal:      reloaded.AppliedEventOrdinal + 1,
+			RecordedAtMs: 500,
+			Observation:  core.RelayObservationCommandStarted{CommandID: wantReplayedID, StartedAtMs: 500},
+		}
+		replayDigest, err := core.RelayEventDigest(&replayStart)
+		requireNoError(t, err)
+		replayStart.Digest = replayDigest
+		projectedReplay, err := transcript.ProjectRelayEvent(reloaded, &replayStart)
+		requireNoError(t, err)
+		replayOutcome, err := store.ApplyProjectionEvent(id, generation, replayStart.Ordinal, reloaded.AppliedEventDigest, replayStart.Digest, &projectedReplay.Mutation)
+		requireNoError(t, err)
+		if replayOutcome != core.ProjectionApplyOutcomeApplied {
+			t.Fatalf("replay CommandStarted outcome = %v, want Applied", replayOutcome)
 		}
 		afterState, err := store.MailboxDeliveryStateOf(id, afterS.Key)
 		requireNoError(t, err)
@@ -714,6 +742,119 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		requireNoError(t, err)
 		if beforeState != (store.MailboxDeliveryStateAccepted{Value: sOrdinal}) {
 			t.Fatalf("pre-S mail state = %#v, want Accepted(%d)", beforeState, sOrdinal)
+		}
+
+		// 4a-wake: queued mailbox wake at S that started in (S, F] (producing
+		// harness-turn:<id>) must receive a distinct valid mailbox-wake ID that
+		// projects cleanly without colliding in upsertTranscriptItem.
+		{
+			const idWake = "start-at-s-wake-replay-distinct-id"
+			sessionWake := store.CheckpointTestSession(idWake)
+			stateWake := core.NewStateState()
+			stateWake.Sessions.Insert(idWake, sessionWake)
+			requireNoError(t, store.SaveState(&stateWake))
+
+			wakeID := core.GeneratedPromptMailboxWake.CommandID("01234567")
+			projWake := core.MaterializedSessionEmpty(idWake)
+			mirrorCanonicalApply(t, &projWake, core.RelayObservationCommandQueued{
+				CommandID:   wakeID,
+				Command:     core.RelayCommandMailboxWake{Events: []core.MailboxEvent{beforeS}},
+				CreatedAtMs: 100,
+			})
+			sWakeOrdinal := projWake.AppliedEventOrdinal
+			mirrorCanonicalApply(t, &projWake, core.RelayObservationCommandStarted{CommandID: wakeID, StartedAtMs: 150})
+			mirrorCanonicalApply(t, &projWake, core.RelayObservationCommandCompleted{
+				CommandID: wakeID,
+				Outcome:   core.RelayCommandOutcomePrompt{StopReason: string(acpschema.StopReasonEndTurn)},
+			})
+			requireNoError(t, store.SaveMaterializedSession(&projWake))
+
+			sWakeQueue := []core.CanonicalQueuedPrompt{{
+				CommandID:  wakeID,
+				Kind:       core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+				Content:    []json.RawMessage{},
+				QueuedAtMs: 100,
+			}}
+			fieldsWake := core.SyncWorkerFields{
+				Ordinal:       sWakeOrdinal,
+				QueuedPrompts: &sWakeQueue,
+				Mailbox: core.CheckpointMailboxRead{
+					Mailbox:     core.CanonicalMailbox{},
+					WakePrompts: map[string][]json.RawMessage{wakeID: {rawBlock("wake-body")}},
+				},
+			}
+			resWake, err := prepareMirrorCanonicalWithFields(idWake, fieldsWake)
+			requireNoError(t, err)
+			requireNoError(t, resWake.Canonical.Validate())
+			if len(resWake.Canonical.QueuedPrompts) != 1 {
+				t.Fatalf("wake QueuedPrompts = %+v, want 1", resWake.Canonical.QueuedPrompts)
+			}
+			replayedWakeID := resWake.Canonical.QueuedPrompts[0].CommandID
+			if replayedWakeID == wakeID || !core.CarriesMailboxWake(replayedWakeID) || !core.ValidCommandID(replayedWakeID) {
+				t.Fatalf("replayedWakeID = %q (from %q), want distinct valid mailbox-wake ID", replayedWakeID, wakeID)
+			}
+			wakeCut := struct {
+				V0 core.CanonicalMailbox
+				V1 uint64
+			}{V0: resWake.SeedMailbox, V1: fieldsWake.Ordinal}
+			requireNoError(t, restoreArchiveProjectionBody(context.Background(), idWake, &resWake.Canonical, nil, false, false, &wakeCut))
+			reloadedWake, wakeGen, err := store.LoadMaterializedSessionWithGeneration(idWake)
+			requireNoError(t, err)
+			wakeStart := core.RelayEvent{
+				Format:       core.RelayEventFormatV2,
+				Ordinal:      reloadedWake.AppliedEventOrdinal + 1,
+				RecordedAtMs: 600,
+				Observation:  core.RelayObservationCommandStarted{CommandID: replayedWakeID, StartedAtMs: 600},
+			}
+			wakeDigest, err := core.RelayEventDigest(&wakeStart)
+			requireNoError(t, err)
+			wakeStart.Digest = wakeDigest
+			projWakeStart, err := transcript.ProjectRelayEvent(reloadedWake, &wakeStart)
+			requireNoError(t, err)
+			wakeOutcome, err := store.ApplyProjectionEvent(idWake, wakeGen, wakeStart.Ordinal, reloadedWake.AppliedEventDigest, wakeStart.Digest, &projWakeStart.Mutation)
+			requireNoError(t, err)
+			if wakeOutcome != core.ProjectionApplyOutcomeApplied {
+				t.Fatalf("wake replay CommandStarted outcome = %v, want Applied", wakeOutcome)
+			}
+		}
+
+		// 4a-ids: 128-byte colliding IDs and digit-ordinal retry/restart IDs
+		// mint valid, producer-preserving, non-colliding IDs.
+		{
+			longID := core.GeneratedPromptMailboxWake.CommandID(strings.Repeat("a", 128-len(core.GeneratedPromptMailboxWake.Prefix())))
+			if len(longID) != 128 || !core.ValidCommandID(longID) {
+				t.Fatalf("fixture longID len=%d valid=%v", len(longID), core.ValidCommandID(longID))
+			}
+			retryID := core.GeneratedPromptServerRetry.CommandID(7)
+			quotaID := core.GeneratedPromptQuotaRetry.CommandID(9)
+			restartID := core.RestartContinuationID("original-prompt-1")
+			projIDs := core.MaterializedSessionEmpty("id-minting")
+			for idx, cid := range []string{longID, retryID, quotaID, restartID} {
+				projIDs.Transcript = append(projIDs.Transcript, &core.TranscriptItem{
+					Position: uint64(idx + 1),
+					StableID: "user:" + cid,
+					Body:     core.TranscriptBodyUser{},
+				})
+			}
+			queuedIDs := []core.CanonicalQueuedPrompt{
+				{CommandID: longID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
+				{CommandID: retryID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
+				{CommandID: quotaID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
+				{CommandID: restartID, Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}},
+			}
+			dedupeMirrorReplayQueuedPrompts(&projIDs, queuedIDs, nil)
+			if got := queuedIDs[0].CommandID; got == longID || !core.ValidCommandID(got) || !core.CarriesMailboxWake(got) {
+				t.Fatalf("longID minted %q", got)
+			}
+			if got := queuedIDs[1].CommandID; got == retryID || !core.ValidCommandID(got) || core.CarriedCommand(got) != retryID {
+				t.Fatalf("retryID minted %q", got)
+			}
+			if got := queuedIDs[2].CommandID; got == quotaID || !core.ValidCommandID(got) || core.CarriedCommand(got) != quotaID {
+				t.Fatalf("quotaID minted %q", got)
+			}
+			if got := queuedIDs[3].CommandID; got == restartID || !core.ValidCommandID(got) || !core.IsRestartContinuation(got) || core.CarriedCommand(got) != "original-prompt-1" {
+				t.Fatalf("restartID minted %q", got)
+			}
 		}
 
 		// 4b: S captured mid-turn on prompt-s; in (S, F] prompt-s finished on
@@ -769,6 +910,52 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			}
 			if res.Canonical.PendingPromptContext == nil || *res.Canonical.PendingPromptContext != "mail-s\n\nfrozen-s" {
 				t.Fatalf("attempt %d: PendingPromptContext = %v, want %q", attempt, res.Canonical.PendingPromptContext, "mail-s\n\nfrozen-s")
+			}
+		}
+
+		// 4b-wake: active mailbox wake at S whose rendered mail was exported in
+		// PromptContexts[wakeID] moves into PendingPromptContext and clears
+		// PromptContexts so canonical validation passes and the mail survives.
+		{
+			const idActiveWake = "start-at-s-active-wake-mail"
+			sessionAW := store.CheckpointTestSession(idActiveWake)
+			stateAW := core.NewStateState()
+			stateAW.Sessions.Insert(idActiveWake, sessionAW)
+			requireNoError(t, store.SaveState(&stateAW))
+
+			wakeID := core.GeneratedPromptMailboxWake.CommandID("active123")
+			projAW := core.MaterializedSessionEmpty(idActiveWake)
+			mirrorCanonicalApply(t, &projAW, core.RelayObservationCommandQueued{
+				CommandID:   wakeID,
+				Command:     core.RelayCommandMailboxWake{Events: []core.MailboxEvent{beforeS}},
+				CreatedAtMs: 100,
+			})
+			mirrorCanonicalApply(t, &projAW, core.RelayObservationCommandStarted{CommandID: wakeID, StartedAtMs: 100})
+			sAWOrdinal := projAW.AppliedEventOrdinal
+			requireNoError(t, store.SaveMaterializedSession(&projAW))
+
+			emptyAW := []core.CanonicalQueuedPrompt{}
+			fieldsAW := core.SyncWorkerFields{
+				Ordinal:        sAWOrdinal,
+				QueuedPrompts:  &emptyAW,
+				ActivePromptID: &wakeID,
+				Mailbox: core.CheckpointMailboxRead{
+					Mailbox: core.CanonicalMailbox{
+						DeliveredEventKeys: map[string]uint64{beforeS.Key: sAWOrdinal},
+						PromptContexts:     map[string]string{wakeID: core.RenderMailboxEvents([]core.MailboxEvent{beforeS})},
+					},
+					WakePrompts: map[string][]json.RawMessage{},
+				},
+			}
+			resAW, err := prepareMirrorCanonicalWithFields(idActiveWake, fieldsAW)
+			requireNoError(t, err)
+			requireNoError(t, resAW.Canonical.Validate())
+			wantWakeText := core.RenderMailboxEvents([]core.MailboxEvent{beforeS})
+			if resAW.Canonical.PendingPromptContext == nil || *resAW.Canonical.PendingPromptContext != wantWakeText {
+				t.Fatalf("active wake PendingPromptContext = %v, want %q", resAW.Canonical.PendingPromptContext, wantWakeText)
+			}
+			if resAW.Canonical.Mailbox != nil && len(resAW.Canonical.Mailbox.PromptContexts) != 0 {
+				t.Fatalf("active wake PromptContexts = %+v, want pruned", resAW.Canonical.Mailbox.PromptContexts)
 			}
 		}
 
@@ -999,4 +1186,144 @@ func mirrorMailboxEqual(left, right core.CanonicalMailbox) bool {
 	leftJSON, leftErr := json.Marshal(left)
 	rightJSON, rightErr := json.Marshal(right)
 	return leftErr == nil && rightErr == nil && string(leftJSON) == string(rightJSON)
+}
+
+func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
+	const child = "MJ_MOVE_CONFIRM_MIRROR_QUEUE_CHILD"
+	if !checkpointTestsInChild(t, child, func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+
+	const id = "move-lagging-mirror-queue"
+	session := store.CheckpointTestSession(id)
+	session.State = core.SessionStateClosing
+	session.TargetTemplateID = "source-host"
+	session.LastProfile = "claude"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), "worker", id)}
+
+	config := core.DefaultConfig()
+	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	config.Targets["source-host"] = core.TargetTemplateLocalBare{}
+	config.Targets["dest-host"] = core.TargetTemplateLocalBare{}
+	config.Bundles[session.BundleID] = store.LocalBundle("/project")
+
+	state := core.NewStateState()
+	state.Sessions.Insert(id, session)
+	requireNoError(t, store.SaveState(&state))
+
+	// S captured queued-at-s while queued; projection F later ran and completed
+	// queued-at-s, leaving SQLite's materialized queue empty at F.
+	projection := core.MaterializedSessionEmpty(id)
+	mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+		CommandID:   "queued-at-s",
+		Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("at-s")}},
+		CreatedAtMs: 100,
+	})
+	sOrdinal := projection.AppliedEventOrdinal
+	mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: "queued-at-s", StartedAtMs: 150})
+	mirrorCanonicalApply(t, &projection, core.RelayObservationCommandCompleted{
+		CommandID: "queued-at-s",
+		Outcome:   core.RelayCommandOutcomePrompt{StopReason: string(acpschema.StopReasonEndTurn)},
+	})
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+
+	rawPrompt, err := core.SerdeJSON(mirrorCanonicalText("at-s"))
+	requireNoError(t, err)
+	sQueue := []core.CanonicalQueuedPrompt{{
+		CommandID:  "queued-at-s",
+		Kind:       core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+		Content:    []json.RawMessage{rawPrompt},
+		QueuedAtMs: 100,
+	}}
+	fields := core.SyncWorkerFields{
+		Ordinal:       sOrdinal,
+		QueuedPrompts: &sQueue,
+		Mailbox: core.CheckpointMailboxRead{
+			Mailbox:     core.CanonicalMailbox{},
+			WakePrompts: map[string][]json.RawMessage{},
+		},
+	}
+	files := MirrorGitParts(id, []string{"project"})
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+	fieldsBytes, err := core.SerdeJSON(fields)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(root, "fixture-fields.json"), fieldsBytes, 0o666))
+	files = slices.DeleteFunc(files, func(file checkpoint.ManifestFile) bool { return file.Path == "fields.json" })
+	files = append(files, wholeFileManifestEntry("fields.json", "fixture-fields.json", fieldsBytes))
+	manifest := checkpoint.Manifest{
+		Files:               files,
+		RepositoriesCovered: []string{"project"},
+		WorkerFieldsOrdinal: sOrdinal,
+		Trigger:             "test",
+		Git:                 core.GitCaptureBorrowed{},
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitNotices:          []string{},
+	}
+	publishTestGeneration(t, id, 1, "one", mustMarshalManifest(t, &manifest))
+	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+
+	destTarget := "dest-host"
+	profile := "claude"
+	operation := SourceRecoveryOperation(&session)
+	operation.Phase = core.MovePhaseFailed
+	operation.Selection = core.MoveSelection{
+		SessionID:        id,
+		ProfileID:        &profile,
+		TargetTemplateID: &destTarget,
+	}
+	operation.QueueAdmissionStarted = false
+	operation.QueueAdmissionFinished = false
+	operation.Checkpoint = nil
+	operation.SourceSnapshot = nil
+	recovery := session
+	operation.RecoverySession = &recovery
+	requireNoError(t, store.SaveMoveOperation(&operation))
+
+	controller := Controller{State: state, Config: config}
+	// 1. Before QueueAdmissionStarted: moveConfirmation must present and hash
+	// the exact lagging mirror queue (re-keyed off user:queued-at-s) rather
+	// than SQLite's empty queue at F.
+	active, confirmed, _, err := controller.moveConfirmation(&operation.Selection, nil)
+	requireNoError(t, err)
+	if active {
+		t.Fatal("active = true, want false for captured retry")
+	}
+	const wantID = "queued-at-s-replay-1"
+	if len(confirmed) != 1 || confirmed[0].CommandID != wantID {
+		t.Fatalf("confirmed queue = %+v, want [%q]", confirmed, wantID)
+	}
+	admitted, _, err := controller.moveMirrorQueue(&operation)
+	requireNoError(t, err)
+	if len(admitted) != 1 || admitted[0].CommandID != wantID {
+		t.Fatalf("admitted queue = %+v, want [%q]", admitted, wantID)
+	}
+
+	// 2. Once QueueAdmissionStarted is true and the destination starts
+	// queued-at-s-replay-1, a retry must keep the confirmed ID rather than
+	// minting -replay-2 and replaying the prompt a second time.
+	operation.QueueAdmissionStarted = true
+	operation.AcceptedPreparation = &core.MovePreparation{QueuedCommands: confirmed}
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+		CommandID:   wantID,
+		Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("at-s")}},
+		CreatedAtMs: 200,
+	})
+	mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: wantID, StartedAtMs: 200})
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+
+	_, retryConfirmed, _, err := controller.moveConfirmation(&operation.Selection, nil)
+	requireNoError(t, err)
+	if len(retryConfirmed) != 1 || retryConfirmed[0].CommandID != wantID {
+		t.Fatalf("retry confirmed queue = %+v, want stable [%q]", retryConfirmed, wantID)
+	}
+	retryAdmitted, _, err := controller.moveMirrorQueue(&operation)
+	requireNoError(t, err)
+	if len(retryAdmitted) != 1 || retryAdmitted[0].CommandID != wantID {
+		t.Fatalf("retry admitted queue = %+v, want stable [%q]", retryAdmitted, wantID)
+	}
 }
