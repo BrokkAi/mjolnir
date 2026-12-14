@@ -15,6 +15,7 @@ export async function setOperatorAway(
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'set-operator-away', away: true }),
     }), connections, fetchImpl, scope);
+    if (!current()) { await response.body?.cancel(); return null; }
     if (!isUpgradeRefusal(response)) return response;
     await response.arrayBuffer().catch(() => {});
     const ready = await waitForUpgrade(

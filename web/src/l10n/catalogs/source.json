@@ -6177,6 +6177,7 @@
     },
     "The Mjolnir daemon is not reachable.": {
       "in": [
+        "desktop/electron/lockAfk.ts",
         "desktop/electron/proxy.ts"
       ]
     },

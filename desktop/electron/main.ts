@@ -407,8 +407,13 @@ function createWindow(): void {
   let crashReloadTimer: ReturnType<typeof setTimeout> | undefined;
   let crashPromptOpen = false;
   let unresponsiveTimer: ReturnType<typeof setTimeout> | undefined;
-  let unresponsivePromptOpen = false;
-  let unresponsive = false;
+  let hang: AbortController | undefined;
+  const cancelHang = () => {
+    if (unresponsiveTimer) clearTimeout(unresponsiveTimer);
+    unresponsiveTimer = undefined;
+    hang?.abort();
+    hang = undefined;
+  };
   const reloadRenderer = () => {
     if (quitting || created.isDestroyed() || window !== created) return;
     if (created.webContents.getURL()) created.webContents.reload();
@@ -424,10 +429,10 @@ function createWindow(): void {
   created.on('resize', recordBounds);
   created.on('maximize', () => windowState.update({ maximized: true }));
   created.on('unmaximize', () => { windowState.update({ maximized: false }); recordBounds(); });
-  created.on('close', () => { void windowState.flush(); });
+  created.on('close', () => { cancelHang(); void windowState.flush(); });
   created.on('closed', () => {
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
-    if (unresponsiveTimer) clearTimeout(unresponsiveTimer);
+    cancelHang();
     window = null;
     rendererReady = false;
   });
@@ -450,8 +455,7 @@ function createWindow(): void {
     if (quitting || created.isDestroyed() || window !== created) return;
     rendererReady = false;
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
-    if (unresponsiveTimer) clearTimeout(unresponsiveTimer);
-    unresponsiveTimer = undefined;
+    cancelHang();
     const decision = crashRecovery.record(details.reason);
     if (decision.action === 'ignore') return;
     console.warn('Mjolnir renderer process gone:', details.reason, details.exitCode);
@@ -470,19 +474,23 @@ function createWindow(): void {
     }
   });
   created.on('unresponsive', () => {
-    unresponsive = true;
-    if (quitting || unresponsivePromptOpen || unresponsiveTimer) return;
+    if (quitting || hang) return;
+    const controller = new AbortController();
+    hang = controller;
     unresponsiveTimer = setTimeout(() => {
       unresponsiveTimer = undefined;
-      if (!unresponsive || quitting || created.isDestroyed()) return;
-      unresponsivePromptOpen = true;
-      void dialog.showMessageBox(created, { type: 'warning', title: t('Mjolnir is not responding'), message: t('The Mjolnir window is not responding.'), detail: t('You can wait for it to recover, or reload the window (unsent local UI state may be lost).'), buttons: [t('Wait'), t('Reload')], defaultId: 0, cancelId: 0 }).then(({ response }) => {
-        unresponsivePromptOpen = false;
+      if (controller.signal.aborted || quitting || created.isDestroyed()) return;
+      void dialog.showMessageBox(created, { type: 'warning', title: t('Mjolnir is not responding'), message: t('The Mjolnir window is not responding.'), detail: t('You can wait for it to recover, or reload the window (unsent local UI state may be lost).'), buttons: [t('Wait'), t('Reload')], defaultId: 0, cancelId: 0, signal: controller.signal }).then(({ response }) => {
+        if (hang !== controller || controller.signal.aborted) return;
+        hang = undefined;
         if (response === 1) reloadRenderer();
+      }).catch((error: unknown) => {
+        if (hang === controller) hang = undefined;
+        if (!controller.signal.aborted) console.warn('Could not show unresponsive window prompt:', error);
       });
     }, 15_000);
   });
-  created.on('responsive', () => { unresponsive = false; if (unresponsiveTimer) { clearTimeout(unresponsiveTimer); unresponsiveTimer = undefined; } });
+  created.on('responsive', cancelHang);
   // The window only ever shows the app. Links open in the person's browser.
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
@@ -494,7 +502,7 @@ function createWindow(): void {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) rendererReady = false;
+    if (isMainFrame && !isInPlace) { cancelHang(); rendererReady = false; }
   });
   void window.loadURL(APP_ORIGIN + '/');
 }
@@ -659,11 +667,12 @@ function keepUpdated(): void {
   setInterval(check, UPDATE_CHECK_INTERVAL_MS);
 }
 
-async function setOperatorAwayFromMain(): Promise<void> {
+async function setOperatorAwayFromMain(lock: AbortSignal): Promise<void> {
+  // Capture before discovery, so a later selection cannot inherit this lock.
+  const selected = connections.selectionScope();
+  const current = () => !lock.aborted && selected();
   try {
-    // A screen lock belongs to the daemon selected when it happened.
-    if (connections.selectedId === null) await connections.start();
-    const response = await setOperatorAway(APP_ORIGIN, connections, daemonFetch, connections.selectionScope());
+    const response = await setOperatorAway(APP_ORIGIN, connections, daemonFetch, current);
     if (!response) return;
     if (response.ok) {
       await response.body?.cancel();
@@ -672,6 +681,7 @@ async function setOperatorAwayFromMain(): Promise<void> {
     const result = await response.json().catch(() => null) as { error?: string } | null;
     throw new Error(result?.error || `HTTP ${response.status}`);
   } catch (error) {
+    if (!current()) return;
     console.warn('Could not mark daemon AFK on screen lock:', error);
     const text = tf('Could not go AFK: %s', error instanceof Error ? error.message : String(error));
     // A toast could expire before the operator unlocks the screen.
@@ -707,9 +717,13 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(async () => {
     await Promise.all([windowState.load(), desktopPrefs.load()]);
     powerMonitor.on('resume', () => send('mj:resume', undefined));
+    let lock: AbortController | undefined;
     powerMonitor.on('lock-screen', () => {
-      if (desktopPrefs.get().afkOnLock) void setOperatorAwayFromMain();
+      lock?.abort();
+      lock = new AbortController();
+      if (desktopPrefs.get().afkOnLock) void setOperatorAwayFromMain(lock.signal);
     });
+    powerMonitor.on('unlock-screen', () => { lock?.abort(); lock = undefined; });
     protocol.handle(SCHEME, handleProtocol);
     // The renderer needs the clipboard, notifications and, for voice input,
     // the microphone. Everything else a page could ask for is refused.

@@ -114,11 +114,12 @@ export class Connections {
   }
 
   private async load(): Promise<void> {
+    const initialSelection = this.selection;
     const persisted = await this.options.load();
     this.remotes = persisted.remotes;
-    this.activeId = persisted.activeId;
-    if (this.activeId !== LOCAL_ID && !this.remotes.some(remote => remote.id === this.activeId)) {
-      this.activeId = LOCAL_ID;
+    if (this.selection === initialSelection) {
+      initialSelection.id = persisted.activeId === LOCAL_ID || this.remotes.some(remote => remote.id === persisted.activeId)
+        ? persisted.activeId : LOCAL_ID;
     }
     // A window that asked before the saved connections were read learns
     // which daemon it is waiting for.

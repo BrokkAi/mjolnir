@@ -470,3 +470,57 @@ test('lock AFK safely rediscovers a local daemon while probing the upgrade', asy
   assert.equal(response?.status, 204);
   assert.deepEqual(calls, ['POST http://old.invalid/api/v1/actions', 'GET http://old.invalid/', 'GET http://new.invalid/', 'POST http://new.invalid/api/v1/actions']);
 });
+
+test('unlock during an upgrade probe prevents the refused lock from being resent', async () => {
+  const connections = new Connections({
+    fetch: async () => new Response(null, { status: 204 }),
+    findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
+    load: async () => ({ activeId: 'remote-1', remotes: [{ id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null }] }),
+    save: async () => undefined,
+  });
+  await connections.start();
+  const lock = new AbortController();
+  const selection = connections.selectionScope();
+  let releaseProbe!: () => void;
+  let probeStarted!: () => void;
+  const started = new Promise<void>(resolve => { probeStarted = resolve; });
+  const blocked = new Promise<void>(resolve => { releaseProbe = resolve; });
+  const calls: string[] = [];
+  const { setOperatorAway } = await import('../electron/lockAfk.ts');
+  const operation = setOperatorAway('mj://app', connections, async (_url, init) => {
+    calls.push(String(init?.method));
+    if (init?.method === 'POST') return new Response(null, { status: 503, headers: { 'x-mj-upgrade': 'pending' } });
+    probeStarted();
+    await blocked;
+    return new Response(null, { status: 204 });
+  }, () => !lock.signal.aborted && selection(), async () => {});
+  await started;
+  lock.abort();
+  releaseProbe();
+  assert.equal(await operation, null);
+  assert.deepEqual(calls, ['POST', 'GET']);
+});
+
+test('a lock before initial selection loads retains that selection and expires on a concurrent change', async () => {
+  for (const change of [false, true]) {
+    let release!: (state: Persisted) => void;
+    const loading = new Promise<Persisted>(resolve => { release = resolve; });
+    const connections = new Connections({
+      fetch: async () => new Response(null, { status: 204 }),
+      findLocal: async () => { throw new Error('no local daemon'); }, env: process.env,
+      load: () => loading, save: async () => undefined,
+    });
+    const selected = connections.selectionScope();
+    const { setOperatorAway } = await import('../electron/lockAfk.ts');
+    const calls: string[] = [];
+    const operation = setOperatorAway('mj://app', connections, async url => {
+      calls.push(String(url));
+      return new Response(null, { status: 204 });
+    }, selected);
+    if (change) await connections.select('local');
+    release({ activeId: 'remote-1', remotes: [{ id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null }] });
+    const response = await operation;
+    assert.equal(response?.status ?? null, change ? null : 204);
+    assert.deepEqual(calls, change ? [] : ['http://first.invalid/api/v1/actions']);
+  }
+});
