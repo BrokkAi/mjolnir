@@ -88,13 +88,15 @@ func DestinationFor(capture string) string {
 // Decision is what the daemon decided about telemetry at start. Collect
 // writes events to the spool; Upload also lets them leave the machine.
 // Destination is DestinationFor(Capture()). Consent is the upload consent
-// generation, empty unless Upload. Reason says why, for the daemon's log.
+// generation, empty unless Upload. Reason says why, for the daemon's log;
+// ReasonCode is the same reason as a stable code for clients.
 type Decision struct {
 	Collect, Upload bool
 	// Unavailable means collection could not be decided or started; retain crashes.
 	Unavailable bool
 	Destination string
 	Reason      string
+	ReasonCode  Reason
 	Consent     string
 }
 

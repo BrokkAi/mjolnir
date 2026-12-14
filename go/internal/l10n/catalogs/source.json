@@ -1000,6 +1000,18 @@
         ]
       }
     },
+    "telemetry state": {
+      "off": {
+        "in": [
+          "internal/cli/telemetry_status.go"
+        ]
+      },
+      "on": {
+        "in": [
+          "internal/cli/telemetry_status.go"
+        ]
+      }
+    },
     "theme": {
       "Auto": {
         "in": [
@@ -4876,6 +4888,11 @@
         "internal/cli/image_commands.go"
       ]
     },
+    "CI": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "CPU": {
       "in": [
         "internal/tui/palette.go",
@@ -6946,6 +6963,11 @@
     "DECISION": {
       "in": [
         "internal/tui/priority_cards.go"
+      ]
+    },
+    "DO_NOT_TRACK": {
+      "in": [
+        "internal/cli/telemetry_status.go"
       ]
     },
     "DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `mj daemon restart`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]": {
@@ -16508,6 +16530,22 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Telemetry status is unavailable: %v": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Telemetry: collect: %s; upload: %s (%s); spool path %s; %d pending event": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ],
+      "other": "Telemetry: collect: %s; upload: %s (%s); spool path %s; %d pending events"
+    },
+    "Telemetry: collect: %s; upload: %s (%s); spool path %s; pending events unavailable: %s": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "Tell agents the operator is away until this window is closed.": {
       "in": [
         "internal/tui/actions.go"
@@ -19756,6 +19794,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "compiled DSN": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "completing": {
       "in": [
         "internal/chat/components.go"
@@ -19796,6 +19839,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "configuration error": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "configuration failed: %v": {
       "in": [
         "internal/server/server_api_config.go"
@@ -19814,6 +19862,11 @@
     "connection lost: %v": {
       "in": [
         "internal/chat/chat_active.go"
+      ]
+    },
+    "consent not recorded": {
+      "in": [
+        "internal/cli/telemetry_status.go"
       ]
     },
     "container": {
@@ -20341,6 +20394,11 @@
         "internal/cli/dashboard_io_spawn.go"
       ]
     },
+    "development DSN": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "diagnosing session %s": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -20364,6 +20422,11 @@
     "disabled": {
       "in": [
         "internal/client/daemon.go"
+      ]
+    },
+    "disabled in configuration": {
+      "in": [
+        "internal/cli/telemetry_status.go"
       ]
     },
     "disabled, so sub-agents do not use it": {
@@ -21823,6 +21886,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "no compiled DSN": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "no configured MCP servers": {
       "in": [
         "internal/cli/mcp.go"
@@ -21831,6 +21899,11 @@
     "no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed": {
       "in": [
         "internal/chat/clipboard.go"
+      ]
+    },
+    "no development DSN": {
+      "in": [
+        "internal/cli/telemetry_status.go"
       ]
     },
     "no eligible %s profile has available quota": {
@@ -22074,6 +22147,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "non-default instance": {
+      "in": [
+        "internal/cli/telemetry_status.go"
+      ]
+    },
     "non-interactive moves require --yes": {
       "in": [
         "internal/cli/main.go"
@@ -22112,6 +22190,7 @@
     },
     "not reported": {
       "in": [
+        "internal/cli/telemetry_status.go",
         "internal/tui/render_quota_pools.go"
       ]
     },
@@ -23831,6 +23910,11 @@
     "spool fetched payload: %w": {
       "in": [
         "internal/cli/api_client_fetch.go"
+      ]
+    },
+    "spool not opened": {
+      "in": [
+        "internal/cli/telemetry_status.go"
       ]
     },
     "spot request has an unknown state; retain the operation for inspection": {
