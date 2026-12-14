@@ -9,13 +9,12 @@
 #   mj-worker                             this machine's worker, for local sessions
 #   mj-worker-x86_64-unknown-linux-musl   static Linux workers, which `mj` uploads
 #   mj-worker-aarch64-unknown-linux-musl  to container and remote (SSH) targets
+#   mj-worker-{x86_64,aarch64}-apple-darwin  workers for remote Macs
 #   mj-worker-x86_64-pc-windows-msvc.exe  the worker `mj` uploads to a Windows
 #                                         SSH machine
 #   mj-voice-worker                       the dictation helper
-# The main Go module is pure Go, so the Linux and Windows workers
-# cross-compile on any host. The dictation helper is the one part that needs cgo and a C compiler
-# (gcc, or clang on macOS). No worker for a remote Mac is built: that needs a
-# release install, which bundles them.
+# The main Go module is pure Go, so workers cross-compile on any host. The
+# dictation helper needs cgo and a C compiler (gcc, or clang on macOS).
 #
 # Build options are environment variables, read by go/scripts/build.sh:
 #   MJ_GO_OPTIMIZE    1 (the default here) builds optimized, because these
@@ -31,8 +30,14 @@
 #
 # The caller owns `set -euo pipefail` and sets `repo_root`.
 
-# The static Linux workers, as <GOARCH>/<target triple>.
-mj_linux_workers="amd64/x86_64-unknown-linux-musl arm64/aarch64-unknown-linux-musl"
+# Remote workers, as <GOOS>/<GOARCH>/<destination name>.
+mj_remote_workers=(
+  linux/amd64/mj-worker-x86_64-unknown-linux-musl
+  linux/arm64/mj-worker-aarch64-unknown-linux-musl
+  darwin/amd64/mj-worker-x86_64-apple-darwin
+  darwin/arm64/mj-worker-aarch64-apple-darwin
+  windows/amd64/mj-worker-x86_64-pc-windows-msvc.exe
+)
 
 # Refuse a build argument: there are none. The Cargo options the Rust scripts
 # took are named, so an old command line fails with what replaces it instead
@@ -114,9 +119,10 @@ mj_go_build() {
 # binaries copies them out of it.
 # Sets: built_names, the file names built, companions first and `mj` last.
 mj_build_all() {
-  local output=$1 host_arch target goarch triple cross
+  local output=$1 host_os host_arch target goos goarch name cross
   case "$(uname -s)" in
-    Linux | Darwin) ;;
+    Linux) host_os=linux ;;
+    Darwin) host_os=darwin ;;
     *) echo "Builds support Linux and macOS hosts" >&2; exit 1 ;;
   esac
   command -v go >/dev/null 2>&1 || {
@@ -144,25 +150,24 @@ mj_build_all() {
   # place.
   cross="$output/.cross-worker"
   rm -rf "$cross"
-  for target in $mj_linux_workers; do
+  for target in "${mj_remote_workers[@]}"; do
+    goos=${target%%/*}
+    target=${target#*/}
     goarch=${target%%/*}
-    triple=${target#*/}
-    if [ "$(uname -s)" = Linux ] && [ "$goarch" = "$host_arch" ]; then
-      # This machine's worker is already the static Linux worker for its
-      # architecture: the module is built without cgo.
-      cp "$output/mj-worker" "$output/mj-worker-$triple.next"
-      mv -f "$output/mj-worker-$triple.next" "$output/mj-worker-$triple"
+    name=${target#*/}
+    if [ "$goos" = "$host_os" ] && [ "$goarch" = "$host_arch" ]; then
+      cp "$output/mj-worker" "$output/$name.next"
+      mv -f "$output/$name.next" "$output/$name"
     else
-      mj_go_build "$cross" ./cmd/mj-worker linux "$goarch"
-      mv -f "$cross/mj-worker" "$output/mj-worker-$triple"
+      mj_go_build "$cross" ./cmd/mj-worker "$goos" "$goarch"
+      if [ "$goos" = windows ]; then
+        mv -f "$cross/mj-worker.exe" "$output/$name"
+      else
+        mv -f "$cross/mj-worker" "$output/$name"
+      fi
     fi
-    built_names+=("mj-worker-$triple")
+    built_names+=("$name")
   done
-  # The Windows worker. Go names a Windows executable with `.exe`, and so
-  # does `mj` when it looks for this worker beside itself.
-  mj_go_build "$cross" ./cmd/mj-worker windows amd64
-  mv -f "$cross/mj-worker.exe" "$output/mj-worker-x86_64-pc-windows-msvc.exe"
-  built_names+=(mj-worker-x86_64-pc-windows-msvc.exe)
   rm -rf "$cross"
   built_names+=(mj-voice-worker mj)
 }

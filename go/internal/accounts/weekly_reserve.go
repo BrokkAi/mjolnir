@@ -234,6 +234,42 @@ type ConnectedShortfall struct {
 	Usd    float64
 }
 
+// ReviewerLegKey identifies the configured reviewer leg requested for a draw.
+// An empty Harness is an unqualified legacy choice; an empty Model is a
+// wildcard used only by historical demand attribution.
+type ReviewerLegKey struct {
+	Harness   core.HarnessKind
+	Model     string
+	Effort    string
+	HasEffort bool
+}
+
+func NewReviewerLegKey(choice *core.SubagentChoice) ReviewerLegKey {
+	key := ReviewerLegKey{Model: strings.TrimSpace(choice.Model)}
+	if choice.Harness != nil {
+		key.Harness = *choice.Harness
+	}
+	if choice.Effort != nil {
+		if effort := strings.ToLower(strings.TrimSpace(*choice.Effort)); effort != "" {
+			key.Effort, key.HasEffort = effort, true
+		}
+	}
+	return key
+}
+
+func newReserveReviewerLegKey(choice *ReserveRoleChoice) ReviewerLegKey {
+	return NewReviewerLegKey(&core.SubagentChoice{Harness: choice.Harness, Model: choice.Model, Effort: choice.Effort})
+}
+
+func (k ReviewerLegKey) Compare(other ReviewerLegKey) int {
+	return cmp.Or(
+		cmp.Compare(k.Harness, other.Harness),
+		cmp.Compare(k.Model, other.Model),
+		telemetryCompareBool(k.HasEffort, other.HasEffort),
+		cmp.Compare(k.Effort, other.Effort),
+	)
+}
+
 // CrossRoleReservePlan is the refresh-time cross-role reserve plan the draw
 // path consults. Produced outside the telemetry write lock and swapped in
 // atomically.
@@ -243,7 +279,7 @@ type CrossRoleReservePlan struct {
 	Status                 ReserveSolveStatus
 	ProfileToPool          map[ProfilePoolKey]PoolIdentity
 	RoleMembership         map[string]RoleReserveMembership
-	ReviewerLegMembership  map[string]RoleReserveMembership
+	ReviewerLegMembership  map[ReviewerLegKey]RoleReserveMembership
 	// PinnedSessionMembership is the synthetic membership of each active
 	// pinned session, keyed by session id. A draw for that session uses it
 	// before its role's entry so a Move onto a peer stays inside the
@@ -1629,9 +1665,12 @@ type roleResolution struct {
 	// eligiblePools is the role's eligible subscription pools, even when it
 	// is Flexible. Legacy pin detection uses them to tell a still-configured
 	// primary pool from one the current config no longer offers.
-	eligiblePools ProtectedGroupKey
-	targetHarness *core.HarnessKind
-	targetModel   *string
+	eligiblePools    ProtectedGroupKey
+	requestedHarness *core.HarnessKind
+	requestedModel   string
+	requestedEffort  *string
+	targetHarness    *core.HarnessKind
+	targetModel      *string
 }
 
 // reserveTarget is the `(model, harness)` a role's demand is scaled to.
@@ -1666,17 +1705,30 @@ func reserveCollectGroup(pools []PhysicalPool, keep func(*PhysicalPool) bool) Pr
 // config and live reports, never from a draw's surviving candidates. With
 // delegationOnly, only pools and profiles whose harness receives Mjolnir's
 // delegation tools can serve the role.
-func resolveRole(role string, choices []ReserveRoleChoice, allChoices []core.SessionConfigChoice, pools []PhysicalPool, profiles []ReserveProfileInput, delegationOnly bool) roleResolution {
+func resolveRole(role string, choices []ReserveRoleChoice, pools []PhysicalPool, profiles []ReserveProfileInput, delegationOnly bool) roleResolution {
 	harnessAllowed := func(harness core.HarnessKind) bool {
 		return !delegationOnly || harness.SupportsDelegationTools()
 	}
 	type resolvedChoice struct {
-		identity string
-		choice   *ReserveRoleChoice
+		identity         string
+		choice           *ReserveRoleChoice
+		requestedHarness *core.HarnessKind
 	}
 	resolved := make([]resolvedChoice, 0, len(choices))
 	for index := range choices {
-		resolved = append(resolved, resolvedChoice{core.ModelID(allChoices, choices[index].Model), &choices[index]})
+		choice := &choices[index]
+		var catalogs []core.SessionConfigChoice
+		for profileIndex := range profiles {
+			profile := &profiles[profileIndex]
+			if harnessAllowed(profile.Harness) && choiceMatchesHarness(profile.Harness, choice) {
+				catalogs = append(catalogs, profile.Models...)
+			}
+		}
+		resolved = append(resolved, resolvedChoice{
+			identity:         core.ModelID(catalogs, choice.Model),
+			choice:           choice,
+			requestedHarness: core.CloneHarness(choice.Harness),
+		})
 	}
 	profileByID := map[string]*ReserveProfileInput{}
 	for index := range profiles {
@@ -1730,6 +1782,9 @@ func resolveRole(role string, choices []ReserveRoleChoice, allChoices []core.Ses
 	if len(resolved) > 0 {
 		first := resolved[0]
 		identity := first.identity
+		resolution.requestedHarness = core.CloneHarness(first.requestedHarness)
+		resolution.requestedModel = strings.TrimSpace(first.choice.Model)
+		resolution.requestedEffort = cloneOptionalString(first.choice.Effort)
 		resolution.targetModel = &identity
 		switch {
 		case first.choice.Harness != nil:
@@ -1775,7 +1830,7 @@ func benchmarkScale(powerRanking *PowerRankingSnapshot, target *reserveTarget, s
 		}
 		return benchmarkTaskUsd(lookup)
 	}
-	if core.UsagePricingNormalizeModel(target.model) == core.UsagePricingNormalizeModel(*sourceModel) {
+	if target.harness == sourceHarness && core.UsagePricingNormalizeModel(target.model) == core.UsagePricingNormalizeModel(*sourceModel) {
 		return 1.0
 	}
 	targetUsd, sourceUsd := bench(target.model, target.harness), bench(*sourceModel, sourceHarness)
@@ -1847,13 +1902,6 @@ func BuildCrossRoleReservePlan(
 	fallbackMeanTurnUsd float64,
 	nowSeconds int64,
 ) CrossRoleReservePlan {
-	// Every resolution below uses the same catalog the server uses to pick a
-	// subagent model, so an alias advertised by discovery names one
-	// identity.
-	var allChoices []core.SessionConfigChoice
-	for _, profile := range profiles {
-		allChoices = append(allChoices, profile.Models...)
-	}
 	resolution := ResolvePhysicalPools(profiles, nowSeconds)
 	pools := resolution.Pools
 	poolByIdentity := map[PoolIdentity]int{}
@@ -1865,21 +1913,25 @@ func BuildCrossRoleReservePlan(
 		budgets[index] = poolWeeklyBudgetUsd(&pools[index], empiricalBudgets, powerRanking)
 	}
 	harnessByProfile := map[string]core.HarnessKind{}
+	modelsByHarness := map[core.HarnessKind][]core.SessionConfigChoice{}
+	var allChoices []core.SessionConfigChoice
 	for _, profile := range profiles {
 		harnessByProfile[profile.ProfileID] = profile.Harness
+		modelsByHarness[profile.Harness] = append(modelsByHarness[profile.Harness], profile.Models...)
+		allChoices = append(allChoices, profile.Models...)
 	}
 
 	// Role classification. `reviewer` splits by configured leg model; every
 	// leg is resolved as a single-choice role so one cooled peer cannot drop
 	// a protected leg to Flexible at draw time.
 	roleMembership := map[string]RoleReserveMembership{}
-	reviewerLegMembership := map[string]RoleReserveMembership{}
+	reviewerLegMembership := map[ReviewerLegKey]RoleReserveMembership{}
 	var resolutions []roleResolution
 	for _, input := range roles {
 		if input.Role == "reviewer" {
 			legs := make([]roleResolution, 0, len(input.Choices))
 			for index := range input.Choices {
-				legs = append(legs, resolveRole("reviewer", input.Choices[index:index+1], allChoices, pools, profiles, false))
+				legs = append(legs, resolveRole("reviewer", input.Choices[index:index+1], pools, profiles, false))
 			}
 			for index := range legs {
 				choice := &input.Choices[index]
@@ -1887,17 +1939,7 @@ func BuildCrossRoleReservePlan(
 				if leg.targetModel == nil {
 					continue
 				}
-				identity := *leg.targetModel
-				// A draw may name the leg by its resolved identity, its
-				// configured spelling, or the launch value of any profile
-				// offering it; all must find this leg.
-				reviewerLegMembership[identity] = leg.membership
-				reviewerLegMembership[choice.Model] = leg.membership
-				for profile := range profiles {
-					if offer, ok := profileOffersChoice(&profiles[profile], choice, identity); ok {
-						reviewerLegMembership[offer.Value] = leg.membership
-					}
-				}
+				reviewerLegMembership[newReserveReviewerLegKey(choice)] = leg.membership
 			}
 			// With one leg (or identical legs) the role-level membership is
 			// that leg's; otherwise draws look legs up by configured model.
@@ -1912,12 +1954,12 @@ func BuildCrossRoleReservePlan(
 			}
 			resolutions = append(resolutions, legs...)
 		} else {
-			resolved := resolveRole(input.Role, input.Choices, allChoices, pools, profiles, false)
+			resolved := resolveRole(input.Role, input.Choices, pools, profiles, false)
 			if input.Role == "primary" {
 				// `orchestrator` uses `[subagents].primary` (config.rs), but
 				// only a harness that receives delegation tools can run
 				// orchestrator turns.
-				orchestratorResolved := resolveRole("orchestrator", input.Choices, allChoices, pools, profiles, true)
+				orchestratorResolved := resolveRole("orchestrator", input.Choices, pools, profiles, true)
 				roleMembership["orchestrator"] = orchestratorResolved.membership
 				resolutions = append(resolutions, orchestratorResolved)
 			}
@@ -1966,7 +2008,7 @@ func BuildCrossRoleReservePlan(
 			continue
 		}
 		sessionModel := *model
-		sessionIdentity := core.ModelID(allChoices, sessionModel)
+		sessionIdentity := core.ModelID(profile.Models, sessionModel)
 		// Only the pools scoped to the pinned session's own model can hold
 		// its reserve. A profile serving several scoped pools (Antigravity's
 		// Gemini and Claude/GPT allowances) must not hide a pinned model
@@ -2013,20 +2055,22 @@ func BuildCrossRoleReservePlan(
 	// API-USD to the role's configured model.
 	var groupBuckets GroupMap[[]store.HourlyRoleDemandBucket]
 	for _, bucket := range demandBuckets {
-		var sourceHarness *core.HarnessKind
-		if bucket.ProfileID != nil {
+		knownHarness := core.CloneHarness(bucket.Harness)
+		scaleHarness := core.CloneHarness(knownHarness)
+		if scaleHarness == nil && bucket.ProfileID != nil {
 			if harness, ok := harnessByProfile[*bucket.ProfileID]; ok {
-				sourceHarness = &harness
+				scaleHarness = &harness
 			}
 		}
 		attribute := func(key ProtectedGroupKey, target *reserveTarget, bucket store.HourlyRoleDemandBucket) {
-			harness := core.HarnessKindCodex
-			if sourceHarness != nil {
-				harness = *sourceHarness
-			} else if target != nil {
-				harness = target.harness
+			scale := 1.0
+			if scaleHarness != nil {
+				scaleModel := bucket.Model
+				if bucket.ModelIdentity != nil {
+					scaleModel = bucket.ModelIdentity
+				}
+				scale = benchmarkScale(powerRanking, target, scaleModel, *scaleHarness)
 			}
-			scale := benchmarkScale(powerRanking, target, bucket.Model, harness)
 			scaled := bucket
 			scaled.PricedUsd = float64(scaled.PricedUsd * scale)
 			entry := groupBuckets.Entry(key)
@@ -2061,24 +2105,35 @@ func BuildCrossRoleReservePlan(
 			// turn is attributed at most once even when two legs share a
 			// provider or pool group.
 			var matchedTargets GroupMap[*reserveTarget]
-			if len(reviewerLegs) == 1 {
-				if leg := reviewerLegs[0]; leg.membership.Protected {
-					matchedTargets.Insert(leg.membership.Group, leg.target())
-				}
-			} else if len(reviewerLegs) > 0 {
+			if len(reviewerLegs) > 0 {
 				var bucketIdentity *string
-				if bucket.Model != nil {
-					identity := core.ModelID(allChoices, *bucket.Model)
+				if bucket.ModelIdentity != nil {
+					identity := strings.TrimSpace(*bucket.ModelIdentity)
+					if identity != "" {
+						bucketIdentity = &identity
+					}
+				} else if bucket.Model != nil {
+					catalogs := allChoices
+					if knownHarness != nil {
+						catalogs = modelsByHarness[*knownHarness]
+					}
+					identity := core.ModelID(catalogs, *bucket.Model)
 					bucketIdentity = &identity
 				}
+				harnessMatches := func(leg *roleResolution) bool {
+					return knownHarness == nil || leg.requestedHarness == nil || *leg.requestedHarness == *knownHarness
+				}
+				effortMatches := func(leg *roleResolution) bool {
+					return bucket.Effort == nil || leg.requestedEffort == nil || strings.EqualFold(strings.TrimSpace(*bucket.Effort), strings.TrimSpace(*leg.requestedEffort))
+				}
 				matchesModel := func(leg *roleResolution) bool {
-					if bucketIdentity == nil || leg.targetModel == nil {
+					if !harnessMatches(leg) || !effortMatches(leg) || leg.requestedModel == "" || bucketIdentity == nil || leg.targetModel == nil {
 						return false
 					}
 					identity, target := *bucketIdentity, *leg.targetModel
 					return target == identity ||
 						core.NormalizeModel(target) == core.NormalizeModel(identity) ||
-						(bucket.Model != nil && reserveEqualIgnoreASCIICase(target, *bucket.Model))
+						(bucket.ModelIdentity == nil && bucket.Model != nil && reserveEqualIgnoreASCIICase(target, *bucket.Model))
 				}
 				var matching []*roleResolution
 				for _, leg := range reviewerLegs {
@@ -2086,12 +2141,23 @@ func BuildCrossRoleReservePlan(
 						matching = append(matching, leg)
 					}
 				}
-				if len(matching) == 0 && bucket.Model != nil {
+				if len(matching) == 0 {
+					for _, leg := range reviewerLegs {
+						if leg.requestedModel == "" && harnessMatches(leg) && effortMatches(leg) {
+							matching = append(matching, leg)
+						}
+					}
+				}
+				modelForProvider := bucket.Model
+				if bucketIdentity != nil {
+					modelForProvider = bucketIdentity
+				}
+				if len(matching) == 0 && modelForProvider != nil {
 					// No leg matched by model: split by provider, across
-					// paid and protected legs alike.
-					if provider := core.ModelProvider(*bucket.Model); provider != nil {
+					// paid and protected legs alike, within the turn's harness.
+					if provider := core.ModelProvider(*modelForProvider); provider != nil {
 						for _, leg := range reviewerLegs {
-							if leg.targetModel != nil && core.ModelProvider(*leg.targetModel) == provider {
+							if harnessMatches(leg) && effortMatches(leg) && leg.targetModel != nil && core.ModelProvider(*leg.targetModel) == provider {
 								matching = append(matching, leg)
 							}
 						}
@@ -2110,10 +2176,10 @@ func BuildCrossRoleReservePlan(
 					}
 				}
 				if !matched {
-					// A turn that matches no configured leg at all is
-					// conservatively attributed to every protected leg.
+					// Unknown turns stay conservative, but a known harness never
+					// charges a positively mismatched harness-pinned leg.
 					for _, leg := range reviewerLegs {
-						if leg.membership.Protected {
+						if harnessMatches(leg) && leg.membership.Protected {
 							if _, ok := matchedTargets.Get(leg.membership.Group); !ok {
 								matchedTargets.Insert(leg.membership.Group, leg.target())
 							}

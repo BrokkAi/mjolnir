@@ -144,10 +144,12 @@ func (r ReviewReservation) Commit(childSessionID string) {
 }
 
 type ResolvedReviewSettings struct {
+	RequestedChoice *SubagentChoice `json:"requested_choice,omitempty"`
 	// Reservation is never serialized, and Rust compares every reservation
 	// equal.
 	Reservation    ReviewReservation   `json:"-"`
 	Profile        string              `json:"profile"`
+	Harness        *HarnessKind        `json:"harness,omitempty"`
 	Main           ReviewModelSettings `json:"main"`
 	Autoconfigured bool                `json:"autoconfigured"`
 }

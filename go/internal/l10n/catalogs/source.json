@@ -2916,12 +2916,8 @@
     },
     "%s is not one of %s": {
       "in": [
-        "internal/client/settings_edit.go"
-      ]
-    },
-    "%s is not yet supported on Windows targets": {
-      "in": [
-        "internal/controller/controller.go"
+        "internal/client/settings_edit.go",
+        "internal/client/settings_model_choice.go"
       ]
     },
     "%s is older than %s, the oldest Git version Mjolnir supports. Before-push review cannot review merged work with it.": {
@@ -4041,7 +4037,7 @@
         "internal/setup/doctor_catalog.go"
       ]
     },
-    "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.": {
+    "Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -8923,6 +8919,29 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Harness for the oracle sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Harness for the selected model": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Harness for the straightforward sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Harness for the subtle sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
     "Harness home discovery": {
       "in": [
         "internal/setup/doctor.go"
@@ -10588,6 +10607,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Move is not yet supported on Windows targets": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Move is unavailable now: %s.": {
       "in": [
         "internal/tui/wizards_dashboard_targets.go"
@@ -11884,6 +11908,11 @@
       "in": [
         "internal/core/usage_report.go",
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Orchestrators with their own placement are not yet supported on Windows targets (#1791)": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Organize": {
@@ -13937,9 +13966,19 @@
         "internal/tui/lib.go"
       ]
     },
+    "Resuming a Windows session on another target is not yet supported; resume on its original target": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Resuming an OriginDelta checkpoint onto an SSH bare target is not supported yet; resume on a local bare or container target.": {
       "in": [
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Resuming will start from a fresh checkout with your conversation history intact.": {
@@ -14744,6 +14783,7 @@
     },
     "Select a model": {
       "in": [
+        "internal/client/settings_model_choice.go",
         "internal/client/settings_schema.go"
       ]
     },
@@ -16637,6 +16677,7 @@
     },
     "That is not one of this setting's choices.": {
       "in": [
+        "internal/client/settings_model_choice.go",
         "internal/client/settings_view.go"
       ]
     },
@@ -17195,6 +17236,11 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "The session placement changed during suspension preparation; retry the suspension.": {
+      "in": [
+        "internal/daemon/daemon_close.go"
+      ]
+    },
     "The session was not imported.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -17268,6 +17314,12 @@
     "The sub-agent's current target is no longer configured.": {
       "in": [
         "internal/tui/wizards_dashboard_resume.go"
+      ]
+    },
+    "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": {
+      "in": [
+        "internal/controller/controller.go",
+        "internal/daemon/daemon_resume.go"
       ]
     },
     "The target's permission policy sets this setting. Use plan mode to enter or leave Plan.": {
@@ -20809,9 +20861,19 @@
         "internal/core/config.go"
       ]
     },
+    "harness conflicts with profile_id": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "harness default": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "harness requires a model": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "harness session started": {
@@ -23673,6 +23735,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "selected profile %s does not use harness %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "send": {
       "in": [
         "internal/chat/chat_active_render.go",
@@ -24154,11 +24221,6 @@
     "susp": {
       "in": [
         "internal/tui/session_usage_report.go"
-      ]
-    },
-    "suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session": {
-      "in": [
-        "internal/daemon/daemon_close.go"
       ]
     },
     "suspend requested before the upgrade needs consent: %s": {

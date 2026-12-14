@@ -71,7 +71,7 @@ func TestOnlyInteractiveCreateRemembersDefaultRecentAndSubagents(t *testing.T) {
 		request := client.CreateSessionRequest{RememberLaunchChoices: remember, CreateManagedWorktree: &managed, Subagents: &policy, WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}, Title: "launch choices"}
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
-		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication)
+		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil)
 		if err != nil {
 			publisher.Drop()
 			t.Fatal(err)
@@ -210,7 +210,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
 		launch := request(c.profile, c.supplied, true)
-		registered, _, notice, err := state.startCreateSessionInner(t.Context(), launch, control, publication, createDefaultsInteractive, c.profile == "kimi" && c.supplied != nil)
+		registered, _, notice, err := state.startCreateSessionInner(t.Context(), launch, control, publication, createDefaultsInteractive, c.profile == "kimi" && c.supplied != nil, nil)
 		if err != nil {
 			publisher.Drop()
 			t.Fatalf("%s %s: %v", c.profile, c.model, err)
@@ -281,7 +281,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 	}
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	control := NewLifecycleControl()
-	registered, _, notice, err := state.startCreateSessionInner(t.Context(), request("codex", nil, false), control, publication, createDefaultsHarness, false)
+	registered, _, notice, err := state.startCreateSessionInner(t.Context(), request("codex", nil, false), control, publication, createDefaultsHarness, false, nil)
 	if err != nil {
 		publisher.Drop()
 		t.Fatal(err)
@@ -491,5 +491,41 @@ func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
 	}
 	if len(notices) != 1 || !strings.Contains(notices[0], "Mjolnir delegation is unavailable") || !strings.Contains(notices[0], "native") {
 		t.Fatalf("downgrade notice: %q", notices)
+	}
+}
+
+func TestPrimaryCreateRejectsChangedHarness(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::expected_harness") {
+		return
+	}
+	project := t.TempDir()
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(core.CurrentDataLayout().Root(), "unused-profile-home"))
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("harness continuity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	if !state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context())) {
+		t.Fatal("catalog already set")
+	}
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+	managed := false
+	request := client.CreateSessionRequest{CreateManagedWorktree: &managed, Subagents: &policy, WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "localhost", Title: "harness continuity"}
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+	defer publisher.Drop()
+	expected := core.HarnessKindClaude
+	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, &expected)
+	if err == nil || !strings.Contains(err.Error(), "harness changed") {
+		t.Fatalf("expected harness mismatch, got %v", err)
 	}
 }

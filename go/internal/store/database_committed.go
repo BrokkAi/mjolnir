@@ -576,14 +576,24 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 	if err != nil {
 		return nil, err
 	}
+	startupGroupStatement, err := transaction.Prepare(startupGroupQuery)
+	if err != nil {
+		return nil, err
+	}
+	defer startupGroupStatement.Close()
 	for _, sessionID := range sessionIDs {
 		if !state.Sessions.ContainsKey(sessionID) {
 			continue
 		}
-		group, err := loadLatestStartupStatusWith(transaction, sessionID)
+		rows, err := startupGroupStatement.Query(sessionID, nil)
 		if err != nil {
 			return nil, err
 		}
+		steps, err := valuesScanRows(rows, scanStartupDeliveryRows)
+		if err != nil {
+			return nil, err
+		}
+		group := StartupGroupStatusOf(steps)
 		if group != nil {
 			startupGroups.Insert(sessionID, *group)
 		}

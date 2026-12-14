@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fixture } from './lib/source-build-fixture.mjs';
 
-for (const failure of ['voice', 'host/host', 'linux/arm64']) {
+for (const failure of ['voice', 'host/host', 'linux/arm64', 'darwin/arm64']) {
   test(`a ${failure} build failure is visible and prevents launching the client`, () => {
     const f = fixture();
     try {
@@ -40,10 +40,13 @@ test('the client runs from go/bin beside every helper, with its arguments and wi
     // A development build directory, so this `mj` refuses the default
     // instance, with the workers where `mj` looks for them.
     for (const name of ['.mj-development-build', 'mj-worker', 'mj-worker-x86_64-unknown-linux-musl',
-      'mj-worker-aarch64-unknown-linux-musl', 'mj-worker-x86_64-pc-windows-msvc.exe', 'mj-voice-worker']) {
+      'mj-worker-aarch64-unknown-linux-musl', 'mj-worker-x86_64-apple-darwin',
+      'mj-worker-aarch64-apple-darwin', 'mj-worker-x86_64-pc-windows-msvc.exe', 'mj-voice-worker']) {
       assert.ok(existsSync(f.built(name)), `missing go/bin/${name}`);
     }
     assert.equal(readFileSync(f.built('mj-worker-aarch64-unknown-linux-musl'), 'utf8'), 'worker linux/arm64\n');
+    assert.equal(readFileSync(f.built('mj-worker-aarch64-apple-darwin'), 'utf8'), 'worker darwin/arm64\n');
+    assert.equal(readFileSync(f.built('mj-worker-x86_64-apple-darwin'), 'utf8'), 'worker darwin/amd64\n');
     assert.equal(existsSync(f.built('.cross-worker')), false);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

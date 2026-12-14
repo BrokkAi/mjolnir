@@ -12,7 +12,7 @@ import (
 func TestSessionKeepS3Schema(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	db := schemaTestWriter(t, path)
-	schemaTestExpectState(t, schemaTestState(t, db), 201, 193)
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, harnessScopedChoicesRevision)
 	if got := schemaTestInt(t, db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ec2_keep_s3_bucket_setup'"); got != 1 {
 		t.Fatalf("fresh bucket setup table count = %d", got)
 	}
@@ -21,10 +21,10 @@ func TestSessionKeepS3Schema(t *testing.T) {
 	schemaTestExec(t, db, "DROP TABLE session_keep_s3")
 	schemaTestExec(t, db, "DROP TABLE ec2_keep_s3_bucket_setup")
 	db.Close()
-	stampSchemaVersion(t, path, 200)
+	stampSchemaVersion(t, path, startupStepsMetadataIndexRevision)
 	db = schemaTestWriter(t, path)
 	defer db.Close()
-	schemaTestExpectState(t, schemaTestState(t, db), 201, 193)
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, harnessScopedChoicesRevision)
 	if got := schemaTestInt(t, db, "SELECT count(*) FROM sessions WHERE session_id=?", owner.ID); got != 1 {
 		t.Fatalf("existing session count = %d", got)
 	}

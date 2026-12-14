@@ -167,7 +167,7 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 	model := selection.Model
 	relation, err := a.StartSubagent(ctx, sessiontypes.RegisterSubagentRequest{
 		Kind: core.SubagentKindOracle, ParentSessionID: owner, TaskName: "oracle", ProfileID: selection.ProfileID,
-		Model: &model, Effort: selection.Effort, FastMode: selection.FastMode, InitialPrompt: question,
+		ExpectedHarness: &selection.SelectedHarness, Model: &model, Effort: selection.Effort, FastMode: selection.FastMode, InitialPrompt: question,
 		RequestKey: member.DispatchKey, Category: "oracle",
 	})
 	if err != nil {

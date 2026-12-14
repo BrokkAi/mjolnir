@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -28,7 +29,7 @@ func windowsTargetConfig() core.Config {
 	return config
 }
 
-func TestCheckpointSuspendResumeAndMoveAreRefusedForAWindowsTargetBeforeAnythingRuns(t *testing.T) {
+func TestWindowsSuspendResumeAndMovePlacementPolicy(t *testing.T) {
 	config := windowsTargetConfig()
 	windowsID := "11111111111111111111111111111111"
 	posixID := "22222222222222222222222222222222"
@@ -47,19 +48,44 @@ func TestCheckpointSuspendResumeAndMoveAreRefusedForAWindowsTargetBeforeAnything
 		if err == nil {
 			t.Fatalf("%s: no error", operation)
 		}
-		if !strings.HasSuffix(err.Error(), operation+" is not yet supported on Windows targets") {
+		if !strings.Contains(err.Error(), "#1957") && !strings.Contains(err.Error(), "Windows targets") {
 			t.Fatalf("%s: %s", operation, err.Error())
 		}
 	}
+	windowsBefore := *state.Sessions.GetShared(windowsID)
+	posixBefore := *state.Sessions.GetShared(posixID)
 	// The session runs on a Windows host.
-	_, err := controller.SuspendPreflight(windowsID, true, false, false, executor)
-	refused(err, "checkpoint and suspend")
-	_, err = controller.ResumeSessionControlled(context.Background(), windowsID, "codex", "podman", store.SessionResumeOptions{}, executor)
+	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(windowsID, nil, "suspend"))
+	_, err := controller.ResumeSessionControlled(context.Background(), windowsID, "codex", "podman", store.SessionResumeOptions{}, executor)
 	refused(err, "resume")
 	// The destination of a resume or Move is one.
 	_, err = controller.ResumeSessionControlled(context.Background(), posixID, "codex", "winbox", store.SessionResumeOptions{}, executor)
 	refused(err, "resume")
+	if !reflect.DeepEqual(windowsBefore, *state.Sessions.GetShared(windowsID)) || !reflect.DeepEqual(posixBefore, *state.Sessions.GetShared(posixID)) {
+		t.Fatal("cross-OS refusal changed session state")
+	}
 	winbox := "winbox"
+	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(windowsID, &winbox, "resume"))
+	original := config.Targets["winbox"].(core.TargetTemplateSshBare)
+	controller.Config.Targets["same-host"] = original
+	sameHost := "same-host"
+	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(windowsID, &sameHost, "resume"))
+	repointed := original
+	repointed.SSH.Host = "other.test"
+	controller.Config.Targets["winbox"] = repointed
+	if err := controller.EnsureSupportedOnWindowsTarget(windowsID, &winbox, "resume"); err == nil {
+		t.Fatal("repointed Windows placement was accepted")
+	}
+	controller.Config.Targets["winbox"] = original
+	redirected := original
+	redirected.SSH.ExtraArgs = []string{"-o", "HostName=other.example"}
+	controller.Config.Targets["winbox"] = redirected
+	if err := controller.EnsureSupportedOnWindowsTarget(windowsID, &winbox, "resume"); err == nil || !strings.Contains(err.Error(), "connection settings changed") {
+		t.Fatalf("HostName redirect was accepted: %v", err)
+	}
+	controller.Config.Targets["winbox"] = original
+	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(windowsID, &winbox, "resume"))
+	refused(controller.EnsureSupportedOnWindowsTarget(windowsID, nil, "move"), "move")
 	refused(controller.EnsureSupportedOnWindowsTarget(posixID, &winbox, "move"), "move")
 	podman := "podman"
 	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(posixID, &podman, "move"))
@@ -147,5 +173,24 @@ func TestAHarnessWithNoWindowsLaunchIsRefusedWhenTheSessionIsRegistered(t *testi
 	}
 	if !controller.State.Sessions.IsEmpty() {
 		t.Fatal("a refused registration left a session")
+	}
+}
+
+func TestWindowsOwnPlacementOrchestratorRefused(t *testing.T) {
+	config := windowsTargetConfig()
+	state := core.NewStateState()
+	id := "33333333333333333333333333333333"
+	session := store.CheckpointTestSession(id)
+	session.TargetTemplateID = "winbox"
+	runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["winbox"])
+	session.TargetRuntime = &runtime
+	state.Sessions.Insert(id, session)
+	state.Subagents.Insert(id, core.SubagentMetadata{ChildSessionID: id, Orchestrator: true})
+	state.EnvironmentOwners.Insert(id, id)
+	c := &Controller{Config: config, State: state}
+	for _, operation := range []string{"suspend", "resume", "move"} {
+		if err := c.EnsureSupportedOnWindowsTarget(id, nil, operation); err == nil {
+			t.Errorf("%s accepted", operation)
+		}
 	}
 }

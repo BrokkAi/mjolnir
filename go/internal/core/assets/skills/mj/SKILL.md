@@ -98,7 +98,10 @@ first: an unknown setting or value is refused with the reason and nothing
 changes, so correct it and send it again. A 409 means no dashboard is open;
 then edit the configuration file as described above, or ask the user to start
 `mj`. Prefer `mj ui settings` whenever a dashboard is open, so the user sees and
-approves each change.
+approves each change. For a harness-pinned model use combined JSON, for example
+`subagents.subtle.0.model={"harness":"dsh","model":"deepseek-flash"}`; the
+`.harness` path is hidden. `[[subagents.*]]`, `[[review.reviewers]]`, and
+`[review.brief_writer]` accept an optional `harness` alongside `model` and `effort`.
 
 ## Check availability first
 
@@ -209,7 +212,7 @@ Running a turn:
   the elapsed time, and the agent's final message.
 - `mj interrupt-turn` — interrupt the current turn while keeping the environment.
 - `mj set-config` — apply a session configuration setting, such as the model.
-- `mj models` — the models and efforts a profile offers.
+- `mj models` — the models and efforts a profile offers, grouped by harness in aggregate output.
 
 Reading a session:
 

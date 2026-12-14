@@ -219,7 +219,7 @@ func subagentPolicyEqual(a, b *core.SubagentPolicy) bool {
 		if x == nil || y == nil {
 			return x == y
 		}
-		return x.Model == y.Model && optionalEqual(x.Effort, y.Effort)
+		return x.Equal(*y)
 	}
 	return a.Orchestrators == b.Orchestrators &&
 		choice(a.Straightforward, b.Straightforward) && choice(a.Subtle, b.Subtle)

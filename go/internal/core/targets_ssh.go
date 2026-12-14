@@ -429,6 +429,19 @@ func prepareControlDir(dir string) (string, bool) {
 // user, or route. Two targets that differ in either get separate masters.
 // The class is spelled as Rust's Debug spells it ("Control", "Bulk"), which
 // the socket name hashes.
+// SameSshConnection reports whether two configurations have the same effective
+// connection identity, including options that redirect the destination.
+func SameSshConnection(a, b SshConnection) bool {
+	left, right := SshTargetFromSshConnection(&a), SshTargetFromSshConnection(&b)
+	return SameSshTarget(&left, &right)
+}
+
+// SameSshTarget reports whether two resolved targets have the same effective
+// connection identity, including options that redirect the destination.
+func SameSshTarget(a, b *SshTarget) bool {
+	return connectionKey(a, SshTrafficClassControl) == connectionKey(b, SshTrafficClassControl)
+}
+
 func connectionKey(ssh *SshTarget, class SshTrafficClass) string {
 	// Rust's Debug spelling of the class.
 	name := "Control"

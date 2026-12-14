@@ -595,12 +595,14 @@ func loadLatestStartupGroupWith(conn Queryer, sessionID string) ([]StartupDelive
 	return loadStartupGroupWith(conn, sessionID, nil)
 }
 
-func loadStartupGroupWith(conn Queryer, sessionID string, groupID *string) ([]StartupDelivery, error) {
-	deliveries, err := valuesQueryMap(conn, `SELECT `+startupDeliveryColumns+`
+const startupGroupQuery = `SELECT ` + startupDeliveryColumns + `
          FROM startup_steps WHERE session_id=?1 AND group_id=coalesce(?2, (
             SELECT group_id FROM startup_steps WHERE session_id=?1 AND group_id IS NOT NULL
             ORDER BY sequence DESC LIMIT 1
-         )) ORDER BY sequence`, []any{sessionID, groupID}, scanStartupDeliveryRows)
+         )) ORDER BY sequence`
+
+func loadStartupGroupWith(conn Queryer, sessionID string, groupID *string) ([]StartupDelivery, error) {
+	deliveries, err := valuesQueryMap(conn, startupGroupQuery, []any{sessionID, groupID}, scanStartupDeliveryRows)
 	if err != nil {
 		return nil, err
 	}
@@ -688,27 +690,34 @@ func dismissFailedStartupGroupsWith(conn Queryer, sessionID string) error {
 	return nil
 }
 
+// SQLite otherwise scans the full table twice, including large prompt
+// payloads. The index contains every filter column except step_json,
+// which only the first delete's candidates need.
+const pruneLegacyStartupStepsSQL = `DELETE FROM startup_steps INDEXED BY startup_steps_session_sequence
+WHERE (phase='dismissed' OR (group_id IS NULL AND phase IN ('done','failed')))
+  AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'
+  AND NOT (group_id IS NULL AND phase='failed' AND json_type(step_json, '$.SessionMessage') IS 'object')`
+
+const pruneSupersededStartupStepsSQL = `DELETE FROM startup_steps AS old INDEXED BY startup_steps_session_sequence
+WHERE old.group_id IS NOT NULL AND old.phase IN ('done','failed')
+  AND old.group_id <> (
+      SELECT latest.group_id FROM startup_steps AS latest
+       WHERE latest.session_id = old.session_id
+         AND latest.group_id IS NOT NULL
+       ORDER BY latest.sequence DESC LIMIT 1)`
+
 // PruneSettledStartupDeliveries removes rows that nothing will read again:
 // dismissed groups, settled legacy steps outside any group, and settled
 // groups that a newer group for the same session has superseded (the API
-// reads only a session's latest group). Run at daemon start so a store
-// upgraded from a build that kept them does not carry them forever. Returns
-// how many rows it removed.
+// reads only a session's latest group). Keep structured prompt outcomes and
+// failed peer message receipts for retries across daemon restarts.
 func PruneSettledStartupDeliveries() (int, error) {
 	return submitDatabaseWrite("prune settled startup deliveries", func(connection *Connection) (int, error) {
-		removed, err := startupRowsAffected(connection.Exec(`DELETE FROM startup_steps WHERE (phase='dismissed'
-               OR (group_id IS NULL AND phase IN ('done','failed')))
-               AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'`))
+		removed, err := startupRowsAffected(connection.Exec(pruneLegacyStartupStepsSQL))
 		if err != nil {
 			return 0, err
 		}
-		superseded, err := startupRowsAffected(connection.Exec(`DELETE FROM startup_steps AS old
-              WHERE old.group_id IS NOT NULL AND old.phase IN ('done','failed')
-                AND old.group_id <> (
-                    SELECT latest.group_id FROM startup_steps AS latest
-                     WHERE latest.session_id = old.session_id
-                       AND latest.group_id IS NOT NULL
-                     ORDER BY latest.sequence DESC LIMIT 1)`))
+		superseded, err := startupRowsAffected(connection.Exec(pruneSupersededStartupStepsSQL))
 		if err != nil {
 			return 0, err
 		}

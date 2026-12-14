@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -207,10 +208,21 @@ func prepareWindowsBeforeAdmission[T any](ctx context.Context, shutdown context.
 // prepareWindowsCleanupTree inventories hosts under short database admission,
 // then probes and publishes outside admission and worker permits.
 func windowsCleanupHosts(ctx context.Context, sessionID string) ([]core.TargetsTargetLocator, error) {
+	return windowsCleanupHostsFor(ctx, sessionID, true, false)
+}
+
+func windowsCleanupHostsFor(ctx context.Context, sessionID string, descendants, strict bool) ([]core.TargetsTargetLocator, error) {
 	return blocking(ctx, func() ([]core.TargetsTargetLocator, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return nil, err
+		}
+		isWindows := func(runtime *core.TargetRuntimeSettings, templateID string) bool {
+			if runtime != nil {
+				return runtime.HostOS().IsWindows()
+			}
+			template, ok := loaded.Config.Targets[templateID]
+			return ok && template.HostOS().IsWindows()
 		}
 		seen := map[string]bool{}
 		seenEnvironments := map[string]bool{}
@@ -235,11 +247,13 @@ func windowsCleanupHosts(ctx context.Context, sessionID string) ([]core.TargetsT
 				continue
 			}
 			seen[id] = true
-			children, err := store.ListSubagentIDs(id)
-			if err != nil {
-				return nil, err
+			if descendants {
+				children, err := store.ListSubagentIDs(id)
+				if err != nil {
+					return nil, err
+				}
+				pending = append(pending, children...)
 			}
-			pending = append(pending, children...)
 			environments, err := store.WorkerEnvironments(id)
 			if err != nil {
 				return nil, err
@@ -253,6 +267,9 @@ func windowsCleanupHosts(ctx context.Context, sessionID string) ([]core.TargetsT
 				if placement.Target != nil {
 					locator, err := targets.RecordedBackendLocator(placement.Target, environment.OwnerSessionID, placement.TargetTemplateID, placement.Runtime, placement.MachineID, &loaded.Config)
 					if err != nil {
+						if strict && isWindows(placement.Runtime, placement.TargetTemplateID) {
+							return nil, err
+						}
 						slog.Warn("could not resolve target for Windows cleanup preparation", "session_id", id, "error", err)
 					} else {
 						collect(&locator)
@@ -265,6 +282,9 @@ func windowsCleanupHosts(ctx context.Context, sessionID string) ([]core.TargetsT
 				for _, worker := range workers {
 					locator, err := targets.RecordedBackendLocator(worker.Target, worker.SessionID, worker.TargetTemplateID, worker.Runtime, worker.MachineID, &loaded.Config)
 					if err != nil {
+						if strict && isWindows(worker.Runtime, worker.TargetTemplateID) {
+							return nil, err
+						}
 						slog.Warn("could not resolve target for Windows cleanup preparation", "session_id", id, "error", err)
 					} else {
 						collect(&locator)
@@ -275,6 +295,9 @@ func windowsCleanupHosts(ctx context.Context, sessionID string) ([]core.TargetsT
 			if session != nil && (session.Target != nil || session.ProjectDirectory != nil) {
 				locator, err := controller.RawLaunchRecordBackend(session, &loaded.Config)
 				if err != nil {
+					if strict && isWindows(session.TargetRuntime, session.TargetTemplateID) {
+						return nil, err
+					}
 					slog.Warn("could not resolve target for Windows cleanup preparation", "session_id", id, "error", err)
 				} else {
 					collect(&locator)
@@ -449,4 +472,230 @@ func afterStartupWindowsCleanupRecovery(ctx, shutdown context.Context, work func
 		}
 	}()
 	return work(recoveryCtx)
+}
+
+type suspendPreparationKey struct{}
+
+type suspendPreparationEntry struct {
+	hosts []core.TargetsTargetLocator
+	err   error
+}
+type suspendPreparation map[string]suspendPreparationEntry
+
+type windowsPreparationEntry struct {
+	done chan struct{}
+	err  error
+}
+type windowsPreparationCache struct {
+	mu      sync.Mutex
+	entries map[string]*windowsPreparationEntry
+}
+
+// prepare shares one in-flight operation per host; unrelated hosts never wait.
+func (c *windowsPreparationCache) prepare(ctx context.Context, key string, step func() error) error {
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = make(map[string]*windowsPreparationEntry)
+	}
+	entry, found := c.entries[key]
+	if !found {
+		entry = &windowsPreparationEntry{done: make(chan struct{})}
+		c.entries[key] = entry
+	}
+	c.mu.Unlock()
+	if !found {
+		entry.err = step()
+		close(entry.done)
+		return entry.err
+	}
+	select {
+	case <-entry.done:
+		return entry.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func suspendParticipantIDs(loaded *controller.Controller, sessionID string, cascadeOwned bool) []string {
+	ids := []string{sessionID}
+	if cascadeOwned {
+		ids = append(ids, loaded.State.SuspendableOwnedChildIDs(sessionID)...)
+	}
+	return ids
+}
+
+// suspendNeedsPreparation shares the close route's no-work decision.
+func suspendNeedsPreparation(loaded *controller.Controller, sessionID string) bool {
+	record := loaded.State.Sessions.GetShared(sessionID)
+	if record == nil {
+		return true
+	}
+	owns, known := loaded.State.OwnsEnvironment(sessionID)
+	return !known || daemonCloseRoute(record, owns) != closeRouteDone
+}
+
+func suspendPreparationHosts(ctx context.Context, sessionID string) ([]core.TargetsTargetLocator, error) {
+	loaded, err := blocking(ctx, controller.ControllerLoad)
+	if err != nil {
+		return nil, err
+	}
+	if !suspendNeedsPreparation(&loaded, sessionID) {
+		return nil, nil
+	}
+	return windowsCleanupHostsFor(ctx, sessionID, false, true)
+}
+
+// prepareWindowsSuspendTree prepares each host once and keeps failures tied to
+// the session whose close would need that host.
+func prepareWindowsSuspendTree(ctx context.Context, sessionID string, cascadeOwned bool, control *LifecycleControl, cache *windowsPreparationCache) (suspendPreparation, error) {
+	type inventory struct {
+		ids      []string
+		refusals map[string]error
+	}
+	found, err := blocking(ctx, func() (inventory, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return inventory{}, err
+		}
+		ids := suspendParticipantIDs(&loaded, sessionID, cascadeOwned)
+		refusals := make(map[string]error)
+		for _, id := range ids {
+			if suspendNeedsPreparation(&loaded, id) {
+				if refusal := loaded.EnsureSupportedOnWindowsTarget(id, nil, "suspend"); refusal != nil {
+					refusals[id] = refusal
+				}
+			}
+		}
+		return inventory{ids: ids, refusals: refusals}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	result := make(suspendPreparation, len(found.ids))
+	hostsByKey := make(map[string]core.TargetsTargetLocator)
+	for _, id := range found.ids {
+		hosts, err := suspendPreparationHosts(ctx, id)
+		if err != nil {
+			result[id] = suspendPreparationEntry{err: err}
+			continue
+		}
+		result[id] = suspendPreparationEntry{hosts: hosts, err: found.refusals[id]}
+		if found.refusals[id] != nil {
+			continue
+		}
+		for _, host := range hosts {
+			hostsByKey[fmt.Sprintf("%#v", *host.SSH)] = host
+		}
+	}
+	type hostResult struct {
+		key string
+		err error
+	}
+	completed := make(chan hostResult, len(hostsByKey))
+	for key, host := range hostsByKey {
+		go func() {
+			prepErr := cache.prepare(ctx, key, func() error {
+				_, err := prepareWindowsBeforeAdmission(ctx, control.shutdown, control.Cancelled, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+					return struct{}{}, workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &host)
+				})
+				return err
+			})
+			completed <- hostResult{key: key, err: prepErr}
+		}()
+	}
+	hostErrors := make(map[string]error, len(hostsByKey))
+	for range hostsByKey {
+		done := <-completed
+		hostErrors[done.key] = done.err
+	}
+	for _, id := range found.ids {
+		entry := result[id]
+		if entry.err != nil {
+			continue
+		}
+		for _, host := range entry.hosts {
+			prepErr := hostErrors[fmt.Sprintf("%#v", *host.SSH)]
+			if isUpgradeHandoffRefusal(prepErr) || errors.Is(prepErr, context.Canceled) || errors.Is(prepErr, core.ErrOperationCancelled) {
+				return nil, prepErr
+			}
+			if prepErr != nil {
+				entry.err = prepErr
+				break
+			}
+		}
+		result[id] = entry
+	}
+	return result, nil
+}
+
+func windowsResumeDestination(loaded *controller.Controller, sessionID, targetID string) *core.TargetsTargetLocator {
+	session := loaded.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil
+	}
+	if targetID == "" {
+		targetID = session.TargetTemplateID
+	}
+	template, ok := loaded.Config.Targets[targetID].(core.TargetTemplateSshBare)
+	if !ok || !template.SSH.Os.IsWindows() {
+		return nil
+	}
+	ssh := core.SshTargetFromSshConnection(&template.SSH)
+	return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
+}
+
+func sameWindowsResumeDestination(prepared *core.TargetsTargetLocator, loaded *controller.Controller, sessionID, targetID string) bool {
+	current := windowsResumeDestination(loaded, sessionID, targetID)
+	if prepared == nil || current == nil {
+		return prepared == current
+	}
+	if prepared.Kind != current.Kind {
+		return false
+	}
+	left, right := *prepared, *current
+	if left.Kind == core.TargetsTargetLocatorSshBare {
+		if !core.SameSshTarget(left.SSH, right.SSH) {
+			return false
+		}
+		left.SSH, right.SSH = nil, nil
+	}
+	return reflect.DeepEqual(left, right)
+}
+
+// prepareWindowsResumeDestination rechecks the requested destination after
+// every transfer, before the lifecycle can be admitted.
+func prepareWindowsResumeDestination(ctx context.Context, sessionID, targetID string, control *LifecycleControl) (*core.TargetsTargetLocator, error) {
+	for {
+		loaded, err := blocking(ctx, controller.ControllerLoad)
+		if err != nil {
+			return nil, err
+		}
+		if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, &targetID, "resume"); err != nil {
+			return nil, err
+		}
+		destination := windowsResumeDestination(&loaded, sessionID, targetID)
+		if destination == nil {
+			return nil, nil
+		}
+		_, prepareErr := prepareWindowsBeforeAdmission(ctx, control.shutdown, control.Cancelled, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+			return struct{}{}, workerstaging.PrepareWindowsCleanupWorker(ctx, executor, destination)
+		})
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if isUpgradeHandoffRefusal(prepareErr) || errors.Is(prepareErr, core.ErrOperationCancelled) || errors.Is(prepareErr, context.Canceled) {
+			return nil, prepareErr
+		}
+		current, err := blocking(ctx, controller.ControllerLoad)
+		if err != nil {
+			return nil, err
+		}
+		if !sameWindowsResumeDestination(destination, &current, sessionID, targetID) {
+			continue
+		}
+		if prepareErr != nil {
+			return nil, prepareErr
+		}
+		return destination, nil
+	}
 }

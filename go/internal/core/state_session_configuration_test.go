@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/acp-go/schema"
 )
 
 func TestLegacyConfigurationJSONKeepsItsShapeAndSeparatesOwners(t *testing.T) {
@@ -63,5 +64,66 @@ func TestLegacyConfigurationJSONKeepsItsShapeAndSeparatesOwners(t *testing.T) {
 		if !draftValueEqual(reparsed, want) {
 			t.Fatalf("legacy reader of %s gave %s", legacy, reencoded)
 		}
+	}
+}
+
+func TestModelIdentityProjection(t *testing.T) {
+	options := []schema.SessionConfigOption{surfaceSelect("model", "Model", "opus", surfaceChoice("opus", "Opus 5.5"), surfaceChoice("other", "opus"))}
+	identity := ModelIdentityFromConfigOptions(options, nil)
+	if identity == nil || identity.Value != "opus" || identity.Identity != "claude-opus-5-5" {
+		t.Fatalf("identity = %+v", identity)
+	}
+	name := "Opus 5.5"
+	if got := ModelIdentityFromConfigOptions(options, &name); got != nil {
+		t.Fatalf("matched display name: %+v", got)
+	}
+	configuration := SessionConfiguration{Goal: &GoalState{Known: true}, ModelIdentity: identity, Values: map[string]any{"model": "opus"}}
+	data, err := json.Marshal(configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored SessionConfiguration
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.Goal == nil || restored.ModelIdentity == nil || *restored.ModelIdentity != *identity {
+		t.Fatalf("restored = %+v", restored)
+	}
+	if _, ok := restored.Values[ModelIdentityProjectionKey]; ok {
+		t.Fatal("identity leaked into values")
+	}
+	if got := restored.ResolvedModelIdentity(" opus "); got == nil || *got != identity.Identity {
+		t.Fatalf("resolved = %v", got)
+	}
+	if restored.ResolvedModelIdentity("sonnet") != nil {
+		t.Fatal("resolved a different selector")
+	}
+}
+
+func TestCustomModelIdentityOptionID(t *testing.T) {
+	var options []schema.SessionConfigOption
+	if err := json.Unmarshal([]byte(`[{"id":"llm_model","name":"Model","category":"model","type":"select","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.5"}]}]`), &options); err != nil {
+		t.Fatal(err)
+	}
+	identity := ModelIdentityFromConfigOptions(options, nil)
+	if identity == nil || identity.OptionID != "llm_model" || identity.Identity != "claude-opus-5-5" {
+		t.Fatalf("identity: %+v", identity)
+	}
+	unknown := "missing"
+	unresolved := ModelIdentityFromConfigOptions(options, &unknown)
+	if unresolved == nil || unresolved.OptionID != "llm_model" || unresolved.Identity != "" {
+		t.Fatalf("unresolved: %+v", unresolved)
+	}
+	configuration := SessionConfiguration{ModelIdentity: identity, Values: map[string]any{"model": "opus"}}
+	encoded, err := json.Marshal(configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored SessionConfiguration
+	if err := json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.ModelIdentity == nil || *restored.ModelIdentity != *identity {
+		t.Fatalf("restored: %+v", restored.ModelIdentity)
 	}
 }

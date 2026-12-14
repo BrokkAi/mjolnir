@@ -210,6 +210,8 @@ func HiddenKey(path []string, value any, key string) bool {
 		return true
 	}
 	switch {
+	case key == "harness" && modelRowPath(path):
+		return true
 	// A legacy per-profile table, read but never saved: not a setting.
 	// Fields of other profile kinds never appear: each kind's defaults list
 	// only its own (Defaults).
