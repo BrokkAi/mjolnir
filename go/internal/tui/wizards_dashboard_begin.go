@@ -259,7 +259,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 		title:       session.ListedTitle(),
 		workspaceID: workspaceID,
 		step:        WizardStepProfile,
-		profile:     profile,
+		picker:      profilePicker{profile: profileChoiceProfile(compatible[profile].ID)},
 		target:      target,
 		mounts:      mountWizardWithMounts(nil, slices.Clone(session.AdditionalMounts)),
 		form:        chat.NewDialog[WizardControl](),
@@ -298,6 +298,10 @@ func (d *DashboardState) beginArchiveRestore(wikiID string, title string, profil
 	// The same lists the wizard indexes into: resumeWizardProfiles for an
 	// archive source, and every configured target.
 	profile := 0
+	var archiveProfiles []string
+	for id := range d.offeredProfiles() {
+		archiveProfiles = append(archiveProfiles, id)
+	}
 	if profileID != nil {
 		position := 0
 		for id := range d.offeredProfiles() {
@@ -325,7 +329,7 @@ func (d *DashboardState) beginArchiveRestore(wikiID string, title string, profil
 		title:       title,
 		workspaceID: workspaceID,
 		step:        WizardStepProfile,
-		profile:     profile,
+		picker:      profilePicker{profile: profileChoiceProfile(archiveProfiles[profile])},
 		target:      target,
 		mounts:      mountWizardWithMounts(nil, nil),
 		form:        chat.NewDialog[WizardControl](),
@@ -389,7 +393,7 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 		workspaceID:        workspaceID,
 		moving:             true,
 		step:               WizardStepProfile,
-		profile:            profile,
+		picker:             profilePicker{forMove: true, profile: profileChoiceProfile(compatible[profile].ID)},
 		target:             target,
 		mounts:             mountWizardWithMounts(nil, slices.Clone(session.AdditionalMounts)),
 		resourceAllocation: session.ResourceAllocation,
@@ -469,7 +473,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		workspaceID:        workspaceID,
 		moving:             true,
 		step:               WizardStepProfile,
-		profile:            profile,
+		picker:             profilePicker{forMove: true, profile: profileChoiceProfile(profileID)},
 		target:             target,
 		mounts:             mountWizardWithMounts(nil, slices.Clone(mounts)),
 		resourceAllocation: allocation,
@@ -494,7 +498,7 @@ func (d *DashboardState) skipInitialProfile() DashboardAction {
 		}
 		d.mode = ModeDashboard{}
 		mode.SetProfileStepSkipped(true)
-		mode.profile = 0
+		mode.SetProfile(d, 0)
 		return d.advanceResumeWizard(mode.ResumeWizard)
 	default:
 	}

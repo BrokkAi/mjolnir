@@ -14,6 +14,8 @@ When moving a session, choose an account the same way as in Create. Pick a provi
 - [x] (2026-12-14) Blocked terminal advancement while a provider is still being discovered. The keyboard and rendered Next regression and the regenerated Go translation inventory passed their focused checks.
 - [x] (2026-12-14) Made the current terminal account visible inside its expanded provider so pressing Up reaches automatic selection when every account uses one provider.
 - [x] (2026-12-14) Made named accounts available during discovery in all three interfaces. Terminal Move offers a provider row once its identity is known and preserves the account selection as results arrive.
+- [x] (2026-12-14) Received approval at the review check-in to repair terminal destination ownership and publish the three interfaces together.
+- [x] (2026-12-14) Stored the terminal destination by account ID or provider, and required a fresh Move choice when that destination becomes unavailable. The focused Move, Resume, Restore and picker tests passed.
 - [ ] Complete integrated validation and review, then push the current branch to `origin/master`.
 
 ## Surprises & Discoveries
@@ -28,15 +30,18 @@ Second review found that a collapsed initial provider could be the only visible 
 
 The same review found two discovery issues. The terminal could silently switch from a temporary provider selection back to the previously selected account when discovery finished. The browser and desktop waited for provider lookup before rendering named accounts that were already available.
 
+Third review traced two terminal paths to competing destination state. A direct configuration reload can reorder account rows while the picker retains an ID and preparation retains an index. A lost provider can clear the picker focus while leaving a previously selected account in the wizard. Both paths can prepare a different account from the one the user selected.
+
 ## Decision Log
 
 - Keep automatic selection scoped to a chosen provider. Create's Auto (Primary) operates across configured primary models. A Move starts from an existing session and defaults to its current profile when available. This keeps the default predictable and lets users opt into automatic selection by choosing a provider. 2026-12-14, Codex.
 - Resolve an automatic choice through the existing scheduler before preparing the Move. Prepare and confirmation use the same account ID so users can review the concrete destination and its continuity implications. 2026-12-14, Codex.
 - Offer known accounts while discovery runs and show automatic selection after a provider has an identity. The terminal's temporary groups are grouped by harness and can split when individual accounts resolve. Keeping the account selected by ID avoids carrying a temporary group's ambiguous meaning across discovery. 2026-12-14, Codex.
+- Use one destination choice throughout the terminal wizard. Resolve a provider choice to an account ID before preparing, and require a deliberate new choice if the selected account or provider disappears. Publish terminal, browser and desktop together once the fix passes review. 2026-12-14, user decision.
 
 ## Outcomes & Retrospective
 
-The three interfaces now offer provider and named account selection. Named accounts are selectable during discovery. The terminal keeps an explicitly chosen account visible when its provider appears. Final web and desktop checks passed, including delayed-discovery coverage. The terminal review and broader recheck are in progress.
+The three interfaces now offer provider and named account selection. Named accounts are selectable during discovery. The terminal keeps the chosen destination through configuration reloads and asks for a new choice if it becomes unavailable. Final web and desktop checks and the focused terminal and translation checks passed. Broader terminal validation and review are in progress.
 
 ## Context and Orientation
 
@@ -50,6 +55,8 @@ The background service implements `/api/v1/profiles/providers` and `/api/v1/prof
 
 Share the Create provider grouping, expand and collapse behavior, and automatic provider selection with Move in each UI implementation. Preserve each wizard's default account and Move's destination preparation, including the ability to select profiles explicitly. In the terminal, send provider selection through the existing background action and apply a completion only to the request and wizard that produced it. Keep cross-harness warnings based on the resolved account. In the browser and desktop, invalidate Move preparation when the destination selection changes and use the current provider result only when it belongs to the current selection. Keep existing Create behavior and reuse translated picker text.
 
+In the shared terminal `ResumeWizard`, store the account ID at initialization and derive flat list positions only where Resume renders or handles selection. For Move, make selecting a provider replace the account choice until the existing scheduler returns an available account in that provider. Reconcile configuration and availability refreshes against that identity, discard stale requests or preparations, and keep advancement disabled while the chosen destination is unavailable. Let preparation read the wizard's concrete account directly. Keep the controller's prepared selection as the confirmation authority.
+
 ## Milestones
 
 The terminal milestone is complete when an automatic or explicit selection advances to a Move review using its concrete account, and stale replies cannot change that choice. The browser milestone is complete when the shared React pages offer the same choices and a Move preparation is available only after the currently selected provider resolves. The publication milestone includes regenerating the embedded browser bundle, passing focused and broader checks, and receiving a clean review.
@@ -61,6 +68,8 @@ From the repository root, run `npm --prefix web ci --ignore-scripts --no-audit -
 ## Validation and Acceptance
 
 On a configuration with two available accounts under one provider, opening Move shows that provider. Expanding it makes both accounts individually selectable. Choosing the provider automatically resolves an account, and proceeding to review uses that account. Selecting another account while automatic selection is pending prevents the old completion from advancing the dialog or changing the destination. Existing Create coverage validates the shared picker, and Move coverage exercises the asynchronous boundary and preparation. Any live verification uses a separate named instance.
+
+Insert an account that sorts before the selected account through a direct configuration reload. Move must still prepare the selected account. Remove a chosen account or the last offered account in a chosen provider and verify Move waits for a fresh selection. A late reply for the unavailable provider must leave the wizard on the profile step, and a deliberate replacement must prepare with its own account and request ID.
 
 ## Idempotence and Recovery
 
@@ -76,4 +85,4 @@ The full web suite passed 478 tests, and the deterministic Chromium suite passed
 
 Reuse `client.ProviderProfileSelectionRequest` and the browser API functions `getProfileProviders` and `selectProviderProfile`. The existing `MoveSelection.ProfileID` carries the resolved account. Go's terminal dashboard and the React renderer keep their respective UI implementations, with Create and Move sharing picker behavior within each.
 
-Updated on 2026-12-14 with both reviews' findings, the discovery behavior and validation results.
+Updated on 2026-12-14 with the three reviews' findings, the approved terminal destination design, and validation results.

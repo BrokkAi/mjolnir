@@ -1378,6 +1378,7 @@
     "Choose a setup and also make it the default for other new projects": "Escolher uma configuração e defini-la também como padrão para os outros projetos novos",
     "Choose an agent to set up.": "Escolha um agente para configurar.",
     "Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow.": "Escolha um agente. O Mjolnir prepara a versão fixada exata e abre o fluxo de login.",
+    "Choose an available profile or provider.": "Escolha um perfil ou provedor disponível.",
     "Choose and remember a new account, target, or isolation for this project.": "Escolher e memorizar uma nova conta, destino ou isolamento para este projeto.",
     "Choose at most 3 reviewers.": "Escolha no máximo 3 revisores.",
     "Choose or type a directory on the controller.": "Escolha ou digite um diretório no controlador.",

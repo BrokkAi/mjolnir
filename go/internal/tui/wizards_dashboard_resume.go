@@ -24,17 +24,16 @@ const archiveRestoreInFlight l10n.Text = "Restore already started."
 const resumeInFlight l10n.Text = "Resume already started."
 
 func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardAction {
-	profiles := d.resumeWizardProfiles(wizard)
 	targets := d.config.Get().Targets
 	switch wizard.step {
 	case WizardStepProfile:
 		if wizard.moving {
-			picker := wizard.moveProfilePicker(d)
+			if !wizard.ProfileAdvanceEnabled(d) {
+				d.mode = ModeResume{wizard}
+				return DashboardActionNone{}
+			}
+			picker := &wizard.picker
 			if provider := picker.effectiveFocusedProvider(d); provider != nil {
-				if picker.profileSelectionRequest != nil {
-					d.mode = ModeResume{wizard}
-					return DashboardActionNone{}
-				}
 				d.invalidateSessionPreflight()
 				generation := d.SessionPreflightGeneration()
 				request := client.ProviderProfileSelectionRequest{Provider: provider}
@@ -58,10 +57,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 			wizard.targetStepSkipped = true
 			wizard.step = WizardStepReview
 			wizard.form.Focus(WizardControlSubmit)
-			if wizard.profile >= len(profiles) {
-				panic("move wizard has a compatible profile")
-			}
-			return d.requestMovePreparationForReview(wizard, profiles[wizard.profile].ID)
+			return d.requestMovePreparationForReview(wizard)
 		}
 		wizard.step = WizardStepTarget
 		if d.skipTargetStep(wizard) {
@@ -102,14 +98,10 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 		}
 		wizard.form.Focus(WizardControlSubmit)
 		if wizard.moving {
-			if wizard.profile < 0 || wizard.profile >= len(profiles) {
-				panic("move wizard is only opened with a compatible profile")
-			}
-			return d.requestMovePreparationForReview(wizard, profiles[wizard.profile].ID)
+			return d.requestMovePreparationForReview(wizard)
 		}
 		if wizard.SkipsReview() {
-			profile := wizard.destinationProfile(d)
-			return d.preflightResumeSessionAction(wizard, profile)
+			return d.preflightResumeSessionAction(wizard)
 		}
 		d.mode = ModeResume{wizard}
 		return DashboardActionNone{}
@@ -126,7 +118,15 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 	}
 }
 
-func (d *DashboardState) startMovePreparation(wizard *ResumeWizard, profileID string) DashboardAction {
+func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAction {
+	profileID := wizard.destinationProfile()
+	if wizard.picker.focusedProvider != nil || profileID == "" || !d.profileOffered(profileID) {
+		invalidateMovePreparation(wizard)
+		wizard.step = WizardStepProfile
+		wizard.form.Focus(WizardControlProfileList)
+		d.mode = ModeResume{wizard}
+		return DashboardActionNone{}
+	}
 	if wizard.subagentChange(d) != nil {
 		if _, failed := wizard.subagents.error(); failed {
 			d.mode = ModeResume{wizard}
@@ -189,20 +189,20 @@ func (d *DashboardState) takeStaleMovePreparation() (DashboardAction, bool) {
 		wizard.preparationError != nil {
 		return nil, false
 	}
-	profileID := wizard.destinationProfile(d)
 	d.mode = ModeDashboard{}
-	return d.startMovePreparation(wizard, profileID), true
+	return d.startMovePreparation(wizard), true
 }
 
-func (d *DashboardState) requestMovePreparationForReview(wizard *ResumeWizard, profileID string) DashboardAction {
+func (d *DashboardState) requestMovePreparationForReview(wizard *ResumeWizard) DashboardAction {
 	if !wizard.moving || wizard.preparing || wizard.preparation != nil {
 		d.mode = ModeResume{wizard}
 		return DashboardActionNone{}
 	}
-	return d.startMovePreparation(wizard, profileID)
+	return d.startMovePreparation(wizard)
 }
 
-func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard, profileID string) DashboardAction {
+func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) DashboardAction {
+	profileID := wizard.destinationProfile()
 	targetTemplateID := nthKey(d.config.Get().Targets, wizard.target)
 	mounts := slices.Clone(wizard.mounts.mounts)
 	queue := core.ResumeQueueDispositionStart
@@ -215,7 +215,7 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard, prof
 			return DashboardActionNone{}
 		}
 		if wizard.preparation == nil {
-			return d.startMovePreparation(wizard, profileID)
+			return d.startMovePreparation(wizard)
 		}
 		selection := &wizard.preparation.Selection
 		if drafted := wizard.subagentSelection(d); drafted != nil {
@@ -227,7 +227,7 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard, prof
 			}
 			if !wizardSubagentPolicyEqual(wizard.subagents.shown(&prepared), *drafted) {
 				wizard.preparation = nil
-				return d.startMovePreparation(wizard, profileID)
+				return d.startMovePreparation(wizard)
 			}
 		}
 		additionalMounts := slices.Clone(wizard.mounts.mounts)

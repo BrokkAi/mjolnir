@@ -5450,6 +5450,11 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "Choose an available profile or provider.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Choose and remember a new account, target, or isolation for this project.": {
       "in": [
         "internal/tui/actions.go"

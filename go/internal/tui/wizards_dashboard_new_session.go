@@ -174,14 +174,14 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 // ApplyProviderProfileSelection: only the current provider request may
 // choose a profile or advance its page.
 func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) DashboardAction {
-	if mode, ok := d.mode.(ModeResume); ok && mode.moving && mode.movePicker != nil {
-		wizard, picker := mode.ResumeWizard, mode.movePicker
+	if mode, ok := d.mode.(ModeResume); ok && mode.moving {
+		wizard, picker := mode.ResumeWizard, &mode.picker
 		stamp := picker.profileSelectionRequest
 		if stamp == nil || stamp.Generation != generation {
 			return DashboardActionNone{}
 		}
 		picker.profileSelectionRequest = nil
-		if generation != d.SessionPreflightGeneration() || wizard.step != WizardStepProfile || picker.effectiveFocusedProvider(d) != stamp.Request.Provider {
+		if generation != d.SessionPreflightGeneration() || wizard.step != WizardStepProfile || picker.effectiveFocusedProvider(d) != stamp.Request.Provider || !picker.providerOffered(d, stamp.Request.Provider) {
 			return DashboardActionNone{}
 		}
 		profiles := d.resumeWizardProfiles(wizard)
@@ -193,7 +193,6 @@ func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profil
 			d.notices.Set(l10n.F("Could not select profile: %s", err))
 			return DashboardActionNone{}
 		}
-		wizard.profile = index
 		picker.setProfileChoice(profileChoiceProfile(profileID))
 		d.notices.Clear()
 		return d.advanceResumeWizard(wizard)
@@ -400,8 +399,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 			action = d.preflightCreateSessionAction(mode.NewWizard)
 		case ModeResume:
 			d.mode = ModeDashboard{}
-			profile := mode.destinationProfile(d)
-			action = d.preflightResumeSessionAction(mode.ResumeWizard, profile)
+			action = d.preflightResumeSessionAction(mode.ResumeWizard)
 		default:
 		}
 		if wizardActionIsNone(action) {

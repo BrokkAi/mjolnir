@@ -309,6 +309,29 @@ func newWizardProfileItems(dashboard *DashboardState, expanded map[core.QuotaPro
 	return items
 }
 
+// items retains a missing Move choice so the picker never highlights a different destination.
+func (w *profilePicker) items(d *DashboardState, expanded map[core.QuotaProvider]struct{}) []ProfilePickerItem {
+	items := newWizardProfileItems(d, expanded, w.forMove)
+	if !w.forMove {
+		return items
+	}
+	if w.focusedProvider != nil && !w.providerOffered(d, w.focusedProvider) {
+		items = append(items, ProfilePickerItemProvider{Provider: w.focusedProvider})
+	} else if w.focusedProvider == nil && w.profile.ID != "" && !d.profileOffered(w.profile.ID) {
+		items = append(items, ProfilePickerItemProfile{ID: w.profile.ID})
+	}
+	return items
+}
+
+func (w *profilePicker) providerOffered(d *DashboardState, provider core.QuotaProvider) bool {
+	for id, profile := range d.offeredProfiles() {
+		if profileProvider(id, &profile, &d.quotaProviders) == provider {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *profilePicker) toggleProvider(provider core.QuotaProvider) {
 	if _, expanded := w.expandedProviders[provider]; expanded {
 		delete(w.expandedProviders, provider)
@@ -382,6 +405,9 @@ func (w *NewWizard) providerSelectionRequest(dashboard *DashboardState) *client.
 // focus keeps the picker in sync.
 func (w *profilePicker) effectiveFocusedProvider(dashboard *DashboardState) core.QuotaProvider {
 	focused := w.focusedProvider
+	if w.forMove {
+		return focused
+	}
 	if focused == nil {
 		return nil
 	}
@@ -828,9 +854,8 @@ type ResumeWizard struct {
 	preflightError   *string
 	step             WizardStep
 
-	profile    int
-	movePicker *profilePicker
-	target     int
+	picker profilePicker
+	target int
 	// targetStepSkipped says the draft passed the target step without
 	// showing it, because that step offered one target and nothing else to
 	// decide. Back and the step numbers in the title then leave that step
@@ -860,8 +885,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		wizardOptionalStringsEqual(w.preflightError, other.preflightError) &&
 		w.preparationError == other.preparationError &&
 		w.step == other.step &&
-		w.profile == other.profile &&
-		movePickersEqual(w.movePicker, other.movePicker) &&
+		profilePickersEqual(w.picker, other.picker) &&
 		w.target == other.target &&
 		w.profileStepSkipped == other.profileStepSkipped &&
 		w.targetStepSkipped == other.targetStepSkipped &&
@@ -872,10 +896,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		w.discardQueue == other.discardQueue
 }
 
-func movePickersEqual(left, right *profilePicker) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
+func profilePickersEqual(left, right profilePicker) bool {
 	return left.profile == right.profile && left.forMove == right.forMove && maps.Equal(left.expandedProviders, right.expandedProviders) && left.focusedProvider == right.focusedProvider && wizardProviderSelectionsEqual(left.profileSelectionRequest, right.profileSelectionRequest) && wizardOptionalEqual(left.resolvedProfile, right.resolvedProfile)
 }
 

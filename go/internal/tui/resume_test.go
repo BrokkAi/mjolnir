@@ -948,8 +948,8 @@ func TestAnUnknownIndexedProfileLeavesTheRestoreWizardOnItsFirstChoice(t *testin
 	if !ok {
 		t.Fatalf("expected the resume wizard, got %#v", dashboard.mode)
 	}
-	if mode.profile != 0 || mode.target != 0 {
-		t.Fatalf("profile %d, target %d", mode.profile, mode.target)
+	if mode.Profile(dashboard) != 0 || mode.target != 0 {
+		t.Fatalf("profile %d, target %d", mode.Profile(dashboard), mode.target)
 	}
 }
 
