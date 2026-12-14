@@ -163,25 +163,67 @@ esac
 	return log
 }
 
+func verifyWindowsLifecycleAudit(t *testing.T, workerRoot, sessionID, log string, rejectUnchecked bool) {
+	t.Helper()
+	resumed := resumeDurableRecord(t, sessionID)
+	if resumed.State != core.SessionStateRunning {
+		t.Fatalf("state after resume = %v", resumed.State)
+	}
+	materialized, err := store.LoadMaterializedSession(sessionID)
+	liveMust(t, err)
+	transcript, err := core.SerdeJSON(materialized.Transcript)
+	liveMust(t, err)
+	if !strings.Contains(string(transcript), "while this session was stopped") {
+		t.Fatalf("resume divergence notice is missing: %s", transcript)
+	}
+	archive, err := checkpoint.ReadCheckpointManifest(filepath.Join(workerRoot, "restore.hel.zip"))
+	liveMust(t, err)
+	if len(archive.Repositories) != 1 || archive.Repositories[0].Metadata.RelativeDestination != "checkout" {
+		t.Fatalf("restore archive repositories = %+v", archive.Repositories)
+	}
+	commands, err := os.ReadFile(log)
+	liveMust(t, err)
+	for _, step := range []string{"tar.exe", "build-id", "suspend-preflight", "suspend-operation.json", "windows-cleanup", "write-private-file", "restore-checkpoint", "windows-git", `"worker" "launch"`} {
+		if !strings.Contains(string(commands), step) {
+			t.Errorf("lifecycle did not exercise %s:\n%s", step, commands)
+		}
+	}
+	if rejectUnchecked && strings.Contains(string(commands), "other.example") {
+		t.Fatalf("provisioning used unchecked connection settings:\n%s", commands)
+	}
+}
+
 func TestWindowsSuspendRestartResumeLifecycleAudit(t *testing.T) {
-	windowsLifecycleAudit(t, false)
+	windowsLifecycleAudit(t, false, false, false)
 }
 
 func TestWindowsResumeProvisioningUsesCheckedConnectionSettings(t *testing.T) {
-	windowsLifecycleAudit(t, true)
+	windowsLifecycleAudit(t, true, false, false)
 }
 
-func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning bool) {
+func TestWindowsResumeQueuedBehindSuspend(t *testing.T) {
+	windowsLifecycleAudit(t, false, true, false)
+}
+
+func TestWindowsResumeIntoAnotherWorkspace(t *testing.T) {
+	windowsLifecycleAudit(t, false, false, true)
+}
+
+func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSuspend, otherWorkspace bool) {
 	const child = "MJ_TEST_WINDOWS_LIFECYCLE_AUDIT"
 	if os.Getenv(child) == "" {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
 			Env(child, "1").
 			Env("MJ_TEST_WINDOWS_AUDIT_CHANGE_SETTINGS", strconv.FormatBool(changeDuringProvisioning)).
+			Env("MJ_TEST_WINDOWS_AUDIT_QUEUE_SUSPEND", strconv.FormatBool(queueBehindSuspend)).
+			Env("MJ_TEST_WINDOWS_AUDIT_OTHER_WORKSPACE", strconv.FormatBool(otherWorkspace)).
 			Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)).
 			IsolatedStore(t.TempDir()))
 		return
 	}
 	changeDuringProvisioning = os.Getenv("MJ_TEST_WINDOWS_AUDIT_CHANGE_SETTINGS") == "1"
+	queueBehindSuspend = os.Getenv("MJ_TEST_WINDOWS_AUDIT_QUEUE_SUSPEND") == "1"
+	otherWorkspace = os.Getenv("MJ_TEST_WINDOWS_AUDIT_OTHER_WORKSPACE") == "1"
 	installIsolatedWriter(t)
 	log := installWindowsLifecycleAuditSSH(t)
 	defer func() {
@@ -357,6 +399,43 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning bool) {
 		}
 		return inputs, nil
 	})
+	if queueBehindSuspend {
+		reached, proceed, remove := hookPair(&suspendAfterAcceptanceTestHook)
+		defer remove()
+		suspendDone := make(chan error, 1)
+		go func() { suspendDone <- state.SuspendSession(t.Context(), session.ID) }()
+		waitHook(t, reached, "accepted Windows suspend")
+		resumeDone := make(chan error, 1)
+		go func() {
+			resumeDone <- state.ResumeSession(t.Context(), client.ResumeSessionRequest{
+				SessionID:        session.ID,
+				WorkspaceID:      workspace.ID,
+				ProfileID:        session.LastProfile,
+				TargetTemplateID: session.TargetTemplateID,
+			})
+		}()
+		pollDaemonTest(t, daemonTestWait, "resume queued behind suspend", func() bool {
+			return withOwner(state, func(owner *runtimeStateOwner) bool {
+				_, queued := owner.lifecycleIntents[session.ID]
+				return queued
+			})
+		})
+		proceed <- struct{}{}
+		liveMust(t, <-suspendDone)
+		liveMust(t, <-resumeDone)
+		stopWorker()
+		select {
+		case err := <-workerDone:
+			workerRunning = false
+			if err != nil {
+				t.Fatalf("real worker stopped: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("real worker did not stop after suspend")
+		}
+		verifyWindowsLifecycleAudit(t, workerRoot, session.ID, log, false)
+		return
+	}
 	suspendContext, cancelSuspend := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancelSuspend()
 	liveMust(t, state.SuspendSession(suspendContext, session.ID))
@@ -391,6 +470,11 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning bool) {
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: session.TargetTemplateID,
 	}
+	if otherWorkspace {
+		destination, err := store.CreateWorkspace("Resume destination")
+		liveMust(t, err)
+		request.WorkspaceID = destination.ID
+	}
 	if !changeDuringProvisioning {
 		liveMust(t, state.ResumeSession(resumeContext, request))
 	} else {
@@ -407,9 +491,23 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning bool) {
 		})
 		liveMust(t, err)
 		proceed <- struct{}{}
-		liveMust(t, <-done)
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "connection settings changed") {
+			t.Fatalf("changed connection settings were not refused: %v", err)
+		}
+		if current := resumeDurableRecord(t, session.ID); current.State != core.SessionStateStopped {
+			t.Fatalf("state after refused resume = %v", current.State)
+		}
+		commands, err := os.ReadFile(log)
+		liveMust(t, err)
+		if strings.Contains(string(commands), "other.example") {
+			t.Fatal("provisioning used unchecked connection settings")
+		}
+		return
 	}
 	resumed := resumeDurableRecord(t, session.ID)
+	if resumed.WorkspaceID != request.WorkspaceID {
+		t.Fatalf("workspace after resume = %q, want %q", resumed.WorkspaceID, request.WorkspaceID)
+	}
 	if resumed.State != core.SessionStateRunning {
 		t.Fatalf("state after resume = %v", resumed.State)
 	}

@@ -465,7 +465,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 		return r.startFailedLaunchRetry(ctx, record, string(encoded), control, *hosts)
 	}
 	// Check the destination before lifecycle admission or target probes.
-	checked, err := blocking(ctx, func() (controller.Controller, error) {
+	_, err = blocking(ctx, func() (controller.Controller, error) {
 		if replacement != nil {
 			return controller.Controller{}, nil
 		}
@@ -527,14 +527,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			defer accepted.Close()
 			defer hold.release()
 			defer releaseBorrowerHold()
-			if replacement == nil {
-				if !sameWindowsResumeDestination(preparedDestination, &checked, sessionID, request.TargetTemplateID) {
-					return nil, core.RefusalPreconditionf("Session target changed during classification; run the command again")
-				}
-				if err := checked.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
-					return nil, err
-				}
-			}
 			session, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
 			if err != nil {
 				return nil, err
@@ -680,13 +672,20 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
-			loaded := checked
-			if replacement != nil {
-				var err error
-				loaded, err = blocking(ctx, controller.ControllerLoad)
-				if err != nil {
+			runSuspendTestHook(ctx, &resumeProvisioningTestHook)
+			loaded, err := blocking(ctx, controller.ControllerLoad)
+			if err != nil {
+				return nil, err
+			}
+			if replacement == nil && !sameWindowsResumeDestination(preparedDestination, &loaded, sessionID, request.TargetTemplateID) {
+				return nil, core.RefusalPreconditionf("The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session")
+			}
+			if replacement == nil {
+				if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
 					return nil, err
 				}
+			}
+			if replacement != nil {
 				eligible, err := replacementResumeEligible(&loaded, sessionID, targetTemplateID, replacement)
 				if err != nil {
 					return nil, err
@@ -697,8 +696,10 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}
 			}
 			effectiveTarget := request.TargetTemplateID
-			if effectiveTarget == "" && session != nil {
-				effectiveTarget = session.TargetTemplateID
+			if effectiveTarget == "" {
+				if current := loaded.State.Sessions.GetShared(sessionID); current != nil {
+					effectiveTarget = current.TargetTemplateID
+				}
 			}
 			if effectiveTarget != "" {
 				releaseEc2Guard, err := state.acquireEc2AdmissionGuard(&loaded.Config, effectiveTarget)
@@ -709,7 +710,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			// The replacement request retains the session's workspace, so no rebind is needed.
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-			runSuspendTestHook(ctx, &resumeProvisioningTestHook)
 			if _, err := loaded.ResumeSessionWithConfirmedLoss(
 				ctx,
 				sessionID,

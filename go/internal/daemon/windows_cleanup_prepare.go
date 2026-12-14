@@ -622,7 +622,21 @@ func windowsResumeDestination(loaded *controller.Controller, sessionID, targetID
 }
 
 func sameWindowsResumeDestination(prepared *core.TargetsTargetLocator, loaded *controller.Controller, sessionID, targetID string) bool {
-	return reflect.DeepEqual(prepared, windowsResumeDestination(loaded, sessionID, targetID))
+	current := windowsResumeDestination(loaded, sessionID, targetID)
+	if prepared == nil || current == nil {
+		return prepared == current
+	}
+	if prepared.Kind != current.Kind {
+		return false
+	}
+	left, right := *prepared, *current
+	if left.Kind == core.TargetsTargetLocatorSshBare {
+		if !core.SameSshTarget(left.SSH, right.SSH) {
+			return false
+		}
+		left.SSH, right.SSH = nil, nil
+	}
+	return reflect.DeepEqual(left, right)
 }
 
 // prepareWindowsResumeDestination rechecks the requested destination after
