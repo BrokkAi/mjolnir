@@ -117,48 +117,75 @@ func TestCancelledPublishedWorkerFinishesDirectorySync(t *testing.T) {
 	}
 }
 
-func TestWindowsCleanupUploadCancellationDoesNotWarn(t *testing.T) {
+func TestWindowsPublishedWorkerSurvivesUploadCleanupFailure(t *testing.T) {
 	const isolated = "MJ_TEST_WINDOWS_UPLOAD_CANCEL_LOG"
 	if os.Getenv(isolated) == "" {
 		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
 		return
 	}
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(previous)
-	source := filepath.Join(t.TempDir(), "hel.exe")
-	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
-		t.Fatal(err)
-	}
-	key := WorkerBinarySourceKey{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}
-	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Availability: WorkerBinaryAvailabilityLocal{Path: source}}}})
-	cleaned := false
-	executor := &workerTestExecutor{
-		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-			switch command.Purpose {
-			case "detect target platform":
-				return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
-			case "verify shared Mjolnir worker":
-				return core.CommandOutput{Status: 1}, nil
-			case "remove completed worker upload":
-				cleaned = true
-				return core.CommandOutput{}, core.ErrOperationCancelled
+	for _, tc := range []struct {
+		name      string
+		err       error
+		cancelled bool
+		warn      bool
+	}{
+		{"deadline", context.DeadlineExceeded, true, false},
+		{"cancel", core.ErrOperationCancelled, true, false},
+		{"deadline error", context.DeadlineExceeded, false, false},
+		{"cancel error", context.Canceled, false, false},
+		{"error", errors.New("cleanup failed"), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			defer slog.SetDefault(previous)
+			source := filepath.Join(t.TempDir(), "hel.exe")
+			if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+				t.Fatal(err)
 			}
-			return core.CommandOutput{}, nil
-		},
-		executeWithStdin: func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
-			_, err := io.Copy(io.Discard, input)
-			return core.CommandOutput{}, err
-		},
-	}
-	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
-	err := PrepareWindowsCleanupWorker(t.Context(), executor, locator)
-	if !cleaned || !errors.Is(err, core.ErrOperationCancelled) {
-		t.Fatalf("upload cleanup: reached=%v err=%v", cleaned, err)
-	}
-	if strings.Contains(logs.String(), "level=WARN") {
-		t.Fatalf("expected cancellation logged a warning: %s", logs.String())
+			digest, err := core.WorkerExecutableDigest(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cancelled atomic.Bool
+			published, cleaned := false, false
+			executor := &workerTestExecutor{
+				cancelled: cancelled.Load,
+				execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+					switch command.Purpose {
+					case "verify shared Mjolnir worker":
+						return core.CommandOutput{Status: 1}, nil
+					case "publish and link Mjolnir worker":
+						published = true
+					case "remove completed worker upload":
+						if !published {
+							t.Fatal("cleanup before publication")
+						}
+						cleaned = true
+						cancelled.Store(tc.cancelled)
+						return core.CommandOutput{}, tc.err
+					}
+					return core.CommandOutput{}, nil
+				},
+				executeWithStdin: func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+					_, err := io.Copy(io.Discard, input)
+					return core.CommandOutput{}, err
+				},
+			}
+			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+			path, err := EnsureWindowsWorkerPublished(executor, locator, source)
+			want := windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe")
+			if err != nil || path != want || !published || !cleaned {
+				t.Fatalf("publication: path=%q want=%q published=%v cleaned=%v err=%v", path, want, published, cleaned, err)
+			}
+			if got := strings.Contains(logs.String(), "level=WARN"); got != tc.warn {
+				t.Fatalf("warning=%v want=%v: %s", got, tc.warn, logs.String())
+			}
+			if !tc.warn && !strings.Contains(logs.String(), "level=DEBUG") {
+				t.Fatalf("expected debug log: %s", logs.String())
+			}
+		})
 	}
 }
 

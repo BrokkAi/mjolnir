@@ -242,13 +242,11 @@ func installWindowsWorkerBinaryWithDigestContext(ctx context.Context, executor c
 	}
 	cleanup := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, []string{"windows-store", "--operation", "cleanup", "--store", store, "--upload", upload}).WithPurpose("remove completed worker upload")
 	if _, err := targets.ExecuteChecked(executor, cleanup); err != nil {
-		if executor.CancellationRequested() {
-			return core.ErrOperationCancelled
+		if executor.CancellationRequested() || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, core.ErrOperationCancelled) {
+			slog.Debug("completed Windows worker upload cleanup cancelled", "upload", upload, "error", err)
+		} else {
+			slog.Warn("could not remove completed Windows worker upload; upload folder remains", "upload", upload, "error", err)
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) {
-			return err
-		}
-		slog.Warn("could not remove completed Windows worker upload", "upload", upload, "error", err.Error())
 	}
 	return nil
 }
