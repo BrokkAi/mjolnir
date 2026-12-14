@@ -7,7 +7,7 @@ import { configureApi } from '../../../api/client';
 import type { SnapshotMetadata } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { metadata, mockFetch } from '../../../test-utils';
-import { noteFrameActivity, operatorAwayShown, setOperatorAway, useOperatorActivity, useOperatorAway } from '../operatorPresence';
+import { noteFrameActivity, setOperatorAway, useOperatorActivity, useOperatorAway } from '../operatorPresence';
 
 function signIn(overrides: Partial<SnapshotMetadata>) {
   useSessionStore.getState().handleSignedOut();
@@ -43,44 +43,57 @@ describe('operator presence', () => {
     expect(result.current).toEqual({ away: false, pending: null, error: null });
   });
 
-  it.each([false, true])('replaces an aborted lock request before it settles (queued return: %s)', async queuedReturn => {
+  it('serializes a relock and explicit return behind an admitted lock write', async () => {
     signIn({ operator_away: false, operator_away_revision: 2 });
     const answers: (() => void)[] = [];
-    const fetchMock = mockFetch({
-      '/api/v1/operator/away': () => new Promise<Response>(resolve => answers.push(() => resolve(new Response(null, { status: 204 })))),
-    });
+    const fetchMock = mockFetch({ '/api/v1/operator/away': () => new Promise<Response>(resolve => {
+      answers.push(() => resolve(new Response(null, { status: 204 })));
+    }) });
+    const firstLock = new AbortController();
+    const secondLock = new AbortController();
     const { result } = renderHook(() => useOperatorAway());
-    const lock = new AbortController();
     let first!: Promise<string | null>;
-    let back: Promise<string | null> | undefined;
-    let replacement!: Promise<string | null>;
+    let second!: Promise<string | null>;
+    let back!: Promise<string | null>;
     act(() => {
-      first = setOperatorAway(true, { signal: lock.signal });
-      if (queuedReturn) back = setOperatorAway(false);
-      lock.abort();
-      expect(operatorAwayShown()).toBe(false);
-      replacement = setOperatorAway(true);
+      first = setOperatorAway(true, { signal: firstLock.signal, optimistic: false });
+      firstLock.abort();
+      second = setOperatorAway(true, { signal: secondLock.signal, optimistic: false });
     });
-    await vi.waitFor(() => expect(answers).toHaveLength(2));
-    expect(fetchMock.calls.map(call => JSON.parse(String(call.init?.body)).away)).toEqual([true, true]);
-    await act(async () => {
-      answers[0]();
-      expect(await first).toBeNull();
-      if (back) expect(await back).toBeNull();
-    });
-    expect(result.current).toEqual({ away: true, pending: true, error: null });
-    expect(fetchMock.calls).toHaveLength(2);
-    await act(async () => {
-      answers[1]();
-      expect(await replacement).toBeNull();
-    });
-    expect(result.current).toEqual({ away: true, pending: null, error: null });
+    expect(answers).toHaveLength(1);
+    expect(fetchMock.calls[0].init?.signal).toBeUndefined();
+    expect(result.current.away).toBe(false);
     publish({ operator_away: true, operator_away_revision: 3 });
-    let backToPresent!: Promise<string | null>;
-    act(() => { backToPresent = setOperatorAway(false); });
-    await vi.waitFor(() => expect(answers).toHaveLength(3));
-    await act(async () => { answers[2](); await backToPresent; });
-    publish({ operator_away: false, operator_away_revision: 4 });
+    expect(result.current.away).toBe(true);
+    act(() => { back = setOperatorAway(false); });
+    expect(answers).toHaveLength(1);
+    await act(async () => { answers[0](); await first; await second; });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    expect(fetchMock.calls.map(call => JSON.parse(String(call.init?.body)).away)).toEqual([true, false]);
+    await act(async () => { answers[1](); await back; });
+    expect(result.current.away).toBe(false);
+  });
+
+  it('cancels a refused lock retry and sends only the current lock', async () => {
+    signIn({ operator_away: false, operator_away_revision: 5 });
+    const lockA = new AbortController();
+    const lockB = new AbortController();
+    let finishB!: () => void;
+    const fetchMock = mockFetch({ '/api/v1/operator/away': () =>
+      fetchMock.calls.length === 1
+        ? new Response(null, { status: 503, headers: { 'x-mj-upgrade': 'pending' } })
+        : new Promise<Response>(resolve => { finishB = () => resolve(new Response(null, { status: 204 })); }),
+    });
+    const a = setOperatorAway(true, { signal: lockA.signal, optimistic: false });
+    await vi.waitFor(() => expect(fetchMock.calls).toHaveLength(1));
+    const b = setOperatorAway(true, { signal: lockB.signal, optimistic: false });
+    lockA.abort();
+    await a;
+    await vi.waitFor(() => expect(fetchMock.calls).toHaveLength(2));
+    finishB();
+    await b;
+    expect(fetchMock.calls.map(call => JSON.parse(String(call.init?.body)).away)).toEqual([true, true]);
+    publish({ operator_away: true, operator_away_revision: 6 });
   });
 
   it('lets a repeated pending intent supersede a queued contrary press', async () => {
@@ -152,13 +165,13 @@ describe('operator presence', () => {
     if (outcome === 'abort') lock.abort();
     answers[0](outcome === 'reject' ? 500 : 204);
     await automatic;
-    if (outcome !== 'accept') {
+    if (outcome === 'reject') {
       await vi.waitFor(() => expect(answers).toHaveLength(2));
       expect(fetchMock.calls.map(call => JSON.parse(String(call.init?.body)).away)).toEqual([true, true]);
       answers[1](204);
     }
     expect(await manual).toBeNull();
-    expect(fetchMock.calls).toHaveLength(outcome === 'accept' ? 1 : 2);
+    expect(fetchMock.calls).toHaveLength(outcome === 'reject' ? 2 : 1);
     publish({ operator_away: true, operator_away_revision: revision + 1 });
   });
 
@@ -222,7 +235,7 @@ describe('operator presence', () => {
     act(() => { request = setOperatorAway(true, { signal: lock.signal, optimistic: false }); });
     expect(result.current.away).toBe(false);
     if (outcome === 'abort') act(() => lock.abort());
-    await act(async () => { answers[1](outcome === 'abort' ? 204 : 500); await request; });
+    await act(async () => { answers[1](outcome === 'abort' ? 503 : 500); await request; });
     expect(result.current.away).toBe(false);
     publish({ operator_away: false, operator_away_revision: revision + 1 });
   });

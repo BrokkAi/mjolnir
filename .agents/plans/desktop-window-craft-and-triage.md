@@ -35,7 +35,11 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 
 - [x] Both manual and automatic presence changes use the existing dashboard PUT. Its response follows persistence. An explicit manual choice survives cancellation of a matching lock request.
 
+- [x] At the twelfth check-in, the owner chose to finish a dispatched presence write before applying a newer choice. This refines the earlier cancellation rule. Unlock cancels unsent retries immediately, including the wait after an explicit upgrade refusal. A dispatched request stays pending for its response.
+
 ## Surprises & Discoveries
+
+The daemon keeps admitted writes alive after the caller disconnects. In the Electron reproduction two lock writes arrived 21 ms apart while the first response was held. Waiting for the first write prevents a late Away change from overtaking an explicit return.
 
 The generic actions endpoint can acknowledge a presence change before it writes the new state. The dashboard route waits for the same serialized write the terminal uses. This keeps explicit returns ordered and reports persistence errors without changing the daemon protocol.
 

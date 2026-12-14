@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, apiFetch, configureApi, dispatchAction } from '../client';
+import { ApiError, apiFetch, configureApi, dispatchAction, putOperatorAway } from '../client';
 import { MAX_BACKOFF_MS, MIN_BACKOFF_MS, ViewerEventStream, eventsUrl, type StreamStatus } from '../events';
 import { UnknownInternedReferenceError, type RuntimeCursor, type ViewerFrame } from '../types';
 import { FakeEventSource, cursor, jsonResponse, snapshot } from '../../test-utils';
@@ -143,6 +143,21 @@ describe('apiFetch', () => {
     next.abort();
     await nextResult;
     expect(newUpgrade.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('does not retry a presence PUT if its lock ends while an upgrade probe is in flight', async () => {
+    const lock = new AbortController();
+    let finishProbe!: () => void;
+    const fetchMock = vi.fn(async (url: string) => url === '/'
+      ? new Promise<Response>(resolve => { finishProbe = () => resolve(new Response(null, { status: 200 })); })
+      : new Response(null, { status: 503, headers: { 'x-mj-upgrade': 'pending' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const request = putOperatorAway(true, { signal: lock.signal }).catch(error => error);
+    await vi.waitFor(() => expect(finishProbe).toBeDefined());
+    lock.abort();
+    finishProbe();
+    expect(await request).toMatchObject({ name: 'AbortError' });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/v1/operator/away', '/']);
   });
 
   it('withholds a result whose sign-in ended while its body was read', async () => {

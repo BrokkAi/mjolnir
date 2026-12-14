@@ -72,7 +72,7 @@ export async function setOperatorAway(away: boolean, options?: ActionOptions & {
   const { request } = usePresenceRequest.getState();
   if (request && !request.accepted) {
     const same = request.away === away;
-    if (same && (request.optimistic !== false || options?.optimistic === false)) return null;
+    if (same && request.optimistic !== false) return null;
     // An accepted request needs no duplicate; a contrary press must follow it.
     // If it fails, decide again from the displayed presence.
     const currentSignIn = currentApiSignIn();
@@ -95,9 +95,8 @@ async function send(away: boolean, options?: ActionOptions & { optimistic?: bool
   const retire = () => {
     if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: previous, error: null });
   };
-  options?.signal?.addEventListener('abort', retire, { once: true });
   const dispatched = putOperatorAway(away, options);
-  inFlight = dispatched.then(() => !options?.signal?.aborted, () => false);
+  inFlight = dispatched.then(() => true, () => false);
   try {
     await dispatched;
     if (usePresenceRequest.getState().request === sent) {
@@ -112,8 +111,6 @@ async function send(away: boolean, options?: ActionOptions & { optimistic?: bool
     const message = error instanceof Error ? error.message : String(error);
     if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: previous, error: { away, message, from: sent.from } });
     return message;
-  } finally {
-    options?.signal?.removeEventListener('abort', retire);
   }
 }
 

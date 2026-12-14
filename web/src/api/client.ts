@@ -113,6 +113,8 @@ export interface ApiRequest {
   headers?: Record<string, string>;
   query?: Record<string, string | number | boolean | string[] | undefined | null>;
   signal?: AbortSignal;
+  /** Cancels only attempts not yet accepted, including upgrade waits. */
+  retrySignal?: AbortSignal;
 }
 
 const UPGRADE_POLL_MS = 250;
@@ -193,14 +195,16 @@ async function send<T>(path: string, request: ApiRequest, read: (response: Respo
   const signIn = hooks.signIn();
   const current = currentApiSignIn(signIn);
   for (;;) {
+    request.retrySignal?.throwIfAborted();
     const response = await fetch(url, init);
     // A request its owner cancelled while the body drained decides nothing,
     // and one whose sign-in has ended speaks for no one: neither raises the
     // upgrade banner or signs the viewer out.
     if (response.status === 503 && response.headers.get('x-mj-upgrade') === 'pending') {
       await drain(response);
-      request.signal?.throwIfAborted();
-      await waitForUpgrade(request.signal, signIn, current);
+      const retrySignal = request.retrySignal ?? request.signal;
+      retrySignal?.throwIfAborted();
+      await waitForUpgrade(retrySignal, signIn, current);
       // Never resend under a later sign-in; fail as that sign-in's requests do.
       if (!current()) throw new ApiError(t('unauthorized'), 401);
       continue;
@@ -445,7 +449,7 @@ export const getNotificationMessage = (
 export type ActionOptions = Pick<ApiRequest, 'headers' | 'signal'>;
 
 export const putOperatorAway = (away: boolean, options?: ActionOptions) =>
-  apiFetch<void>('/api/v1/operator/away', { method: 'PUT', json: { away }, ...options });
+  apiFetch<void>('/api/v1/operator/away', { method: 'PUT', json: { away }, headers: options?.headers, retrySignal: options?.signal });
 
 /**
  * `POST /api/v1/actions`. Accepted actions answer `202` with an empty body;
