@@ -255,18 +255,6 @@ jobs:
     with:
       commit: ${{ needs.verify-version.outputs.commit }}
 
-  # One macOS job; build-macos is the release's only other one. The
-  # organisation has five macOS runners in all.
-  ci-macos:
-    name: Go macOS
-    needs: verify-version
-    if: ${{ !inputs.backfill_tag }}
-    uses: ./.github/workflows/go-macos.yml
-    permissions:
-      contents: read
-    with:
-      commit: ${{ needs.verify-version.outputs.commit }}
-
   ci-windows:
     name: Go Windows
     needs: verify-version
@@ -386,56 +374,31 @@ jobs:
             release-archives/brokk-mjolnir-go-${{ env.RELEASE_TAG }}-linux-arm64.tar.gz.sha256
           if-no-files-found: error
 
-  # Both Mac architectures from one runner, one after the other. The
-  # organisation has five macOS runners in all, and a release already holds
-  # one for the macOS test lane, so this stays one job.
-  build-macos:
-    name: Build and package macOS
+  # The release's one macOS job. It runs the Go build's Mac tests, packages both
+  # Mac archives and builds the Mac desktop installers, one after another on one
+  # runner: a job for each would hold up to three of the organisation's five Mac
+  # runners at once. go-macos.yml holds the steps; nightly.yml calls it for the
+  # tests alone. A backfill runs only what it lacks: the archives, if any are
+  # missing, and never the tests or the installers.
+  macos:
+    name: macOS
     needs: [verify-version, import, release-notices]
-    # Runs when the plan builds this system; reused notices count as generated.
+    # Runs unless a backfill already holds every Mac archive.
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
-      contains(fromJSON(needs.verify-version.outputs.build), 'macos')
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go/go.mod
-          cache-dependency-path: |
-            go/go.sum
-            go/voice-worker/go.sum
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-      - name: Download generated notices
-        uses: actions/download-artifact@v8
-        with:
-          name: release-notices
-          path: release-notices
-      - name: Package archives
-        env:
-          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
-        run: |
-          go/scripts/package-release.sh --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" \
-            --notices release-notices --out release-archives
-      - uses: actions/upload-artifact@v7
-        with:
-          name: archive-x86_64-apple-darwin
-          path: |
-            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-x86_64-apple-darwin.tar.gz
-            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-x86_64-apple-darwin.tar.gz.sha256
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          name: archive-aarch64-apple-darwin
-          path: |
-            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-aarch64-apple-darwin.tar.gz
-            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-aarch64-apple-darwin.tar.gz.sha256
-          if-no-files-found: error
+      (!inputs.backfill_tag || contains(fromJSON(needs.verify-version.outputs.build), 'macos'))
+    uses: ./.github/workflows/go-macos.yml
+    permissions:
+      contents: read
+    with:
+      commit: ${{ needs.verify-version.outputs.commit }}
+      tag: ${{ inputs.backfill_tag || inputs.preflight_tag || github.ref_name }}
+      version: ${{ needs.verify-version.outputs.version }}
+      tests: ${{ !inputs.backfill_tag }}
+      package: ${{ contains(fromJSON(needs.verify-version.outputs.build), 'macos') }}
+      # The installers are published only by a normal release, as desktop is.
+      desktop: ${{ needs.verify-version.outputs.publish_release == 'true' && !inputs.backfill_tag && !inputs.preflight_tag }}
+    secrets: inherit
 
   # One x64 Windows controller serves x64 machines natively and Windows on ARM
   # through its x64 emulation. It carries the Linux workers for container and
@@ -549,9 +512,10 @@ jobs:
           path: ${{ runner.temp }}/switch-artifacts
           if-no-files-found: ignore
 
-  # Desktop installers are built beside the archives, and the release job
-  # attaches them while the release is still a draft: a published release is
-  # immutable and takes no more assets, which is why v3.2.0 has none.
+  # The Linux and Windows desktop installers are built beside the archives; the
+  # macOS ones come from the macos job. The release job attaches them while the
+  # release is still a draft: a published release is immutable and takes no
+  # more assets, which is why v3.2.0 has none.
   desktop:
     name: Desktop installers
     needs: verify-version
@@ -567,18 +531,20 @@ jobs:
 
   # A desktop packaging failure never blocks a release: the release job waits
   # for this job, which succeeds either way and says whether there are
-  # installers to attach. A release published without them cannot be given
-  # them afterwards; the next release carries them again.
+  # installers to attach. The macOS installers are reported by the macos job,
+  # and the release attaches the set only when every part of it was built. A
+  # release published without them cannot be given them afterwards; the next
+  # release carries them again.
   desktop-installers:
     name: Desktop installers for the release
-    needs: desktop
+    needs: [desktop, macos]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     outputs:
-      staged: ${{ needs.desktop.result == 'success' }}
+      staged: ${{ needs.desktop.result == 'success' && needs.macos.outputs.desktop_staged == 'true' }}
     steps:
       - name: Report a release without installers
-        if: needs.desktop.result == 'failure'
+        if: needs.desktop.result == 'failure' || needs.macos.outputs.desktop_staged == 'false'
         run: echo "::warning::Desktop packaging failed; this release is published without desktop installers."
 
   # Preflight packages the exact npm deliverables against the proposed tag. A
@@ -586,7 +552,7 @@ jobs:
   # published.
   package-npm:
     name: Package npm preflight
-    needs: [verify-version, build-linux, build-macos, build-windows]
+    needs: [verify-version, build-linux, macos, build-windows]
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
       inputs.preflight_tag != ''
@@ -641,16 +607,16 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [ci, ci-macos, ci-windows, checks, verify-version, import, build-linux, build-macos, build-windows, upgrade-from-3-1-0, package-npm, desktop-installers, publish-daemon-image]
+    needs: [ci, macos, ci-windows, checks, verify-version, import, build-linux, build-windows, upgrade-from-3-1-0, package-npm, desktop-installers, publish-daemon-image]
     # A normal release needs CI, its image, every archive and the gate. A
     # backfill skips CI and every part that already exists, but each archive
     # it planned must have been built, and the gate must have passed whenever
     # there are archives to publish.
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
-      (inputs.backfill_tag || (needs.ci.result == 'success' && needs.ci-macos.result == 'success' && needs.ci-windows.result == 'success' && needs.checks.result == 'success' && needs.publish-daemon-image.result == 'success')) &&
+      (inputs.backfill_tag || (needs.ci.result == 'success' && needs.macos.result == 'success' && needs.ci-windows.result == 'success' && needs.checks.result == 'success' && needs.publish-daemon-image.result == 'success')) &&
       (needs.build-linux.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.build), 'linux')) &&
-      (needs.build-macos.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.build), 'macos')) &&
+      (needs.macos.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.build), 'macos')) &&
       (needs.build-windows.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.build), 'windows')) &&
       (needs.upgrade-from-3-1-0.result == 'success' || needs.verify-version.outputs.gate != 'true') &&
       (inputs.preflight_tag == '' || needs.package-npm.result == 'success')

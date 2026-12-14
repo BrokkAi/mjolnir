@@ -15,9 +15,9 @@ export const TARGETS = [
   'x86_64-pc-windows-msvc',
 ];
 
-// Each build job (build-<name> in release.yml) and the artifacts it uploads.
-// A job runs go/scripts/package-release.sh on one runner, which packages
-// every target of that runner's operating system.
+// Each build (a job of release.yml: build-linux, build-windows and macos) and
+// the artifacts it uploads. A job runs go/scripts/package-release.sh on one
+// runner, which packages every target of that runner's operating system.
 export const BUILDS = {
   linux: ['archive-x86_64-unknown-linux-gnu', 'archive-aarch64-unknown-linux-gnu'],
   macos: ['archive-x86_64-apple-darwin', 'archive-aarch64-apple-darwin'],
