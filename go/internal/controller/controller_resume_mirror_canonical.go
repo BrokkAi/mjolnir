@@ -517,7 +517,9 @@ func mintMirrorReplayCommandID(oldID string, reserved map[string]struct{}) strin
 		} else {
 			candidate = core.MirrorReplayCommandID(candidate)
 		}
-		if _, taken := reserved[candidate]; !taken {
+		_, taken := reserved[candidate]
+		_, restartTaken := reserved[core.RestartContinuationID(candidate)]
+		if !taken && !restartTaken {
 			reserved[candidate] = struct{}{}
 			return candidate
 		}

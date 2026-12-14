@@ -923,6 +923,8 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			}
 			if got := queuedIDs[4].CommandID; got == assignID || !core.ValidCommandID(got) || !core.GeneratedPromptIsSubagentAssignment(got) || !core.ReportAnswers(got, assignID) || !isMirrorReplayAlias(got, assignID) {
 				t.Fatalf("assignID minted %q", got)
+			} else if restarted := core.RestartContinuationID(got); restarted == core.RestartContinuationID(assignID) || !core.ValidCommandID(restarted) || !core.ReportAnswers(restarted, assignID) {
+				t.Fatalf("restarted assign replay %q collided or lost identity", restarted)
 			}
 			if got := queuedIDs[5].CommandID; got == reminderID || !core.ValidCommandID(got) || !isMirrorReplayAlias(got, reminderID) {
 				t.Fatalf("reminderID minted %q", got)

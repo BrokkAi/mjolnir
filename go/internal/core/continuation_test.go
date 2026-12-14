@@ -54,17 +54,45 @@ func TestMirrorReplayIdentityPreservesGeneratedAndSubagentMetadata(t *testing.T)
 		}
 		id = next
 	}
-	if ValidCommandID("mirror-replay-01-original-turn") {
-		t.Fatal("zero-padded replay generation is valid")
+	// Legacy caller-supplied IDs that happen to start with mirror-replay- must
+	// remain valid ordinary command IDs, and must replay cleanly.
+	for _, legacy := range []string{"mirror-replay-draft", "mirror-replay-01-foo", "mirror-replay-1-abc"} {
+		if !ValidCommandID(legacy) {
+			t.Fatalf("legacy caller ID %q rejected", legacy)
+		}
+		replayedLegacy := MirrorReplayCommandID(legacy)
+		if !ValidCommandID(replayedLegacy) {
+			t.Fatalf("replayed legacy ID %q rejected", replayedLegacy)
+		}
 	}
-	if ValidCommandID("mirror-replay-1-auto-continue-restart-1-original-turn") {
-		t.Fatal("nested replay+restart is valid")
+	if ValidCommandID("mirror-replay-1-" + strings.Repeat("m", 129)) {
+		t.Fatal("129-byte replay root is valid")
 	}
-	if ValidCommandID("auto-continue-restart-1-mirror-replay-1-original-turn") {
-		t.Fatal("nested restart+replay is valid")
+	if ValidCommandID("auto-continue-restart-1-mirror-replay-1-auto-continue-restart-1-original-turn") {
+		t.Fatal("nested restart+replay+restart is valid")
 	}
-	if got := RestartContinuationID(MirrorReplayCommandID("original-turn")); got != "auto-continue-restart-1-original-turn" {
-		t.Fatalf("RestartContinuationID(replayed) = %q", got)
+
+	// Restarting a replayed prompt keeps the mirror-replay envelope inside the
+	// restart continuation so it stays distinct from earlier restarts of the
+	// original command while CarriedCommand still returns the original root.
+	replayed := MirrorReplayCommandID("original-turn")
+	restart1 := RestartContinuationID(replayed)
+	if want := "auto-continue-restart-1-mirror-replay-1-original-turn"; restart1 != want {
+		t.Fatalf("RestartContinuationID(replayed) = %q, want %q", restart1, want)
+	}
+	if !ValidCommandID(restart1) || !IsRestartContinuation(restart1) || IsMirrorReplayCommand(restart1) || CarriedCommand(restart1) != "original-turn" {
+		t.Fatalf("invalid restart of replayed prompt %q", restart1)
+	}
+	restart2 := RestartContinuationID(restart1)
+	if want := "auto-continue-restart-2-mirror-replay-1-original-turn"; restart2 != want {
+		t.Fatalf("second restart = %q, want %q", restart2, want)
+	}
+	if !ValidCommandID(restart2) || CarriedCommand(restart2) != "original-turn" {
+		t.Fatalf("invalid second restart %q", restart2)
+	}
+	maxReplayRestart := RestartContinuationID(MirrorReplayCommandID(root))
+	if !ValidCommandID(maxReplayRestart) || CarriedCommand(maxReplayRestart) != root {
+		t.Fatalf("max-length replay restart %q invalid", maxReplayRestart)
 	}
 
 	// User prompts remain user-authored.

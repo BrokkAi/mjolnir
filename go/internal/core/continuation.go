@@ -87,12 +87,25 @@ func CarriedCommand(id string) string {
 	}
 }
 
+// restartBase strips any outer restart continuation envelope while preserving
+// a mirror-replay envelope so restarts of a replayed prompt stay distinct from
+// earlier restarts of the original command in SQLite's transcript.
+func restartBase(id string) string {
+	for {
+		_, root, ok := restartParts(id)
+		if !ok {
+			return id
+		}
+		id = root
+	}
+}
+
 func RestartContinuationID(commandID string) string {
 	current := "0"
 	if generation, _, ok := restartParts(commandID); ok {
 		current = generation
 	}
-	return restartPrefix + incrementDecimal(current) + "-" + CarriedCommand(commandID)
+	return restartPrefix + incrementDecimal(current) + "-" + restartBase(commandID)
 }
 
 // MirrorReplayCommandID wraps a non-restart command ID in a distinct replay
@@ -105,29 +118,12 @@ func MirrorReplayCommandID(commandID string) string {
 	return mirrorReplayPrefix + incrementDecimal(current) + "-" + CarriedCommand(commandID)
 }
 
-// ValidCommandID: ordinary IDs retain their 8–128 byte bound. The
-// worker-owned restart and mirror-replay envelopes add only their prefix and
-// generation to an already valid root.
-func ValidCommandID(id string) bool {
-	root := id
-	if IsRestartContinuation(id) {
-		_, carried, ok := restartParts(id)
-		if !ok || IsRestartContinuation(carried) || IsMirrorReplayCommand(carried) {
-			return false
-		}
-		root = carried
-	} else if IsMirrorReplayCommand(id) {
-		_, carried, ok := mirrorReplayParts(id)
-		if !ok || IsRestartContinuation(carried) || IsMirrorReplayCommand(carried) {
-			return false
-		}
-		root = carried
-	}
-	if len(root) < 8 || len(root) > 128 {
+func isBaseCommandID(id string) bool {
+	if len(id) < 8 || len(id) > 128 {
 		return false
 	}
-	for i := 0; i < len(root); i++ {
-		c := root[i]
+	for i := 0; i < len(id); i++ {
+		c := id[i]
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
 			return false
 		}
@@ -135,13 +131,39 @@ func ValidCommandID(id string) bool {
 	return true
 }
 
+// ValidCommandID: ordinary IDs retain their 8–128 byte bound. The
+// worker-owned restart and mirror-replay envelopes add only their prefix and
+// generation to an already valid root (allowing an outer restart continuation
+// to wrap a mirror-replay envelope without nesting either envelope twice).
+func ValidCommandID(id string) bool {
+	if IsRestartContinuation(id) {
+		_, carried, ok := restartParts(id)
+		if !ok || IsRestartContinuation(carried) {
+			return false
+		}
+		if _, replayRoot, ok := mirrorReplayParts(carried); ok {
+			if IsRestartContinuation(replayRoot) || IsMirrorReplayCommand(replayRoot) {
+				return false
+			}
+			if isBaseCommandID(replayRoot) {
+				return true
+			}
+		}
+		return isBaseCommandID(carried)
+	}
+	if _, carried, ok := mirrorReplayParts(id); ok && !IsRestartContinuation(carried) && !IsMirrorReplayCommand(carried) && isBaseCommandID(carried) {
+		return true
+	}
+	return isBaseCommandID(id)
+}
+
 func IsRestartContinuation(commandID string) bool {
-	suffix, ok := GeneratedPromptAutoContinue.Suffix(commandID)
-	return ok && strings.HasPrefix(suffix, "restart-")
+	return strings.HasPrefix(commandID, restartPrefix)
 }
 
 func IsMirrorReplayCommand(commandID string) bool {
-	return strings.HasPrefix(commandID, mirrorReplayPrefix)
+	_, _, ok := mirrorReplayParts(commandID)
+	return ok
 }
 
 // CarriesMailboxWake reports whether commandID is a mailbox wake, or the
