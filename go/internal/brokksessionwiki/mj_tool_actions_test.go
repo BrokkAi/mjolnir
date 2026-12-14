@@ -323,3 +323,74 @@ func TestMjToolActionsRejectForeignArchiveWitnesses(t *testing.T) {
 		}
 	})
 }
+
+func TestStandaloneArchiveWitnessPromotion(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		rebuild, stale bool
+	}{{"rehydrate", false, false}, {"rebuild", true, false}, {"rewritten", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(core.SessionIndexEnv, t.TempDir())
+			conn, err := Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			session := actionTestSession("standalone", filepath.Join(t.TempDir(), "session"))
+			indexActionTestSession(t, conn, session, session.Path, ToolOutputModeFull)
+			if err := archiveSession(conn, session.Path, session.ID); err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, conn, "UPDATE mj_tool_actions_sessions SET archived = 0")
+			if tc.stale {
+				mustExec(t, conn, "UPDATE files SET mtime = mtime + 1")
+			}
+			if tc.rebuild {
+				mustExec(t, conn, "PRAGMA user_version = 8")
+				if err := prepareIndex(conn, filepath.Join(t.TempDir(), "index.db")); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := rehydrateArchive(conn); err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if tc.stale {
+				want = 0
+			}
+			if got := actionCount(t, conn, session.ID); got != want {
+				t.Fatalf("actions = %d, want %d", got, want)
+			}
+			if !tc.stale {
+				var archived int
+				if err := conn.QueryRow("SELECT archived FROM mj_tool_actions_sessions WHERE session_id=?1", session.ID).Scan(&archived); err != nil || archived != 1 {
+					t.Fatalf("witness: %d %v", archived, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSubagentWitnessIsCurrentWithoutActions(t *testing.T) {
+	conn := openMemory(t)
+	if err := createCacheSchema(conn); err != nil {
+		t.Fatal(err)
+	}
+	session := actionTestSession("sub", "/sub")
+	session.Subagent = true
+	indexActionTestSession(t, conn, session, session.Path, ToolOutputModeFull)
+	previous := &rowState{mtime: 10, size: 0}
+	cutoff := int64(100)
+	parse, err := needsParse(conn, nil, session.Path, 10, previous, &cutoff)
+	if err != nil || parse {
+		t.Fatalf("unchanged subagent needs parse = %v, %v", parse, err)
+	}
+	current, err := liveMjToolActionsWitnessCurrent(conn, session.Path)
+	if err != nil || !current {
+		t.Fatalf("live = %v, %v", current, err)
+	}
+	mustExec(t, conn, "UPDATE files SET archived_at = 'now'")
+	current, err = archivedMjToolActionsWitnessCurrent(conn, session.Path)
+	if err != nil || !current {
+		t.Fatalf("archive = %v, %v", current, err)
+	}
+}

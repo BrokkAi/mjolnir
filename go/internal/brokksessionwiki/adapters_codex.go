@@ -1481,6 +1481,7 @@ func codexUnwrapOutputValueDetails(output any) codexOutputDetails {
 		var parts []string
 		ambiguousExit := false
 		ambiguousDuration := false
+		var overallDuration *int64
 		for _, block := range value {
 			text, ok := jsStr(jsIndex(block, "text"))
 			if !ok {
@@ -1488,6 +1489,7 @@ func codexUnwrapOutputValueDetails(output any) codexOutputDetails {
 			}
 			if strings.HasPrefix(text, "Script completed\n") || strings.HasPrefix(text, "Script failed") {
 				details.isError = details.isError || strings.HasPrefix(text, "Script failed")
+				overallDuration = codexTextDuration(text)
 				continue
 			}
 			chunk := codexUnwrapOutputDetails(text)
@@ -1514,6 +1516,9 @@ func codexUnwrapOutputValueDetails(output any) codexOutputDetails {
 				parts = append(parts, chunk.text)
 			}
 		}
+		if overallDuration != nil {
+			details.durationMs = overallDuration
+		}
 		details.text = strings.Join(parts, "\n")
 		return details
 	}
@@ -1533,7 +1538,7 @@ func codexUnwrapOutputDetails(text string) codexOutputDetails {
 	object, isObject := parsed.(jsonvalue.Object)
 	if !ok || !isObject {
 		if output, code, hasCode, ok := codexUnwrapTextOutputDetails(text); ok {
-			return codexOutputDetails{text: output, isError: hasCode && code != 0, exitCode: int64If(hasCode, code)}
+			return codexOutputDetails{text: output, isError: hasCode && code != 0, exitCode: int64If(hasCode, code), durationMs: codexTextDuration(strings.SplitN(text, "\nOutput:", 2)[0])}
 		}
 		return codexOutputDetails{text: text}
 	}
@@ -1549,7 +1554,7 @@ func codexUnwrapOutputDetails(text string) codexOutputDetails {
 		text: output, isError: hasCode && exitCode != 0, exitCode: int64If(hasCode, exitCode),
 	}
 	if seconds, valid := codexDurationSeconds(object); valid {
-		ms := int64(seconds * 1000)
+		ms := int64(math.Round(seconds * 1000))
 		details.durationMs = &ms
 	}
 	return details
@@ -1567,6 +1572,12 @@ func codexDurationSeconds(object jsonvalue.Object) (float64, bool) {
 	if !found {
 		value, _ = jsGet(jsIndex(object, "metadata"), "duration_seconds")
 	}
+	if value == nil {
+		value, found = object.Get("wall_time_seconds")
+		if !found {
+			value, _ = jsGet(jsIndex(object, "metadata"), "wall_time_seconds")
+		}
+	}
 	var seconds float64
 	switch number := value.(type) {
 	case float64:
@@ -1579,6 +1590,28 @@ func codexDurationSeconds(object jsonvalue.Object) (float64, bool) {
 		return 0, false
 	}
 	return seconds, !math.IsNaN(seconds) && !math.IsInf(seconds, 0) && seconds >= 0 && seconds <= math.MaxInt64/1000
+}
+
+func codexTextDuration(text string) *int64 {
+	for _, line := range strLines(text) {
+		rest, ok := strings.CutPrefix(line, "Wall time: ")
+		if !ok {
+			rest, ok = strings.CutPrefix(line, "Wall time ")
+		}
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) != 2 || (fields[1] != "seconds" && fields[1] != "second") {
+			continue
+		}
+		seconds, err := strconv.ParseFloat(fields[0], 64)
+		if err == nil && !math.IsNaN(seconds) && !math.IsInf(seconds, 0) && seconds >= 0 && seconds < float64(math.MaxInt64)/1000 {
+			ms := int64(math.Round(seconds * 1000))
+			return &ms
+		}
+	}
+	return nil
 }
 
 func codexUnwrapTextOutputDetails(text string) (output string, code int64, hasCode, ok bool) {

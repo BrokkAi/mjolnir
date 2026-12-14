@@ -903,6 +903,19 @@ func prepareIndex(conn *store.Connection, path string) error {
 				// index is cheap, re-running an LLM or recovering a session
 				// the tool already deleted is not. Archived sessions are
 				// rehydrated into the cache below.
+				hasActions, err := HasMjToolActions(conn)
+				if err != nil {
+					return struct{}{}, err
+				}
+				hasFiles, err := queryBool(conn, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'files')`)
+				if err != nil {
+					return struct{}{}, err
+				}
+				if hasActions && hasFiles {
+					if _, err := conn.Exec(promoteArchivedWitnesses); err != nil {
+						return struct{}{}, err
+					}
+				}
 				if _, err := conn.Exec(`DROP TABLE IF EXISTS msgs;
                          DROP TABLE IF EXISTS messages;
                          DROP TABLE IF EXISTS files;
@@ -1102,10 +1115,13 @@ func reclassifyCodexSubagents(conn store.Queryer) error {
 			continue
 		}
 		if kind, _ := jsStr(jsIndex(value, "type")); kind == "session_meta" && codexIsSubagentMeta(value) {
-			updates = append(updates, fixupUpdate{
-				sql:  "UPDATE files SET kind = 'sub' WHERE session_id = ?1 AND tool = 'codex'",
-				args: []string{r.sessionID},
-			})
+			updates = append(updates,
+				fixupUpdate{sql: "DELETE FROM mj_tool_actions WHERE session_id = ?1", args: []string{r.sessionID}},
+				fixupUpdate{sql: "DELETE FROM mj_tool_actions_sessions WHERE session_id = ?1", args: []string{r.sessionID}},
+				fixupUpdate{
+					sql:  "UPDATE files SET kind = 'sub' WHERE session_id = ?1 AND tool = 'codex'",
+					args: []string{r.sessionID},
+				})
 		}
 	}
 	return applyWithoutWaiting(conn, key, top, updates)
@@ -1479,6 +1495,9 @@ func rehydrateArchive(conn store.Queryer) error {
 		if err := deleteSessionMsgs(conn, a.SessionID); err != nil {
 			return err
 		}
+		if _, err := conn.Exec(promoteArchivedWitnesses+" AND session_id = ?1 AND msg_count = ?2", a.SessionID, int64(len(messages))); err != nil {
+			return err
+		}
 		if _, err := conn.Exec("DELETE FROM files WHERE session_id = ?1", a.SessionID); err != nil {
 			return err
 		}
@@ -1553,3 +1572,9 @@ func rehydrateArchive(conn store.Queryer) error {
 	}
 	return nil
 }
+
+const promoteArchivedWitnesses = `UPDATE mj_tool_actions_sessions SET archived = 1
+ WHERE archived = 0 AND EXISTS (SELECT 1 FROM files f
+ WHERE f.session_id = mj_tool_actions_sessions.session_id AND f.archived_at IS NOT NULL
+ AND f.path = mj_tool_actions_sessions.path AND f.mtime = mj_tool_actions_sessions.mtime
+ AND f.size = mj_tool_actions_sessions.size AND f.msg_count = mj_tool_actions_sessions.msg_count)`

@@ -44,6 +44,17 @@ func TestIndexBeforeDestroyCapturesSameSecondSettlement(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Model the old snapshot being archived by a normal sync before the
+	// deferred destroy write retries in the same token second.
+	if _, err := index.Exec(`INSERT OR REPLACE INTO archive
+        (session_id, path, mtime, size, tool, project, title, started, ended, msg_count, kind, transcript, touched, archived_at)
+        SELECT session_id, path, mtime, size, tool, project, title, started, ended, msg_count, kind, '[]', '[]', datetime('now') FROM files WHERE session_id = ?1`, captured[0].session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.Exec(`UPDATE files SET archived_at = datetime('now') WHERE session_id = ?1`, captured[0].session.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	zero := int64(0)
 	lines := uint64(1)
 	isError := false

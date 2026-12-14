@@ -22,7 +22,18 @@ func NormalizeProjectPath(raw string) string {
 		}
 		return normalized
 	}
-	components := pathComponentsForOS(raw, true)
+	var components []pathComponent
+	for _, component := range pathComponentsForOS(raw, true) {
+		switch component.kind {
+		case pathComponentCurDir:
+		case pathComponentParentDir:
+			if len(components) > 0 && components[len(components)-1].kind == pathComponentNormal {
+				components = components[:len(components)-1]
+			}
+		default:
+			components = append(components, component)
+		}
+	}
 	var normalized strings.Builder
 	for _, component := range components {
 		text := component.text

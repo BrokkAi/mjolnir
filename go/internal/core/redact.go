@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -13,9 +14,10 @@ import (
 // `[redacted:<kind>]` markers. Ordinary code is left alone when none of the
 // secret prefixes occurs.
 func RedactSecrets(s string) string {
+	lower := strings.ToLower(s)
 	suspicious := false
-	for _, marker := range []string{"eyJ", "PRIVATE KEY", "sk-", "AKIA", "gh", "xox", "AIza", "_live_"} {
-		if strings.Contains(s, marker) {
+	for _, marker := range []string{"eyj", "private key", "sk-", "akia", "gh", "xox", "aiza", "_live_", "=", "://", "--", "-u ", "bearer", "basic"} {
+		if strings.Contains(lower, marker) {
 			suspicious = true
 			break
 		}
@@ -23,7 +25,117 @@ func RedactSecrets(s string) string {
 	if !suspicious {
 		return s
 	}
-	return redactTokens(redactPEMBlocks(s))
+	return redactStructuredSecrets(redactTokens(redactPEMBlocks(s)))
+}
+
+var structuredAuth = regexp.MustCompile(`(?i)(authorization\s*:\s*)?\b(bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})`)
+var structuredURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/"'@:]+:[^\s/"'@]+@`)
+var structuredAssignment = regexp.MustCompile(`(?i)(^|[^a-z0-9_!=<>-])((?:--)?[a-z_][a-z0-9_-]*)=("[^"\n]*"|'[^'\n]*'|[^\s;&|]+)`)
+var structuredFlag = regexp.MustCompile(`(?i)(^|\s)(--(?:token|api-key|apikey|password|passwd|secret|access-token|auth-token)|--user|-u)\s+("[^"\n]*"|'[^'\n]*'|[^\s;&|]+)`)
+
+func looksLikeAuthToken(token string) bool {
+	hasUpper, hasLower, hasOther := false, false, false
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		switch {
+		case 'A' <= c && c <= 'Z':
+			hasUpper = true
+		case 'a' <= c && c <= 'z':
+			hasLower = true
+		default:
+			hasOther = true
+		}
+	}
+	// Reject plain all-lowercase or TitleCase English words such as
+	// "basic authentication" unless preceded by an Authorization header.
+	if hasOther {
+		return true
+	}
+	return hasUpper && hasLower && !(token[0] >= 'A' && token[0] <= 'Z' && strings.ToLower(token[1:]) == token[1:])
+}
+
+func credentialKey(key string) bool {
+	key = strings.ToUpper(key)
+	if strings.HasPrefix(key, "--") {
+		switch key {
+		case "--TOKEN", "--API-KEY", "--APIKEY", "--PASSWORD", "--PASSWD", "--SECRET", "--ACCESS-TOKEN", "--AUTH-TOKEN":
+			return true
+		}
+		return false
+	}
+	for _, suffix := range []string{"SECRET", "SECRET_KEY", "SECRET_ACCESS_KEY", "SESSION_TOKEN", "API_KEY", "APIKEY", "ACCESS_KEY", "ACCESS_TOKEN", "AUTH_TOKEN", "TOKEN", "PASSWORD", "PASSWD", "PRIVATE_KEY"} {
+		if key == suffix || strings.HasSuffix(key, "_"+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func literalSecret(value string) bool {
+	if value == "" || strings.HasPrefix(value, "$") || strings.HasPrefix(value, "[redacted:") || strings.Contains(value, "(") {
+		return false
+	}
+	switch strings.ToLower(value) {
+	case "true", "false", "0", "1", "null", "nil", "none":
+		return false
+	}
+	return true
+}
+
+func splitSecretQuote(value string) (string, string, string) {
+	if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[len(value)-1] == value[0] {
+		return value[:1], value[1 : len(value)-1], value[len(value)-1:]
+	}
+	return "", value, ""
+}
+
+func redactStructuredSecrets(s string) string {
+	s = structuredAuth.ReplaceAllStringFunc(s, func(match string) string {
+		parts := structuredAuth.FindStringSubmatch(match)
+		token := parts[3]
+		if parts[1] == "" && !looksLikeAuthToken(token) {
+			return match
+		}
+		return match[:len(match)-len(token)] + "[redacted:" + strings.ToLower(parts[2]) + "]"
+	})
+	s = structuredURL.ReplaceAllStringFunc(s, func(match string) string {
+		start := strings.Index(match, "://") + 3
+		colon := strings.IndexByte(match[start:], ':') + start
+		pass := match[colon+1 : len(match)-1]
+		if !literalSecret(pass) || strings.HasPrefix(match[start:colon], "$") {
+			return match
+		}
+		return match[:colon+1] + "[redacted:credential]@"
+	})
+	s = structuredAssignment.ReplaceAllStringFunc(s, func(match string) string {
+		parts := structuredAssignment.FindStringSubmatch(match)
+		if !credentialKey(parts[2]) || strings.HasPrefix(parts[3], "=") {
+			return match
+		}
+		left, value, right := splitSecretQuote(parts[3])
+		if !literalSecret(value) {
+			return match
+		}
+		return parts[1] + parts[2] + "=" + left + "[redacted:secret]" + right
+	})
+	s = structuredFlag.ReplaceAllStringFunc(s, func(match string) string {
+		parts := structuredFlag.FindStringSubmatch(match)
+		left, value, right := splitSecretQuote(parts[3])
+		if !literalSecret(value) || strings.HasPrefix(value, "-") {
+			return match
+		}
+		replacement := "[redacted:secret]"
+		if strings.EqualFold(parts[2], "-u") || strings.EqualFold(parts[2], "--user") {
+			user, pass, ok := strings.Cut(value, ":")
+			if !ok || !literalSecret(pass) || strings.HasPrefix(user, "$") {
+				return match
+			}
+			replacement = user + ":" + "[redacted:credential]"
+		}
+		at := strings.LastIndex(match, parts[3])
+		return match[:at] + left + replacement + right
+	})
+	return s
 }
 
 // RedactJSONValue redacts every string and object key while preserving the

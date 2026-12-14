@@ -10,8 +10,11 @@ import (
 func TestHistoryFiltersNormalizePlatformPathsAndDayBounds(t *testing.T) {
 	for input, want := range map[string]string{
 		`/home/me/CaseSensitive/../CaseSensitive/`: `/home/me/CaseSensitive`,
-		`c:\work\repo\`:  `C:/work/repo`,
-		`D:/one/./two//`: `D:/one/two`,
+		`c:\work\repo\`:           `C:/work/repo`,
+		`C:\work\scratch\..\repo`: `C:/work/repo`,
+		`c:/a/./b/../c/`:          `C:/a/c`,
+		`C:\..\..\repo`:           `C:/repo`,
+		`D:/one/./two//`:          `D:/one/two`,
 	} {
 		if got := NormalizeProjectPath(input); got != want {
 			t.Errorf("NormalizeProjectPath(%q) = %q, want %q", input, got, want)

@@ -195,7 +195,7 @@ func claimAndIndex(
 			if err != nil {
 				return err
 			}
-			if witnessCurrent {
+			if witnessCurrent && !syncForced(adapter) {
 				if err := restoreUnchanged(tx, []string{current.key}); err != nil {
 					return err
 				}
@@ -253,7 +253,7 @@ func syncStore(
 		if row, found := known[entry.Key]; found {
 			previous = &row
 		}
-		restoreHere := previous != nil && *previous == (rowState{mtime: entry.Token, archived: true})
+		restoreHere := !syncForced(adapter) && previous != nil && *previous == (rowState{mtime: entry.Token, archived: true})
 		if restoreHere {
 			witnessCurrent, err := archivedMjToolActionsWitnessCurrent(conn, entry.Key)
 			if err != nil {

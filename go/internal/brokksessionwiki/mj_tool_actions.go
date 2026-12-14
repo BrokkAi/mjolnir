@@ -131,15 +131,15 @@ func MjToolActionsValidConditionSQL(filesAlias, witnessAlias string) string {
 
 func liveMjToolActionsWitnessCurrent(conn store.Queryer, key string) (bool, error) {
 	return queryBool(conn, `SELECT EXISTS(
-		SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
-		WHERE f.path = ?1 AND f.archived_at IS NULL AND w.path = f.path
-		  AND w.mtime = f.mtime AND w.size = f.size AND w.msg_count = f.msg_count AND w.archived = 0
+		SELECT 1 FROM files f LEFT JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
+		WHERE f.path = ?1 AND f.archived_at IS NULL AND (f.kind = 'sub' OR (w.path = f.path
+		  AND w.mtime = f.mtime AND w.size = f.size AND w.msg_count = f.msg_count AND w.archived = 0))
 	)`, key)
 }
 
 func archivedMjToolActionsWitnessCurrent(conn store.Queryer, key string) (bool, error) {
 	return queryBool(conn, `SELECT EXISTS(
-		SELECT 1 FROM files f JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
-		WHERE f.path = ?1 AND f.archived_at IS NOT NULL AND w.path = f.path
-          AND w.mtime = f.mtime AND w.size = f.size AND w.msg_count = f.msg_count)`, key)
+		SELECT 1 FROM files f LEFT JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
+		WHERE f.path = ?1 AND f.archived_at IS NOT NULL AND (f.kind = 'sub' OR (w.path = f.path
+          AND w.mtime = f.mtime AND w.size = f.size AND w.msg_count = f.msg_count)))`, key)
 }

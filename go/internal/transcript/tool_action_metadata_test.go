@@ -177,3 +177,14 @@ func TestKimiAdoptionFreezesRealToolDurationNotPlaceholderDuration(t *testing.T)
 	}
 	t.Fatal("real tool is missing")
 }
+
+func TestCommandPreviewRedactsStructuredCredentials(t *testing.T) {
+	for _, command := range []string{"AWS_SECRET_ACCESS_KEY=supersecret", "Authorization: Bearer opaque123456", "Basic dXNlcjpwYXNz", "https://user:pass@host/path", "--token supersecret", "curl -u user:pass"} {
+		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, map[string]any{"toolCallId": "shell", "title": "bash", "kind": "execute", "status": "completed", "rawInput": map[string]any{"cmd": command}}))})
+		CompactToolCallForRetention(&body)
+		p := body.(core.TranscriptBodyTool).Presentation
+		if p == nil || p.CommandPreview == nil || !strings.Contains(*p.CommandPreview, "[redacted:") {
+			t.Errorf("%q: %#v", command, p)
+		}
+	}
+}

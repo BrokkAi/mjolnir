@@ -14,3 +14,33 @@ func TestRedactionRemovesTokenRunsAndKeepsOrdinaryText(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestRedactStructuredCredentials(t *testing.T) {
+	for input, want := range map[string]string{
+		`AWS_SECRET_ACCESS_KEY=verysecret`:               `AWS_SECRET_ACCESS_KEY=[redacted:secret]`,
+		`Authorization: Bearer opaque123456`:             `Authorization: Bearer [redacted:bearer]`,
+		`Authorization: Bearer supersecret`:              `Authorization: Bearer [redacted:bearer]`,
+		`Basic dXNlcjpwYXNz`:                             `Basic [redacted:basic]`,
+		`Use basic authentication in docs`:               `Use basic authentication in docs`,
+		`password==expected`:                             `password==expected`,
+		`https://user:pass@host/path`:                    `https://user:[redacted:credential]@host/path`,
+		`--token abcdefgh`:                               `--token [redacted:secret]`,
+		`curl -u user:pass`:                              `curl -u user:[redacted:credential]`,
+		`API_KEY="value"`:                                `API_KEY="[redacted:secret]"`,
+		`--password=secret`:                              `--password=[redacted:secret]`,
+		`--auth-token value`:                             `--auth-token [redacted:secret]`,
+		`--user user:pass`:                               `--user user:[redacted:credential]`,
+		`API_KEY=sk-abcdef012345678901234567890123`:      `API_KEY=[redacted:openai]`,
+		`Bearer sk-abcdef012345678901234567890123`:       `Bearer [redacted:openai]`,
+		`PASSWORD=false`:                                 `PASSWORD=false`,
+		`TOKEN=call(x)`:                                  `TOKEN=call(x)`,
+		`API_KEY=$MY_KEY`:                                `API_KEY=$MY_KEY`,
+		`token = foo; password == "bar"; token_count=42`: `token = foo; password == "bar"; token_count=42`,
+		`https://example.com/path?x=1`:                   `https://example.com/path?x=1`,
+		`gh auth login --with-token`:                     `gh auth login --with-token`,
+	} {
+		if got := RedactSecrets(input); got != want {
+			t.Errorf("%q => %q, want %q", input, got, want)
+		}
+	}
+}

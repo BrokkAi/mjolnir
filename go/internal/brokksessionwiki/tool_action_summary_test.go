@@ -111,3 +111,20 @@ func TestOrphanToolResultDropsNegativeDuration(t *testing.T) {
 		t.Fatalf("duration = %v", *summary.DurationMs)
 	}
 }
+
+func TestCodexMeasuredDurations(t *testing.T) {
+	for text, want := range map[string]int64{"0.4": 400, "0": 0, "10": 10000} {
+		d := codexUnwrapOutputValueDetails("Wall time: " + text + " seconds\nExit code: 0\nOutput:\nok")
+		if d.durationMs == nil || *d.durationMs != want {
+			t.Fatalf("%s: %#v", text, d.durationMs)
+		}
+	}
+	d := codexUnwrapOutputValueDetails([]any{jsonvalue.Object{{Key: "text", Value: "Script completed\nWall time 0.2 seconds\nOutput:\n"}}, jsonvalue.Object{{Key: "text", Value: `{"output":"ok","wall_time_seconds":1.2}`}}})
+	if d.durationMs == nil || *d.durationMs != 200 {
+		t.Fatalf("multipart: %#v", d.durationMs)
+	}
+	d = codexUnwrapOutputValueDetails(`{"output":"ok","metadata":{"wall_time_seconds":1.2}}`)
+	if d.durationMs == nil || *d.durationMs != 1200 {
+		t.Fatalf("json: %#v", d.durationMs)
+	}
+}
