@@ -152,9 +152,17 @@ type SurfaceIdNotificationFormText uint64
 // notification's chat-owned form.
 type SurfaceIdNotificationFormBody uint64
 
+// SurfaceIdNotificationFormHeading is the pinned question heading above the
+// notification's chat-owned form.
+type SurfaceIdNotificationFormHeading uint64
+
 // SurfaceIdElicitationMessage is the scrollable message body of an
 // elicitation dialog.
 type SurfaceIdElicitationMessage struct{}
+
+// SurfaceIdElicitationHeading is the pinned question heading above an
+// elicitation dialog's scrolling message body.
+type SurfaceIdElicitationHeading struct{}
 
 // SurfaceIdPromptInput is the prompt editor.
 type SurfaceIdPromptInput struct{}
@@ -180,18 +188,20 @@ type SurfaceIdAutocompletePopup struct{}
 // SurfaceIdModalBody is the body of a modal dialog or wizard step.
 type SurfaceIdModalBody struct{}
 
-func (SurfaceIdTranscript) isSurfaceId()           {}
-func (SurfaceIdNotificationText) isSurfaceId()     {}
-func (SurfaceIdNotificationFormBody) isSurfaceId() {}
-func (SurfaceIdNotificationFormText) isSurfaceId() {}
-func (SurfaceIdElicitationMessage) isSurfaceId()   {}
-func (SurfaceIdPromptInput) isSurfaceId()          {}
-func (SurfaceIdDashboardPane) isSurfaceId()        {}
-func (SurfaceIdFailurePane) isSurfaceId()          {}
-func (SurfaceIdResumeList) isSurfaceId()           {}
-func (SurfaceIdResumePreview) isSurfaceId()        {}
-func (SurfaceIdAutocompletePopup) isSurfaceId()    {}
-func (SurfaceIdModalBody) isSurfaceId()            {}
+func (SurfaceIdTranscript) isSurfaceId()              {}
+func (SurfaceIdNotificationText) isSurfaceId()        {}
+func (SurfaceIdNotificationFormBody) isSurfaceId()    {}
+func (SurfaceIdNotificationFormHeading) isSurfaceId() {}
+func (SurfaceIdNotificationFormText) isSurfaceId()    {}
+func (SurfaceIdElicitationMessage) isSurfaceId()      {}
+func (SurfaceIdElicitationHeading) isSurfaceId()      {}
+func (SurfaceIdPromptInput) isSurfaceId()             {}
+func (SurfaceIdDashboardPane) isSurfaceId()           {}
+func (SurfaceIdFailurePane) isSurfaceId()             {}
+func (SurfaceIdResumeList) isSurfaceId()              {}
+func (SurfaceIdResumePreview) isSurfaceId()           {}
+func (SurfaceIdAutocompletePopup) isSurfaceId()       {}
+func (SurfaceIdModalBody) isSurfaceId()               {}
 
 // GoString methods are Rust's derived Debug for SurfaceId.
 func (SurfaceIdTranscript) GoString() string { return "Transcript" }
@@ -204,7 +214,11 @@ func (id SurfaceIdNotificationFormText) GoString() string {
 func (id SurfaceIdNotificationFormBody) GoString() string {
 	return fmt.Sprintf("NotificationFormBody(%d)", uint64(id))
 }
+func (id SurfaceIdNotificationFormHeading) GoString() string {
+	return fmt.Sprintf("NotificationFormHeading(%d)", uint64(id))
+}
 func (SurfaceIdElicitationMessage) GoString() string { return "ElicitationMessage" }
+func (SurfaceIdElicitationHeading) GoString() string { return "ElicitationHeading" }
 func (SurfaceIdPromptInput) GoString() string        { return "PromptInput" }
 func (id SurfaceIdDashboardPane) GoString() string {
 	return fmt.Sprintf("DashboardPane(%d)", uint8(id))

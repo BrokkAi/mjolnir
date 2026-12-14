@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func orphanModelChoice(value string) SessionConfigChoice {
@@ -57,13 +59,13 @@ func TestProfileEditsOnlyRefuseKnownLossesStillSelectedInTheDraft(t *testing.T) 
 	lost := OrphanedModelUses(DaemonCapabilitiesView(&snapshot, &before), DaemonCapabilitiesView(&snapshot, &after))
 	want := []OrphanedModelUse{{
 		Profiles: []ProfileChange{{ID: "grok1", Kind: ProfileChangeKindDisabled}},
-		Section:  "Sub-agents › Straightforward",
+		Section:  l10n.Msg("%s › %s", l10n.Msg("Sub-agents"), l10n.Msg("Straightforward")),
 		Model:    "grok-4.7",
 	}}
 	if !ValueEqual(lost, want) {
 		t.Fatalf("lost = %+v", lost)
 	}
-	if got := FormatOrphanedModelUsesRefusal(lost); got != "Cannot disable profile \"grok1\": model \"grok-4.7\" is still used by Sub-agents › Straightforward and no other enabled profile offers it. Remove it there or keep a profile offering it enabled." {
+	if got := OrphanedModelUsesRefusal(lost).Message(); got != "Cannot disable profile \"grok1\": model \"grok-4.7\" is still used by Sub-agents › Straightforward and no other enabled profile offers it. Remove it there or keep a profile offering it enabled." {
 		t.Fatal(got)
 	}
 	after.Subagents.Straightforward = nil
@@ -105,7 +107,7 @@ func TestRemovedProfilesCoverEveryModelSelectionSectionAndDeduplicate(t *testing
 	lost := OrphanedModelUses(DaemonCapabilitiesView(&snapshot, &before), DaemonCapabilitiesView(&snapshot, &after))
 	var sections []string
 	for _, use := range lost {
-		sections = append(sections, use.Section)
+		sections = append(sections, use.Section.English())
 	}
 	if !slices.Equal(sections, []string{
 		"Sub-agents › Primary",
@@ -122,8 +124,8 @@ func TestRemovedProfilesCoverEveryModelSelectionSectionAndDeduplicate(t *testing
 			t.Fatalf("%+v", use)
 		}
 	}
-	if !strings.HasPrefix(FormatOrphanedModelUsesRefusal(lost), "Cannot remove profile") {
-		t.Fatal(FormatOrphanedModelUsesRefusal(lost))
+	if !strings.HasPrefix(OrphanedModelUsesRefusal(lost).Message(), "Cannot remove profile") {
+		t.Fatal(OrphanedModelUsesRefusal(lost).Message())
 	}
 }
 
@@ -223,7 +225,7 @@ func TestEffortLossRequiresKnownPreviousSupportAndCompleteRemainingDiscovery(t *
 	if len(lost) == 0 || lost[0].Effort == nil || *lost[0].Effort != "xhigh" {
 		t.Fatalf("lost = %+v", lost)
 	}
-	if notice := FormatOrphanedModelUsesNotice(lost); notice == nil ||
+	if notice := FormatOrphanedModelUsesNotice(l10n.For(l10n.English), lost); notice == nil ||
 		*notice != "Remove \"grok-4.7\" (effort \"xhigh\") from Sub-agents › Straightforward before saving." {
 		t.Fatalf("notice = %v", notice)
 	}
@@ -257,7 +259,7 @@ func TestCombinedProfileChangesAreAttributedInProfileIDOrder(t *testing.T) {
 	}) {
 		t.Fatalf("lost = %+v", lost)
 	}
-	if got := FormatOrphanedModelUsesRefusal(lost); !strings.HasPrefix(got,
+	if got := OrphanedModelUsesRefusal(lost).Message(); !strings.HasPrefix(got,
 		"Cannot restrict models on profile \"another\" and disable profile \"grok1\":") {
 		t.Fatal(got)
 	}

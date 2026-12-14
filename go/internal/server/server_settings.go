@@ -466,7 +466,7 @@ func cloneValue(value any) any {
 	return value
 }
 
-func restoredProfileChangeNotice(before, after any, capabilities *core.ProfileCapabilitiesSnapshot) *string {
+func restoredProfileChangeNotice(loc l10n.Localizer, before, after any, capabilities *core.ProfileCapabilitiesSnapshot) *string {
 	stored, ok := storedConfigValue()
 	if !ok {
 		return nil
@@ -487,7 +487,7 @@ func restoredProfileChangeNotice(before, after any, capabilities *core.ProfileCa
 	if err != nil {
 		return nil
 	}
-	return core.FormatOrphanedModelUsesNotice(core.OrphanedModelUses(core.DaemonCapabilitiesView(capabilities, &beforeConfig), core.DaemonCapabilitiesView(capabilities, &afterConfig)))
+	return core.FormatOrphanedModelUsesNotice(loc, core.OrphanedModelUses(core.DaemonCapabilitiesView(capabilities, &beforeConfig), core.DaemonCapabilitiesView(capabilities, &afterConfig)))
 }
 
 // renderSettingsDraft renders path of a discovered draft, naming on the
@@ -610,7 +610,7 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	result, refusal := settings.Apply(&draft, request.Page, request.Edit)
 	if refusal == nil {
 		notice := result.Notice
-		if warning := restoredProfileChangeNotice(before, draft, &capabilities); warning != nil {
+		if warning := restoredProfileChangeNotice(settings.Localizer(), before, draft, &capabilities); warning != nil {
 			if notice != nil {
 				combined := *notice + " " + *warning
 				notice = &combined
@@ -641,7 +641,7 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if err != nil {
 		return nil, newApiError(http.StatusInternalServerError, err.Error())
 	}
-	text := refusal.Error()
+	text := settings.Localizer().Reason(refusal)
 	return JSONResponse(http.StatusOK, settingsEditResponse{Draft: draftRaw, Page: page, Error: &text}), nil
 }
 
@@ -684,15 +684,15 @@ func testMachineSettings(ctx context.Context, state *serverState, settings clien
 		restored := cloneValue(incoming)
 		if stored, ok := storedConfigValue(); ok {
 			if _, err := settings.Restore(&restored, stored); err != nil {
-				return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+				return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
 			}
 		}
 		current, err := client.ConfigFromDraft(restored)
 		if err != nil {
-			return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+			return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
 		}
 		if added, err = client.AddProbedRuntimes(&draft, &current, &probe); err != nil {
-			return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+			return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
 		}
 	}
 	answer := settings.DescribeMachineAnswer(
@@ -732,12 +732,12 @@ func detectRuntimesSettings(ctx context.Context, state *serverState, settings cl
 	restored := cloneValue(incoming)
 	if stored, ok := storedConfigValue(); ok {
 		if _, err := settings.Restore(&restored, stored); err != nil {
-			return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+			return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
 		}
 	}
 	current, err := client.ConfigFromDraft(restored)
 	if err != nil {
-		return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().F("Review the settings draft before detecting runtimes: %s", err))
+		return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().F("Review the settings draft before detecting runtimes: %s", settings.Localizer().Reason(err)))
 	}
 	machines := []wiretypes.DaemonPair[core.MachineID, core.Machine]{}
 	for _, id := range slices.Sorted(maps.Keys(current.Machines)) {
@@ -758,7 +758,7 @@ func detectRuntimesSettings(ctx context.Context, state *serverState, settings cl
 	draft := cloneValue(incoming)
 	merge, err := settings.MergeDetection(&draft, current, detection, nil)
 	if err != nil {
-		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+		return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
 	}
 	text := settings.DetectionNotice(client.DetectScopeRuntimes, merge, nil, "")
 	if lines := settings.RejectedRuntimeLines(merge.Rejected); len(lines) > 0 {
@@ -804,11 +804,11 @@ func autoconfigureSettings(ctx context.Context, state *serverState, settings cli
 		return settingsEditResponse{}, unreadable(loc.Language(), err)
 	}
 	if _, err := settings.Restore(&draft, stored); err != nil {
-		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+		return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
 	}
 	config, err := client.ResolvedConfigFromDraft(draft)
 	if err != nil {
-		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+		return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
 	}
 	backend.WarmProfileCapabilities(&config)
 	snapshot := backend.ProfileCapabilitiesSnapshot()
@@ -1004,15 +1004,15 @@ func saveDraftSettings(settings client.SettingsText, original, draft any, page [
 	}
 	secrets, err := settings.Restore(&original, stored)
 	if err != nil {
-		return settingsDocument{}, apiErrorBadRequest(err.Error())
+		return settingsDocument{}, apiErrorBadRequest(loc.Reason(err))
 	}
 	draftSecrets, err := settings.Restore(&draft, stored)
 	if err != nil {
-		return settingsDocument{}, apiErrorBadRequest(err.Error())
+		return settingsDocument{}, apiErrorBadRequest(loc.Reason(err))
 	}
 	secrets = append(secrets, draftSecrets...)
 	refused := func(err error) *apiError {
-		status, message := http.StatusBadRequest, err.Error()
+		status, message := http.StatusBadRequest, loc.Reason(err)
 		var conflict *client.EditConflict
 		if errors.As(err, &conflict) {
 			status, message = http.StatusConflict, settings.Conflict(conflict)

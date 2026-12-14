@@ -13,7 +13,8 @@ import {
   transcript,
 } from '../../test-utils';
 import { attentionCount, attentionSessions, effectiveRoute } from '../selectors';
-import { DETAIL_RETRY_BACKOFF_MS, retainSessionDetail, selectDetailError, selectSessionRow, useSessionStore } from '../useSessionStore';
+import { DETAIL_RETRY_BACKOFF_MS, pruneElicitationSubmissionsForSessions, retainSessionDetail, selectDetailError, selectSessionRow, useSessionStore } from '../useSessionStore';
+import { clearElicitationDraft, loadElicitationDraft, saveElicitationDraft } from '../../features/elicitation/elicitationDrafts';
 import {
   TRANSCRIPT_CACHE_CAPACITY,
   applyTranscriptResponse,
@@ -84,6 +85,41 @@ describe('session store: snapshot and stream frames', () => {
     sessions().applyFrame(delta(1, 2, { sessions: [['s1', liveRow('s1')]] }));
     expect(sessions().details['s1']?.row).toBeUndefined();
     expect(sessions().sessionsById.s1).toBeDefined();
+  });
+
+  it('keeps elicitation state for loaded on-demand detail rows while another card prunes', async () => {
+    sessions().applySnapshot(snapshot([liveRow('parent-1')], { sequence: 1 }));
+    const fields = [{ id: 'reason', title: 'Reason', kind: 'text' as const, required: false }];
+    const child1 = liveRow('child-1', { pending_elicitations: [{ id: 'perm-1', message: 'One?', fields }] });
+    const child2 = liveRow('child-2', { pending_elicitations: [{ id: 'perm-2', message: 'Two?', fields }] });
+    mockFetch({
+      '/api/v1/sessions/child-1/row': () => jsonResponse({ row: child1 }),
+      '/api/v1/sessions/child-2/row': () => jsonResponse({ row: child2 }),
+    });
+    await sessions().ensureSessionDetail('child-1');
+    await sessions().ensureSessionDetail('child-2');
+    useUiStore.getState().setElicitationSubmission('child-1', 'perm-1', { status: 'answered' });
+    useUiStore.getState().setElicitationSubmission('child-2', 'perm-2', { status: 'answered' });
+    saveElicitationDraft('child-1', 'perm-1', { values: { reason: 'one' }, step: 0 }, new Set());
+    saveElicitationDraft('child-2', 'perm-2', { values: { reason: 'two' }, step: 0 }, new Set());
+    const child1Row = sessions().details['child-1']?.row;
+    pruneElicitationSubmissionsForSessions(sessions().sessionsById, child1Row);
+    expect(useUiStore.getState().elicitationSubmissions['child-1:perm-1']?.status).toBe('answered');
+    expect(useUiStore.getState().elicitationSubmissions['child-2:perm-2']?.status).toBe('answered');
+    expect(loadElicitationDraft('child-1', 'perm-1')).not.toBeNull();
+    expect(loadElicitationDraft('child-2', 'perm-2')).not.toBeNull();
+
+    useSessionStore.setState(state => {
+      const details = { ...state.details };
+      delete details['child-2'];
+      return { details, onDemandOrder: state.onDemandOrder.filter(id => id !== 'child-2') };
+    });
+    pruneElicitationSubmissionsForSessions(sessions().sessionsById, child1Row);
+    expect(useUiStore.getState().elicitationSubmissions['child-1:perm-1']?.status).toBe('answered');
+    expect(useUiStore.getState().elicitationSubmissions['child-2:perm-2']).toBeUndefined();
+    expect(loadElicitationDraft('child-1', 'perm-1')).not.toBeNull();
+    expect(loadElicitationDraft('child-2', 'perm-2')).toBeNull();
+    clearElicitationDraft('child-1', 'perm-1');
   });
 
   it('allows a fresh detail read after an accepted destroy fails', async () => {

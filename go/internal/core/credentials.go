@@ -811,19 +811,31 @@ func WriteCredentialFile(kind HarnessKind, path string, bytes []byte) error {
 	if err := refuseSymlinkedToken("credential", path); err != nil {
 		return err
 	}
-	if parent, ok := credentialParent(path); ok {
-		if err := os.MkdirAll(parent, 0o777); err != nil {
-			return fmt.Errorf("create %s: %w", parent, err)
-		}
-		if runtime.GOOS != "windows" {
-			if err := os.Chmod(parent, 0o700); err != nil {
-				return fmt.Errorf("restrict permissions on %s: %w", parent, err)
-			}
-		}
+	if err := prepareCredentialParent(path); err != nil {
+		return err
 	}
 	// AtomicWrite creates the temporary file with mode 0600 and renames it
 	// over the destination, so the installed file is never world-readable.
 	return AtomicWrite(path, bytes)
+}
+
+// prepareCredentialParent creates the directory a credential file is written
+// into and restricts it to its owner. Every write of a credential file runs it
+// before the write.
+func prepareCredentialParent(path string) error {
+	parent, ok := credentialParent(path)
+	if !ok {
+		return nil
+	}
+	if err := os.MkdirAll(parent, 0o777); err != nil {
+		return fmt.Errorf("create %s: %w", parent, err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(parent, 0o700); err != nil {
+			return fmt.Errorf("restrict permissions on %s: %w", parent, err)
+		}
+	}
+	return nil
 }
 
 // authFailurePhrases are full-phrase markers that a harness rejected the

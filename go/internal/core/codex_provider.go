@@ -31,6 +31,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // CodexProvider is the selected Codex provider, represented according to
@@ -417,29 +419,29 @@ func (f *ConfigFiles) Layer(home string) (*string, error) {
 	}
 	name := f.Overlay.Name
 	if !IsOverlayName(name) {
-		return nil, fmt.Errorf("invalid Codex profile name %s; use ASCII letters, digits, '-' or '_'", debugString(name))
+		return nil, l10n.NewError("invalid Codex profile name %s; use ASCII letters, digits, '-' or '_'", debugString(name))
 	}
 	path := filepath.Join(home, "config.toml")
 	overlayPath := filepath.Join(home, name+OverlaySuffix)
 	if f.Overlay.Text == nil {
-		return nil, fmt.Errorf("Codex profile %s has no file %s", debugString(name), overlayPath)
+		return nil, l10n.NewError("Codex profile %s has no file %s", debugString(name), overlayPath)
 	}
 	merged := map[string]any{}
 	if f.Base != nil {
 		if _, err := DecodeTOML(*f.Base, &merged); err != nil {
-			return nil, fmt.Errorf("parse Codex configuration %s: %w", path, TOMLDocumentError(*f.Base, err))
+			return nil, l10n.NewError("parse Codex configuration %s: %s", path, TOMLDocumentError(*f.Base, err))
 		}
 	}
 	layer := map[string]any{}
 	if _, err := DecodeTOML(*f.Overlay.Text, &layer); err != nil {
-		return nil, fmt.Errorf("parse Codex configuration %s: %w", overlayPath, TOMLDocumentError(*f.Overlay.Text, err))
+		return nil, l10n.NewError("parse Codex configuration %s: %s", overlayPath, TOMLDocumentError(*f.Overlay.Text, err))
 	}
 	mergeTables(merged, layer)
 	var rendered strings.Builder
 	encoder := toml.NewEncoder(&rendered)
 	encoder.Indent = ""
 	if err := encoder.Encode(merged); err != nil {
-		return nil, fmt.Errorf("render %s: %w", DescribeConfig(home, &name), err)
+		return nil, l10n.NewError("render %s: %s", DescribeConfig(home, &name), err)
 	}
 	text := rendered.String()
 	return &text, nil
@@ -537,7 +539,7 @@ func (r *CodexProviderResolver) Resolve(home string, overlay *string) (*CodexPro
 func ParseConfig(text, path string) (*CodexProvider, error) {
 	var file CodexConfigFile
 	if err := decodeCodexConfigFile(text, &file); err != nil {
-		return nil, fmt.Errorf("parse Codex configuration %s: %w", path, err)
+		return nil, l10n.NewError("parse Codex configuration %s: %s", path, err)
 	}
 	if file.ModelProvider == nil {
 		return nil, nil
@@ -552,16 +554,16 @@ func ParseConfig(text, path string) (*CodexProvider, error) {
 	}
 	table, ok := file.ModelProviders[id]
 	if !ok {
-		return nil, fmt.Errorf("%s names model_provider %s, which is not a Codex built-in provider, and has no [model_providers.%s] custom-provider table", path, debugString(id), id)
+		return nil, l10n.NewError("%s names model_provider %s, which is not a Codex built-in provider, and has no [model_providers.%s] custom-provider table", path, debugString(id), id)
 	}
 	if table.BaseURL == nil {
-		return nil, fmt.Errorf("%s is missing base_url for model provider %s", path, debugString(id))
+		return nil, l10n.NewError("%s is missing base_url for model provider %s", path, debugString(id))
 	}
 	switch {
 	case table.WireAPI == nil:
-		return nil, fmt.Errorf("%s is missing wire_api = \"responses\" for model provider %s", path, debugString(id))
+		return nil, l10n.NewError("%s is missing wire_api = \"responses\" for model provider %s", path, debugString(id))
 	case *table.WireAPI != "responses":
-		return nil, fmt.Errorf("%s sets wire_api = %s for model provider %s; Codex only supports \"responses\"", path, debugString(*table.WireAPI), debugString(id))
+		return nil, l10n.NewError("%s sets wire_api = %s for model provider %s; Codex only supports \"responses\"", path, debugString(*table.WireAPI), debugString(id))
 	}
 	trimmed := func(value *string) *string {
 		if value == nil {
@@ -576,7 +578,7 @@ func ParseConfig(text, path string) (*CodexProvider, error) {
 	bearerToken := trimmed(table.ExperimentalBearerToken)
 	envKey := trimmed(table.EnvKey)
 	if envKey == nil && bearerToken == nil {
-		return nil, fmt.Errorf("%s declares model provider %s with neither env_key nor experimental_bearer_token", path, debugString(id))
+		return nil, l10n.NewError("%s declares model provider %s with neither env_key nor experimental_bearer_token", path, debugString(id))
 	}
 	return &CodexProvider{
 		Definition: CodexProviderDefinitionCustom{Provider: CustomCodexProvider{
@@ -604,7 +606,7 @@ func decodeCodexConfigFile(text string, file *CodexConfigFile) error {
 		}
 		text, ok := value.(string)
 		if !ok {
-			return nil, fmt.Errorf("invalid type for `%s`: expected a string", key)
+			return nil, l10n.NewError("invalid type for `%s`: expected a string", key)
 		}
 		return &text, nil
 	}
@@ -622,12 +624,12 @@ func decodeCodexConfigFile(text string, file *CodexConfigFile) error {
 	}
 	tables, ok := providers.(map[string]any)
 	if !ok {
-		return errors.New("invalid type for `model_providers`: expected a table")
+		return l10n.NewError("invalid type for `model_providers`: expected a table")
 	}
 	for id, value := range tables {
 		table, ok := value.(map[string]any)
 		if !ok {
-			return fmt.Errorf("invalid type for `model_providers.%s`: expected a table", id)
+			return l10n.NewError("invalid type for `model_providers.%s`: expected a table", id)
 		}
 		var provider ProviderTable
 		if provider.BaseURL, err = optionalString(table, "base_url"); err != nil {

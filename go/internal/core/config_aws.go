@@ -7,10 +7,11 @@ package core
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // DefaultBedrockSessionPolicy grants the permissions to invoke and look up
@@ -70,21 +71,21 @@ func (a *AwsRoleConfig) UnmarshalJSON(data []byte) error {
 // request.
 func (a AwsRoleConfig) Validate(id string) error {
 	if !validRoleARN(a.RoleARN) {
-		return fmt.Errorf("profile %s: [profiles.%s.aws] role_arn %s is not a role ARN such as arn:aws:iam::123456789012:role/name",
+		return l10n.NewError("profile %s: [profiles.%s.aws] role_arn %s is not a role ARN such as arn:aws:iam::123456789012:role/name",
 			debugString(id), id, debugString(a.RoleARN))
 	}
 	if a.SessionPolicy != nil {
 		var document any
 		if err := json.Unmarshal([]byte(*a.SessionPolicy), &document); err != nil {
-			return fmt.Errorf("profile %s: [profiles.%s.aws] session_policy is not a JSON policy document", debugString(id), id)
+			return l10n.NewError("profile %s: [profiles.%s.aws] session_policy is not a JSON policy document", debugString(id), id)
 		}
 		if _, ok := document.(map[string]any); !ok {
-			return fmt.Errorf("profile %s: [profiles.%s.aws] session_policy is not a JSON policy document", debugString(id), id)
+			return l10n.NewError("profile %s: [profiles.%s.aws] session_policy is not a JSON policy document", debugString(id), id)
 		}
 	}
 	for _, arn := range a.SessionPolicyARNs {
 		if !strings.HasPrefix(arn, "arn:") {
-			return fmt.Errorf("profile %s: [profiles.%s.aws] session_policy_arns entry %s is not an ARN",
+			return l10n.NewError("profile %s: [profiles.%s.aws] session_policy_arns entry %s is not an ARN",
 				debugString(id), id, debugString(arn))
 		}
 	}
