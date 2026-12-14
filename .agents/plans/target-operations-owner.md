@@ -130,6 +130,10 @@ To see it working, run the live scenario in `Validation and Acceptance` in an is
   Rationale: owner decision at Part B's review check-in #3. Rounds 7–9 each found one more stage of the wake missing the rule; one decision point covers every stage and removes the extra wording.
   Date/Author: 2026-12-14, owner.
 
+- Decision: preparation's cancellation is prompt for the network download, the cache-lock wait and the SSH upload, but a cancel may wait for one in-progress local read of the worker executable (or another launch's first read of it): the shared, memoized worker-file check (`VerifyWorkerBuild`) stays as on master, keeping one read for concurrent launches and its check that the file did not change during the read. A successful cache link is a commit point whose directory sync always finishes.
+  Rationale: owner decision at #2117's review check-in. Making local hashing cancellable had bypassed the shared check at seven places, a regression for every launch; preparation holds no upgrade admission, so a local read does not delay a daemon handoff.
+  Date/Author: 2026-12-14, owner.
+
 - Decision: the launch fence (#1981) gates only the lifting of the #2051 refusal (Milestone 1b), not the owner work (Milestone 1a).
   Rationale: a failed wake uses the exit record to mark a child Error or return it to Parked (`controller_subagent_park.go`, the failed-wake handling after `StartWorkerDurably`), so that evidence must belong to this launch before Windows wakes are allowed. The report and cleanup steps do not read launch evidence and can be built and reviewed behind the refusal while the fence is in progress. This keeps the owner's order for what users see.
   Date/Author: 2026-12-12, parent, on advice of the oracle.
