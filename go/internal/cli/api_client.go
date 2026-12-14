@@ -1441,6 +1441,34 @@ func apiDecode[T any](response *http.Response) (T, error) {
 	return value, nil
 }
 
+func (c *apiClient) historySearch(ctx context.Context, query core.HistoryQuerySearchHistory) (json.RawMessage, error) {
+	type arguments core.HistoryQuerySearchHistory
+	return apiPostJSON[json.RawMessage](ctx, c, "/history/search", (*arguments)(&query), requestTimeout)
+}
+
+func (c *apiClient) historyRead(ctx context.Context, query core.HistoryQueryReadSession) (json.RawMessage, error) {
+	type arguments core.HistoryQueryReadSession
+	return apiPostJSON[json.RawMessage](ctx, c, "/history/read", (*arguments)(&query), requestTimeout)
+}
+
+func (c *apiClient) historyActions(ctx context.Context, query core.HistoryQueryQueryActions) (json.RawMessage, error) {
+	type arguments core.HistoryQueryQueryActions
+	return apiPostJSON[json.RawMessage](ctx, c, "/history/actions", (*arguments)(&query), requestTimeout)
+}
+
+func (c *apiClient) historyAction(ctx context.Context, actionID string, includeInput, includeOutput bool, outputLimit *uint64) (json.RawMessage, error) {
+	request := newAPIRequest(http.MethodGet, c.url("/history/actions/"+url.PathEscape(actionID))).withTimeout(requestTimeout)
+	request.withQuery([2]string{"include_input", strconv.FormatBool(includeInput)}, [2]string{"include_output", strconv.FormatBool(includeOutput)})
+	if outputLimit != nil {
+		request.withQuery([2]string{"output_limit", strconv.FormatUint(*outputLimit, 10)})
+	}
+	response, err := c.send(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	return apiDecode[json.RawMessage](response)
+}
+
 func (c *apiClient) usageRollup(ctx context.Context, query core.UsageRollupQuery) (core.UsageRollupReport, error) {
 	request := newAPIRequest(http.MethodGet, c.url("/usage/rollup"))
 	for _, value := range []struct {

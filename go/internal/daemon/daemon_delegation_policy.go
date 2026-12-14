@@ -311,6 +311,7 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 	backendValue := NewApiBackend(manager.Client(), func(id string) (core.SessionState, bool) {
 		return state.SessionState(id)
 	}, delegationExports{state})
+	backendValue = backendValue.withHistoryExecutor(state.historyExecutor)
 	backendValue = backendValue.WithProfileCatalog(catalog)
 	backendValue = backendValue.withQuotaReports(reports)
 	backendValue = backendValue.withQuotaPublications(quotas)

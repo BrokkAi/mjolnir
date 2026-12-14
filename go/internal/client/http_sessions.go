@@ -4,8 +4,10 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -297,6 +299,44 @@ func (c *HttpDaemonClient) WikiRestore(ctx context.Context, request WikiRestoreR
 		return RegisteredSession{}, errors.New("wiki restore response omits the registered session")
 	}
 	return *restored.Registered, nil
+}
+
+func (c *HttpDaemonClient) HistorySearch(ctx context.Context, query core.HistoryQuerySearchHistory) (json.RawMessage, error) {
+	if query.Limit == 0 {
+		query.Limit = core.PageDefault()
+	}
+	if query.MaxChars == 0 {
+		query.MaxChars = core.TextDefault()
+	}
+	type arguments core.HistoryQuerySearchHistory
+	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/search", (*arguments)(&query))
+}
+
+func (c *HttpDaemonClient) HistoryRead(ctx context.Context, query core.HistoryQueryReadSession) (json.RawMessage, error) {
+	if query.Limit == 0 {
+		query.Limit = core.PageDefault()
+	}
+	if query.MaxChars == 0 {
+		query.MaxChars = core.TextDefault()
+	}
+	type arguments core.HistoryQueryReadSession
+	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/read", (*arguments)(&query))
+}
+
+func (c *HttpDaemonClient) HistoryActions(ctx context.Context, query core.HistoryQueryQueryActions) (json.RawMessage, error) {
+	if query.Limit == 0 {
+		query.Limit = 50
+	}
+	type arguments core.HistoryQueryQueryActions
+	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/actions", (*arguments)(&query))
+}
+
+func (c *HttpDaemonClient) HistoryAction(ctx context.Context, actionID string, includeInput, includeOutput bool, outputLimit *uint64) (json.RawMessage, error) {
+	query := [][2]string{{"include_input", strconv.FormatBool(includeInput)}, {"include_output", strconv.FormatBool(includeOutput)}}
+	if outputLimit != nil {
+		query = append(query, [2]string{"output_limit", strconv.FormatUint(*outputLimit, 10)})
+	}
+	return HttpGetJSONQuery[json.RawMessage](ctx, c, "/api/v1/history/actions/"+url.PathEscape(actionID), query)
 }
 
 // UsageRollup returns the filtered usage of retained session trees.

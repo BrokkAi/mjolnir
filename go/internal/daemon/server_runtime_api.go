@@ -782,7 +782,8 @@ type ApiBackend struct {
 	preflightSlots *async.Semaphore
 	// The daemon operations the export path needs: session records, and the
 	// checkpoint a bundle export is read from.
-	exports ExportRuntime
+	exports         ExportRuntime
+	historyExecutor func(context.Context, core.HistoryRequest, *string) core.HistoryResult
 	// Latest background-refreshed quota reports, used to rank configured
 	// session and sub-agent profile choices without exposing credential
 	// aliases to their callers.
@@ -1085,6 +1086,11 @@ func NewApiBackend(sessions client.SessionControl, sessionStates SessionStateSou
 		// to answer from instead of discovering on the call.
 		profileCatalogField: profilecatalog.NewProfileCatalog(context.Background()),
 	}
+}
+
+func (a *ApiBackend) withHistoryExecutor(executor func(context.Context, core.HistoryRequest, *string) core.HistoryResult) ApiBackend {
+	a.historyExecutor = executor
+	return *a
 }
 
 func (a *ApiBackend) withQuotaReports(quotaReports *async.Mutex[accounts.QuotaReportMap]) ApiBackend {
@@ -4968,6 +4974,41 @@ func (a *ApiBackend) UsageTree(ctx context.Context, parent string) (*core.UsageT
 		return nil, err
 	}
 	return joinBlocking(ctx, func() (*core.UsageTree, error) { return store.LoadUsageTreeWithPricing(parent, pricing) })
+}
+
+func (a *ApiBackend) HistoryQuery(ctx context.Context, query core.HistoryQuery) (any, error) {
+	if a.historyExecutor == nil {
+		return nil, errors.New("session history queries are unavailable")
+	}
+	result, err := joinBlocking(ctx, func() (core.HistoryResult, error) {
+		return a.historyExecutor(ctx, core.HistoryRequest{RequestID: "http", Query: query}, nil), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !result.IsError {
+		return result.Value, nil
+	}
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(result.Value, &failure); err != nil || failure.Error == "" {
+		return nil, errors.New("history query failed without an error message")
+	}
+	message := failure.Error
+	lower := strings.ToLower(message)
+	if strings.Contains(lower, "not found") || strings.Contains(lower, "not authorized") {
+		return nil, server.ApiFailureNotFound(message)
+	}
+	if strings.Contains(lower, "cursor") && (strings.Contains(lower, "invalid") || strings.Contains(lower, "stale") || strings.Contains(lower, "mismatched") || strings.Contains(lower, "changed")) ||
+		strings.Contains(lower, "invalid action_id") ||
+		strings.Contains(lower, "action_id no longer matches") ||
+		strings.Contains(lower, "offset cannot be combined") ||
+		strings.Contains(lower, "ambiguous") ||
+		strings.Contains(lower, "search query contains no searchable terms") {
+		return nil, server.ApiFailureBadRequest(message)
+	}
+	return nil, errors.New(message)
 }
 
 func (a *ApiBackend) UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error) {

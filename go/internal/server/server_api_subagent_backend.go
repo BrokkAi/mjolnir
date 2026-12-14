@@ -59,6 +59,7 @@ func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 // The daemon's implementation lives in `server_runtime::api`; route tests
 // supply a fake.
 type SubagentBackend interface {
+	HistoryQuery(ctx context.Context, query core.HistoryQuery) (any, error)
 	UsageRollup(ctx context.Context, query core.UsageRollupQuery) (*core.UsageRollupReport, error)
 	LiveCheckpointPublishedAt(ctx context.Context, sessionID string) (*string, error)
 	// DashboardBackend is nil when the backend has none.
@@ -304,6 +305,10 @@ type SubagentBackendDefaults struct{}
 // controllerUnavailable is `ApiError::controller_unavailable().into()`.
 func controllerUnavailable() *ApiFailure {
 	return apiFailureFromApiError(apiErrorControllerUnavailable())
+}
+
+func (SubagentBackendDefaults) HistoryQuery(ctx context.Context, query core.HistoryQuery) (any, error) {
+	return nil, errors.New("session history queries are unavailable")
 }
 
 func (SubagentBackendDefaults) LiveCheckpointPublishedAt(ctx context.Context, sessionID string) (*string, error) {

@@ -1163,6 +1163,8 @@ func commandName(parsed command) string {
 		return "wait"
 	case commandTranscript:
 		return "transcript"
+	case commandHistory:
+		return "history"
 	case commandUsage:
 		return "usage"
 	case commandEvents:
@@ -1412,6 +1414,8 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return events(ctx, parsed.args, parsed.args.workspace.or(requestedWorkspace))
 	case commandUsage:
 		return usage(ctx, parsed.args, requestedWorkspace)
+	case commandHistory:
+		return history(ctx, parsed.args)
 	case commandTranscript:
 		return transcript(ctx, parsed.args)
 	case commandDiff:

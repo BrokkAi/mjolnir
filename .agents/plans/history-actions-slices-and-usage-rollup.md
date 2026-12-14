@@ -25,7 +25,7 @@ You will be able to see it working end-to-end in an isolated daemon (`--instance
 - [x] (2026-12-14 20:51Z) Milestone 1: Forever-kept compact tool-action metadata (`core`, `transcript`, `sessionruntime`, `store`, `brokksessionwiki`, `sessionwiki`) with shared redaction/MCP allowlist, frozen duration across replays/hydrations, Mjolnir-namespaced durable `mj_tool_actions` + witness, incremental sync safety, and pre-destroy final capture.
 - [x] (2026-12-14 21:33Z) Milestone 2: Unified valuation (`ValuationMetadata`, tri-state billing via `wiretypes.ProfileQuotaBillingFor`), `store.LoadUsageRollup`, `GET /api/v1/usage/rollup`, and `mj usage` rollup mode + updated text/JSON valuation framing.
 - [x] (2026-12-14 22:25Z) Milestone 3: Shared history engine (`read_session` Python slices + `aggregate`, `search_history` listing/filters, `query_actions` with encoded `action_id`, sub-agent merging, and redacted `.mjtd` drill-down) + Relay Protocol 120 + 3-tool `mj-memory` MCP + goldens (landed atomically).
-- [ ] Milestone 4: Daemon `/api/v1/history/*` HTTP routes (`SubagentBackend`), `mj history` CLI command group (`search`, `read`, `summary`, `actions`, `action`) with `allowHyphenValues` signed slice flags, help goldens, and `l10n` catalogs.
+- [x] (2026-12-14 23:16Z) Milestone 4: Daemon `/api/v1/history/*` HTTP routes (`SubagentBackend`), `mj history` CLI command group (`search`, `read`, `summary`, `actions`, `action`) with `allowHyphenValues` signed slice flags, help goldens, and `l10n` catalogs.
 - [ ] Milestone 5: Isolated-daemon E2E validation, real mixed-fixture archive/index size measurement, `EXPLAIN QUERY PLAN` check, standalone `sessionwiki 0.34.30` coexistence verification, and `docs/` updates.
 
 ## Surprises & Discoveries

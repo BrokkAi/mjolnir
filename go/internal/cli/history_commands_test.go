@@ -1,0 +1,174 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+type fakeHistoryAPI struct {
+	search  []core.HistoryQuerySearchHistory
+	reads   []core.HistoryQueryReadSession
+	actions []core.HistoryQueryQueryActions
+	details []struct {
+		id            string
+		input, output bool
+		outputLimit   *uint64
+	}
+	results map[string]json.RawMessage
+}
+
+func (f *fakeHistoryAPI) historySearch(_ context.Context, query core.HistoryQuerySearchHistory) (json.RawMessage, error) {
+	f.search = append(f.search, query)
+	return f.results["search"], nil
+}
+
+func (f *fakeHistoryAPI) historyRead(_ context.Context, query core.HistoryQueryReadSession) (json.RawMessage, error) {
+	f.reads = append(f.reads, query)
+	return f.results["read"], nil
+}
+
+func (f *fakeHistoryAPI) historyActions(_ context.Context, query core.HistoryQueryQueryActions) (json.RawMessage, error) {
+	f.actions = append(f.actions, query)
+	return f.results["actions"], nil
+}
+
+func (f *fakeHistoryAPI) historyAction(_ context.Context, id string, input, output bool, outputLimit *uint64) (json.RawMessage, error) {
+	f.details = append(f.details, struct {
+		id            string
+		input, output bool
+		outputLimit   *uint64
+	}{id: id, input: input, output: output, outputLimit: outputLimit})
+	return f.results["action"], nil
+}
+
+func TestHistorySignedSliceAndExitCodeArgv(t *testing.T) {
+	parsed, err := parseCommandLine([]string{"history", "read", "session", "--begin", "-1", "--end", "-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, ok := parsed.command.(commandHistory).args.command.(historyCommandRead)
+	if !ok || read.begin == nil || *read.begin != -1 || read.end == nil || *read.end != -2 {
+		t.Fatalf("read arguments %#v", parsed.command)
+	}
+	parsed, err = parseCommandLine([]string{"history", "actions", "--exit-code", "-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions, ok := parsed.command.(commandHistory).args.command.(historyCommandActions)
+	if !ok || actions.exitCode == nil || *actions.exitCode != -1 {
+		t.Fatalf("actions arguments %#v", parsed.command)
+	}
+}
+
+func TestHistoryParentConflictsWithSessionAndBuildsTreeQuery(t *testing.T) {
+	if _, err := parseCommandLine([]string{"history", "actions", "--parent", "p", "--session", "s"}); err == nil {
+		t.Fatal("accepted --parent with --session")
+	}
+	parsed, err := parseCommandLine([]string{"history", "actions", "--parent", "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := parsed.command.(commandHistory).args.command.(historyCommandActions)
+	query := command.request()
+	if query.SessionID == nil || *query.SessionID != "p" || !query.IncludeSubagents || query.SessionIDs != nil {
+		t.Fatalf("tree query %#v", query)
+	}
+}
+
+func TestHistoryExecuteEverySubcommand(t *testing.T) {
+	api := &fakeHistoryAPI{results: map[string]json.RawMessage{
+		"search":  json.RawMessage(`{"mode":"list","total_matched":1,"sessions":[{"session_id":"s","title":"Title","total_messages":2}]}`),
+		"read":    json.RawMessage(`{"session_id":"s","title":"Title","total_messages":1,"messages":[{"i":0,"role":"user","text":"hello"}],"next":null,"earlier":null}`),
+		"actions": json.RawMessage(`{"total_matched":1,"actions_coverage":"complete","summary":{"total":1,"by_tool":[]},"actions":[{"action_id":"a","tool":"shell","preview":"echo ok","is_error":false}]}`),
+		"action":  json.RawMessage(`{"action_id":"a","tool":"shell","source":"wiki","session_id":"s","owner_session_id":"s","preview":"echo ok","is_error":false}`),
+	}}
+	for _, test := range []struct {
+		name    string
+		command historyCommand
+		want    string
+	}{
+		{"search", historyCommandSearch{}, "Title"},
+		{"read", historyCommandRead{sessionID: "s"}, "hello"},
+		{"actions", historyCommandActions{}, "ACTION_ID"},
+		{"action", historyCommandAction{actionID: "a"}, "Action a"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			output := captureStdout(t, func() error { return historyExecute(context.Background(), api, test.command) })
+			if !strings.Contains(output, test.want) {
+				t.Fatalf("output %q does not contain %q", output, test.want)
+			}
+		})
+	}
+	if len(api.search) != 1 || len(api.reads) != 1 || len(api.actions) != 1 || len(api.details) != 1 {
+		t.Fatalf("calls: %#v %#v %#v %#v", api.search, api.reads, api.actions, api.details)
+	}
+}
+
+func TestHistorySummaryAliasAggregatesAndRendersUsage(t *testing.T) {
+	begin := int64(-5)
+	command := historyCommandRead{sessionID: "s", begin: &begin, summary: true}
+	if !command.request().Aggregate {
+		t.Fatal("summary did not set aggregate")
+	}
+	api := &fakeHistoryAPI{results: map[string]json.RawMessage{"read": json.RawMessage(`{
+		"session_id":"s","title":"Summary","slice_scope":"full","slice":{"begin":0,"end":2},
+		"message_counts":{"user":1,"assistant":1,"tool":0,"total":2},
+		"actions_coverage":"complete","actions":{"total":1,"errors":0,"with_exit_code":1,"non_zero_exit":0,"total_duration_ms":12,"unknown_duration":0,"by_tool":[{"tool":"shell","calls":1,"errors":0,"total_duration_ms":12,"max_duration_ms":12}]},
+		"observations":[{"kind":"slow_actions","count":1,"samples":[{"i":1,"action_id":"a","tool":"shell","preview":"sleep","duration_ms":12}]}],
+		"session_usage":{"root_usage":{"scope":"session_total","totals":{"input_tokens":{"tokens":10,"reported_turns":1}},"coverage":{"recorded_turns":1,"full_turn_reports":1},"turn_cost_usd_ticks":42000000},"valuation":{"pricing_schedule":"test","cost_sources":{},"assumptions":{}}}
+	}`)}}
+	output := captureStdout(t, func() error { return historyExecute(context.Background(), api, command) })
+	for _, want := range []string{"Messages: 2 total", "Actions: 1 total", "shell  1", "slow_actions", "Action", "a  shell", "Usage (session_total)", "10 tokens", "0.0042", "Assumptions:"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("output missing %q:\n%s", want, output)
+		}
+	}
+}
+
+func TestHistoryJSONReturnsRawResponseForEverySubcommand(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		command historyCommand
+		key     string
+	}{
+		{"search", historyCommandSearch{json: true}, "search"},
+		{"read", historyCommandRead{sessionID: "s", json: true}, "read"},
+		{"summary", historyCommandRead{sessionID: "s", summary: true, json: true}, "read"},
+		{"actions", historyCommandActions{json: true}, "actions"},
+		{"action", historyCommandAction{actionID: "a", json: true}, "action"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			raw := json.RawMessage(`{"raw":{"preserved":true}}`)
+			api := &fakeHistoryAPI{results: map[string]json.RawMessage{test.key: raw}}
+			output := captureStdout(t, func() error { return historyExecute(context.Background(), api, test.command) })
+			var decoded map[string]map[string]bool
+			if err := json.Unmarshal([]byte(output), &decoded); err != nil || !decoded["raw"]["preserved"] {
+				t.Fatalf("JSON output %q: %v", output, err)
+			}
+			if !historyJSON(test.command) {
+				t.Fatal("JSON command not recognized")
+			}
+		})
+	}
+}
+
+func TestHistoryHumanRenderingSanitizesEverySurface(t *testing.T) {
+	escape := "bad\x1b[31m"
+	search := &historySearchResponse{Sessions: []historySession{{SessionID: escape, Title: escape, Hits: []historyMessage{{Role: escape, Excerpt: escape}}}}}
+	read := &historyReadResponse{historySession: historySession{SessionID: escape, Title: escape}, Messages: []historyMessage{{Role: escape, Text: escape}}}
+	summary := &historyReadResponse{historySession: historySession{SessionID: escape}, MessageCounts: &historyMessageCounts{}, ActionsCoverage: escape, Actions: &historyActionSummary{ByTool: []historyToolSummary{{Tool: escape}}}, Observations: []historyObservation{{Kind: escape, Samples: []historyObservationSample{{ActionID: escape, Tool: escape, Preview: escape}}}}}
+	actions := &historyActionsResponse{ActionsCoverage: escape, Actions: []historyActionRecord{{ActionID: escape, Tool: escape, Preview: escape}}}
+	output := "out\x1b[31m"
+	action := &historyActionRecord{ActionID: escape, Tool: escape, SessionID: escape, Output: &output, DetailWithheldReason: escape}
+	for name, lines := range map[string][]string{
+		"search": historySearchLines(search), "read": historyReadLines(read), "summary": historySummaryLines(summary), "actions": historyActionsLines(actions), "action": historyActionLines(action),
+	} {
+		if text := strings.Join(lines, "\n"); strings.Contains(text, "\x1b") {
+			t.Errorf("%s emitted terminal escape: %q", name, text)
+		}
+	}
+}

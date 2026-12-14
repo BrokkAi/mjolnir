@@ -161,6 +161,9 @@ type commandWait struct{ args waitArgs }
 // commandTranscript is `mj transcript`.
 type commandTranscript struct{ args transcriptArgs }
 
+// commandHistory is `mj history`.
+type commandHistory struct{ args historyArgs }
+
 // commandUsage is `mj usage`.
 type commandUsage struct{ args usageArgs }
 
@@ -281,6 +284,7 @@ func (commandEvent) isCommand()            {}
 func (commandMessage) isCommand()          {}
 func (commandWait) isCommand()             {}
 func (commandTranscript) isCommand()       {}
+func (commandHistory) isCommand()          {}
 func (commandUsage) isCommand()            {}
 func (commandEvents) isCommand()           {}
 func (commandPutFile) isCommand()          {}
@@ -527,6 +531,11 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	transcriptCmd := subcommand("transcript", "Page through a session's transcript")
 	add(transcriptCmd)
 	transcriptArguments.bind(transcriptCmd, func() error { return done(commandTranscript{transcriptArguments})() })
+
+	var historyArguments historyArgs
+	historyCmd := subcommand("history", "Search retained sessions, read message slices, and inspect tool actions")
+	add(historyCmd)
+	historyArguments.bind(historyCmd, func() error { return done(commandHistory{historyArguments})() })
 
 	var usageArguments usageArgs
 	usageCmd := subcommand("usage", "Read recorded token usage and coverage")
