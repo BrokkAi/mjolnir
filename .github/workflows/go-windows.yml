@@ -1,21 +1,29 @@
 name: Go Windows
 
-# The Go build's Windows lane: the only place its code runs on Windows before a
-# release (go.yml, the check-in lane, is Linux only and cross-compiles and vets
-# for Windows). nightly.yml calls it every night and on manual dispatch,
-# release.yml calls it for the commit it releases, and it can be dispatched
-# alone (`gh workflow run go-windows.yml --ref master`).
+# The Go build's Windows lane: check-ins run it for changes under go/, to the
+# Windows installer or its test, and to this workflow. release.yml calls it for
+# the commit it releases, and it can be dispatched alone
+# (`gh workflow run go-windows.yml --ref master`).
 #
 # One job builds, vets, tests the voice worker and runs the installer test;
 # the test suite runs as a matrix of shards using go/scripts/test-shard.ps1,
 # so the tests keep the native PowerShell environment. The tests run without
 # the race detector: go.yml runs every package under it on Linux.
-#
-# Do not add workflow-level concurrency here: in a called workflow,
-# github.workflow is the caller's name, so the group would collide with the
-# caller's own.
 
 on:
+  push:
+    branches: [ 'master', 'ci/**' ]
+    paths:
+    - 'go/**'
+    - 'install.ps1'
+    - 'scripts/install-ps1.test.mjs'
+    - '.github/workflows/go-windows.yml'
+  pull_request:
+    paths:
+    - 'go/**'
+    - 'install.ps1'
+    - 'scripts/install-ps1.test.mjs'
+    - '.github/workflows/go-windows.yml'
   workflow_call:
     inputs:
       commit:
@@ -41,6 +49,14 @@ permissions:
 
 env:
   CI_COMMIT: ${{ inputs.commit || github.sha }}
+
+# As in go.yml, a pull request keeps only its newest run and every pushed
+# commit gets its own group. The group starts with go-windows- because in a
+# called workflow github.workflow is the caller's name; it must not collide
+# with the caller's own group.
+concurrency:
+  group: go-windows-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
