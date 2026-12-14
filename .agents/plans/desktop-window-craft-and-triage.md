@@ -21,7 +21,8 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 - [ ] Milestone 2: Implement macOS template + raster tray icons, `TrayController`, `GlobalShortcutManager`, connection-scoped actionable `NotificationManager` (#2138), Windows taskbar overlay badge, Desktop Settings UI card, dictation no-session toast fallback, unit tests, l10n updates, validation, review, and push.
 
 - [x] Addressed window review findings. Native controls share the Window Controls Overlay insets across platforms. Restored windows fit the display with greatest overlap. Desktop streaming stays active in the background. Wake reconnects only known terminal IDs. Main sends lock AFK through the proxy, checking connection selection on each attempt and displaying failures.
-- [ ] Add syntax highlighting to desktop diffs, keeping the existing patch and line selection behavior.
+- [x] Added syntax highlighting to the desktop Changes panel. A worker tokenizes each visible hunk's old and new sides independently using lowlight. The renderer paints plain text immediately, then applies token colors with React spans. Unknown file types keep their plain text.
+- [x] At the third review check-in, the owner selected recovery fixes and syntax highlighting together. The stream now keeps a fresh snapshot requirement until a snapshot succeeds. Renderer recovery uses the active page. Scoped actions retry only on explicit refusal.
 
 ## Surprises & Discoveries
 
@@ -143,7 +144,7 @@ All new persisted state files (`window-state.json`, `desktop-prefs.json`) tolera
 
 ## Interfaces and Dependencies
 
-No new npm runtime dependencies are added; all features use built-in Electron 45 APIs (`screen`, `powerMonitor`, `Menu`, `dialog`, `clipboard`, `nativeTheme`, `nativeImage`, `Tray`, `globalShortcut`, `Notification`) and existing React/Zustand/Tailwind/Canvas2D in the renderer.
+Native integration uses Electron 45. Vite bundles lowlight and its common highlight.js grammars in a separate worker for desktop diffs. A hunk starting inside a multiline construct can lack the opening delimiter required to color that construct correctly.
 
 Preload bridge additions (`desktop/electron/preload.ts` and `desktop/src/app/bridge.ts`):
 
