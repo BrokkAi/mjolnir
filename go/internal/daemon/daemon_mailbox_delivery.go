@@ -432,21 +432,20 @@ func (w *mailboxWakeRunner) prune(targets []string, bySession map[string][]store
 
 func (w *mailboxWakeRunner) wait() { w.wg.Wait() }
 
-// The event each session's delivery last stopped at, and why. This only
-// keeps a held event from being logged on every sweep; a new daemon logs
-// each waiting event once more.
+// The reason each event is waiting. This only keeps a held event from being
+// logged on every sweep; a new daemon logs each waiting event once more.
 type waitingNotice struct {
-	eventKey string
-	reason   string
+	sessionID string
+	eventKey  string
 }
 
-func waitingNotices() *async.Mutex[map[string]waitingNotice] {
+func waitingNotices() *async.Mutex[map[waitingNotice]string] {
 	return waitingNoticesNotices()
 }
 
 // Nested in `waiting_notices` in Rust.
-var waitingNoticesNotices = sync.OnceValue(func() *async.Mutex[map[string]waitingNotice] {
-	return async.NewMutex(map[string]waitingNotice{})
+var waitingNoticesNotices = sync.OnceValue(func() *async.Mutex[map[waitingNotice]string] {
+	return async.NewMutex(map[waitingNotice]string{})
 })
 
 func waitedMs(createdAtMs uint64) int64 {
@@ -461,13 +460,13 @@ func waitedMs(createdAtMs uint64) int64 {
 // changes. The outbox retries every few seconds, so repeating an unchanged
 // reason would bury the log.
 func noteWaiting(sessionID string, eventKey string, createdAtMs uint64, reason string, errorArg *string) {
-	notice := waitingNotice{eventKey: eventKey, reason: reason}
+	notice := waitingNotice{sessionID: sessionID, eventKey: eventKey}
 	notices := waitingNotices().Lock()
-	if current, ok := (*notices)[sessionID]; ok && current == notice {
+	if current, ok := (*notices)[notice]; ok && current == reason {
 		waitingNotices().Unlock()
 		return
 	}
-	(*notices)[sessionID] = notice
+	(*notices)[notice] = reason
 	waitingNotices().Unlock()
 	waited := waitedMs(createdAtMs)
 	if errorArg != nil {
@@ -491,12 +490,13 @@ func noteWaiting(sessionID string, eventKey string, createdAtMs uint64, reason s
 // Forget a session's waiting notice once its event leaves the outbox, and
 // say how long an event that had been logged as waiting was held.
 func noteSettled(sessionID string, eventKey string, createdAtMs uint64, outcome string) {
+	notice := waitingNotice{sessionID: sessionID, eventKey: eventKey}
 	notices := waitingNotices().Lock()
-	if current, ok := (*notices)[sessionID]; !ok || current.eventKey != eventKey {
+	if _, ok := (*notices)[notice]; !ok {
 		waitingNotices().Unlock()
 		return
 	}
-	delete(*notices, sessionID)
+	delete(*notices, notice)
 	waitingNotices().Unlock()
 	slog.Info("mailbox event stopped waiting",
 		"session_id", sessionID,
@@ -506,23 +506,58 @@ func noteSettled(sessionID string, eventKey string, createdAtMs uint64, outcome 
 	)
 }
 
-// Drop notices for sessions queried in this pass that have nothing left
-// pending, such as after a `/clear` discarded their events or destruction.
-// When queriedTargets is nil, all waiting notices outside pending are dropped.
-func retainWaitingNotices(queriedTargets []string, pending map[string][]store.MailboxOutboxEntry) {
+// waitingNoticeSessions snapshots the sessions whose notices this delivery
+// pass may prune: every session for a full sweep, or only the queried targets
+// for a targeted pass.
+func waitingNoticeSessions(queriedTargets []string) []string {
 	notices := waitingNotices().Lock()
 	defer waitingNotices().Unlock()
-	if queriedTargets == nil {
-		for sessionID := range *notices {
-			if _, ok := pending[sessionID]; !ok {
-				delete(*notices, sessionID)
-			}
+	if len(*notices) == 0 {
+		return nil
+	}
+	var queried map[string]bool
+	if queriedTargets != nil {
+		queried = make(map[string]bool, len(queriedTargets))
+		for _, sessionID := range queriedTargets {
+			queried[sessionID] = true
 		}
+	}
+	seen := make(map[string]struct{})
+	var sessions []string
+	for notice := range *notices {
+		if queried != nil && !queried[notice.sessionID] {
+			continue
+		}
+		if _, ok := seen[notice.sessionID]; ok {
+			continue
+		}
+		seen[notice.sessionID] = struct{}{}
+		sessions = append(sessions, notice.sessionID)
+	}
+	slices.Sort(sessions)
+	return sessions
+}
+
+// Drop notices for sessions with nothing left in the outbox, such as after a
+// `/clear` discarded their events or destruction. An event missing from a
+// capped or filtered delivery batch is still pending, so its notice stays
+// until the event settles or the session has no pending entries at all.
+func retainWaitingNotices(checkedSessions []string, pendingSessions map[string]struct{}) {
+	notices := waitingNotices().Lock()
+	defer waitingNotices().Unlock()
+	if len(checkedSessions) == 0 {
 		return
 	}
-	for _, sessionID := range queriedTargets {
-		if _, ok := pending[sessionID]; !ok {
-			delete(*notices, sessionID)
+	checked := make(map[string]struct{}, len(checkedSessions))
+	for _, sessionID := range checkedSessions {
+		checked[sessionID] = struct{}{}
+	}
+	for notice := range *notices {
+		if _, ok := checked[notice.sessionID]; !ok {
+			continue
+		}
+		if _, pending := pendingSessions[notice.sessionID]; !pending {
+			delete(*notices, notice)
 		}
 	}
 }
@@ -876,7 +911,32 @@ func processPending(ctx context.Context, state mailboxRecipients, sessions sessi
 		sessionIDs = append(sessionIDs, sessionID)
 	}
 	slices.Sort(sessionIDs)
-	retainWaitingNotices(targets, bySession)
+	checkedWaitingSessions := waitingNoticeSessions(targets)
+	pendingWaitingSessions := make(map[string]struct{}, len(bySession))
+	for sessionID := range bySession {
+		pendingWaitingSessions[sessionID] = struct{}{}
+	}
+	var unmatchedWaitingSessions []string
+	for _, sessionID := range checkedWaitingSessions {
+		if _, present := pendingWaitingSessions[sessionID]; !present {
+			unmatchedWaitingSessions = append(unmatchedWaitingSessions, sessionID)
+		}
+	}
+	if len(unmatchedWaitingSessions) > 0 {
+		pending, workErr, taskErr := mailboxBlocking(ctx, func() (map[string]struct{}, error) {
+			return store.MailboxSessionsWithPendingEvents(unmatchedWaitingSessions)
+		})
+		if taskErr != nil {
+			return fmt.Errorf("mailbox pending-session read task failed: %w", taskErr)
+		}
+		if workErr != nil {
+			return workErr
+		}
+		for sessionID := range pending {
+			pendingWaitingSessions[sessionID] = struct{}{}
+		}
+	}
+	retainWaitingNotices(checkedWaitingSessions, pendingWaitingSessions)
 	if targets == nil {
 		for sessionID := range retries {
 			if _, pending := bySession[sessionID]; !pending {
