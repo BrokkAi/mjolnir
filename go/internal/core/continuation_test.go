@@ -184,6 +184,10 @@ func TestJevExtractScriptListsTheSameGeneratedPromptPrefixes(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ORDINAL_PREFIXES = %q, want %q", got, want)
 	}
+	wantReplayLine := fmt.Sprintf("MIRROR_REPLAY_PREFIX = %q", mirrorReplayPrefix)
+	if !strings.Contains(script, wantReplayLine) {
+		t.Fatalf("scripts/jev-scenarios-extract.py missing %s", wantReplayLine)
+	}
 }
 
 func TestParentWaitNoticeIsGeneratedPromptText(t *testing.T) {

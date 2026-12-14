@@ -770,6 +770,10 @@ func nonNilSlice[T any](values []T) []T {
 }
 
 func writeMaterializedSession(tx *Transaction, materialized *core.MaterializedSession, preserveQueue bool, advanceGeneration bool) error {
+	return writeMaterializedSessionWithMirrorCut(tx, materialized, preserveQueue, advanceGeneration, nil)
+}
+
+func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.MaterializedSession, preserveQueue bool, advanceGeneration bool, mirrorCutOrdinal *uint64) error {
 	execution, runningStartedAtMs := materializedExecutionColumns(materialized.Execution)
 	configuration, err := databaseMarshalJSON(materialized.Configuration)
 	if err != nil {
@@ -913,7 +917,7 @@ func writeMaterializedSession(tx *Transaction, materialized *core.MaterializedSe
 	}
 	if !preserveQueue {
 		if advanceGeneration {
-			if err := replaceRestoredMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts); err != nil {
+			if err := replaceRestoredMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts, mirrorCutOrdinal); err != nil {
 				return err
 			}
 		} else {
@@ -1028,10 +1032,12 @@ func upsertTranscriptItem(tx *Transaction, sessionID string, item *core.Transcri
 // replaceRestoredMaterializedQueue replaces a restored session's projected
 // queue while preserving AcceptedOrdinal for commands that survived restore,
 // clearing stale api_config_results for restored queued SetConfig commands,
-// and deleting pending materialized_accepted_commands receipts for queued
-// commands dropped by restore so a caller retrying with the same request ID
-// resubmits instead of receiving a stale acceptance ordinal.
-func replaceRestoredMaterializedQueue(tx *Transaction, sessionID string, nextQueue []core.MaterializedQueuedPrompt) error {
+// and (when mirrorCutOrdinal is set) deleting pending
+// materialized_accepted_commands receipts strictly after the restore cut
+// (accepted_ordinal > cut) for dropped queued commands so post-capture lost
+// work can be resubmitted while explicitly discarded work at or before the
+// restore point keeps its acceptance receipt.
+func replaceRestoredMaterializedQueue(tx *Transaction, sessionID string, nextQueue []core.MaterializedQueuedPrompt, mirrorCutOrdinal *uint64) error {
 	existing, err := readMaterializedQueuedPrompts(tx, sessionID)
 	if err != nil {
 		return err
@@ -1059,10 +1065,15 @@ func replaceRestoredMaterializedQueue(tx *Transaction, sessionID string, nextQue
 			}
 		}
 	}
-	for i := range existing {
-		if _, stillKept := kept[existing[i].CommandID]; !stillKept {
-			if _, err := tx.Exec("DELETE FROM materialized_accepted_commands WHERE session_id = ?1 AND command_id = ?2 AND discarded = 0 AND terminal_ordinal IS NULL", sessionID, existing[i].CommandID); err != nil {
-				return err
+	if mirrorCutOrdinal != nil {
+		for i := range existing {
+			if _, stillKept := kept[existing[i].CommandID]; !stillKept {
+				if _, err := tx.Exec(
+					"DELETE FROM materialized_accepted_commands WHERE session_id = ?1 AND command_id = ?2 AND discarded = 0 AND terminal_ordinal IS NULL AND accepted_ordinal > ?3",
+					sessionID, existing[i].CommandID, *mirrorCutOrdinal,
+				); err != nil {
+					return err
+				}
 			}
 		}
 	}

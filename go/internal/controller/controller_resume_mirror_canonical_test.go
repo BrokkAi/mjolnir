@@ -1624,4 +1624,87 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	if len(retryAdmitted) != 1 || retryAdmitted[0].CommandID != wantID {
 		t.Fatalf("retry admitted queue = %+v, want stable [%q]", retryAdmitted, wantID)
 	}
+
+	// 3. Explicit user discard on Resume (discardQueuedPrompts=true,
+	// preserveMoveQueue=false) must PRESERVE acceptance receipts for prompts
+	// accepted at or before the restore cut (so an API retry cannot re-execute
+	// discarded work) while still dropping pending receipts strictly after cut.
+	const idDiscard = "resume-explicit-discard-keeps-precut-receipt"
+	sessionDiscard := store.CheckpointTestSession(idDiscard)
+	stateDiscard := core.NewStateState()
+	stateDiscard.Sessions.Insert(idDiscard, sessionDiscard)
+	requireNoError(t, store.SaveState(&stateDiscard))
+
+	projDiscard := core.MaterializedSessionEmpty(idDiscard)
+	requireNoError(t, store.SaveMaterializedSession(&projDiscard))
+	applyQueued := func(commandID string, cmd core.RelayCommandPrompt, recordedAtMs int64) uint64 {
+		loaded, gen, err := store.LoadMaterializedSessionWithGeneration(idDiscard)
+		requireNoError(t, err)
+		event := core.RelayEvent{
+			Format:         core.RelayEventFormatV1,
+			Ordinal:        loaded.AppliedEventOrdinal + 1,
+			PreviousDigest: loaded.AppliedEventDigest,
+			RecordedAtMs:   recordedAtMs,
+			Observation: core.RelayObservationCommandQueued{
+				CommandID:   commandID,
+				Command:     cmd,
+				CreatedAtMs: recordedAtMs,
+			},
+		}
+		digest, err := core.RelayEventDigest(&event)
+		requireNoError(t, err)
+		event.Digest = digest
+		projected, err := transcript.ProjectRelayEvent(loaded, &event)
+		requireNoError(t, err)
+		outcome, err := store.ApplyProjectionEvent(idDiscard, gen, event.Ordinal, loaded.AppliedEventDigest, event.Digest, &projected.Mutation)
+		requireNoError(t, err)
+		if outcome != core.ProjectionApplyOutcomeApplied {
+			t.Fatalf("%s apply outcome = %v, want Applied", commandID, outcome)
+		}
+		return event.Ordinal
+	}
+	preDiscardCmd := core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("pre-cut-discarded")}}
+	preCutOrdinal := applyQueued("pre-cut-discarded", preDiscardCmd, 100)
+	postDiscardCmd := core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("post-cut-lost")}}
+	_ = applyQueued("post-cut-lost", postDiscardCmd, 200)
+	loadedDiscard, err := store.LoadMaterializedSession(idDiscard)
+	requireNoError(t, err)
+
+	discardCanonical := core.CanonicalSessionSnapshot{
+		EventFrontier:       loadedDiscard.AppliedEventOrdinal,
+		EventFrontierDigest: loadedDiscard.AppliedEventDigest,
+	}
+	discardCut := struct {
+		V0 core.CanonicalMailbox
+		V1 uint64
+	}{V1: preCutOrdinal}
+	requireNoError(t, restoreArchiveProjectionBody(context.Background(), idDiscard, &discardCanonical, nil, true, false, &discardCut))
+
+	preState, err := store.ActorSubmissionCheckForCommand(idDiscard, nil, "pre-cut-discarded", preDiscardCmd)
+	requireNoError(t, err)
+	if _, accepted := preState.Command.(store.CommandSubmissionStateAccepted); !accepted {
+		t.Fatalf("explicitly discarded pre-cut receipt = %#v, want Accepted", preState.Command)
+	}
+	postState, err := store.ActorSubmissionCheckForCommand(idDiscard, nil, "post-cut-lost", postDiscardCmd)
+	requireNoError(t, err)
+	if postState.Command != (store.CommandSubmissionStatePending{}) {
+		t.Fatalf("post-cut lost prompt receipt = %#v, want Pending", postState.Command)
+	}
+
+	// Non-mirror checkpoint discard (mirrorMailbox == nil) also preserves the
+	// receipt for an explicitly discarded prompt.
+	preArchiveCmd := core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("archive-discarded")}}
+	_ = applyQueued("archive-discarded", preArchiveCmd, 300)
+	loadedArchive, err := store.LoadMaterializedSession(idDiscard)
+	requireNoError(t, err)
+	archiveCanonical := core.CanonicalSessionSnapshot{
+		EventFrontier:       loadedArchive.AppliedEventOrdinal,
+		EventFrontierDigest: loadedArchive.AppliedEventDigest,
+	}
+	requireNoError(t, restoreArchiveProjectionBody(context.Background(), idDiscard, &archiveCanonical, nil, true, false, nil))
+	archiveState, err := store.ActorSubmissionCheckForCommand(idDiscard, nil, "archive-discarded", preArchiveCmd)
+	requireNoError(t, err)
+	if _, accepted := archiveState.Command.(store.CommandSubmissionStateAccepted); !accepted {
+		t.Fatalf("explicitly discarded non-mirror receipt = %#v, want Accepted", archiveState.Command)
+	}
 }
