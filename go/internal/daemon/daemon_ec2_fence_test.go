@@ -473,6 +473,8 @@ func TestEc2ReplacementParentReconciliationAndReviewHostReplay(t *testing.T) {
 	}
 	// Recreate the runtime and review host from the durable writer state.
 	restarted, _, _ := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
+	// Until its startup sweep ends, the review host holds every report.
+	reviewHostReady(t, restarted)
 	backend := NewApiBackend(restarted.sessionManager.Client(), noSessionStates, delegationExports{restarted})
 	for range 2 {
 		if err := backend.reconcileParentReports(ctx, parent.ID); err != nil {

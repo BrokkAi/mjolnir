@@ -580,6 +580,11 @@ func projectCommandQueued(
 	mutation *core.MaterializedSessionMutation,
 ) error {
 	commandID := observation.CommandID
+	digest, err := core.RelayCommandIdentityDigest(observation.Command)
+	if err != nil {
+		return err
+	}
+	mutation.AcceptedCommands = append(mutation.AcceptedCommands, core.MaterializedAcceptedCommand{CommandID: commandID, AcceptedOrdinal: event.Ordinal, CommandDigest: digest})
 	mutation.FinishedKeyPins = append(mutation.FinishedKeyPins, observation.FinishedKeyPins...)
 	switch command := observation.Command.(type) {
 	case core.RelayCommandInstallPromptContext:
@@ -786,6 +791,7 @@ func projectCommandCompleted(
 	mutation *core.MaterializedSessionMutation,
 ) error {
 	commandID := observation.CommandID
+	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
 	queue := slices.DeleteFunc(slices.Clone(current.QueuedPrompts), func(queued core.MaterializedQueuedPrompt) bool {
 		return queued.CommandID == commandID
 	})
@@ -868,10 +874,14 @@ func projectCommandCompleted(
 		closeStreams(index, mutation, event.RecordedAtMs)
 		setExecution(mutation, core.MaterializedExecutionStateClosed{})
 	case core.RelayCommandOutcomeQueueChanged:
+		for _, id := range outcome.RemovedCommandIds {
+			mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: id, TerminalOrdinal: event.Ordinal})
+		}
 		queue = slices.DeleteFunc(queue, func(queued core.MaterializedQueuedPrompt) bool {
 			return slices.Contains(outcome.RemovedCommandIds, queued.CommandID)
 		})
 	case core.RelayCommandOutcomeSteered:
+		mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: outcome.QueuedCommandID, TerminalOrdinal: event.Ordinal})
 		if err := projectSteeredPrompt(current, index, event, &queue, outcome.QueuedCommandID, mutation); err != nil {
 			return err
 		}
@@ -931,6 +941,7 @@ func projectCommandFailure(
 	mutation *core.MaterializedSessionMutation,
 ) {
 	commandID := failure.commandID
+	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
 	command := failure.command
 	message := failure.message
 	if command == core.RelayCommandKindClearContext {
@@ -1309,7 +1320,7 @@ func deliveredMessages(index *ProjectionIndex, delivery *core.RelayEvent, events
 }
 
 func userShellItemID(commandID string) string {
-	return "shell:" + commandID
+	return core.UserShellItemPrefix + commandID
 }
 
 // clearContextQueuedItemID is the stable id of the transcript row that
@@ -1317,7 +1328,7 @@ func userShellItemID(commandID string) string {
 // command id, so the command's own completion can read back the acceptance
 // ordinal the row's position carries without a full transcript walk.
 func clearContextQueuedItemID(commandID string) string {
-	return "clear-queued:" + commandID
+	return core.ClearContextQueuedItemPrefix + commandID
 }
 
 // PlanProposalItemID is the stable id of the captured plan proposal created

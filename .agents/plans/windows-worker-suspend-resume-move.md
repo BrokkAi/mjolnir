@@ -43,8 +43,9 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 - [x] (2026-12-12) Round-13 cleanup policy follows Linux; unavailable startup pins still settle interrupted creates in both Provisioning and Disconnected.
 - [x] (2026-12-14) Milestone 3 re-planned after the launch fence (09564fc26), Windows sub-agents (e940609d2) and mirror-only suspend landed (reconnaissance: `.mj/agents/6a042bc71c2192f2e3cd9d9f735002cc/m3-recon.md`, not checked in).
 - [ ] Prerequisite for Milestone 3: #2123 (Codex live sync on Windows fails its goal-migration checksum; suspend's final mirror sync is mandatory, so every Codex suspend fails).
-- [ ] Milestone 3, slice A: the worker-binary stdin command (suspend preflight, blocker resolution, resume restore) and the retained-root check run on Windows through `targets.Operations`, without generic or gzipped SSH.
-- [ ] Milestone 3, slice B: the origin-delta records (read, write, clear, accepted-origin and Git origin check), quiesce, identity and worker polling run on Windows through `targets.Operations` (`hel.exe` subcommands).
+- [x] (2026-12-14, c70695683) Milestone 3, slice A: the worker-binary stdin command (suspend preflight, blocker resolution, resume restore) and the retained-root check run on Windows through `targets.Operations`, without generic or gzipped SSH.
+- [x] (2026-12-14, 004436c75) Milestone 3, slice B: the origin-delta records (read, write, clear, accepted-origin and Git origin check), the Windows worker identity and worker polling run on Windows through `targets.Operations` (`hel.exe` subcommands). Quiescence moved to slice Q; until it lands, Windows workers publish no suspend identity, so suspend stays refused on Windows.
+- [ ] Milestone 3, slice Q: Windows quiescence. The worker publishes its identity and receives the stop request, and the drain covers its Job Object; what else the drain must cover (marker processes, checkout holders) waits on an owner decision.
 - [ ] Milestone 3, slice C: suspend and same-placement resume allowed on Windows (Move, cross-OS resume and own-placement orchestrators stay refused); preparation before admission; the idle parked auto-suspend no longer skips Windows; cross-OS refusal reworded and tested.
 - [ ] Milestone 3 live acceptance (Validation), with Claude Code and with Codex.
 

@@ -1427,3 +1427,16 @@ func windowsPinnedCleanupSource(ctx context.Context, executor core.CommandExecut
 	}
 	return source, digest, nil
 }
+
+// RunWindowsStoreOperationWithInput runs the already prepared helper with input.
+func (ControlWorker) RunWindowsStoreOperationWithInput(executor core.CommandExecutor, locator *core.TargetsTargetLocator, args []string, input []byte) (core.CommandOutput, error) {
+	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	output, err := runner.RunWithBytes(args, input)
+	if errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+		return output, fmt.Errorf("%w: %w", targets.ErrWindowsHelperUnavailable, err)
+	}
+	return output, err
+}

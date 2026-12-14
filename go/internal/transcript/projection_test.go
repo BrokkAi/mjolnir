@@ -3708,3 +3708,59 @@ func TestFinishedPinsProjectFromBothDeliveryPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestCommandQueuedRecordsAcceptanceIdentity(t *testing.T) {
+	session := core.MaterializedSessionEmpty("accepted-command")
+	commands := []core.RelayCommand{
+		core.RelayCommandPrompt{Prompt: []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "hello"}}}},
+		core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "first"},
+		core.RelayCommandClearQueuedPrompts{},
+	}
+	for _, command := range commands {
+		event := projectionEvent(t, &session, core.RelayObservationCommandQueued{CommandID: "command", Command: command, CreatedAtMs: 1})
+		projected, err := ProjectRelayEvent(&session, &event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := core.RelayCommandIdentityDigest(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []core.MaterializedAcceptedCommand{{CommandID: "command", AcceptedOrdinal: event.Ordinal, CommandDigest: digest}}
+		if !reflect.DeepEqual(projected.Mutation.AcceptedCommands, want) {
+			t.Fatalf("%T: got %#v, want %#v", command, projected.Mutation.AcceptedCommands, want)
+		}
+	}
+}
+
+func TestTerminalCommandProjection(t *testing.T) {
+	cases := []struct {
+		name        string
+		observation core.RelayObservation
+		want        []string
+	}{
+		{"completion", core.RelayObservationCommandCompleted{CommandID: "done", Outcome: core.RelayCommandOutcomeCancelled{}}, []string{"done"}},
+		{"rejection", core.RelayObservationCommandRejected{CommandID: "rejected", Command: core.RelayCommandKindPrompt, Message: "no"}, []string{"rejected"}},
+		{"interruption", core.RelayObservationCommandInterrupted{CommandID: "interrupted", Command: core.RelayCommandKindPrompt, Message: "stop"}, []string{"interrupted"}},
+		{"queue removal", core.RelayObservationCommandCompleted{CommandID: "clear", Outcome: core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: []string{"first", "second"}}}, []string{"clear", "first", "second"}},
+		{"steering", core.RelayObservationCommandCompleted{CommandID: "steer", Outcome: core.RelayCommandOutcomeSteered{QueuedCommandID: "queued"}}, []string{"steer", "queued"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("terminal")
+			session.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "queued", Content: []any{}, QueuedAtMs: 1}}
+			event := projectionEvent(t, &session, tc.observation)
+			projected, err := ProjectRelayEvent(&session, &event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := make([]core.MaterializedCompletedCommand, 0, len(tc.want))
+			for _, id := range tc.want {
+				want = append(want, core.MaterializedCompletedCommand{CommandID: id, TerminalOrdinal: event.Ordinal})
+			}
+			if !reflect.DeepEqual(projected.Mutation.CompletedCommands, want) {
+				t.Fatalf("got %v want %v", projected.Mutation.CompletedCommands, want)
+			}
+		})
+	}
+}

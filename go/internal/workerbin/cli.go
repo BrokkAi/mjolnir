@@ -603,6 +603,11 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var liveness workerCommandLiveness
 	var holder workerCommandHolder
 	var windowsProbe workerCommandWindowsProbe
+	var suspendRecords workerCommandReadSuspendRecords
+	var clearSuspendRecords workerCommandClearSuspendRecords
+	var writeSuspendRecord workerCommandWriteSuspendRecord
+	var suspendOrigins workerCommandSuspendOrigins
+	var pollSuspendWorker workerCommandPollSuspendWorker
 	var windowsGit workerCommandWindowsGit
 	var windowsMemorySeed workerCommandWindowsMemorySeed
 	var stop workerCommandStop
@@ -701,6 +706,28 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				path(flags, &quiesce.checkout, "checkout", "")
 				repeated(flags, &quiesce.childSessions, "child_sessions", "child-session", "", false)
 			}, func() workerCommand { return quiesce }),
+		leaf("poll-suspend-worker", "Poll suspend worker liveness and progress", true, func(flags *pflag.FlagSet) {
+			path(flags, &pollSuspendWorker.root, "root", "")
+			addClapArg(flags, clapParsedValue[uint32]{&pollSuspendWorker.pid, parseClapU32}, clapArgSpec{id: "pid", long: "pid", action: clapSet, required: true})
+			addClapArg(flags, clapParsedValue[uint64]{&pollSuspendWorker.start, parseClapU64}, clapArgSpec{id: "start", long: "start", action: clapSet, required: true})
+		}, func() workerCommand { return pollSuspendWorker }),
+		leaf("suspend-origins", "Read suspend acceptance and Git origins", true, func(flags *pflag.FlagSet) {
+			path(flags, &suspendOrigins.root, "root", "")
+			repeated(flags, &suspendOrigins.repositories, "repository", "repository", "", false)
+		}, func() workerCommand { return suspendOrigins }),
+		leaf("write-suspend-record", "Write a suspend record", true, func(flags *pflag.FlagSet) {
+			path(flags, &writeSuspendRecord.root, "root", "")
+			text(flags, &writeSuspendRecord.name, "name", "")
+			text(flags, &writeSuspendRecord.size, "size", "")
+		}, func() workerCommand { return writeSuspendRecord }),
+		leaf("clear-suspend-records", "Clear suspend records", true, func(flags *pflag.FlagSet) {
+			path(flags, &clearSuspendRecords.root, "root", "")
+			repeated(flags, &clearSuspendRecords.names, "name", "name", "", false)
+		}, func() workerCommand { return clearSuspendRecords }),
+		leaf("read-suspend-records", "Read suspend records", true, func(flags *pflag.FlagSet) {
+			path(flags, &suspendRecords.root, "root", "")
+			repeated(flags, &suspendRecords.names, "name", "name", "", false)
+		}, func() workerCommand { return suspendRecords }),
 		leaf("identity-alive", "Print `alive` or `dead` for a recorded worker process identity in this target's PID namespace", true,
 			func(flags *pflag.FlagSet) {
 				addClapArg(flags, clapParsedValue[uint32]{&identityAlive.pid, parseClapU32}, clapArgSpec{
