@@ -158,7 +158,7 @@ func (e *relayMarkedError) Error() string { return e.dead.Message + ": " + e.cau
 func (e *relayMarkedError) Unwrap() []error { return []error{e.dead, e.cause} }
 
 func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSessionID string, requestTimeout time.Duration, handshakeTimeout time.Duration, sshSession *core.SshSessionLease) (*RelayClient, *ConnectFailure) {
-	stdio, err := targets.SpawnSessionProxy(spec, sshSession)
+	stdio, err := targets.SpawnSessionProxy(ctx, spec, sshSession)
 	if err != nil {
 		slog.Debug("could not start relay proxy",
 			"session_id", expectedSessionID,

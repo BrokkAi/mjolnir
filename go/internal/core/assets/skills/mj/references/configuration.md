@@ -1255,7 +1255,8 @@ EXAMPLE = "value"
 
 All common container fields are accepted, and `workspace_storage` supports all
 three Podman variants. A local Podman target runs rootless Podman on Linux,
-including WSL2. On macOS, use Docker or Apple container. On a Linux SSH machine
+including WSL2, and on native Windows through a Podman machine's rootless
+connection. On macOS, use Docker or Apple container. On a Linux SSH machine
 the container and any workspace volume live on that host, so supplemental
 directory sources are paths on it rather than on the controller. It always
 runs the harness unconstrained inside the container boundary. See

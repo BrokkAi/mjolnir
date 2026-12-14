@@ -426,21 +426,20 @@ func (h CacheHost) ShellCommand(script, label string, arguments []string, purpos
 	return h.Command(remote, purpose)
 }
 
-// ShellCommandWithAgentForwarding runs a command on an SSH container host
-// with the controller's agent forwarded. The agent is needed only by
-// host-side Git operations; the socket itself stays on the controller and
-// OpenSSH exposes a temporary forwarding socket to the remote command.
-func (h CacheHost) ShellCommandWithAgentForwarding(script, label string, arguments []string, purpose string) core.CommandSpec {
+// commandWithAgentForwarding is Command on an SSH container host with the
+// controller's agent forwarded. The agent is needed only by host-side Git
+// operations; the socket itself stays on the controller and OpenSSH exposes a
+// temporary forwarding socket to the remote command.
+func (h CacheHost) commandWithAgentForwarding(remote []string, purpose string) core.CommandSpec {
 	if h.SSH == nil {
-		return h.ShellCommand(script, label, arguments, purpose)
+		return h.Command(remote, purpose)
 	}
 	if _, ok := core.ResolvedSocket(); !ok || sshAgentForwardingIsConfigured(h.SSH) {
-		return h.ShellCommand(script, label, arguments, purpose)
+		return h.Command(remote, purpose)
 	}
 	forwarded := *h.SSH
 	forwarded.SSHArgs = append(append([]string{}, h.SSH.SSHArgs...), "-o", "ForwardAgent=yes")
-	host := CacheHost{SSH: &forwarded}
-	return host.ShellCommand(script, label, arguments, purpose)
+	return CacheHost{SSH: &forwarded}.Command(remote, purpose)
 }
 
 func sshAgentForwardingIsConfigured(ssh *core.SshTarget) bool {

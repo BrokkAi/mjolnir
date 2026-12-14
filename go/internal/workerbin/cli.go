@@ -739,6 +739,8 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			}, func() workerCommand { return identityAlive }),
 		leaf("build-id", "Print this worker's compatibility identity. The controller asks an image's worker this before linking a session to it", true,
 			nil, func() workerCommand { return workerCommandBuildID{} }),
+		leaf("git-cache", "Run one operation on this host's Git clone cache, read as JSON from standard input", true,
+			nil, func() workerCommand { return workerCommandGitCache{} }),
 		leaf("discover-config", "Discover profile model choices without submitting a prompt", false,
 			func(flags *pflag.FlagSet) { path(flags, &discoverConfig.spec, "spec", "") },
 			func() workerCommand { return discoverConfig }),

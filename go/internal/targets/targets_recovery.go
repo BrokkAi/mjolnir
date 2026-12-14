@@ -155,7 +155,8 @@ func TargetRecoveryPlan(locator *core.TargetsTargetLocator, sessionID string) (*
 			"mj-podman-exists",
 			containerID,
 		}).
-			WithPurpose("check for Mjolnir session container")
+			WithPurpose("check for Mjolnir session container").
+			WithWindowsHostSteps(core.HostContainerExists{Container: containerID})
 		inspect = core.NewCommandSpec("podman", []string{"container", "inspect", containerID}).
 			WithPurpose("inspect Mjolnir session container")
 		start = core.NewCommandSpec("podman", []string{"start", containerID}).

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -324,11 +325,21 @@ func spawnAsyncJob[T any](
 		default:
 			value, err = outcome.value, outcome.err
 		}
-		if err != nil {
+		if err != nil && !dashboardExpectedRefusal(err) {
 			slog.Error("dashboard save was not confirmed", "operation", label, "error", err.Error())
 		}
 		report(label, updates, toUpdate(value, err))
 	})
+}
+
+// HTTP clients retain the typed response status; in-process refusals retain
+// core.Refusal. Neither is an unconfirmed save.
+func dashboardExpectedRefusal(err error) bool {
+	if _, ok := core.RefusalOf(err); ok {
+		return true
+	}
+	var response *client.HttpApiError
+	return errors.As(err, &response) && (response.Status >= http.StatusBadRequest && response.Status < http.StatusInternalServerError) && (response.Code == nil || *response.Code != client.DeliveryUnconfirmedCode)
 }
 
 func spawnCriticalAsync[T any](
@@ -560,48 +571,20 @@ func spawnWorkspaceRename(
 	)
 }
 
-func spawnWorkspaceCloseCancel(workspaceID string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnBackgroundAsync(
-		"cancel workspace close",
-		updates,
-		saveAckTimeout,
-		func(ctx context.Context) (struct{}, error) {
-			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (struct{}, error) {
-				return unit(api.CancelWorkspaceClose(ctx, workspaceID))
+func spawnWorkspaceClose(generation uint64, workspaceID string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) *dashboardTask {
+	return spawnWorkspaceManagementOperation(generation, l10n.T("Deleting workspace…"), updates, &tracker,
+		func(ctx context.Context) (workspaceManagementResult, error) {
+			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (workspaceManagementResult, error) {
+				if err := api.CloseWorkspace(ctx, workspaceID); err != nil {
+					return workspaceManagementResult{}, err
+				}
+				entries, err := loadWorkspaceManagementEntries(ctx, api)
+				if err != nil {
+					return workspaceManagementResult{}, err
+				}
+				return workspaceManagementResult{entries: &entries, deletedWorkspaceID: &workspaceID}, nil
 			})
-		},
-		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateWorkspaceCloseCancelled{err: err}
-		},
-	)
-}
-
-// spawnWorkspaceClose: the daemon owns stopping. Detaching the UI must not
-// wait for checkpoints, and ordinary save acknowledgement deadlines are too
-// short for them.
-func spawnWorkspaceClose(generation uint64, workspaceID string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnDashboardTask(func(ctx context.Context) {
-		closingWorkspaceID := workspaceID
-		// The close is its own task: aborting this one stops only the
-		// report, as dropping a Rust JoinHandle does not abort its task.
-		work := core.Spawn(func() taskAnswer[struct{}] {
-			closeCtx := context.Background()
-			value, err := actionHTTPRequest(closeCtx, ConnectOrStart, func(api *client.HttpDaemonClient) (struct{}, error) {
-				return unit(api.CloseWorkspace(closeCtx, workspaceID))
-			})
-			return taskAnswer[struct{}]{value: value, err: err}
 		})
-		answer, joinErr := work.Join(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		_, err := blockingResult("closing workspace", answer.value, answer.err, joinErr)
-		report[dashboardIoUpdate]("closing workspace", updates, dashboardIoUpdateWorkspaceClosed{
-			generation:  generation,
-			workspaceID: closingWorkspaceID,
-			err:         err,
-		})
-	})
 }
 
 func spawnWorkspaceDraftRecovery(
@@ -1979,29 +1962,6 @@ func awaitDaemonCreation(ctx context.Context, sessionID string, cancelled *atomi
 // after a lost connection before the wait is asked again.
 const followCreateWaitRetryDelay = 250 * time.Millisecond
 
-// cancellationContext is a context that ends with ctx or once cancelled is
-// set, which the flag's pollers see within 50 ms (Rust's `cancellation()`
-// future).
-func cancellationContext(ctx context.Context, cancelled *atomic.Bool) (context.Context, context.CancelFunc) {
-	derived, cancel := context.WithCancel(ctx)
-	go func() {
-		ticker := time.NewTicker(50 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			if cancelled.Load() {
-				cancel()
-				return
-			}
-			select {
-			case <-derived.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-	return derived, cancel
-}
-
 // followCreateWait is the loop of awaitDaemonCreation, with the way it
 // reaches a daemon given, so a test can answer it from a fake daemon.
 func followCreateWait(
@@ -2012,7 +1972,7 @@ func followCreateWait(
 ) (daemonfeed.LifecycleSuccess, error) {
 	// Every wait below, including the connection and the backoff, is watched
 	// beside this, so a cancel ends the follow promptly.
-	watched, stop := cancellationContext(ctx, cancelled)
+	watched, stop := core.ContextCancelledWhen(ctx, cancelled.Load)
 	defer stop()
 	for {
 		// One attempt, with no reconnect inside the client: a daemon that

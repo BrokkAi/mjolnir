@@ -898,10 +898,6 @@ type DashboardActionRenameWorkspace struct {
 	Name        string
 }
 
-type DashboardActionCancelWorkspaceClose struct {
-	WorkspaceID string
-}
-
 type DashboardActionCloseWorkspace struct {
 	Generation  uint64
 	WorkspaceID string
@@ -1030,7 +1026,6 @@ func (DashboardActionStopNativeAgent) isDashboardAction()                {}
 func (DashboardActionLoadWorkspaceManagement) isDashboardAction()        {}
 func (DashboardActionCreateWorkspace) isDashboardAction()                {}
 func (DashboardActionRenameWorkspace) isDashboardAction()                {}
-func (DashboardActionCancelWorkspaceClose) isDashboardAction()           {}
 func (DashboardActionCloseWorkspace) isDashboardAction()                 {}
 func (DashboardActionRecoverWorkspaceDraft) isDashboardAction()          {}
 func (DashboardActionDiscardWorkspaceDrafts) isDashboardAction()         {}
@@ -1779,7 +1774,6 @@ type DashboardState struct {
 	// distinguishes its tabs from the pinned manager button.
 	workspaceControlFocus         WorkspaceControlFocus
 	workspaceManagementGeneration uint64
-	closingWorkspaces             map[string]struct{}
 	renderChangeSnapshot          RenderChangeSnapshot
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.
@@ -1926,7 +1920,6 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		workspacePaneSizesModified: map[string]struct{}{},
 		workspaceLayoutsModified:   map[string]struct{}{},
 		workspaceControlFocus:      WorkspaceControlFocusTabs,
-		closingWorkspaces:          map[string]struct{}{},
 	}
 	details := dashboard.sessionDetails.Mut()
 	for id := range dashboard.state.Get().Sessions.Keys() {

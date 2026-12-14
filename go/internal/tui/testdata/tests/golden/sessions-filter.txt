@@ -945,7 +945,6 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │No sessi  │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                                             │           │
 │· Esc cl  │                                                                                                                   │           │
 │filter    │ Search: needle                                                                                                    │           │
-│          │                                                                                                                   │           │
 │          │ ☐ User messages only                                                                                              │           │
 │          │                                                                                                                   │           │
 │          │ ╭ 1 match · ? Syncing session index… ───────────────────────────────────────────────────────────────────────────╮ │           │
@@ -960,18 +959,19 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │          │ ╭ Transcript · no hits ─────────────────────────────────────────────────────────────────────────────────────────╮ │           │
 │          │ │Loading the matching passages…                                                                                 │ │           │
 │          │ │                                                                                                               │ │           │
+│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
 │          │ │                                                                                                               │ │  ─────────╮
-│          │ │                                                                                                               │ │           │
 │          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │           │
+│          │                                                                                                                   │           │
 │          │                                                                                                                   │  ─────────╯
-│          │                                                                                                                   │  ── ▁   ▄ ╮
-│          │                                         hel · Publication status unknown                                          │   machine │
-│          │                                                                                                                   │  ─────────╯
-│          │   Cancel     Open                                                                                                 │  ── ▁   ▄ ╮
-│          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
+│          │                                         hel · Publication status unknown                                          │  ── ▁   ▄ ╮
+│          │                                                                                                                   │   machine │
+│          │   Cancel     Open                                                                                                 │  ─────────╯
+│          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ── ▁   ▄ ╮
 │                                                                                                                                          │
 │                                                                                                                                          │
+│                  ││OPENAI                                                                                                                │
 │                  ││ + 2 refreshing…                                                                                                      │
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · o next (?1) · b panes · q detach · : / ? palette

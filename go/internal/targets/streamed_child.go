@@ -178,7 +178,7 @@ func CollectBounded(reader io.Reader, limit int) ([]byte, error) {
 
 // SpawnProxy starts the relay proxy spec describes.
 func SpawnProxy(spec *core.CommandSpec) (*ProxyStdio, error) {
-	return SpawnSessionProxy(spec, nil)
+	return SpawnSessionProxy(context.Background(), spec, nil)
 }
 
 // stripStart removes the SSH start marker from a proxy's stdout and reports
@@ -238,11 +238,13 @@ func (s *stripStart) Close() error {
 // SpawnSessionProxy is SpawnProxy for a command that may run as an SSH
 // session the daemon leased itself (lease). A command that prints the SSH
 // start marker has it removed from the proxy's stdout, and the lease's gate
-// learns when the session starts.
-func SpawnSessionProxy(spec *core.CommandSpec, lease *core.SshSessionLease) (*ProxyStdio, error) {
+// learns when the session starts. ctx cancels what starting the proxy has to
+// run first; it does not end the proxy.
+func SpawnSessionProxy(ctx context.Context, spec *core.CommandSpec, lease *core.SshSessionLease) (*ProxyStdio, error) {
 	if registration := registeredInProcessProxy(spec.Program); registration != nil {
 		return spawnInProcessProxy(spec, registration)
 	}
+	spec = spec.OnThisHost()
 	command := exec.Command(spec.Program, spec.Args...)
 	if spec.ClearEnv || len(spec.Env) > 0 || len(spec.EnvRemove) > 0 {
 		command.Env = proxyEnvironment(spec)
@@ -264,6 +266,7 @@ func SpawnSessionProxy(spec *core.CommandSpec, lease *core.SshSessionLease) (*Pr
 	if spec.Cwd != nil {
 		command.Dir = *spec.Cwd
 	}
+	core.ApplyLocalPodmanConnection(command, spec, func() bool { return ctx.Err() != nil })
 	// Its own process group, so the whole tree can be torn down at once.
 	setProxyProcessGroup(command)
 	var pipes [6]*os.File

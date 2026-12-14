@@ -353,6 +353,10 @@ func transferScriptFailure(what string, output *core.CommandOutput) error {
 // destination archive verification and atomic installation. Zero bytes leave
 // the host.
 func transferSameHost(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, expectedSHA256 string, executor core.CommandExecutor) error {
+	if containerOnWindowsController(source) || containerOnWindowsController(destination) {
+		// This process pipes the two ends; no byte leaves the computer.
+		return transferDaemonStream(source, sourcePath, destination, destinationPath, expectedSHA256, executor)
+	}
 	readCmd := hostSideReadCommand(source, sourcePath)
 	writeCmd := hostSideWriteVerifyCommand(destination, destinationPath, expectedSHA256)
 	script := "set -euo pipefail\n" + readCmd + " | " + writeCmd + "\n"
@@ -373,6 +377,10 @@ func transferSameHost(source *core.TargetsTargetLocator, sourcePath string, dest
 // Same-host framed `export-move-stream | receive-move-stream` pipeline so
 // `.mj/keep/` (with `--skip`) travels identically on the `SameHost` route.
 func transferSameHostStreamConfig(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, expectedSHA256 string, executor core.CommandExecutor, cfg *WorkerStreamConfig) (uint64, error) {
+	if containerOnWindowsController(source) || containerOnWindowsController(destination) {
+		pipe := NewProcessStreamPipe(executor)
+		return transferDaemonStreamWithConfig(source, sourcePath, destination, destinationPath, expectedSHA256, cfg, &pipe)
+	}
 	exportCmd, err := FormatShellExportCommand(source, cfg.SourceWorkerBin, sourcePath, cfg.Keep.KeepDir, cfg.Keep.Skip)
 	if err != nil {
 		return 0, err
@@ -442,7 +450,8 @@ func NewProcessStreamPipe(executor core.CommandExecutor) ProcessStreamPipe {
 // directory. As in Rust, `env_remove` comes before `env`, so a variable the
 // spec both removes and sets is set, and a `PATH` the spec sets is also where
 // the program is looked up.
-func buildStdCommand(spec *core.CommandSpec) *exec.Cmd {
+func buildStdCommand(spec *core.CommandSpec, cancelled func() bool) *exec.Cmd {
+	spec = spec.OnThisHost()
 	program := spec.Program
 	if path, ok := spec.Env["PATH"]; ok && !strings.ContainsAny(program, `/\`) {
 		for _, directory := range filepath.SplitList(path) {
@@ -485,6 +494,7 @@ func buildStdCommand(spec *core.CommandSpec) *exec.Cmd {
 	if spec.Cwd != nil {
 		cmd.Dir = *spec.Cwd
 	}
+	core.ApplyLocalPodmanConnection(cmd, spec, cancelled)
 	return cmd
 }
 
@@ -570,7 +580,7 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 		return nil, fmt.Errorf("destination stderr pipe missing: %w", err)
 	}
 
-	srcCmd := buildStdCommand(srcSession.Command())
+	srcCmd := buildStdCommand(srcSession.Command(), p.executor.CancellationRequested)
 	srcCmd.Stdin = nil
 	srcCmd.Stdout = srcStdoutWrite
 	srcCmd.Stderr = srcStderrWrite
@@ -582,7 +592,7 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 	_ = srcStdoutWrite.Close()
 	_ = srcStderrWrite.Close()
 
-	dstCmd := buildStdCommand(dstSession.Command())
+	dstCmd := buildStdCommand(dstSession.Command(), p.executor.CancellationRequested)
 	dstCmd.Stdin = dstStdinRead
 	dstCmd.Stdout = dstStdoutWrite
 	dstCmd.Stderr = dstStderrWrite
@@ -766,22 +776,20 @@ func TransferDaemonStreamWithWorker(source *core.TargetsTargetLocator, sourcePat
 }
 
 func transferDaemonStreamWithConfig(source *core.TargetsTargetLocator, sourcePath string, destination *core.TargetsTargetLocator, destinationPath string, expectedSHA256 string, cfg *WorkerStreamConfig, pipe StreamPipe) (uint64, error) {
-	exportCmd, err := FormatShellExportCommand(source, cfg.SourceWorkerBin, sourcePath, cfg.Keep.KeepDir, cfg.Keep.Skip)
+	exportSpec, err := moveStreamCommand(source, "mj-daemon-stream-export", func(at *core.TargetsTargetLocator) (string, error) {
+		return FormatShellExportCommand(at, cfg.SourceWorkerBin, sourcePath, cfg.Keep.KeepDir, cfg.Keep.Skip)
+	})
 	if err != nil {
 		return 0, err
 	}
-	receiveCmd, err := FormatShellReceiveCommand(destination, cfg.DestinationWorkerBin, destinationPath, expectedSHA256, cfg.Keep.KeepDest)
+	importSpec, err := moveStreamCommand(destination, "mj-daemon-stream-receive", func(at *core.TargetsTargetLocator) (string, error) {
+		return FormatShellReceiveCommand(at, cfg.DestinationWorkerBin, destinationPath, expectedSHA256, cfg.Keep.KeepDest)
+	})
 	if err != nil {
 		return 0, err
 	}
-	sourceHost := hostShellLocator(source)
-	destHost := hostShellLocator(destination)
-	exportSpec := core.LocatorCommand(core.SshTrafficClassBulk, &sourceHost,
-		[]string{"bash", "-c", exportCmd, "mj-daemon-stream-export"}).
-		WithPurpose("daemon-stream framed export")
-	importSpec := core.LocatorCommand(core.SshTrafficClassBulk, &destHost,
-		[]string{"bash", "-c", receiveCmd, "mj-daemon-stream-receive"}).
-		WithPurpose("daemon-stream framed receive")
+	exportSpec = exportSpec.WithPurpose("daemon-stream framed export")
+	importSpec = importSpec.WithPurpose("daemon-stream framed receive")
 	stdout, err := pipe.PipeCaptureStdout(&exportSpec, &importSpec, nil)
 	if err != nil {
 		return 0, err
@@ -1272,6 +1280,29 @@ func hostShellLocator(locator *core.TargetsTargetLocator) core.TargetsTargetLoca
 		return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh, Workspace: ""}
 	}
 	panic(fmt.Sprintf("unknown target locator kind %q", locator.Kind))
+}
+
+// containerOnWindowsController is whether an end of a transfer is a container
+// of this Windows computer, which may have no POSIX shell to run a pipeline
+// on the host.
+func containerOnWindowsController(locator *core.TargetsTargetLocator) bool {
+	return runtime.GOOS == "windows" &&
+		(locator.Kind == core.TargetsTargetLocatorLocalPodman || locator.Kind == core.TargetsTargetLocatorLocalDocker)
+}
+
+// moveStreamCommand is the command for one end of a framed transfer. It runs on
+// the end's host, through the engine's exec for a container, except for a
+// container of this Windows computer, where it runs inside the container.
+func moveStreamCommand(end *core.TargetsTargetLocator, name string, format func(*core.TargetsTargetLocator) (string, error)) (core.CommandSpec, error) {
+	formatFor, runAt := *end, hostShellLocator(end)
+	if containerOnWindowsController(end) {
+		formatFor, runAt = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}, *end
+	}
+	script, err := format(&formatFor)
+	if err != nil {
+		return core.CommandSpec{}, err
+	}
+	return core.LocatorCommand(core.SshTrafficClassBulk, &runAt, []string{"bash", "-c", script, name}), nil
 }
 
 func hostSideReadCommand(locator *core.TargetsTargetLocator, path string) string {
