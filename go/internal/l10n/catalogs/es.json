@@ -3890,6 +3890,7 @@
     "This transition is owned by the daemon; select another session.": "Esta transición pertenece al daemon; selecciona otra sesión.",
     "This worker does not support /clear; update the worker or start a new session": "Este worker no admite /clear; actualiza el worker o inicia una sesión nueva",
     "This workspace has no detached drafts.": "Este espacio de trabajo no tiene borradores desconectados.",
+    "This workspace no longer exists. Close this dialog or refresh the workspace list.": "Este espacio de trabajo ya no existe. Cierra este diálogo o actualiza la lista de espacios de trabajo.",
     "This workspace still has open sessions:\n%s\nSuspend or close them first, then delete the workspace.": "Este espacio de trabajo todavía tiene sesiones abiertas:\n%s\nPrimero suspéndelas o ciérralas y luego elimina el espacio de trabajo.",
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": "Se agotó el tiempo al guardar (%s) tras %d segundos; es posible que la última elección no se haya guardado",
     "Title displayed in Mjolnir's dashboard": "Título que se muestra en el tablero de Mjolnir",

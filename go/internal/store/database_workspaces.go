@@ -36,9 +36,15 @@ func workspacesWrite(label string, operation func() error) error {
 	return err
 }
 
-// workspacesUnknown is the refusal for a workspace the store does not have.
+// WorkspaceNotFoundError identifies a workspace that no longer exists.
+type WorkspaceNotFoundError struct{ WorkspaceID string }
+
+func (e *WorkspaceNotFoundError) Error() string {
+	return fmt.Sprintf("unknown workspace %s", core.RustDebugString(e.WorkspaceID))
+}
+
 func workspacesUnknown(workspaceID string) error {
-	return fmt.Errorf("unknown workspace %s", core.RustDebugString(workspaceID))
+	return &WorkspaceNotFoundError{WorkspaceID: workspaceID}
 }
 
 // workspacesImmediate runs body in an immediate transaction on a new

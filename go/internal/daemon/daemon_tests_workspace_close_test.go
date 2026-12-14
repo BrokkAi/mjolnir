@@ -236,4 +236,16 @@ func TestWorkspaceDeleteAPIRefusesOpenSession(t *testing.T) {
 	if err != nil || current == nil || current.State != core.SessionStateRunning {
 		t.Fatalf("session = %+v, %v", current, err)
 	}
+	stale, err := store.CreateWorkspace("Already deleted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := api.HTTP.CloseWorkspace(t.Context(), stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	err = api.HTTP.CloseWorkspace(t.Context(), stale.ID)
+	requireHTTPStatus(t, err, 409)
+	if !strings.Contains(err.Error(), "This workspace no longer exists.") {
+		t.Fatalf("missing workspace refusal = %v", err)
+	}
 }

@@ -83,6 +83,10 @@ func (r *RuntimeState) CloseWorkspaceWithAdmission(ctx context.Context, workspac
 	defer gate.Unlock()
 	_, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, store.CloseWorkspace(workspaceID) })
 	if err != nil {
+		var missing *store.WorkspaceNotFoundError
+		if errors.As(err, &missing) {
+			return core.RefusalPreconditionf("This workspace no longer exists. Close this dialog or refresh the workspace list.")
+		}
 		var open *store.WorkspaceOpenSessionsError
 		if !errors.As(err, &open) {
 			return err
