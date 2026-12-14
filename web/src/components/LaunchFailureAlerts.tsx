@@ -26,6 +26,7 @@ export function LaunchFailureAlerts({
         <div
           key={failure.id}
           role="alert"
+          data-priority-entry={from === 'priority' ? `launch-failure:${failure.id}` : undefined}
           className="flex min-w-0 items-start gap-2 rounded-xl border border-danger/50 bg-danger/10 p-3"
         >
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />

@@ -1476,6 +1476,53 @@ describe('Decisions tab', () => {
     expect(screen.getByText('All caught up')).toBeInTheDocument();
   });
 
+  it('anchors Activity scroll restoration on launch failures when opening one and returning', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      const failures = [1, 2, 3, 4, 5, 6].map(index => ({
+        id: `lf-${index}`,
+        workspace_id: 'w1',
+        error: `Failure ${index}.`,
+        ...(index === 3 ? { session_id: 's-fail-3' } : {}),
+      }));
+      hydrate(
+        [
+          liveRow('s-fail-3', { title: 'Failed launch' }),
+          liveRow('s-other', { title: 'Later activity', notification_card: notification({ since_ms: NOW - 60_000 }) }),
+        ],
+        [],
+      );
+      useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: failures } }));
+
+      const { unmount } = render(<main><NotificationsView /></main>);
+      const main = document.querySelector('main')!;
+      main.scrollTop = 150;
+      fireEvent.scroll(main);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+      expect(useUiStore.getState().priorityAnchor.activity).toEqual({
+        key: 'launch-failure:lf-3',
+        offset: 50,
+      });
+      expect(useUiStore.getState().route).toEqual({
+        name: 'conversation',
+        sessionId: 's-fail-3',
+        from: 'priority',
+      });
+
+      unmount();
+      // Remove the oldest failure while away; returning should keep lf-3 at offset 50 (scrollTop 50).
+      useSessionStore.setState(state => ({
+        meta: { ...state.meta!, launch_failures: failures.slice(1) },
+      }));
+      useUiStore.setState({ route: { name: 'priority' }, priorityTab: 'activity' });
+      render(<main><NotificationsView /></main>);
+      expect(document.querySelector('main')!.scrollTop).toBe(50);
+    } finally {
+      restore();
+    }
+  });
+
   it('preserves a pending decision target across an initial 401 sign-in challenge', () => {
     useUiStore.setState({ route: { name: 'priority' }, priorityTab: 'decisions', pendingDecisionId: 'd3' });
     useSessionStore.getState().handleSignedOut();
