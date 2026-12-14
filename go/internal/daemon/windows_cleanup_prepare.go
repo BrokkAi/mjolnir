@@ -516,9 +516,17 @@ func (c *windowsPreparationCache) prepare(ctx context.Context, key string, step 
 	}
 }
 
+func suspendParticipantIDs(loaded *controller.Controller, sessionID string, cascadeOwned bool) []string {
+	ids := []string{sessionID}
+	if cascadeOwned {
+		ids = append(ids, loaded.State.SuspendableOwnedChildIDs(sessionID)...)
+	}
+	return ids
+}
+
 // prepareWindowsSuspendTree prepares each host once and keeps failures tied to
 // the session whose close would need that host.
-func prepareWindowsSuspendTree(ctx context.Context, sessionID string, control *LifecycleControl, cache *windowsPreparationCache) (suspendPreparation, error) {
+func prepareWindowsSuspendTree(ctx context.Context, sessionID string, cascadeOwned bool, control *LifecycleControl, cache *windowsPreparationCache) (suspendPreparation, error) {
 	type inventory struct {
 		ids      []string
 		refusals map[string]error
@@ -528,7 +536,7 @@ func prepareWindowsSuspendTree(ctx context.Context, sessionID string, control *L
 		if err != nil {
 			return inventory{}, err
 		}
-		ids := append([]string{sessionID}, loaded.State.DescendantSubagentIDs(sessionID)...)
+		ids := suspendParticipantIDs(&loaded, sessionID, cascadeOwned)
 		refusals := make(map[string]error)
 		for _, id := range ids {
 			if refusal := loaded.EnsureSupportedOnWindowsTarget(id, nil, "suspend"); refusal != nil {

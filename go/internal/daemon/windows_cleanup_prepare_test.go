@@ -910,3 +910,100 @@ func TestWindowsPreparationCacheSharesAHostAndRunsOthers(t *testing.T) {
 		t.Fatalf("host-a prepared %d times", calls.Load())
 	}
 }
+
+func TestWindowsSuspendPreflightStaysReadOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		dryRun            bool
+		withoutCheckpoint bool
+		historyOnly       bool
+	}{
+		{name: "dry_run", dryRun: true, withoutCheckpoint: true},
+		{name: "without_checkpoint", withoutCheckpoint: true},
+		{name: "history_only", historyOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !isolatedTestStore(t, daemonTestsModule) {
+				return
+			}
+			workspace, err := store.CreateWorkspace("Windows read-only preflight")
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := runtimeTestSession("windows-preflight-"+tc.name, workspace.ID, core.SessionStateRunning)
+			session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
+			settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+			session.TargetRuntime = &settings
+			if err := store.SaveSession(&session); err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(t.TempDir(), "hel.exe")
+			if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+				t.Fatal(err)
+			}
+			workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+				{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+			}})
+			bin := t.TempDir()
+			marker := filepath.Join(bin, "ssh-called")
+			script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
+			if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			state := testRuntimeStateLoadingTheStore(t)
+			if _, err := state.SuspendPreflight(t.Context(), session.ID, tc.dryRun, tc.withoutCheckpoint, tc.historyOnly); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("read-only preflight contacted Windows: %v", err)
+			}
+		})
+	}
+}
+
+func TestWindowsSuspendPreparationUsesAdmittedParticipants(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Windows suspend participants")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession("participant-parent", workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("participant-child", workspace.ID, core.SessionStateStopped)
+	child.Target = core.TargetLocatorSshBare{Host: "nonparticipant.test", Workspace: `.local\share\hel\workspaces\` + child.ID}
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "nonparticipant.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+	child.TargetRuntime = &settings
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "ssh-called")
+	script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	control := NewLifecycleControl()
+	prepared, err := prepareWindowsSuspendTree(t.Context(), parent.ID, true, &control, &windowsPreparationCache{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared) != 1 || prepared[child.ID].err != nil {
+		t.Fatalf("preparation included a stopped child: %+v", prepared)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("stopped child contacted Windows: %v", err)
+	}
+	ctx := context.WithValue(t.Context(), suspendPreparationKey{}, prepared)
+	if err := checkSuspendPreparation(ctx, parent.ID, true); err != nil {
+		t.Fatalf("nonparticipant changed the recheck: %v", err)
+	}
+	child.State = core.SessionStateRunning
+	if err := store.SaveSession(&child); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSuspendPreparation(ctx, parent.ID, true); !errors.Is(err, errWindowsCreateDestinationChanged) {
+		t.Fatalf("new participant was not rechecked: %v", err)
+	}
+}
