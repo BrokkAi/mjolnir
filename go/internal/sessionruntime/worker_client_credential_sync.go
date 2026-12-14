@@ -239,6 +239,9 @@ type profileOwnership struct {
 	nextProbeAt   *time.Time
 	inFlight      *profileProbe
 	observed      *profileObservation
+	// panicked holds this backend's probe after it panicked, until a
+	// reconnect or backend change resets the entry.
+	panicked bool
 }
 
 type profileProbe struct {
@@ -278,6 +281,7 @@ func (e *profileOwnership) reset() {
 	e.inFlight = nil
 	e.probeAttempts = 0
 	e.nextProbeAt = nil
+	e.panicked = false
 }
 
 // InvalidateProfile invalidates before a connection can be used again, so a
@@ -378,6 +382,9 @@ func (w *CredentialWakes) cachedOrSpawnProfileProbeWith(id string, backend core.
 		if (hasCached && cached == workerlaunch.StagedProfileOwned) || (hasCached && !reprobeNonOwned) {
 			return 0, cached, hasCached, false
 		}
+		if entry.panicked {
+			return 0, cached, hasCached, false
+		}
 		if entry.nextProbeAt != nil && now.Before(*entry.nextProbeAt) {
 			return 0, cached, hasCached, false
 		}
@@ -408,8 +415,13 @@ func (w *CredentialWakes) finishProfileProbe(id string, backend core.TargetsTarg
 		ownership, known := probe()
 		return verdict{ownership: ownership, known: known}
 	}).Join(context.Background())
+	shutdown := core.IsRuntimeShuttingDown(err)
 	if err != nil {
-		slog.Error("remote profile ownership probe stopped", "session_id", id, "error", err)
+		if shutdown {
+			slog.Debug("remote profile ownership probe stopped", "session_id", id, "error", err)
+		} else {
+			slog.Error("remote profile ownership probe stopped", "session_id", id, "error", err)
+		}
 		result = verdict{}
 	}
 	w.mu.Lock()
@@ -419,6 +431,13 @@ func (w *CredentialWakes) finishProfileProbe(id string, backend core.TargetsTarg
 		return
 	}
 	entry.inFlight = nil
+	if err != nil {
+		if !shutdown {
+			entry.panicked = true
+			entry.nextProbeAt = nil
+		}
+		return
+	}
 	if result.known && result.ownership == workerlaunch.StagedProfileOwned {
 		entry.probeAttempts = 0
 		entry.nextProbeAt = nil

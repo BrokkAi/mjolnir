@@ -20,8 +20,9 @@ const antigravityUsageScopeKey = "mjolnir.dev/usage-scope"
 
 // antigravityWholeTurnVersions are the Antigravity (`agy acp`) versions whose
 // prompt responses were verified to report the whole turn (every model step of
-// the prompt): 1.5.11 to 1.5.16 live against their per-step transcripts, and
-// 1.5.30 against a stand-in model that reports known counts for each step.
+// the prompt): 1.5.11, 1.5.15 and 1.5.16 live against their per-step
+// transcripts, and 1.5.30 against a stand-in model that reports known counts
+// for each step.
 // Another version, for example one found on PATH, keeps the adapter's
 // undeclared scope until checked.
 var antigravityWholeTurnVersions = [4]string{"1.5.11", "1.5.15", "1.5.16", "1.5.30"}

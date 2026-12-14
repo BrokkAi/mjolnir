@@ -310,13 +310,23 @@ export function pruneElicitationSubmissionsForSessions(
   const hasDrafts = hasElicitationDrafts();
   if (!hasSubmissions && !hasDrafts) return;
   const storeState = useSessionStore.getState();
-  const rows = sessionsById === storeState.sessionsById
-    ? [...storeState.elicitationRowIds]
-        .filter(id => id !== extraSession?.id)
-        .map(id => sessionsById[id])
-        .filter((row): row is SessionRow => Boolean(row))
-    : Object.values(sessionsById).filter(row => row.id !== extraSession?.id);
-  if (extraSession) rows.push(extraSession);
+  const rows: SessionRow[] = [];
+  const seen = new Set<string>();
+  const addRow = (row: SessionRow | undefined) => {
+    if (!row || seen.has(row.id)) return;
+    seen.add(row.id);
+    rows.push(row);
+  };
+  if (sessionsById === storeState.sessionsById) {
+    for (const id of new Set([...storeState.elicitationRowIds, ...storeState.onDemandOrder])) {
+      if (id !== extraSession?.id) addRow(selectSessionRow(storeState, id));
+    }
+  } else {
+    for (const row of Object.values(sessionsById)) {
+      if (row.id !== extraSession?.id) addRow(row);
+    }
+  }
+  addRow(extraSession);
   const liveKeys = new Set<string>();
   const pendingSummaryIds = new Set<string>();
   for (const row of rows) {
