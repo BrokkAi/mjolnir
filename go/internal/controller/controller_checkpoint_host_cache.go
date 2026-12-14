@@ -816,10 +816,14 @@ func CleanupSessionHostSnapshotCache(sessionID string, executor core.CommandExec
 // the destination host's Git clone cache (`~/.cache/mjolnir/git/repos/<key>.git`),
 // if one exists for that origin.
 //
+// `manifest` must be the manifest of the archive restore just verified. The
+// archive is not verified again: restore already did that, and a resume with
+// no eligible pack needs no archive work at all.
+//
 // Losing objects to Git GC is harmless; failures are logged and never fail
 // restore.
-func LoadSnapshotPackIntoCloneCacheBestEffort(locator *core.TargetsTargetLocator, archivePath string, executor core.CommandExecutor) {
-	if _, err := LoadSnapshotPackIntoCloneCache(locator, archivePath, executor); err != nil {
+func LoadSnapshotPackIntoCloneCacheBestEffort(locator *core.TargetsTargetLocator, archivePath string, manifest *core.ArchiveManifest, executor core.CommandExecutor) {
+	if _, err := LoadSnapshotPackIntoCloneCache(locator, archivePath, manifest, executor); err != nil {
 		slog.Debug("skipped loading OriginDelta pack into host clone cache",
 			"archive", archivePath,
 			"host", HostCacheKey(locator),
@@ -827,17 +831,16 @@ func LoadSnapshotPackIntoCloneCacheBestEffort(locator *core.TargetsTargetLocator
 	}
 }
 
-func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archivePath string, executor core.CommandExecutor) (int, error) {
+func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archivePath string, manifest *core.ArchiveManifest, executor core.CommandExecutor) (int, error) {
 	if _, ok := targets.WindowsTargetOf(locator); ok {
 		return 0, nil
 	}
-	verified, err := checkpoint.VerifyArchiveStreaming(archivePath)
-	if err != nil {
-		return 0, fmt.Errorf("inspect archive %s for clone cache pack load: %w", archivePath, err)
+	if manifest == nil {
+		return 0, errors.New("clone cache pack load requires the verified archive manifest")
 	}
 	type packEntry struct{ origin, packPath string }
 	var packEntries []packEntry
-	for _, repository := range verified.Manifest.Repositories {
+	for _, repository := range manifest.Repositories {
 		if repository.OriginDeltaPackPath == nil {
 			continue
 		}
