@@ -168,7 +168,7 @@ func AdvanceProjectionGenerationIfFrontierWithMirror(sessionID string, expectedO
 	})
 }
 
-func advanceProjectionGenerationIfFrontierWith(tx *sql.Tx, sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt) (bool, error) {
+func advanceProjectionGenerationIfFrontierWith(tx *Transaction, sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt) (bool, error) {
 	result, err := tx.Exec("UPDATE materialized_sessions SET projection_generation = projection_generation + 1 WHERE session_id=?1 AND applied_event_ordinal=?2 AND applied_event_digest=?3",
 		sessionID, expectedOrdinal, expectedDigest)
 	if err != nil {
@@ -261,7 +261,7 @@ func LoadMaterializedActivity() (map[string]MaterializedActivity, error) {
 // openReadSnapshot opens a reader on path and begins its read transaction:
 // Rust's `open_reader(path)?.transaction()?`. done rolls the snapshot back
 // and returns the reader.
-func openReadSnapshot(path string) (*sql.Tx, func(), error) {
+func openReadSnapshot(path string) (*Transaction, func(), error) {
 	reader, err := openReader(path)
 	if err != nil {
 		return nil, nil, err
@@ -2271,7 +2271,7 @@ func LoadMaterializedSessionFrom(path string, sessionID string) (*core.Materiali
 	return loadMaterializedSessionWith(connection, sessionID)
 }
 
-func loadMaterializedSessionWith(connection *sql.Tx, sessionID string) (*core.MaterializedSession, error) {
+func loadMaterializedSessionWith(connection *Transaction, sessionID string) (*core.MaterializedSession, error) {
 	return loadMaterializedSessionBounded(connection, sessionID, nil)
 }
 
@@ -2330,7 +2330,7 @@ func LoadMaterializedRecentTurnsFrom(path string, sessionID string, turns int) (
 	return loadMaterializedSessionBounded(connection, sessionID, limit)
 }
 
-func loadMaterializedSessionBounded(connection *sql.Tx, sessionID string, transcriptLimit *int) (*core.MaterializedSession, error) {
+func loadMaterializedSessionBounded(connection *Transaction, sessionID string, transcriptLimit *int) (*core.MaterializedSession, error) {
 	fields, err := readMaterializedSessionFields(connection, sessionID)
 	if err != nil || fields == nil {
 		return nil, err
@@ -2780,7 +2780,7 @@ func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSe
 	return installed, nil
 }
 
-func installLiveSessionBaselineWith(tx *sql.Tx, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline, expectedGeneration uint64) (bool, error) {
+func installLiveSessionBaselineWith(tx *Transaction, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline, expectedGeneration uint64) (bool, error) {
 	durable, _, err := generationIfPresentWith(tx, materialized.SessionID)
 	if err != nil {
 		return false, err
@@ -2883,7 +2883,7 @@ func installLiveSessionBaselineWith(tx *sql.Tx, materialized *core.MaterializedS
 // and is simply redelivered. Only a committed page may be acknowledged.
 type ProjectionPage struct {
 	sessionID      string
-	transaction    *sql.Tx
+	transaction    *Transaction
 	appliedOrdinal uint64
 	appliedDigest  string
 	// inputRequiredEventFrontier survives a projection reset so historical
@@ -3417,7 +3417,7 @@ func commitProjectionPage(page *ProjectionPage) error {
 	return page.transaction.Commit()
 }
 
-func loadProjectionPage(transaction *sql.Tx, sessionID string, expectedGeneration uint64) (*ProjectionPage, error) {
+func loadProjectionPage(transaction *Transaction, sessionID string, expectedGeneration uint64) (*ProjectionPage, error) {
 	if err := checkGeneration(transaction, sessionID, expectedGeneration); err != nil {
 		return nil, err
 	}

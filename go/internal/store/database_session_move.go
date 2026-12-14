@@ -221,7 +221,7 @@ func AcceptUnchangedMove(selection *core.MoveSelection) error {
 	return err
 }
 
-func updateMoveRequests(tx *sql.Tx, selection *core.MoveSelection) error {
+func updateMoveRequests(tx *Transaction, selection *core.MoveSelection) error {
 	var allocation *core.SessionResourceAllocation
 	switch {
 	case selection.ClearResourceAllocation:

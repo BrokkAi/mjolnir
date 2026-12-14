@@ -124,10 +124,9 @@ func databaseWriterRun[T any](w *DatabaseWriter, label string, conn *Connection,
 	if err != nil {
 		return zero, err
 	}
-	beginOperation(w.path)
+	job := beginOperation(label, w.path, previous)
 	value, operationErr := operation(conn)
-	var wakes committedMailboxWakes
-	next, err := finishOperation(conn, previous, sessionsRootFor(w.path), &wakes)
+	next, wakes, err := job.finish(conn)
 	if err != nil {
 		detail := fmt.Sprintf("database publication failed after %s; a commit may have occurred, do not replay this mutation: %v", label, err)
 		w.committed.SendReplace(CommittedPublication{Err: detail})

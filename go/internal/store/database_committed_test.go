@@ -503,39 +503,86 @@ func TestCommittedFormTimeUsesTheRecordedRaiseAcrossUpdatesAndRestart(t *testing
 	}
 }
 
-func TestPublicationFailureStopsMutationsWithoutReplayingTheCommittedWrite(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "controller.sqlite")
-	committedSaveSessions(t, path, "selected")
-	owner := committedTestWriter(t, path)
-	err := committedExecute(owner.writer, "invalid committed record", func(connection *Connection) error {
-		_, err := connection.Exec("UPDATE sessions SET resource_allocation='[]'")
-		return err
-	})
-	if err == nil || !strings.Contains(err.Error(), "do not replay") {
-		t.Fatalf("publication failure = %v", err)
+// Hard-won: #1971: a write whose result the state check rejects was committed first, so it stopped the daemon and every later start refused the store.
+func TestAWriteTheStateCheckRejectsIsRolledBackAndTheWriterKeepsServing(t *testing.T) {
+	const invalidSession = "UPDATE sessions SET resource_allocation='[]'"
+	const invalidHistory = "INSERT INTO mount_history(host, source, ordinal) VALUES ('project:host', CAST('relative/path' AS BLOB), 0)"
+	inTransaction := func(connection *Connection, statement string) error {
+		transaction, err := connection.Begin()
+		if err != nil {
+			return err
+		}
+		defer transaction.Rollback()
+		if _, err := transaction.Exec(statement); err != nil {
+			return err
+		}
+		return transaction.Commit()
 	}
-	if _, err := owner.writer.CommittedState(); err == nil {
-		t.Fatal("a failed publication must stay failed")
-	}
-	if err := committedExecute(owner.writer, "must not execute", func(*Connection) error {
-		panic("a failed publication must close mutation service")
-	}); err == nil {
-		t.Fatal("a failed publication must refuse further writes")
-	}
-	connection, err := openReader(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stored string
-	if err := connection.QueryRow("SELECT resource_allocation FROM sessions WHERE session_id='selected'").Scan(&stored); err != nil {
-		t.Fatal(err)
-	}
-	connection.Close()
-	if stored != "[]" {
-		t.Fatalf("publication failure cannot undo or replay a commit: %q", stored)
-	}
-	if owner.Shutdown() == nil {
-		t.Fatal("shutting down a failed writer must report its failure")
+	for _, test := range []struct {
+		name  string
+		write func(path string, connection *Connection) error
+		// title is the session's title afterwards: "kept" when the job
+		// committed a valid change before the rejected one.
+		title string
+	}{
+		{"one statement", func(_ string, connection *Connection) error {
+			_, err := connection.Exec(invalidSession)
+			return err
+		}, ""},
+		{"a transaction", func(_ string, connection *Connection) error {
+			return inTransaction(connection, invalidHistory)
+		}, ""},
+		{"a connection the job opens", func(path string, _ *Connection) error {
+			connection, err := open(path)
+			if err != nil {
+				return err
+			}
+			defer connection.Close()
+			return inTransaction(connection, invalidSession)
+		}, ""},
+		{"a transaction after a valid one", func(_ string, connection *Connection) error {
+			if err := inTransaction(connection, "UPDATE sessions SET title='kept'"); err != nil {
+				return err
+			}
+			return inTransaction(connection, invalidSession)
+		}, "kept"},
+		// A statement that returns rows commits without passing through
+		// Exec or Commit, so nothing has checked its change.
+		{"a write made through a query", func(_ string, connection *Connection) error {
+			var id string
+			return connection.QueryRow(invalidSession + " RETURNING session_id").Scan(&id)
+		}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "controller.sqlite")
+			committedSaveSessions(t, path, "selected")
+			owner := committedTestWriter(t, path)
+			if test.title == "" {
+				test.title = committedSnapshot(t, owner.writer).State.Sessions.Index("selected").Title
+			}
+			if err := committedExecute(owner.writer, "invalid change", func(connection *Connection) error {
+				return test.write(path, connection)
+			}); err == nil {
+				t.Fatal("the caller must learn that its change was refused")
+			}
+			if title := committedSnapshot(t, owner.writer).State.Sessions.Index("selected").Title; title != test.title {
+				t.Fatalf("published title = %q, want %q", title, test.title)
+			}
+			if err := committedExecute(owner.writer, "later change", func(connection *Connection) error {
+				_, err := connection.Exec("UPDATE sessions SET title=title || ' later'")
+				return err
+			}); err != nil {
+				t.Fatalf("the writer must keep serving: %v", err)
+			}
+			if err := owner.Shutdown(); err != nil {
+				t.Fatal(err)
+			}
+			reopened := committedTestWriter(t, path)
+			state := committedSnapshot(t, reopened.writer).State
+			if title := state.Sessions.Index("selected").Title; title != test.title+" later" || !state.MountHistory.IsEmpty() {
+				t.Fatalf("reopened title = %q, history = %v", title, state.MountHistory)
+			}
+		})
 	}
 }
 
