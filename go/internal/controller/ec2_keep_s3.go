@@ -48,7 +48,7 @@ var ec2KeepS3DefaultBuckets = struct {
 	verified map[ec2KeepS3BucketKey]struct{}
 }{verified: map[ec2KeepS3BucketKey]struct{}{}}
 
-type ec2KeepS3BucketKey struct{ account, region, bucket string }
+type ec2KeepS3BucketKey struct{ endpoint, account, region, bucket string }
 
 func ec2KeepS3Now() time.Time {
 	if ec2KeepS3Hooks.now != nil {
@@ -136,8 +136,14 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	if !ok {
 		return errors.New("unexpected keep S3 scan response")
 	}
-	if len(scanned.Files) == 0 && (saved == nil || len(saved.Manifest.Files) == 0) {
-		return nil
+	if len(scanned.Files) == 0 {
+		if saved == nil {
+			return nil
+		}
+		if err := deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(nil)); err != nil {
+			return err
+		}
+		return store.DeleteSessionKeepS3(sessionID)
 	}
 
 	previous := map[string]store.KeepS3ManifestFile{}
@@ -364,7 +370,7 @@ func abortKeepS3Uploads(s3 *core.S3Client, bucket string, uploads map[string]*ec
 }
 
 func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core.Ec2KeepS3Policy) error {
-	key := ec2KeepS3BucketKey{account: policy.ExpectedAccount, region: policy.Region, bucket: policy.Bucket}
+	key := ec2KeepS3BucketKey{endpoint: s3.Endpoint, account: policy.ExpectedAccount, region: policy.Region, bucket: policy.Bucket}
 	ec2KeepS3DefaultBuckets.Lock()
 	_, cached := ec2KeepS3DefaultBuckets.verified[key]
 	ec2KeepS3DefaultBuckets.Unlock()
@@ -439,7 +445,7 @@ func (c *Controller) DeleteSessionKeepFromS3(ctx context.Context, sessionID stri
 		return err
 	}
 	if err := deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(executor)); err != nil {
-		return err
+		return fmt.Errorf("delete EC2 keep S3 prefix s3://%s/%s: %w", saved.Bucket, saved.Prefix, err)
 	}
 	return store.DeleteSessionKeepS3(sessionID)
 }
@@ -481,8 +487,19 @@ func isMissingKeepS3Bucket(err error) bool {
 }
 
 func (c *Controller) deleteSessionKeepS3BestEffort(ctx context.Context, sessionID string, executor core.CommandExecutor, operation string) {
-	if err := c.DeleteSessionKeepFromS3(ctx, sessionID, executor); err != nil {
-		slog.Warn("could not delete EC2 keep S3 data; its durable record was retained for retry", "session_id", sessionID, "operation", operation, "error", err)
+	saved, err := store.LoadSessionKeepS3(sessionID)
+	if err != nil {
+		slog.Warn("could not load EC2 keep S3 record", "session_id", sessionID, "operation", operation, "error", err)
+		return
+	}
+	if saved == nil {
+		return
+	}
+	if err := deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(executor)); err != nil {
+		slog.Warn("could not delete EC2 keep S3 prefix", "session_id", sessionID, "operation", operation, "prefix", fmt.Sprintf("s3://%s/%s", saved.Bucket, saved.Prefix), "error", err)
+	}
+	if err := store.DeleteSessionKeepS3(sessionID); err != nil {
+		slog.Warn("could not delete EC2 keep S3 record", "session_id", sessionID, "operation", operation, "error", err)
 	}
 }
 
@@ -497,9 +514,13 @@ func (c *Controller) CleanupSessionKeepS3AfterMove(ctx context.Context, sessionI
 		if err != nil {
 			return err
 		}
-		if policy.Enabled && policy.Bucket == saved.Bucket && policy.SessionPrefix(sessionID) == saved.Prefix {
+		if policy.Enabled {
 			return nil
 		}
 	}
-	return c.DeleteSessionKeepFromS3(ctx, sessionID, executor)
+	deleteErr := deleteKeepS3Record(ctx, saved, ec2KeepS3Executor(executor))
+	if deleteErr != nil {
+		deleteErr = fmt.Errorf("delete EC2 keep S3 prefix s3://%s/%s: %w", saved.Bucket, saved.Prefix, deleteErr)
+	}
+	return errors.Join(deleteErr, store.DeleteSessionKeepS3(sessionID))
 }

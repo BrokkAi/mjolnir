@@ -175,7 +175,7 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 		if session.State == core.SessionStateRunning {
 			active = true
 			sessions = append(sessions, session.ID)
-		} else if session.State == core.SessionStateDisconnected {
+		} else if session.State == core.SessionStateDisconnected && rec.AutoReplace {
 			active = true
 		}
 	}
@@ -309,6 +309,8 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 				if checkErr == nil && stillOK && len(liveSessions) > 0 {
 					if s.imdsAutoReplace(name, op) {
 						s.emitNotice(l10n.F("Spot interruption monitoring failed for %s (%s); automatic replacement still runs after disconnect.", name, detail))
+					} else {
+						s.emitNotice(l10n.F("Spot interruption monitoring failed for %s (%s); pre-termination mirror and keep flushes may not run.", name, detail))
 					}
 					reportedErr = detail
 				}

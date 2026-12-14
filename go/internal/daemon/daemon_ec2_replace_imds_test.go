@@ -894,3 +894,60 @@ func TestEc2ImdsWatcherWithoutAutoReplaceFlushesWithoutReplacementWake(t *testin
 		t.Fatal("re-enabling auto-replace did not wake replacement")
 	}
 }
+
+func TestEc2ImdsStartupWithoutAutoReplaceNoticeAndDisconnect(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	record, found, err := controller.LoadEc2Record(f.root, f.newOp)
+	if err != nil || !found {
+		t.Fatalf("load record: %v", err)
+	}
+	record.AutoReplace = false
+	if err := record.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	notices := make(chan string, 10)
+	cfg := f.config()
+	cfg.notify = func(msg string) { notices <- msg }
+	s := newEc2ReplacementServiceWithConfig(testRuntimeStateLoadingTheStore(t), t.Context(), cfg)
+	defer s.stop()
+	if err := s.runStartupRecovery(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.waitProbe(t)
+	f.responses <- 76
+	select {
+	case notice := <-notices:
+		if !strings.Contains(notice, "pre-termination mirror and keep flushes may not run") {
+			t.Fatalf("failure notice: %s", notice)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing failure notice")
+	}
+	f.waitProbe(t)
+	f.responses <- 75
+	select {
+	case notice := <-notices:
+		if !strings.Contains(notice, "monitoring resumed") {
+			t.Fatalf("recovery notice: %s", notice)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing recovery notice")
+	}
+	f.waitProbe(t)
+	f.session.State = core.SessionStateDisconnected
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	f.responses <- 75
+	pollDaemonTest(t, 3*time.Second, "disconnected watcher exit", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: f.newOp}] == nil
+	})
+}

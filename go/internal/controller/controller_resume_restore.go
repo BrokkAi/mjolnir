@@ -337,7 +337,6 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 	if err := owner.FinishRestart(ctx); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	c.cleanupSettledMoveKeepS3(ctx, sessionID, &backend, executor)
 	snapshot, err := relay.Sync(ctx)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -353,6 +352,9 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 			slog.Warn("could not clear the stopped sub-agents after telling the resumed session",
 				"session_id", sessionID, "error", alternateErrorText(err))
 		}
+	}
+	if moveDestination == nil {
+		c.cleanupSettledKeepS3(ctx, sessionID, &backend, executor)
 	}
 	return snapshot.Materialized, nil
 }

@@ -20,11 +20,11 @@ To complete the user's request cleanly, this plan also tracks wiring `.mj/keep` 
 - [x] (2026-12-14 16:08Z) Authored self-contained ExecPlan `.agents/plans/ec2-keep-s3.md`.
 - [x] (2026-12-14 18:47Z) Milestone 1: Pure-Go S3 SigV4 client/presigner (`core/s3_sigv4.go`), EC2 keep policy (`core/ec2_keep_s3.go`), AWS credential export (`targets/aws_credentials.go`), `mj ec2 create --keep-s3/--keep-bucket`, zero-I/O 3-state Settings UI (`keep_s3` / `keep_bucket` + l10n), and Relay Protocol 120 wire types.
 - [x] (2026-12-14 18:47Z) Milestone 2: Store schema revision 201 (`session_keep_s3` table, FK `sessions(session_id)`, compatible migration with floor unchanged at 193) and persistence API (`store/database_keep_s3.go`).
-- [ ] Milestone 3: Worker Unix keep-S3 scan/upload relay handlers (pending Wave 2) and `hel worker restore-keep-s3 --spec -` subcommand (`checkpoint/keep_s3_restore.go`, `worker/checkpoint.go`, `workerbin`, `targets.RestoreKeepS3ViaWorker` — completed).
-- [ ] Milestone 4: Controller S3 sync/restore/delete orchestration, `sessionruntime` provider hook, Resume pull-before-push gate, Suspend/Destroy/Move cleanup, and Spot IMDS watcher flush for all Spot hosts.
-- [ ] Milestone 5: End-to-end fake-S3 integration tests covering push, multipart upload, deletion, Spot interruption flush, Resume pull-before-push onto fresh targets, Suspend/Destroy/Move cleanup, and Spot-loss preservation.
+- [x] (2026-12-14 19:59Z) Milestone 3: Worker Unix keep-S3 scan/upload relay handlers (`worker_runtime_unix_keep_s3.go` with `openat`+`O_NOFOLLOW` traversal, pre-PUT single-part verification, multipart mutation abort, Windows unsupported stub) and `hel worker restore-keep-s3 --spec -` subcommand (`checkpoint/keep_s3_restore.go`, `worker/checkpoint.go`, `workerbin`, `targets.RestoreKeepS3ViaWorker`).
+- [x] (2026-12-14 19:59Z) Milestone 4: Controller S3 sync/restore/delete orchestration (`controller/ec2_keep_s3.go`), `sessionruntime` provider hook (running after `ReleaseSync` under `ProjectMemorySyncGuard`), Resume pull-before-push gate, Suspend/Destroy/Move cleanup, and Spot IMDS watcher flush for all active Spot Podman hosts.
+- [x] (2026-12-14 19:59Z) Milestone 5: End-to-end fake-S3 integration tests covering push, multipart upload, deletion, concurrent mutation handling, Spot interruption flush, Resume pull-before-push onto fresh targets, Suspend/Destroy/Move cleanup, and Spot-loss preservation.
 - [x] (2026-12-14 18:47Z) Milestone 6: Wired `.mj/keep`, live-delta checkpoints, `--auto-replace`, and EC2 S3 keep into user docs (EN + 15 `es`/`fr`/`pt-br` mirrors), embedded agent assets (`session-state.md`, `SKILL.md`, `references/configuration.md`), and `AGENTS.md`.
-- [ ] Milestone 7: Full validation (`go-dev test`, `-race`, `gofmt`, Linux/Darwin/Windows `go-dev vet`, `sumcheck`, `golangci-lint`, `l10ncheck`, `go/scripts/build.sh`, `cd docs && npm run build`), code review, and push to `origin/master`.
+- [ ] Milestone 7: Polish fixes, full validation (`go-dev test`, `-race`, `gofmt`, Linux/Darwin/Windows `go-dev vet`, `sumcheck`, `golangci-lint`, `l10ncheck`, `go/scripts/build.sh`, docs checks), code review, and push to `origin/master`.
 
 ## Surprises & Discoveries
 
@@ -73,6 +73,14 @@ To complete the user's request cleanly, this plan also tracks wiring `.mj/keep` 
 
 - Decision: Pass serialized JSON bytes (`specJSON []byte`) to `targets.RestoreKeepS3ViaWorker` (`go/internal/targets/target_operations_worker.go`) rather than importing `checkpoint.KeepS3RestoreSpec` from `targets`.
   Rationale: `checkpoint` transitively imports `targets` (`checkpoint -> launchfence -> targets`), so marshaling in `controller` (which imports both) avoids an import cycle while keeping `WithSensitiveStdin` + `SensitiveOutput` in `targets`.
+  Date/Author: 2026-12-14, parent.
+
+- Decision: Buffer and SHA-256-verify single-part uploads (`<= 16 MiB`) in memory before issuing HTTP PUT, while streaming multipart uploads (`> 16 MiB`) and aborting them on `Changed: true`.
+  Rationale: Streaming a single-part PUT directly to S3 could overwrite an existing S3 object with mid-mutation bytes before reporting `Changed: true`, leaving S3 inconsistent with the retained `session_keep_s3` hash and breaking Resume verification. Pre-PUT verification makes both single-part and multipart uploads atomic against concurrent writes.
+  Date/Author: 2026-12-14, parent.
+
+- Decision: Gate Move's S3 keep cleanup on `retireMoveSourceIfNeeded` (strictly after `CommitMoveDestinationOwns`), retain the old S3 destination across a Move/Resume onto another S3-enabled target until the first live sync uploads to the new bucket/prefix and swaps atomically, always clear the `session_keep_s3` row after best-effort Suspend / non-S3 Move cleanup, and run `DeleteSessionKeepFromS3` before local archive deletion during Destroy (routed through `DestroyOutcome.cleanup` so `ForceDestroy` warns instead of getting stuck when AWS is unreachable).
+  Rationale: Prevents Move rollback from losing source S3 backups, eliminates the zero-backup window when switching S3 buckets, prevents failed best-effort S3 deletes on Suspend or non-S3 Move from blocking offline Resume or resurrecting stale files, and honors `AGENTS.md`'s "Never leave the user stuck" rule for `mj destroy --force`.
   Date/Author: 2026-12-14, parent.
 
 ## Outcomes & Retrospective

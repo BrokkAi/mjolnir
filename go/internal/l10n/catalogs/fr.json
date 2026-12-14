@@ -3482,6 +3482,7 @@
     "Split right": "Diviser vers la droite",
     "Spot capacity exhausted for %s in region %s": "Capacité Spot épuisée pour %s dans la région %s",
     "Spot interruption monitoring failed for %s (%s); automatic replacement still runs after disconnect.": "La surveillance des interruptions Spot a échoué pour %s (%s) ; le remplacement automatique reste actif après la déconnexion.",
+    "Spot interruption monitoring failed for %s (%s); pre-termination mirror and keep flushes may not run.": "La surveillance des interruptions Spot a échoué pour %s (%s) ; les synchronisations des miroirs et des données keep avant la fin peuvent ne pas avoir lieu.",
     "Spot interruption monitoring resumed for %s.": "La surveillance des interruptions Spot a repris pour %s.",
     "Spot interruption notice received for %s; flushing session mirrors before termination.": "Avis d’interruption Spot reçu pour %s ; synchronisation des miroirs des sessions avant l’arrêt.",
     "Stable SSH destination that the new host can use to reach this host": "Destination SSH stable que le nouvel hôte peut utiliser pour joindre cet hôte",

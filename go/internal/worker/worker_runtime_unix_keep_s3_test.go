@@ -151,11 +151,13 @@ func TestKeepS3UploadMutation(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file")
 	data := []byte("abc")
-	if err := os.WriteFile(file, data, 0600); err != nil {
+	sum := sha256.Sum256(data)
+	if err := os.WriteFile(file, []byte("xyz"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(data)
+	requests := 0
 	server := newKeepS3TestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
 		_, _ = io.Copy(io.Discard, r.Body)
 		if err := os.Remove(file); err != nil {
 			t.Error(err)
@@ -166,9 +168,19 @@ func TestKeepS3UploadMutation(t *testing.T) {
 		w.Header().Set("ETag", "tag")
 	}))
 	defer server.Close()
-	got, err := keepS3Upload(context.Background(), dir, []core.KeepS3UploadItem{{Path: "file", Size: 3, SHA256: hex.EncodeToString(sum[:]), URL: server.URL}})
-	if err != nil || !got[0].Changed {
-		t.Fatalf("mutation: %+v %v", got, err)
+	item := core.KeepS3UploadItem{Path: "file", Size: 3, SHA256: hex.EncodeToString(sum[:]), URL: server.URL}
+	got, err := keepS3Upload(context.Background(), dir, []core.KeepS3UploadItem{item})
+	if err != nil || !got[0].Changed || requests != 0 {
+		t.Fatalf("single mutation: %+v requests=%d %v", got, requests, err)
+	}
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	item.URL = ""
+	item.Parts = []core.KeepS3UploadPart{{PartNumber: 1, Offset: 0, Size: 3, URL: server.URL}}
+	got, err = keepS3Upload(context.Background(), dir, []core.KeepS3UploadItem{item})
+	if err != nil || !got[0].Changed || requests != 1 {
+		t.Fatalf("multipart mutation: %+v requests=%d %v", got, requests, err)
 	}
 }
 
@@ -177,13 +189,14 @@ func TestKeepS3UploadCancellation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	sum := sha256.Sum256([]byte("x"))
 	started := make(chan struct{})
 	server := newKeepS3TestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(started); <-r.Context().Done() }))
 	defer server.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := keepS3Upload(ctx, dir, []core.KeepS3UploadItem{{Path: "file", Size: 1, URL: server.URL}})
+		_, err := keepS3Upload(ctx, dir, []core.KeepS3UploadItem{{Path: "file", Size: 1, SHA256: hex.EncodeToString(sum[:]), URL: server.URL}})
 		done <- err
 	}()
 	<-started
@@ -207,6 +220,9 @@ func newKeepS3TestServer(t *testing.T, handler http.Handler) keepS3TestServer {
 		defer r.Body.Close()
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, r)
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
 		return recorder.Result(), nil
 	})}
 	t.Cleanup(func() { keepS3HTTPClient = old })
@@ -306,10 +322,11 @@ func TestKeepS3Response(t *testing.T) {
 	started := make(chan struct{})
 	server := newKeepS3TestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { close(started); <-r.Context().Done() }))
 	defer server.Close()
+	sum := sha256.Sum256([]byte("x"))
 	frames := make(chan connectionFrame)
 	done := make(chan *connectionFrame, 1)
 	go func() {
-		_, interrupted := keepS3Response(context.Background(), relay, request(core.RelayRequestKeepS3Upload{Uploads: []core.KeepS3UploadItem{{Path: "f", Size: 1, URL: server.URL}}}), frames)
+		_, interrupted := keepS3Response(context.Background(), relay, request(core.RelayRequestKeepS3Upload{Uploads: []core.KeepS3UploadItem{{Path: "f", Size: 1, SHA256: hex.EncodeToString(sum[:]), URL: server.URL}}}), frames)
 		done <- interrupted
 	}()
 	<-started

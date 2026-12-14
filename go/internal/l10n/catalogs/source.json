@@ -15769,6 +15769,11 @@
         "internal/daemon/daemon_ec2_replace_imds.go"
       ]
     },
+    "Spot interruption monitoring failed for %s (%s); pre-termination mirror and keep flushes may not run.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_imds.go"
+      ]
+    },
     "Spot interruption monitoring resumed for %s.": {
       "in": [
         "internal/daemon/daemon_ec2_replace_imds.go"

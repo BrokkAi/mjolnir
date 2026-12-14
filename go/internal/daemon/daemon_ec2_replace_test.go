@@ -23,7 +23,12 @@ func TestEc2ReplacementUnreachableActorAndSpotHintTrigger(t *testing.T) {
 	installIsolatedWriter(t)
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
 	r := testRuntimeState(t)
-	key := filepath.Join(core.Ec2RecordsDir(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "id_ed25519")
+	operation := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	record := controller.Ec2Record{Operation: operation, Target: "spot", Spot: true, AutoReplace: true, State: controller.Ec2RecordStateActive}
+	if err := record.Save(core.Ec2RecordsDir()); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(core.Ec2RecordsDir(), operation, "id_ed25519")
 	withOwner(r, func(o *runtimeStateOwner) struct{} {
 		c := o.controller()
 		ssh := core.SshConnection{IdentityFile: &key}
@@ -557,7 +562,7 @@ func TestEc2ReplacementServiceStopsRetryAfterHealthyVerdict(t *testing.T) {
 	if err := rec.Save(root); err != nil {
 		t.Fatal(err)
 	}
-	r := testRuntimeState(t)
+	r := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: core.NewStateState()})
 	fake := &ec2RetryVerdictExecutor{}
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: 20 * time.Millisecond, retryMaxBackoff: 20 * time.Millisecond, executorFactory: func(context.Context) core.CommandExecutor { return fake }, isAttached: func(context.Context, string) (bool, error) { return false, nil }})
 	defer s.stop()

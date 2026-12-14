@@ -24,7 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
-func (c *Controller) cleanupSettledMoveKeepS3(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) {
+func (c *Controller) cleanupSettledKeepS3(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
 		return

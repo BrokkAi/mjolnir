@@ -62,7 +62,15 @@ func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *co
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindSourceRetired})
 	operation.UpdatedAt = now()
-	return store.CommitMoveSourceRetired(operation)
+	if err := store.CommitMoveSourceRetired(operation); err != nil {
+		return err
+	}
+	if current := c.State.Sessions.GetShared(id); current != nil && current.Target != nil {
+		if backend, err := targets.BackendLocator(current.Target, current, &c.Config); err == nil {
+			c.cleanupSettledKeepS3(ctx, id, &backend, executor)
+		}
+	}
+	return nil
 }
 
 // Recover a pre-149 `LegacyMoveOperation` BEFORE deleting its durable row:

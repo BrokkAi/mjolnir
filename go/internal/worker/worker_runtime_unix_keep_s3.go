@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -369,26 +370,54 @@ func keepS3Upload(ctx context.Context, dir string, uploads []core.KeepS3UploadIt
 			results = append(results, result)
 			continue
 		}
+		if len(item.Parts) == 0 {
+			limit := int64(item.Size)
+			if limit < math.MaxInt64 {
+				limit++
+			}
+			buf, readErr := io.ReadAll(&keepS3ContextReader{ctx: ctx, r: io.LimitReader(f, limit)})
+			after, statErr := f.Stat()
+			current, openErr := keepS3Open(root, item.Path)
+			var currentInfo fs.FileInfo
+			if openErr == nil {
+				currentInfo, openErr = current.Stat()
+				_ = current.Close()
+			}
+			_ = f.Close()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+			sum := sha256.Sum256(buf)
+			if statErr != nil || openErr != nil || !keepS3SameMetadata(info, after) || !keepS3SameMetadata(info, currentInfo) || !keepS3SameRoot(root, dir) || uint64(len(buf)) != item.Size || hex.EncodeToString(sum[:]) != item.SHA256 {
+				results = append(results, core.KeepS3UploadedItem{Path: item.Path, Changed: true})
+				continue
+			}
+			etag, _, uploadErr := keepS3Put(ctx, item.URL, bytes.NewReader(buf), item.Size, sha256.New())
+			if uploadErr != nil {
+				return nil, uploadErr
+			}
+			results = append(results, core.KeepS3UploadedItem{Path: item.Path, ETag: etag})
+			continue
+		}
 		h := sha256.New()
 		var count uint64
 		var uploadErr error
-		if len(item.Parts) == 0 {
-			result.ETag, count, uploadErr = keepS3Put(ctx, item.URL, io.NewSectionReader(f, 0, int64(item.Size)), item.Size, h)
-		} else {
-			for _, part := range item.Parts {
-				var etag string
-				var n uint64
-				etag, n, uploadErr = keepS3Put(ctx, part.URL, io.NewSectionReader(f, int64(part.Offset), int64(part.Size)), part.Size, h)
-				count += n
-				if uploadErr != nil {
-					break
-				}
-				if etag == "" {
-					uploadErr = errors.New("keep S3 upload missing part ETag")
-					break
-				}
-				result.Parts = append(result.Parts, core.KeepS3UploadedPart{PartNumber: part.PartNumber, ETag: etag})
+		for _, part := range item.Parts {
+			var etag string
+			var n uint64
+			etag, n, uploadErr = keepS3Put(ctx, part.URL, io.NewSectionReader(f, int64(part.Offset), int64(part.Size)), part.Size, h)
+			count += n
+			if uploadErr != nil {
+				break
 			}
+			if etag == "" {
+				uploadErr = errors.New("keep S3 upload missing part ETag")
+				break
+			}
+			result.Parts = append(result.Parts, core.KeepS3UploadedPart{PartNumber: part.PartNumber, ETag: etag})
 		}
 		after, statErr := f.Stat()
 		current, openErr := keepS3Open(root, item.Path)

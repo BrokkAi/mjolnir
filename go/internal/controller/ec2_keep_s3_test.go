@@ -945,8 +945,8 @@ func TestEc2KeepS3ChangedSinglePutKeepsPreviousManifest(t *testing.T) {
 	}
 }
 
-func TestEc2KeepS3MoveToDifferentDestinationDeletesOldPrefix(t *testing.T) {
-	for _, destination := range []string{"different-bucket", "non-ec2"} {
+func TestEc2KeepS3MoveToDifferentDestinationCleanup(t *testing.T) {
+	for _, destination := range []string{"different-bucket", "non-ec2", "disabled"} {
 		t.Run(destination, func(t *testing.T) {
 			f := newEc2KeepS3TestFixture(t)
 			if f == nil {
@@ -960,17 +960,34 @@ func TestEc2KeepS3MoveToDifferentDestinationDeletesOldPrefix(t *testing.T) {
 			if destination == "different-bucket" {
 				location := "s3://another/prefix"
 				f.template.ContainerTemplate.KeepBucket = &location
-			} else {
+			} else if destination == "non-ec2" {
 				ec2KeepS3Hooks.lookupEc2Host = func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) { return core.Ec2InstanceRef{}, false }
+			} else {
+				disabled := false
+				f.template.ContainerTemplate.KeepS3 = &disabled
 			}
 			if err := f.controller.CleanupSessionKeepS3AfterMove(t.Context(), f.session.ID, f.template, &f.locator, nil); err != nil {
 				t.Fatal(err)
 			}
-			if len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
-				t.Fatal("old destination was preserved")
+			saved, err := store.LoadSessionKeepS3(f.session.ID)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil {
-				t.Fatalf("old destination row remains: %+v %v", saved, err)
+			if destination == "different-bucket" {
+				if saved == nil || len(f.fake.snapshotBucket(f.bucket).objects) != 1 {
+					t.Fatal("old destination was not preserved")
+				}
+				f.fake.createBucket("another")
+				f.controller.Config.Targets["spot"] = f.template
+				f.relay.data["evidence"] = []byte("new")
+				if err := f.sync(t); err != nil {
+					t.Fatal(err)
+				}
+				if len(f.fake.snapshotBucket(f.bucket).objects) != 0 || !bytes.Equal(f.fake.snapshotBucket("another").objects["prefix/"+f.session.ID+"/evidence"], []byte("new")) {
+					t.Fatal("new sync did not replace old destination")
+				}
+			} else if saved != nil || len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+				t.Fatal("old destination remains")
 			}
 		})
 	}
@@ -1015,5 +1032,103 @@ func TestEc2KeepS3DeleteFailureRetainsDurableRecord(t *testing.T) {
 	}
 	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved == nil {
 		t.Fatalf("failed cleanup removed durable row: %+v %v", saved, err)
+	}
+	f.controller.deleteSessionKeepS3BestEffort(t.Context(), f.session.ID, nil, "suspend")
+	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil {
+		t.Fatalf("suspend retained row: %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3EmptyAfterDestinationChangeDeletesOldPrefix(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["evidence"] = []byte("old")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	delete(f.relay.data, "evidence")
+	location := "s3://another/prefix"
+	f.template.ContainerTemplate.KeepBucket = &location
+	f.controller.Config.Targets["spot"] = f.template
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil {
+		t.Fatalf("row remains: %+v %v", saved, err)
+	}
+	if len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+		t.Fatal("old objects remain")
+	}
+}
+
+func TestEc2KeepS3MoveFailureClearsRecord(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["evidence"] = []byte("old")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.list500 = true
+	ec2KeepS3Hooks.lookupEc2Host = func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) { return core.Ec2InstanceRef{}, false }
+	if err := f.controller.CleanupSessionKeepS3AfterMove(t.Context(), f.session.ID, f.template, &f.locator, nil); err == nil || !strings.Contains(err.Error(), "s3://"+f.bucket+"/") {
+		t.Fatalf("cleanup error: %v", err)
+	}
+	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved != nil {
+		t.Fatalf("row remains: %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3DestroyFailureOrdering(t *testing.T) {
+	for _, mode := range []struct {
+		name    string
+		cleanup destroyCleanup
+	}{{"required", destroyCleanupRequired}, {"best-effort", destroyCleanupBestEffort}} {
+		t.Run(mode.name, func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			sessionID := "0123456789abcdef0123456789abcdef"
+			dir := t.TempDir()
+			archive := WriteCheckpointGateArchive(dir, sessionID, 7)
+			repository := CommittedRepository(t)
+			workerRoot := filepath.Join(dir, sessionID)
+			if err := os.MkdirAll(workerRoot, 0700); err != nil {
+				t.Fatal(err)
+			}
+			c := runningManagedCloneController(repository, workerRoot, sessionID)
+			c.State.Sessions.IndexMut(sessionID).Checkpoint = &archive
+			PersistControllerFixture(&c)
+			if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: sessionID, Bucket: f.bucket, Prefix: sessionID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{}, UpdatedAtMs: 1}); err != nil {
+				t.Fatal(err)
+			}
+			f.fake.createBucket(f.bucket)
+			f.fake.list500 = true
+			outcome, err := lifecycleAScope(t, sessionID, func(ctx context.Context) (DestroyOutcome, error) {
+				return c.forceDestroySessionSteps(ctx, sessionID, core.ProcessExecutor{}, BranchDispositionKeep, store.DeleteSession, mode.cleanup, nil)
+			})
+			if mode.cleanup == destroyCleanupRequired {
+				if err == nil {
+					t.Fatal("required cleanup succeeded")
+				}
+				if !lifecycleAExists(archive.ArchivePath) {
+					t.Fatal("checkpoint deleted")
+				}
+				if saved, e := store.LoadSessionKeepS3(sessionID); e != nil || saved == nil {
+					t.Fatalf("record lost: %+v %v", saved, e)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(outcome.Warnings) == 0 || !strings.Contains(strings.Join(outcome.Warnings, " "), "s3://"+f.bucket+"/") {
+					t.Fatalf("warnings: %v", outcome.Warnings)
+				}
+			}
+		})
 	}
 }
