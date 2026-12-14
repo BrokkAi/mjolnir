@@ -109,8 +109,6 @@ type dashboardIoUpdateWorkspaceClosed struct {
 	err error
 }
 
-type dashboardIoUpdateWorkspaceCloseCancelled struct{ err error }
-
 // dashboardIoUpdateWorkspaceManagement is a workspace manager snapshot
 // loaded away from the event loop. The selection hint is set only by a
 // successful create; the dashboard must still verify the modal generation
@@ -728,7 +726,6 @@ func (dashboardIoUpdateProfileHydration) isDashboardIoUpdate()              {}
 func (dashboardIoUpdateSessionUsageFinished) isDashboardIoUpdate()          {}
 func (dashboardIoUpdateRepositoryRemotesRepaired) isDashboardIoUpdate()     {}
 func (dashboardIoUpdateWorkspaceClosed) isDashboardIoUpdate()               {}
-func (dashboardIoUpdateWorkspaceCloseCancelled) isDashboardIoUpdate()       {}
 func (dashboardIoUpdateWorkspaceManagement) isDashboardIoUpdate()           {}
 func (dashboardIoUpdateWorkspacePaneSizes) isDashboardIoUpdate()            {}
 func (dashboardIoUpdateWorkspaceLayouts) isDashboardIoUpdate()              {}
@@ -1160,9 +1157,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateWorkspaceClosed:
 		generation := update.generation
-		if finished, ok := c.dashboard.WorkspaceCloseFinished(update.workspaceID); ok {
-			generation = finished
-		}
 		deleted := update.err == nil
 		management := dashboardIoUpdateWorkspaceManagement{generation: generation, err: update.err}
 		if deleted {
@@ -1176,12 +1170,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.applyDashboardIoUpdate(management)
 		if deleted {
 			c.dashboard.SetNotice(l10n.T("Workspace deleted."))
-		}
-	case dashboardIoUpdateWorkspaceCloseCancelled:
-		if update.err == nil {
-			c.dashboard.SetNotice(l10n.T("Workspace deletion cancellation requested; completed suspensions cannot be undone."))
-		} else {
-			c.dashboard.SetNotice(l10n.F("Could not cancel workspace close: %s", update.err.Error()))
 		}
 	case dashboardIoUpdateWorkspaceManagement:
 		if update.err != nil {

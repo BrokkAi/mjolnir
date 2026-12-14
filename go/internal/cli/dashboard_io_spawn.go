@@ -560,25 +560,6 @@ func spawnWorkspaceRename(
 	)
 }
 
-func spawnWorkspaceCloseCancel(workspaceID string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnBackgroundAsync(
-		"cancel workspace close",
-		updates,
-		saveAckTimeout,
-		func(ctx context.Context) (struct{}, error) {
-			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (struct{}, error) {
-				return unit(api.CancelWorkspaceClose(ctx, workspaceID))
-			})
-		},
-		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateWorkspaceCloseCancelled{err: err}
-		},
-	)
-}
-
-// spawnWorkspaceClose: the daemon owns stopping. Detaching the UI must not
-// wait for checkpoints, and ordinary save acknowledgement deadlines are too
-// short for them.
 func spawnWorkspaceClose(generation uint64, workspaceID string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnDashboardTask(func(ctx context.Context) {
 		closingWorkspaceID := workspaceID

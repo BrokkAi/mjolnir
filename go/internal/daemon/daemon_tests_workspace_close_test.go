@@ -6,18 +6,13 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"os"
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -84,12 +79,6 @@ func TestWorkspaceCloseRetainsHistoryDiscardsDraftsAndRefusesResumeRaces(t *test
 	}
 	if len(drafts) != 1 {
 		t.Fatalf("drafts = %d, want 1", len(drafts))
-	}
-	closes := state.workspaceCloses.Lock()
-	closing := len(*closes)
-	state.workspaceCloses.Unlock()
-	if closing != 0 {
-		t.Fatal("failed close is retryable")
 	}
 	resume.RUnlock()
 	// An unrelated workspace's resume must not prevent this close.
@@ -221,323 +210,30 @@ func TestWorkspaceFeedTracksNamesAndADelayedRefreshCannotRestoreADeletedTab(t *t
 	}
 }
 
-func TestWorkspaceCloseCancellationMarksOnlyTheRequestedOperation(t *testing.T) {
-	state := testRuntimeState(t)
-	first := new(atomic.Bool)
-	second := new(atomic.Bool)
-	closes := state.workspaceCloses.Lock()
-	(*closes)["first"] = first
-	(*closes)["second"] = second
-	state.workspaceCloses.Unlock()
-	if err := state.cancelWorkspaceClose("first"); err != nil {
-		t.Fatal(err)
-	}
-	if !first.Load() {
-		t.Fatal("the requested close was not marked")
-	}
-	if second.Load() {
-		t.Fatal("another close was marked")
-	}
-	if state.cancelWorkspaceClose("missing") == nil {
-		t.Fatal("cancelling a close that is not running must fail")
-	}
-}
-
-// testBarrier is tokio's `Barrier`, for one round: the wait of each of its
-// parties ends once all of them have waited.
-type testBarrier struct {
-	mu        sync.Mutex
-	remaining int
-	released  chan struct{}
-}
-
-func newTestBarrier(parties int) *testBarrier {
-	return &testBarrier{remaining: parties, released: make(chan struct{})}
-}
-
-func (b *testBarrier) wait(ctx context.Context) error {
-	b.mu.Lock()
-	b.remaining--
-	if b.remaining == 0 {
-		close(b.released)
-	}
-	b.mu.Unlock()
-	select {
-	case <-b.released:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func TestWorkspaceCloseStopsIndependentSessionsConcurrentlyAndRetriesAfterANewCreate(t *testing.T) {
-	if !workspaceCloseChild(t, "MJ_TEST_WORKSPACE_CLOSE_CONCURRENCY_CHILD") {
+func TestWorkspaceDeleteAPIRefusesOpenSession(t *testing.T) {
+	if !workspaceCloseChild(t, "MJ_TEST_WORKSPACE_REFUSAL_CHILD") {
 		return
 	}
 	installIsolatedWriter(t)
-	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
-	defer cancel()
-	workspace, err := store.CreateWorkspace("Concurrent close")
+	workspace, err := store.CreateWorkspace("Keep me")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"close-first", "close-second"} {
-		session := runtimeTestSession(id, workspace.ID, core.SessionStateProvisioning)
-		if err := store.SaveSession(&session); err != nil {
-			t.Fatal(err)
-		}
+	session := runtimeTestSession("open-session", workspace.ID, core.SessionStateRunning)
+	session.Title = "Important work"
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
 	}
-	owner := uint32(42)
-	seedLegacyDetachedDraft(t, workspace.ID, nil, "terminal", &owner, "do not discard on failure")
 	state := testRuntimeStateLoadingTheStore(t)
-	barrier := newTestBarrier(3)
-	finish := make(chan struct{}, 2)
-	started := make(chan struct{}, 2)
-	for _, id := range []string{"close-first", "close-second"} {
-		// A close supersedes automatic work; it waits for a person's own.
-		result, err := state.startAutomaticLifecycle(ctx, id, lifecycleKindCreate,
-			func(ctx context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-				started <- struct{}{}
-				for !control.Cancelled.Load() {
-					select {
-					case <-time.After(5 * time.Millisecond):
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					}
-				}
-				if err := barrier.wait(ctx); err != nil {
-					return nil, err
-				}
-				select {
-				case <-finish:
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-				return daemonLifecycleResultDone{}, nil
-			})
-		if err != nil {
-			t.Fatal(err)
-		}
-		result.Close()
-	}
-	// A close that comes before an automatic create is admitted cancels it
-	// without running it, and then it never reaches the barrier: both must be
-	// running first.
-	for range 2 {
-		select {
-		case <-started:
-		case <-ctx.Done():
-			t.Fatalf("both automatic creates must start before the close: %v", ctx.Err())
-		}
-	}
-	closing := core.Spawn(func() error { return state.CloseWorkspace(ctx, workspace.ID) })
-	barrierCtx, cancelBarrier := context.WithTimeout(ctx, 5*time.Second)
-	defer cancelBarrier()
-	if err := barrier.wait(barrierCtx); err != nil {
-		t.Fatalf("both independent closes must run concurrently: %v", err)
-	}
-	// The user starts another session while the originally confirmed sessions stop.
-	late := runtimeTestSession("close-late", workspace.ID, core.SessionStateProvisioning)
-	if err := store.SaveSession(&late); err != nil {
-		t.Fatal(err)
-	}
-	finish <- struct{}{}
-	finish <- struct{}{}
-	joinCtx, cancelJoin := context.WithTimeout(ctx, 10*time.Second)
-	defer cancelJoin()
-	closeErr, err := closing.Join(joinCtx)
-	if err != nil {
-		t.Fatalf("the close did not end: %v", err)
-	}
-	if closeErr == nil || !strings.Contains(errorChainText(closeErr), "active sessions remain") {
-		t.Fatalf("the close with a late session = %v", closeErr)
-	}
-	drafts, err := store.ListDetachedDrafts(workspace.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(drafts) != 1 {
-		t.Fatalf("drafts = %d, want 1", len(drafts))
-	}
-	stored, err := store.LoadState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stateOf := func(id string) core.SessionState {
-		t.Helper()
-		record := stored.Sessions.GetShared(id)
-		if record == nil {
-			t.Fatalf("session %s is not stored", id)
-		}
-		return record.State
-	}
-	for _, id := range []string{"close-first", "close-second"} {
-		if got := stateOf(id); got != core.SessionStateStopped {
-			t.Fatalf("%s state = %v, want stopped", id, got)
-		}
-	}
-	if got := stateOf("close-late"); got != core.SessionStateProvisioning {
-		t.Fatalf("close-late state = %v, want provisioning", got)
-	}
-	if err := state.CloseWorkspace(ctx, workspace.ID); err != nil {
-		t.Fatal(err)
-	}
-	stored, err = store.LoadState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"close-first", "close-second", "close-late"} {
-		if got := stateOf(id); got != core.SessionStateStopped {
-			t.Fatalf("%s state = %v, want stopped", id, got)
-		}
-	}
-	drafts, err = store.ListDetachedDrafts(workspace.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(drafts) != 0 {
-		t.Fatalf("drafts = %d, want none", len(drafts))
-	}
-}
-
-// dropStartedLifecycle is Rust's `drop(started)`: it gives every handle of a
-// started lifecycle back.
-func dropStartedLifecycle(started startedLifecycle) {
-	started.dropDestroyAdmission()
-	started.acceptance.Close()
-	started.result.Close()
-}
-
-// #1218's workspace close: the person cancels while one session's stop is
-// past its commit and another's is not. The first finishes, the second
-// stops, and neither is reported as a failure to retry; the answer is the
-// cancellation, and the workspace and its drafts stay.
-func TestACancelledWorkspaceCloseLetsCommittedStopsFinishAndReportsTheCancel(t *testing.T) {
-	if !workspaceCloseChild(t, "MJ_TEST_CANCELLED_WORKSPACE_CLOSE_CHILD") {
-		return
-	}
-	installIsolatedWriter(t)
-	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
-	defer cancel()
-	workspace, err := store.CreateWorkspace("Cancelled close")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"past-commit", "before-commit"} {
-		session := runtimeTestSession(id, workspace.ID, core.SessionStateRunning)
-		if err := store.SaveSession(&session); err != nil {
-			t.Fatal(err)
-		}
-	}
-	owner := uint32(7)
-	seedLegacyDetachedDraft(t, workspace.ID, nil, "terminal", &owner, "keep me")
-	state := testRuntimeStateLoadingTheStore(t)
-	// Each stop stands in for a close the workspace close joins: one already
-	// committed and still removing its target, one still checkpointing.
-	committed := NewLifecycleControl()
-	finishTeardown := async.NewNotify()
-	key, err := core.SerdeJSON(core.SuspendConsent{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	committedAcceptance, committedWatch := async.NewWatch(&async.Result[struct{}]{})
-	started, err := state.admitPreparedLifecycle(ctx, "past-commit", lifecycleKindSuspend,
-		lifecycleStartRequest(string(key), nil, &committed), committedWatch,
-		func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-			if err := finishTeardown.Notified(ctx); err != nil {
-				return nil, err
-			}
-			return daemonLifecycleResultDone{}, nil
-		})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dropStartedLifecycle(started)
-	committedBaseline := committedAcceptance.ReceiverCount()
-	if !committed.GrantCommit() {
-		t.Fatal("the stop before the cancel was not granted its commit")
-	}
-	cancellableAcceptance, cancellableWatch := async.NewWatch(&async.Result[struct{}]{})
-	started, err = state.admitPreparedLifecycle(ctx, "before-commit", lifecycleKindSuspend,
-		lifecycleStartRequest(string(key), nil, nil), cancellableWatch,
-		func(ctx context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-			for !control.Cancelled.Load() {
-				select {
-				case <-time.After(5 * time.Millisecond):
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-			}
-			return nil, errors.New("operation cancelled before the session began to stop")
-		})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dropStartedLifecycle(started)
-	cancellableBaseline := cancellableAcceptance.ReceiverCount()
 	api := startTestHTTPAPI(t, state)
-	closing := core.Spawn(func() error { return api.HTTP.CloseWorkspace(ctx, workspace.ID) })
-	// A fresh stop already sets its close marker. Only an additional acceptance
-	// receiver proves that the workspace close has joined that existing stop.
-	joinDeadline := time.Now().Add(5 * time.Second)
-	for committedAcceptance.ReceiverCount() <= committedBaseline ||
-		cancellableAcceptance.ReceiverCount() <= cancellableBaseline {
-		select {
-		case <-closing.Done():
-			early, _ := closing.Join(ctx)
-			t.Fatalf("workspace close completed before joining both stops: %v", early)
-		default:
-		}
-		if time.Now().After(joinDeadline) {
-			t.Fatal("the workspace close never joined both stops")
-		}
-		time.Sleep(5 * time.Millisecond)
+	defer api.Stop(t)
+	err = api.HTTP.CloseWorkspace(t.Context(), workspace.ID)
+	requireHTTPStatus(t, err, 409)
+	if !strings.Contains(err.Error(), "Important work") || !strings.Contains(err.Error(), "Suspend or close") {
+		t.Fatalf("refusal = %v", err)
 	}
-	for _, blocker := range core.UpgradeBlockers() {
-		if blocker.Label == "workspace close" {
-			t.Fatal("workspace close must release its handoff admission once member suspensions are dispatched")
-		}
+	current, err := store.LoadSessionRecord(session.ID)
+	if err != nil || current == nil || current.State != core.SessionStateRunning {
+		t.Fatalf("session = %+v, %v", current, err)
 	}
-	if err := api.HTTP.CancelWorkspaceClose(ctx, workspace.ID); err != nil {
-		t.Fatal(err)
-	}
-	pollDaemonTest(t, 5*time.Second, "the stop before its commit to be cancelled", func() bool {
-		return !withOwner(state, func(owner *runtimeStateOwner) bool {
-			active, ok := owner.lifecycle["before-commit"]
-			return ok && active.isRunning()
-		})
-	})
-	if committed.Cancelled.Load() {
-		t.Fatal("the committed stop must not be cancelled")
-	}
-	finishTeardown.NotifyOne()
-	joinCtx, cancelJoin := context.WithTimeout(ctx, 10*time.Second)
-	defer cancelJoin()
-	closeErr, err := closing.Join(joinCtx)
-	if err != nil {
-		t.Fatalf("the close did not end: %v", err)
-	}
-	var failure *client.HttpApiError
-	if !errors.As(closeErr, &failure) {
-		t.Fatalf("the cancelled close answers with an HTTP API error, got %v", closeErr)
-	}
-	const want = "Workspace deletion cancelled; workspace and drafts retained. Completed suspensions were not undone."
-	if failure.Message != want {
-		t.Fatalf("message = %q, want %q", failure.Message, want)
-	}
-	workspaces, err := store.ListWorkspaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(workspaces, func(retained core.WorkspaceRecord) bool { return retained.ID == workspace.ID }) {
-		t.Fatal("the cancelled close deleted the workspace")
-	}
-	drafts, err := store.ListDetachedDrafts(workspace.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(drafts) != 1 {
-		t.Fatalf("drafts = %d, want 1", len(drafts))
-	}
-	api.Stop(t)
 }

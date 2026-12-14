@@ -10,7 +10,6 @@ package tui
 import (
 	"cmp"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -166,8 +165,6 @@ const (
 	WorkspaceControlSave
 	WorkspaceControlDelete
 	WorkspaceControlConfirmClose
-	WorkspaceControlCancelClose
-	WorkspaceControlContinueWorking
 	WorkspaceControlDrafts
 	WorkspaceControlName
 	WorkspaceControlCreate
@@ -232,15 +229,16 @@ type WorkspaceManager struct {
 	// openedByShortcut says the Rename or Close view was opened by its
 	// shortcut from the dashboard, not from the list, so leaving it returns
 	// to the dashboard.
-	openedByShortcut  bool
-	closingWorkspaces map[string]struct{}
-	name              chat.TextInput
-	form              chat.Dialog[WorkspaceControl]
-	loading           bool
+	openedByShortcut bool
+	name             chat.TextInput
+	form             chat.Dialog[WorkspaceControl]
+	loading          bool
 	// busy is the mutation in flight; nil when there is none.
-	busy    *WorkspaceMutation
-	error   *string
-	success *string
+	busy           *WorkspaceMutation
+	error          *string
+	errorScroll    int
+	errorMaxScroll int
+	success        *string
 }
 
 // pendingWorkspaceCommand is Rust's `(workspace_id, close)` pair.
@@ -284,7 +282,6 @@ func workspaceManagerLoading(generation uint64, activeWorkspaceID *string) Works
 		generation:        generation,
 		activeWorkspaceID: activeWorkspaceID,
 		view:              WorkspaceManagerViewList{},
-		closingWorkspaces: map[string]struct{}{},
 		name:              chat.NewTextInput(),
 		form:              managerForm(),
 		loading:           true,
@@ -354,14 +351,6 @@ func (m *WorkspaceManager) openSelectedCommand(close bool) {
 	} else {
 		m.view = WorkspaceManagerViewRename{WorkspaceID: entry.Workspace.ID}
 	}
-	if close {
-		if id, ok := m.viewWorkspaceID(); ok {
-			if _, closing := m.closingWorkspaces[id]; closing {
-				busy := WorkspaceMutationClose
-				m.busy = &busy
-			}
-		}
-	}
 	m.error = nil
 	m.success = nil
 	if close {
@@ -375,6 +364,7 @@ func (m *WorkspaceManager) setError(message string) {
 	m.loading = false
 	m.busy = nil
 	m.error = &message
+	m.errorScroll = 0
 	m.success = nil
 }
 
@@ -441,12 +431,6 @@ func (m *WorkspaceManager) actions() []chat.ButtonSpec[WorkspaceControl] {
 			button(WorkspaceControlSave, l10n.T("Save"), ready),
 		}
 	case WorkspaceManagerViewClose:
-		if m.busy != nil && *m.busy == WorkspaceMutationClose {
-			return []chat.ButtonSpec[WorkspaceControl]{
-				button(WorkspaceControlContinueWorking, l10n.T("Continue working"), true),
-				button(WorkspaceControlCancelClose, l10n.T("Cancel deletion"), true),
-			}
-		}
 		return []chat.ButtonSpec[WorkspaceControl]{
 			button(WorkspaceControlCancel, l10n.T("Cancel"), dismiss),
 			button(WorkspaceControlConfirmClose, l10n.T("Delete workspace"), ready),
@@ -543,7 +527,6 @@ func (m *WorkspaceManager) Clone() WorkspaceManager {
 		pending := *m.pendingCommand
 		clone.pendingCommand = &pending
 	}
-	clone.closingWorkspaces = maps.Clone(m.closingWorkspaces)
 	clone.form = m.form.Clone()
 	if m.busy != nil {
 		busy := *m.busy
@@ -564,10 +547,10 @@ func (m *WorkspaceManager) Equal(other *WorkspaceManager) bool {
 		slices.EqualFunc(m.entries, other.entries, func(a, b WorkspaceManagementEntry) bool { return a.Equal(&b) }) &&
 		m.selected == other.selected &&
 		m.selectedDraft == other.selectedDraft &&
+		m.errorScroll == other.errorScroll && m.errorMaxScroll == other.errorMaxScroll &&
 		m.view == other.view &&
 		samePending &&
 		m.openedByShortcut == other.openedByShortcut &&
-		maps.Equal(m.closingWorkspaces, other.closingWorkspaces) &&
 		m.name.Equal(&other.name) &&
 		m.form.Equal(&other.form) &&
 		m.loading == other.loading &&
@@ -766,10 +749,6 @@ func (d *DashboardState) BeginWorkspaceManager() DashboardAction {
 	d.workspaceManagementGeneration++
 	generation := d.workspaceManagementGeneration
 	manager := workspaceManagerLoading(generation, workspacesCloneString(*d.activeWorkspaceID.Get()))
-	manager.closingWorkspaces = maps.Clone(d.closingWorkspaces)
-	if manager.closingWorkspaces == nil {
-		manager.closingWorkspaces = map[string]struct{}{}
-	}
 	d.mode = ModeWorkspaceManager{&manager}
 	return DashboardActionLoadWorkspaceManagement{Generation: generation}
 }
@@ -790,22 +769,6 @@ func (d *DashboardState) WorkspaceEntriesWithout(workspaceID string) []Workspace
 		}
 	}
 	return entries
-}
-
-// WorkspaceCloseFinished clears operation state even when its original
-// dialog has been dismissed. It returns the generation of a reopened
-// progress dialog that owns this operation's result too.
-func (d *DashboardState) WorkspaceCloseFinished(workspaceID string) (uint64, bool) {
-	delete(d.closingWorkspaces, workspaceID)
-	if manager := workspaceManagerInMode(&d.mode); manager != nil {
-		delete(manager.closingWorkspaces, workspaceID)
-		viewed, ok := manager.viewWorkspaceID()
-		if manager.busy != nil && *manager.busy == WorkspaceMutationClose && ok && viewed == workspaceID {
-			// A reopened progress dialog owns this operation's result too.
-			return manager.generation, true
-		}
-	}
-	return 0, false
 }
 
 // WorkspaceManagementIsCurrent reports whether a background workspace query
@@ -986,13 +949,36 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 	if manager == nil {
 		return DashboardActionNone{}
 	}
+	if _, closeView := manager.view.(WorkspaceManagerViewClose); closeView && manager.error != nil {
+		if key, ok := event.(tea.KeyPressMsg); ok {
+			switch chat.KeyPressCode(key) {
+			case tea.KeyDown:
+				manager.errorScroll = min(manager.errorScroll+1, manager.errorMaxScroll)
+			case tea.KeyUp:
+				manager.errorScroll = max(manager.errorScroll-1, 0)
+			case tea.KeyPgDown:
+				manager.errorScroll = min(manager.errorScroll+5, manager.errorMaxScroll)
+			case tea.KeyPgUp:
+				manager.errorScroll = max(manager.errorScroll-5, 0)
+			case tea.KeyHome:
+				manager.errorScroll = 0
+			case tea.KeyEnd:
+				manager.errorScroll = manager.errorMaxScroll
+			default:
+				goto handleForm
+			}
+			d.lastEventConsumed = true
+			return DashboardActionNone{}
+		}
+	}
+handleForm:
 	result := manager.form.Handle(event)
 	d.lastEventConsumed = result.Consumed
 	switch interaction := result.Action.(type) {
 	case chat.InteractionCancel[WorkspaceControl]:
 		if manager.busy != nil && *manager.busy == WorkspaceMutationClose {
 			d.CancelModal()
-			d.SetNotice(l10n.T("Deleting workspace in the background; reopen Delete workspace to cancel."))
+			d.SetNotice(l10n.T("Deleting workspace in the background."))
 			break
 		}
 		if manager.busy != nil && *manager.busy == WorkspaceMutationRecover {
@@ -1052,13 +1038,6 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 			manager.form.Focus(WorkspaceControlName)
 		case control == WorkspaceControlRename && manager.canMutate():
 			manager.openSelectedCommand(false)
-		case control == WorkspaceControlContinueWorking:
-			d.CancelModal()
-			d.SetNotice(l10n.T("Deleting workspace in the background; reopen Delete workspace to cancel."))
-		case control == WorkspaceControlCancelClose:
-			if view, ok := manager.view.(WorkspaceManagerViewClose); ok {
-				return DashboardActionCancelWorkspaceClose{WorkspaceID: view.WorkspaceID}
-			}
 		case control == WorkspaceControlConfirmClose:
 			return d.workspaceManagerMutation(WorkspaceMutationClose)
 		case control == WorkspaceControlDelete && manager.canMutate():
@@ -1146,14 +1125,6 @@ func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) Da
 		if !ok {
 			return DashboardActionNone{}
 		}
-		if d.closingWorkspaces == nil {
-			d.closingWorkspaces = map[string]struct{}{}
-		}
-		d.closingWorkspaces[view.WorkspaceID] = struct{}{}
-		if manager.closingWorkspaces == nil {
-			manager.closingWorkspaces = map[string]struct{}{}
-		}
-		manager.closingWorkspaces[view.WorkspaceID] = struct{}{}
 		action = DashboardActionCloseWorkspace{Generation: generation, WorkspaceID: view.WorkspaceID}
 	case WorkspaceMutationRecover:
 		entry := manager.viewedEntry()
@@ -1625,7 +1596,11 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	case dialog.loading:
 		message = l10n.T("Loading details") + chat.ThemeGlyphs().Ellipsis
 	case dialog.error != nil:
-		message = *dialog.error
+		if _, closeView := dialog.view.(WorkspaceManagerViewClose); closeView {
+			message = l10n.T("PgUp/PgDn scroll the full details. Esc dismisses.")
+		} else {
+			message = *dialog.error
+		}
 	case dialog.success != nil:
 		message = *dialog.success
 	default:
@@ -1644,7 +1619,7 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 			}
 		case WorkspaceManagerViewClose:
 			if busyIs(WorkspaceMutationClose) {
-				message = l10n.T("Suspending sessions · Esc returns to the dashboard")
+				message = l10n.T("Deleting workspace · Esc returns to the dashboard")
 			} else {
 				message = l10n.T("Confirm deleting the workspace · Esc cancels")
 			}
@@ -1680,19 +1655,21 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	case WorkspaceManagerViewRename:
 		renderManagerNameView(frame, columns, dialog, form, l10n.T("Workspace name:"))
 	case WorkspaceManagerViewClose:
-		suspend := l10n.Count(view.SessionCount,
-			"Suspend %d session and stop their sub-agents.",
-			"Suspend %d sessions and stop their sub-agents.",
-			view.SessionCount)
 		discard := l10n.Count(view.DraftCount,
 			"Discard %d saved draft and any unsent composer text.",
 			"Discard %d saved drafts and any unsent composer text.",
 			view.DraftCount)
 		text := l10n.F(
-			"Delete %s?\n\n%s\nResumable histories are preserved.\n%s\nRemove this workspace after all sessions are suspended.",
-			core.RustDebugString(view.WorkspaceName), suspend, discard,
+			"Delete %s?\n\nSuspend or close open sessions first.\nResumable histories are preserved.\n%s",
+			core.RustDebugString(view.WorkspaceName), discard,
 		)
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(text)).WithWrap(chat.Wrap{Trim: false}), columns.Body)
+		if dialog.error != nil {
+			text = *dialog.error
+		}
+		paragraph := chat.NewParagraph(chat.RawText(text)).WithWrap(chat.Wrap{Trim: false})
+		dialog.errorMaxScroll = max(paragraph.LineCount(max(columns.Body.Dx(), 1))-columns.Body.Dy(), 0)
+		dialog.errorScroll = min(dialog.errorScroll, dialog.errorMaxScroll)
+		frame.RenderWidget(paragraph.WithScroll(dialog.errorScroll, 0), columns.Body)
 		form.RenderActionsStacked(frame, columns.Actions, dialog.actions(), chat.ColumnAlignRight)
 	default:
 		renderManagerDrafts(frame, columns, dialog, form)

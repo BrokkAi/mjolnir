@@ -3821,6 +3821,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "A session resume is in progress. Wait for it to finish, then delete the workspace.": {
+      "in": [
+        "internal/daemon/daemon_close_workspace.go"
+      ]
+    },
     "A startup file may be waiting for input, exiting early, or taking longer than the probe allows. Fix that file, then rerun `mj doctor`; an explicit [profiles.<id>.environment] PATH cannot be used until the probe succeeds.": {
       "in": [
         "internal/setup/doctor.go"
@@ -4977,11 +4982,6 @@
         "internal/cli/root.go"
       ]
     },
-    "Cancel deletion": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ]
-    },
     "Cancel import": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -5841,11 +5841,6 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Confirm suspending workspace sessions, preserving history, and discarding drafts.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -6052,11 +6047,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Continue working": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ]
-    },
     "Continue? [y/N] ": {
       "in": [
         "internal/cli/main.go"
@@ -6185,11 +6175,6 @@
       ]
     },
     "Could not cancel the Move for %s: %s": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
-    "Could not cancel workspace close: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -7131,9 +7116,14 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Delete %s?\n\n%s\nResumable histories are preserved.\n%s\nRemove this workspace after all sessions are suspended.": {
+    "Delete %s?\n\nSuspend or close open sessions first.\nResumable histories are preserved.\n%s": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Delete a workspace after its sessions are suspended or closed, preserving history and discarding drafts.": {
+      "in": [
+        "internal/tui/actions.go"
       ]
     },
     "Delete session in the command palette removes it for good.": {
@@ -7156,7 +7146,12 @@
         "internal/tui/workspaces.go"
       ]
     },
-    "Deleting workspace in the background; reopen Delete workspace to cancel.": {
+    "Deleting workspace in the background.": {
+      "in": [
+        "internal/tui/workspaces.go"
+      ]
+    },
+    "Deleting workspace · Esc returns to the dashboard": {
       "in": [
         "internal/tui/workspaces.go"
       ]
@@ -16098,12 +16093,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Suspend %d session and stop their sub-agents.": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ],
-      "other": "Suspend %d sessions and stop their sub-agents."
-    },
     "Suspend (history only)…": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -16217,11 +16206,6 @@
     "Suspending ends that turn, saves a recovery copy, and frees the target.": {
       "in": [
         "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Suspending sessions · Esc returns to the dashboard": {
-      "in": [
-        "internal/tui/workspaces.go"
       ]
     },
     "Suspending…": {
@@ -17648,6 +17632,11 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "This workspace still has open sessions:\n%s\nSuspend or close them first, then delete the workspace.": {
+      "in": [
+        "internal/daemon/daemon_close_workspace.go"
+      ]
+    },
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": {
       "in": [
         "internal/cli/dashboard_workspace_settings.go"
@@ -18559,11 +18548,6 @@
       ]
     },
     "Workspace deleted.": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
-    "Workspace deletion cancellation requested; completed suspensions cannot be undone.": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -25622,11 +25606,6 @@
     "workspace %s  %s": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "workspace close cancellation is unavailable": {
-      "in": [
-        "internal/server/server_api_subagent_backend.go"
       ]
     },
     "workspace close is unavailable": {
