@@ -1426,6 +1426,44 @@ describe('Decisions tab', () => {
     } finally { restore(); }
   });
 
+  it('cancels a pending decision target when the user interacts with controls outside main', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW - 1_000)]);
+      useSessionStore.setState({ decisionCardsCursor: { incarnation: 'inc', sequence: 1 } });
+      useUiStore.setState({ priorityTab: 'decisions', pendingDecisionId: 'd3' });
+      render(
+        <div>
+          <aside>
+            <input aria-label="Sidebar filter" />
+          </aside>
+          <main>
+            <NotificationsView />
+          </main>
+        </div>,
+      );
+      const filter = screen.getByLabelText('Sidebar filter');
+      filter.focus();
+      fireEvent.keyDown(filter, { key: 'a' });
+      expect(useUiStore.getState().pendingDecisionId).toBeNull();
+
+      // Re-arm and verify clicking outside main also cancels without stealing focus on late arrival.
+      act(() => {
+        useUiStore.setState({ pendingDecisionId: 'd3' });
+      });
+      fireEvent.pointerDown(filter);
+      expect(useUiStore.getState().pendingDecisionId).toBeNull();
+
+      act(() => {
+        useSessionStore.setState({
+          decisionCards: [decision('d1', 's1', NOW - 1_000), decision('d3', 's1', NOW - 3_000)],
+          decisionCardsCursor: { incarnation: 'inc', sequence: 2 },
+        });
+      });
+      expect(document.activeElement).toBe(filter);
+    } finally { restore(); }
+  });
+
   it('preserves topmost-visible recovery when the active card resolves while a pending target is absent', () => {
     const restore = fakeLayout({ stack: true });
     try {

@@ -233,38 +233,25 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     if (next && next !== activeIdRef.current) setActive(next);
   }, [tab, orderedDecisionKey, pendingDecisionId, setActive, scrollToDecision, setPendingDecisionId]);
 
-  // Manual scroll or pointer input cancels a pending jump so a late card never
-  // hijacks the person's place; programmatic scroll restoration is ignored.
+  // Explicit user input anywhere in the window cancels a pending jump so a
+  // late card never hijacks scroll or focus (including in surrounding shell
+  // controls); programmatic scroll restoration is ignored.
   useEffect(() => {
     if (tab !== 'decisions' || !pendingDecisionId) return;
-    const main = rootRef.current?.closest('main');
-    if (!main) return;
     const cancel = () => setPendingDecisionId(null);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.altKey || event.ctrlKey || event.metaKey) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
-      if (
-        event.key === 'PageDown' ||
-        event.key === 'PageUp' ||
-        event.key === 'Home' ||
-        event.key === 'End' ||
-        event.key === 'ArrowDown' ||
-        event.key === 'ArrowUp' ||
-        event.key === ' '
-      ) {
-        cancel();
-      }
+      if (event.key === 'Shift' || event.key === 'Control' || event.key === 'Alt' || event.key === 'Meta') return;
+      cancel();
     };
-    main.addEventListener('wheel', cancel, { passive: true });
-    main.addEventListener('pointerdown', cancel, { passive: true });
-    main.addEventListener('touchstart', cancel, { passive: true });
-    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('wheel', cancel, { capture: true, passive: true });
+    window.addEventListener('pointerdown', cancel, { capture: true, passive: true });
+    window.addEventListener('touchstart', cancel, { capture: true, passive: true });
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      main.removeEventListener('wheel', cancel);
-      main.removeEventListener('pointerdown', cancel);
-      main.removeEventListener('touchstart', cancel);
-      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('wheel', cancel, true);
+      window.removeEventListener('pointerdown', cancel, true);
+      window.removeEventListener('touchstart', cancel, true);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [tab, pendingDecisionId, setPendingDecisionId]);
 
