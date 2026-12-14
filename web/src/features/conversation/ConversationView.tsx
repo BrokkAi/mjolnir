@@ -240,7 +240,7 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
           <Composer session={detail} onFollowBottom={scroll.follow} />
         </>
       ) : (
-        <div className="shrink-0 border-t border-line bg-surface px-3 pt-3 pb-keyboard pb-safe">
+        <div className="shrink-0 border-t border-line bg-surface px-3 pt-3 pb-keyboard">
           <p className="mx-auto w-full max-w-3xl text-center text-[11.5px] text-muted">
             {session && isHistoryOnly(session)
               ? t('This session has stopped. Its stored history is shown read-only.')
