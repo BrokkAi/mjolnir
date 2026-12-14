@@ -194,6 +194,15 @@ func TestGoldenWorkspaceManagerDrafts(t *testing.T) {
 	dashboard.workspaceManagerMutation(WorkspaceMutationClose)
 	dashboard.FinishWorkspaceManagement(deleteGeneration, nil, fmt.Errorf("This workspace still has open sessions:\nExample session\nSuspend or close them first, then delete the workspace."), false)
 	workspacesAppendState(&output, "delete workspace refusal", drawn(dashboard, 110, 32))
+	var namesList []string
+	for i := 1; i <= 30; i++ {
+		namesList = append(namesList, fmt.Sprintf("Session %02d", i))
+	}
+	manager := workspacesManagerOf(t, dashboard)
+	manager.setError("This workspace still has open sessions:\n" + strings.Join(namesList, "\n") + "\nSuspend or close them first, then delete the workspace.")
+	workspacesAppendState(&output, "long refusal at the start", drawn(dashboard, 110, 32))
+	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnd})
+	workspacesAppendState(&output, "long refusal at the end", drawn(dashboard, 110, 32))
 
 	dashboard.mode = ModeDashboard{}
 	names := map[string]string{}
