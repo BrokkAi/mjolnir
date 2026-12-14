@@ -3,6 +3,7 @@
 package workerstaging
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -493,7 +494,7 @@ func captureWorkerBinarySources() (*WorkerBinarySourceSnapshot, error) {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
 	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
-	shared, err := pinnedCacheUseShared(cacheRoot)
+	shared, err := pinnedCacheUseShared(context.Background(), cacheRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -532,16 +533,34 @@ func openPinnedCacheLock(cacheRoot string) (*os.File, error) {
 	return file, nil
 }
 
-func pinnedCacheUseShared(cacheRoot string) (*pinnedCacheUse, error) {
+func pinnedCacheUseShared(ctx context.Context, cacheRoot string) (*pinnedCacheUse, error) {
 	file, err := openPinnedCacheLock(cacheRoot)
 	if err != nil {
 		return nil, err
 	}
-	if err := lockSharedBlocking(file); err != nil {
-		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
-		return nil, fmt.Errorf("lock the pinned worker cache for use: %w", rustIOError(err))
+	for {
+		if err := ctx.Err(); err != nil {
+			file.Close() //nolint:errcheck // no lock was acquired
+			return nil, err
+		}
+		locked, err := core.TryLockFile(file, true)
+		if err != nil {
+			file.Close() //nolint:errcheck // no lock was acquired
+			return nil, fmt.Errorf("lock the pinned worker cache for use: %w", rustIOError(err))
+		}
+		if locked {
+			return &pinnedCacheUse{lock: core.NewFileLock(file), file: file}, nil
+		}
+		// Match the backoff used by core's cancellable file lock.
+		timer := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			file.Close() //nolint:errcheck // no lock was acquired
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
-	return &pinnedCacheUse{lock: core.NewFileLock(file), file: file}, nil
 }
 
 // pinnedCacheUseExclusive is the exclusive hold, or nil while another process
@@ -1197,7 +1216,7 @@ func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, 
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
 	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
-	shared, err := pinnedCacheUseShared(cacheRoot)
+	shared, err := pinnedCacheUseShared(context.Background(), cacheRoot)
 	if err != nil {
 		return nil, err
 	}

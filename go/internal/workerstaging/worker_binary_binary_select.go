@@ -458,7 +458,7 @@ func downloadWorker(ctx context.Context, url, expectedSHA256, triple string) (st
 	}
 	digest := strings.ToLower(expectedSHA256)
 	directory := core.CurrentDataLayout().PinnedWorkersDir()
-	shared, err := pinnedCacheUseShared(directory)
+	shared, err := pinnedCacheUseShared(ctx, directory)
 	if err != nil {
 		return "", err
 	}

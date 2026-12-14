@@ -10,6 +10,7 @@ package workerstaging
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -220,6 +221,12 @@ func installWindowsWorkerBinaryWithDigest(executor core.CommandExecutor, ssh *co
 	}
 	cleanup := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, []string{"windows-store", "--operation", "cleanup", "--store", store, "--upload", upload}).WithPurpose("remove completed worker upload")
 	if _, err := targets.ExecuteChecked(executor, cleanup); err != nil {
+		if executor.CancellationRequested() {
+			return core.ErrOperationCancelled
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) {
+			return err
+		}
 		slog.Warn("could not remove completed Windows worker upload", "upload", upload, "error", err.Error())
 	}
 	return nil

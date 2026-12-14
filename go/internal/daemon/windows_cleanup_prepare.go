@@ -70,7 +70,7 @@ func prepareWindowsCreateHosts(ctx context.Context, hosts windowsCreateHostInven
 		return err
 	}
 	if executor.CancellationRequested() {
-		return errors.New("operation cancelled while preparing Windows cleanup")
+		return fmt.Errorf("%w while preparing Windows cleanup", core.ErrOperationCancelled)
 	}
 	if hosts.prospective != nil {
 		result, err := core.SpawnBlockingIn(ctx, func() error {
@@ -87,7 +87,7 @@ func prepareWindowsCreateHosts(ctx context.Context, hosts windowsCreateHostInven
 		}
 	}
 	if executor.CancellationRequested() {
-		return errors.New("operation cancelled while preparing Windows launch")
+		return fmt.Errorf("%w while preparing Windows launch", core.ErrOperationCancelled)
 	}
 	return nil
 }
@@ -117,7 +117,7 @@ func prepareRecoveringCreateHosts(ctx context.Context, session *core.SessionReco
 			return hosts, ctx.Err()
 		}
 		if control.executor().CancellationRequested() {
-			return hosts, errors.New("operation cancelled while preparing Windows launch")
+			return hosts, fmt.Errorf("%w while preparing Windows launch", core.ErrOperationCancelled)
 		}
 		current, err := windowsCreateHosts(ctx, sessionID)
 		if err != nil {
@@ -314,23 +314,38 @@ func prepareWindowsCleanupHosts(ctx context.Context, locators []core.TargetsTarg
 
 func prepareWindowsCleanupHostsUsing(ctx context.Context, locators []core.TargetsTargetLocator, executor core.CommandExecutor) error {
 	// Wait for cancellation to terminate and reap the executor’s subprocesses.
-	_, err := core.SpawnBlockingIn(ctx, func() struct{} {
+	result, err := core.SpawnBlockingIn(ctx, func() error {
 		for i := range locators {
 			if err := workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &locators[i]); err != nil {
+				if cancelled := ctx.Err(); cancelled != nil {
+					return cancelled
+				}
+				if executor.CancellationRequested() {
+					return core.ErrOperationCancelled
+				}
+				if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) {
+					return err
+				}
 				// The target-loss and cleanup policies decide what an unreachable host
 				// means. Preparation must not prevent destroying a lost target.
 				slog.Warn("could not prepare Windows cleanup worker", "error", err)
 			}
 			if ctx.Err() != nil || executor.CancellationRequested() {
-				break
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return core.ErrOperationCancelled
 			}
 		}
-		return struct{}{}
+		return nil
 	}).Join(context.WithoutCancel(ctx))
 	if err != nil {
 		return err
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return result
 }
 
 // afterStartupWindowsCleanupRecovery waits without admission and abandons

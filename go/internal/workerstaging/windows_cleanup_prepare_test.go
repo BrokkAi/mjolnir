@@ -1,10 +1,13 @@
 package workerstaging
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +20,51 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+func TestWindowsCleanupUploadCancellationDoesNotWarn(t *testing.T) {
+	const isolated = "MJ_TEST_WINDOWS_UPLOAD_CANCEL_LOG"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key := WorkerBinarySourceKey{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Availability: WorkerBinaryAvailabilityLocal{Path: source}}}})
+	cleaned := false
+	executor := &workerTestExecutor{
+		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			switch command.Purpose {
+			case "detect target platform":
+				return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+			case "verify shared Mjolnir worker":
+				return core.CommandOutput{Status: 1}, nil
+			case "remove completed worker upload":
+				cleaned = true
+				return core.CommandOutput{}, core.ErrOperationCancelled
+			}
+			return core.CommandOutput{}, nil
+		},
+		executeWithStdin: func(_ *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+			_, err := io.Copy(io.Discard, input)
+			return core.CommandOutput{}, err
+		},
+	}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	err := PrepareWindowsCleanupWorker(t.Context(), executor, locator)
+	if !cleaned || !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("upload cleanup: reached=%v err=%v", cleaned, err)
+	}
+	if strings.Contains(logs.String(), "level=WARN") {
+		t.Fatalf("expected cancellation logged a warning: %s", logs.String())
+	}
+}
 
 func TestWindowsCleanupPreparationCancelsColdDownload(t *testing.T) {
 	const isolated = "MJ_TEST_CANCEL_COLD_CLEANUP_DOWNLOAD"
@@ -63,6 +111,60 @@ func TestWindowsCleanupPreparationCancelsColdDownload(t *testing.T) {
 	case <-disconnected:
 	case <-time.After(5 * time.Second):
 		t.Fatal("download connection remained open")
+	}
+}
+
+func TestWindowsCleanupPreparationCancelsPinnedCacheLockWait(t *testing.T) {
+	const isolated = "MJ_TEST_CANCEL_PINNED_CACHE_LOCK_WAIT"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	hold, err := pinnedCacheUseExclusive(core.CurrentDataLayout().PinnedWorkersDir())
+	if err != nil || hold == nil {
+		t.Fatalf("exclusive cache lock: %v", err)
+	}
+	defer hold.drop()
+	var downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { downloads.Add(1) }))
+	defer server.Close()
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(core.WorkerBuildStamp())))
+	key := WorkerBinarySourceKey{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Availability: WorkerBinaryAvailabilityRemote{URL: server.URL, SHA256: digest, Triple: "x86_64-pc-windows-msvc"}}}})
+	verified := make(chan struct{})
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "detect target platform" {
+			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+		}
+		close(verified)
+		return core.CommandOutput{Status: 1}, nil
+	}}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- PrepareWindowsCleanupWorker(ctx, executor, locator) }()
+	select {
+	case <-verified:
+	case <-time.After(10 * time.Second):
+		t.Fatal("host verification did not run")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("preparation did not wait for lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancellation: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled cache lock wait did not stop")
+	}
+	if downloads.Load() != 0 {
+		t.Fatal("download started while the cache was exclusively locked")
 	}
 }
 
