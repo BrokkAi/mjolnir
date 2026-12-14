@@ -41,7 +41,7 @@ func TestDaemonCleansLegacyActivityHistoryWithoutRemovingSessionTranscripts(t *t
          INSERT INTO sessions(session_id,title,harness_kind,last_profile,target_template_id,state,updated_at)
              VALUES ('kept','Kept transcript','codex','codex','podman','stopped','now');
          INSERT INTO environments(environment_id,owner_session_id,phase,placement_json)
-             VALUES ('kept','kept','active','{"target_template_id":"podman","bundle_id":"project"}');
+             VALUES ('kept','kept','active','{"target_template_id":"podman","project_directory":null,"container_workspace":null,"bundle_id":"project"}');
          INSERT INTO environment_bindings(session_id,environment_id) VALUES ('kept','kept');
          INSERT INTO materialized_sessions(session_id) VALUES ('kept');
          INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json)

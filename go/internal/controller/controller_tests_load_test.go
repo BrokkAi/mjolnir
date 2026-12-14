@@ -550,7 +550,7 @@ func TestBackfillUsesTheRecordedPlacementAfterATargetRepoint(t *testing.T) {
 	installIsolatedWriter(t)
 	config := ResumeCompatibilityConfig()
 	controller := registrationController(config)
-	session := RawSessionOn("box", "/home/dev/project")
+	session := RawSessionOn("box", t.TempDir())
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.CurrentDataLayout().WorkerRoot(session.ID)}
 	requireNoError(t, store.SaveSession(&session))
 	environment, err := store.SessionEnvironment(session.ID)
@@ -610,6 +610,28 @@ func TestBackfillUsesTheRecordedPlacementAfterATargetRepoint(t *testing.T) {
 	}
 	if _, ssh := got.Connection.(core.TargetConnectionSsh); !ssh {
 		t.Fatalf("backfilled remote connection = %T, want SSH", got.Connection)
+	}
+
+	damagedSession := RawSessionOn("box", "/home/dev/project")
+	damagedSession.Target = core.TargetLocatorLocalBare{WorkerRoot: core.CurrentDataLayout().WorkerRoot(damagedSession.ID)}
+	requireNoError(t, store.SaveSession(&damagedSession))
+	environment, err = store.SessionEnvironment(damagedSession.ID)
+	requireNoError(t, err)
+	_, _, err = store.BeginEnvironmentRetirement(environment.ID)
+	requireNoError(t, err)
+	requireNoError(t, store.FinishEnvironmentRetirement(environment.ID))
+	stoppedDamaged := damagedSession
+	stoppedDamaged.State = core.SessionStateStopped
+	stoppedDamaged.Target = nil
+	stoppedDamaged.TargetRuntime = nil
+	requireNoError(t, store.SaveSession(&stoppedDamaged))
+	execDatabase(t, "UPDATE environments SET placement_json='{}' WHERE environment_id='"+environment.ID+"'")
+	controller.State.Sessions.Insert(stoppedDamaged.ID, stoppedDamaged)
+	// Hard-won: ee02c72e6: one environment record the daemon could not read
+	// stopped it from starting.
+	requireNoError(t, controller.backfillTargetRuntime())
+	if got := controller.State.Sessions.GetShared(stoppedDamaged.ID).TargetRuntime; got != nil {
+		t.Fatalf("backfilled runtime = %+v without reading the saved environment", got)
 	}
 }
 
