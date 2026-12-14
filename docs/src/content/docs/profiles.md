@@ -217,7 +217,7 @@ boundary. See
 
 ## Antigravity
 
-Mjolnir pins Antigravity 1.5.15 for its managed runtime. The executable is
+Mjolnir pins Antigravity 1.5.30 for its managed runtime. The executable is
 `agy`; an ambient installation must be on PATH or at `~/.local/bin/agy` on
 the target. Profile discovery checks `MJ_ANTIGRAVITY_HOME` and `~/.gemini`;
 use **Sign in** in Agent Profiles or `mj login --profile <profile>` to sign in.
