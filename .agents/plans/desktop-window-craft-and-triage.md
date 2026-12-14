@@ -33,7 +33,11 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 
 - [x] Automatic AFK waits for a daemon acknowledgement or a new Away snapshot before offering “I’m back”. Manual AFK keeps immediate feedback. Unlock never infers that the daemon refused a request because the reply was cancelled.
 
+- [x] Both manual and automatic presence changes use the existing dashboard PUT. Its response follows persistence. An explicit manual choice survives cancellation of a matching lock request.
+
 ## Surprises & Discoveries
+
+The generic actions endpoint can acknowledge a presence change before it writes the new state. The dashboard route waits for the same serialized write the terminal uses. This keeps explicit returns ordered and reports persistence errors without changing the daemon protocol.
 
 On Electron the renderer's upgrade readiness probe sometimes received the desktop shell. An isolated daemon test recorded repeated refused actions without a single probe reaching the daemon. The client now uses `HEAD /` for readiness and the desktop routes that method to the daemon. Normal page loads still use `GET /`.
 

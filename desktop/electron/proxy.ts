@@ -84,6 +84,11 @@ interface ForwardScope {
 
 export async function forward(request: Request, connections: Connections, fetchImpl: Fetch, scope?: ForwardScope): Promise<Response> {
   const url = new URL(request.url);
+  // A manual presence change has the same ordering requirement as a lock.
+  // A lost response must never replay it after a more recent toggle.
+  if (!scope && request.method === 'PUT' && url.pathname === '/api/v1/operator/away') {
+    scope = { current: connections.selectionScope() };
+  }
   const headers = new Headers(request.headers);
   for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);
   // The body is read once so a refused request can be sent again unchanged.

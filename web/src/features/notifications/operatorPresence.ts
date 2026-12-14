@@ -6,7 +6,7 @@
 
 import { useEffect } from 'react';
 import { create } from 'zustand';
-import type { ActionOptions } from '../../api/client';
+import { currentApiSignIn, putOperatorAway, type ActionOptions } from '../../api/client';
 import type { SnapshotMetadata } from '../../api/types';
 import { t } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
@@ -71,12 +71,14 @@ export async function setOperatorAway(away: boolean, options?: ActionOptions & {
   const currentIntent = ++intent;
   const { request } = usePresenceRequest.getState();
   if (request && !request.accepted) {
-    if (request.away === away) return null;
-    // Once accepted, the daemon holds the requested presence even if the
-    // snapshot has not caught up; a contrary request must then be sent.
+    const same = request.away === away;
+    if (same && (request.optimistic !== false || options?.optimistic === false)) return null;
+    // An accepted request needs no duplicate; a contrary press must follow it.
+    // If it fails, decide again from the displayed presence.
+    const currentSignIn = currentApiSignIn();
     const accepted = await (inFlight ?? Promise.resolve(false));
-    if (options?.signal?.aborted || currentIntent !== intent) return null;
-    if (accepted) return send(away, options);
+    if (options?.signal?.aborted || currentIntent !== intent || !currentSignIn()) return null;
+    if (accepted) return same ? null : send(away, options);
   }
   if (shownAway(useSessionStore.getState().meta, usePresenceRequest.getState().request) === away) return null;
   return send(away, options);
@@ -94,7 +96,7 @@ async function send(away: boolean, options?: ActionOptions & { optimistic?: bool
     if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: previous, error: null });
   };
   options?.signal?.addEventListener('abort', retire, { once: true });
-  const dispatched = useSessionStore.getState().dispatchAction({ action: 'set-operator-away', away }, options);
+  const dispatched = putOperatorAway(away, options);
   inFlight = dispatched.then(() => !options?.signal?.aborted, () => false);
   try {
     await dispatched;

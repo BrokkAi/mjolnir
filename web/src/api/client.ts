@@ -100,6 +100,10 @@ export function configureApi(next: Partial<ApiHooks>): void {
   if (next.signIn) upgradeWaits = undefined;
 }
 
+export function currentApiSignIn(signIn = hooks.signIn()): () => boolean {
+  return () => hooks.signIn() === signIn;
+}
+
 export interface ApiRequest {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   /** Serialized as JSON with `content-type: application/json`. */
@@ -187,7 +191,7 @@ async function send<T>(path: string, request: ApiRequest, read: (response: Respo
     signal: request.signal,
   };
   const signIn = hooks.signIn();
-  const current = () => hooks.signIn() === signIn;
+  const current = currentApiSignIn(signIn);
   for (;;) {
     const response = await fetch(url, init);
     // A request its owner cancelled while the body drained decides nothing,
@@ -439,6 +443,9 @@ export const getNotificationMessage = (
 /* -------------------------------------------------------------------------- */
 
 export type ActionOptions = Pick<ApiRequest, 'headers' | 'signal'>;
+
+export const putOperatorAway = (away: boolean, options?: ActionOptions) =>
+  apiFetch<void>('/api/v1/operator/away', { method: 'PUT', json: { away }, ...options });
 
 /**
  * `POST /api/v1/actions`. Accepted actions answer `202` with an empty body;

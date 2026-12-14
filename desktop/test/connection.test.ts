@@ -355,7 +355,7 @@ test('a scoped action is refused if the selected connection changes during admis
   assert.equal(sends, 0);
 });
 
-test('a lost AFK response cannot replay the lock after the operator has returned', async () => {
+test('a lost AFK response cannot replay a manual change after the operator has returned', async () => {
   const connections = new Connections({
     fetch: async () => new Response(null, { status: 204 }),
     findLocal: async () => { throw new Error('discovery unavailable'); },
@@ -368,13 +368,12 @@ test('a lost AFK response cannot replay the lock after the operator has returned
   connections.target = () => local;
   let sends = 0;
   const response = await forward(
-    new Request('mj://app/api/v1/actions', { method: 'POST', body: JSON.stringify({ action: 'set-operator-away', away: true }) }),
+    new Request('mj://app/api/v1/operator/away', { method: 'PUT', body: JSON.stringify({ away: true }) }),
     connections,
     async () => {
       sends++;
       throw new Error('connection reset after delivery');
     },
-    { current: () => true },
   );
   assert.equal(response.status, 502);
   assert.equal(sends, 1);
@@ -397,7 +396,7 @@ test('unlock expires a scoped renderer lock while daemon admission waits', async
   let lockId: string | null = 'first-lock';
   const selected = connections.selectionScope();
   let sends = 0;
-  const result = forward(new Request('mj://app/api/v1/actions', { method: 'POST', body: '{}' }), connections,
+  const result = forward(new Request('mj://app/api/v1/operator/away', { method: 'PUT', body: JSON.stringify({ away: true }) }), connections,
     async () => { sends++; return new Response(null, { status: 204 }); },
     { current: () => lockId === 'first-lock' && selected() });
   await entered;
