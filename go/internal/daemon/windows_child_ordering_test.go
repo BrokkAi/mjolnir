@@ -823,6 +823,26 @@ esac
 		}
 	})
 	pollDaemonTest(t, daemonTestWait, "joined Windows preparation", func() bool { _, err := os.Stat(marker); return err == nil })
+	// A queued person's request still takes precedence over automatic wakes.
+	person := &lifecycleTicket{origin: core.LifecycleOriginPerson}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.lifecycleIntents[child.ID] = append(owner.lifecycleIntents[child.ID], person)
+		return struct{}{}
+	})
+	err = state.UnparkSubagent(ctx, child.ID)
+	(&lifecycleIntent{state: state, sessionID: child.ID, ticket: person}).Drop()
+	if err == nil || !strings.Contains(err.Error(), "a person's lifecycle request is waiting") {
+		t.Fatalf("wake with a person waiting: %v", err)
+	}
+	// Hold an automatic admission ticket at the registry boundary while the
+	// other wakes arrive. It must not be mistaken for a person's request.
+	ticket := &lifecycleTicket{origin: core.LifecycleOriginAutomatic}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.lifecycleIntents[child.ID] = append(owner.lifecycleIntents[child.ID], ticket)
+		return struct{}{}
+	})
+	intent := &lifecycleIntent{state: state, sessionID: child.ID, ticket: ticket}
+	defer intent.Drop()
 	firstCtx, cancelFirst := context.WithCancel(ctx)
 	defer cancelFirst()
 	first, second := make(chan error, 1), make(chan error, 1)
