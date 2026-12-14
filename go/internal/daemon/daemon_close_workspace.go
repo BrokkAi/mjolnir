@@ -78,7 +78,7 @@ func (r *RuntimeState) CloseWorkspaceWithAdmission(ctx context.Context, workspac
 	defer work.Release()
 	gate := r.workspaceResumeGate(workspaceID)
 	if _, ok := gate.TryLock(); !ok {
-		return core.RefusalPreconditionf("A session resume is in progress. Wait for it to finish, then delete the workspace.")
+		return core.RefusalPreconditionf("Another operation on this workspace is in progress. Wait for it to finish, then delete the workspace.")
 	}
 	defer gate.Unlock()
 	_, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, store.CloseWorkspace(workspaceID) })

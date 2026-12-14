@@ -70,7 +70,7 @@ func TestWorkspaceCloseRetainsHistoryDiscardsDraftsAndRefusesResumeRaces(t *test
 	resume := state.workspaceResumeGate(workspace.ID)
 	resume.RLock()
 	err = state.CloseWorkspace(ctx, workspace.ID)
-	if err == nil || !strings.Contains(errorChainText(err), "resume is in progress") {
+	if err == nil || !strings.Contains(errorChainText(err), "Another operation on this workspace is in progress") {
 		t.Fatalf("closing while a resume is in progress = %v", err)
 	}
 	drafts, err := store.ListDetachedDrafts(workspace.ID)

@@ -3821,11 +3821,6 @@
         "internal/cli/daemon.go"
       ]
     },
-    "A session resume is in progress. Wait for it to finish, then delete the workspace.": {
-      "in": [
-        "internal/daemon/daemon_close_workspace.go"
-      ]
-    },
     "A startup file may be waiting for input, exiting early, or taking longer than the probe allows. Fix that file, then rerun `mj doctor`; an explicit [profiles.<id>.environment] PATH cannot be used until the probe succeeds.": {
       "in": [
         "internal/setup/doctor.go"
@@ -4353,6 +4348,11 @@
     "An image upload was interrupted. Re-paste the failed attachment to retry.": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Another operation on this workspace is in progress. Wait for it to finish, then delete the workspace.": {
+      "in": [
+        "internal/daemon/daemon_close_workspace.go"
       ]
     },
     "Another operation remains; clean it up with mj ec2 destroy %s --region %s.": {
