@@ -472,7 +472,7 @@ func promoteIntoHostCache(promotion *HostCachePromotion, executor core.CommandEx
 // corrupted file on the host (and remove its DB row once confirmed gone) and
 // fall back to returning `Ok(false)` so the caller uploads from the daemon.
 func TryStageHostSnapshotCache(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, expectedSHA256 string, remoteArchive string) (bool, error) {
-	if _, ok := targets.WindowsTargetOf(locator); ok {
+	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
 		return false, nil
 	}
 	hostKey := HostCacheKey(locator)
@@ -828,7 +828,7 @@ func LoadSnapshotPackIntoCloneCacheBestEffort(locator *core.TargetsTargetLocator
 }
 
 func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archivePath string, executor core.CommandExecutor) (int, error) {
-	if _, ok := targets.WindowsTargetOf(locator); ok {
+	if windows, ok := targets.WindowsTargetOf(locator); ok && !windows.Local() {
 		return 0, nil
 	}
 	verified, err := checkpoint.VerifyArchiveStreaming(archivePath)
@@ -857,7 +857,7 @@ func LoadSnapshotPackIntoCloneCache(locator *core.TargetsTargetLocator, archiveP
 	var hostHome string
 	switch host := hostTarget.(type) {
 	case hostCacheTargetLocal:
-		home, ok := os.LookupEnv("HOME")
+		home, ok := core.UserHome()
 		if !ok {
 			return 0, fmt.Errorf("resolve local HOME for clone cache: %w", errors.New("environment variable not found"))
 		}
