@@ -5399,6 +5399,12 @@
         "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
+    "Select this account again to continue.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/profile-picker/ProfilePicker.tsx"
+      ]
+    },
     "Selected bundle": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"

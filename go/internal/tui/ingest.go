@@ -938,6 +938,7 @@ func (d *DashboardState) NotifyConfig() *core.NotifyConfig {
 
 func (d *DashboardState) SetConfig(config core.Config) {
 	if reflect.DeepEqual(*d.config.Get(), config) {
+		d.observeMoveChoices()
 		return
 	}
 	selected := d.resumeWizardSelection()
@@ -983,6 +984,7 @@ func (d *DashboardState) installConfig(config core.Config) {
 
 func (d *DashboardState) reconcileWizardConfig(selected *wiretypes.DaemonPair[*string, string]) {
 	d.reselectResumeWizard(selected)
+	d.observeMoveWizardReturn()
 	d.reconcileNewWizard()
 }
 
@@ -1049,6 +1051,7 @@ func (d *DashboardState) SetState(state core.StateState) {
 	}
 	state.Sessions = rows
 	d.state.Set(state)
+	d.observeMoveWizardReturn()
 	if moveSelection != nil {
 		d.reselectResumeWizard(moveSelection)
 	}

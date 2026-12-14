@@ -597,9 +597,10 @@ func (w *profilePicker) ProfileListSelected(dashboard *DashboardState) int {
 	expanded := w.effectiveExpandedProviders(dashboard)
 	items := w.items(dashboard, expanded)
 	if focused != nil {
+		unavailable := w.moveSessionID != "" && (w.profile.Invalid || !w.providerOffered(dashboard, focused))
 		if position := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
 			header, ok := item.(ProfilePickerItemProvider)
-			return ok && header.Provider == focused
+			return ok && header.Provider == focused && header.Unavailable == unavailable
 		}); position >= 0 {
 			return position
 		}
@@ -638,7 +639,7 @@ func (w *profilePicker) ProfileAdvanceEnabled(dashboard *DashboardState) bool {
 	}
 	if w.moveSessionID != "" {
 		if provider != nil {
-			return !newWizardIsResolvingProvider(provider) && w.providerOffered(dashboard, provider)
+			return !w.profile.Invalid && !newWizardIsResolvingProvider(provider) && w.providerOffered(dashboard, provider)
 		}
 		return w.moveAccountEligible(dashboard)
 	}
@@ -664,6 +665,9 @@ func (w *profilePicker) SelectProfileRow(dashboard *DashboardState, row int, tog
 		w.focusedProvider = nil
 		w.profile = profileChoiceProfile(item.ID)
 	case ProfilePickerItemProvider:
+		if item.Unavailable {
+			return
+		}
 		w.expandedProviders = expanded
 		if w.moveSessionID != "" {
 			w.profile = ProfileChoice{}
@@ -815,7 +819,10 @@ func (w *ResumeWizard) Return(dashboard *DashboardState) wizardReturn {
 		moving:      w.moving,
 		targetID:    &targetID,
 	}
-	if w.picker.profile.ID != "" {
+	if w.moving {
+		back.moveChoice = w.picker.profile
+	}
+	if !w.moving && w.picker.profile.ID != "" {
 		id := w.picker.profile.ID
 		back.profileID = &id
 	}

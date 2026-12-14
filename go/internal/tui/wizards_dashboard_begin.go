@@ -351,6 +351,10 @@ func (d *DashboardState) beginMove() DashboardAction {
 
 // beginMoveOf opens the Move wizard for session.
 func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction {
+	return d.beginMoveOfWithChoice(session, nil)
+}
+
+func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retained *ProfileChoice) DashboardAction {
 	d.wantAvailabilityCheck()
 	isSubagent := d.state.Get().Subagents.ContainsKey(session.ID)
 	lockedTarget := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), session.TargetTemplateID)
@@ -359,7 +363,7 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 	if isSubagent {
 		noTarget = lockedTarget < 0
 	}
-	if len(compatible) == 0 || noTarget {
+	if (len(compatible) == 0 && retained == nil) || noTarget {
 		notice, ok := d.missingProfilesNotice()
 		if !ok {
 			notice = l10n.T("Move needs a profile and a target template.")
@@ -367,9 +371,15 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 		d.notices.Set(notice)
 		return DashboardActionNone{}
 	}
-	profile := max(slices.IndexFunc(compatible, func(candidate CompatibleProfile) bool {
-		return candidate.ID == session.LastProfile
-	}), 0)
+	choice := ProfileChoice{}
+	if retained != nil {
+		choice = *retained
+	} else {
+		profile := max(slices.IndexFunc(compatible, func(candidate CompatibleProfile) bool { return candidate.ID == session.LastProfile }), 0)
+		choice = profileChoiceProfile(compatible[profile].ID)
+	}
+	picker := profilePicker{moveSessionID: session.ID, profile: choice}
+	picker.observeMoveAccount(d)
 	var target int
 	if isSubagent {
 		target = lockedTarget
@@ -393,7 +403,7 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 		workspaceID:        workspaceID,
 		moving:             true,
 		step:               WizardStepProfile,
-		picker:             profilePicker{moveSessionID: session.ID, profile: profileChoiceProfile(compatible[profile].ID)},
+		picker:             picker,
 		target:             target,
 		mounts:             mountWizardWithMounts(nil, slices.Clone(session.AdditionalMounts)),
 		resourceAllocation: session.ResourceAllocation,
@@ -493,12 +503,14 @@ func (d *DashboardState) skipInitialProfile() DashboardAction {
 		mode.SetProfile(d, 0)
 		return d.advanceNewWizard(mode.NewWizard)
 	case ModeResume:
-		if mode.ProfileCount(d) != 1 {
+		if mode.ProfileCount(d) != 1 || (mode.moving && !mode.ProfileAdvanceEnabled(d)) {
 			return DashboardActionNone{}
 		}
 		d.mode = ModeDashboard{}
 		mode.SetProfileStepSkipped(true)
-		mode.SetProfile(d, 0)
+		if !mode.moving {
+			mode.SetProfile(d, 0)
+		}
 		return d.advanceResumeWizard(mode.ResumeWizard)
 	default:
 	}

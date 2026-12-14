@@ -112,8 +112,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     .map(profile => [profile.id, profile.harness_kind, profile.capabilities_key])
     .sort((a, b) => a[0].localeCompare(b[0]))), [eligibleProfiles]);
   const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision });
-  const profileOffered = profiles.some(profile => profile.id === profileId);
-  const profileValid = Boolean(profileId) && profileOffered && !picker.pending;
+  const { profileOffered, actionReady: profileValid } = picker;
   const [clearAllocation, setClearAllocation] = useState(false);
   const [cpuText, setCpuText] = useState('');
   const [memoryText, setMemoryText] = useState('');
@@ -470,8 +469,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 {profiles.length === 0 && (
                   <p>{meta?.profiles.length ? t('No eligible profiles available.') : t('No profiles configured')}</p>
                 )}
-                {!picker.autoProvider && profileId && !profileOffered && (
-                  <p role="alert" className="text-danger">{profileId}: {t('The selected account is no longer available.')}</p>
+                {!picker.autoProvider && profileId && picker.choiceInvalid && (
+                  <p role="alert" className="text-danger">
+                    {profileId}: {profileOffered ? t('Select this account again to continue.') : t('The selected account is no longer available.')}
+                  </p>
                 )}
                 <ProfilePicker picker={picker} profileId={profileId} onChange={invalidate} />
               </div>

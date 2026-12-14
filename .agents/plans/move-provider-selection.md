@@ -18,6 +18,8 @@ When moving a session, choose an account the same way as in Create. Pick a provi
 - [x] (2026-12-14) Stored the terminal destination by account ID or provider, and required a fresh Move choice when that destination becomes unavailable. The focused Move, Resume, Restore and picker tests passed.
 - [x] (2026-12-14) Filtered automatic reviewer accounts by harness, displayed prepared transcript loss during terminal Move review, and reconciled unavailable browser accounts and refreshed provider groups. Focused checks passed.
 - [x] (2026-12-14) Used the same source-dependent eligibility in every picker and in the scheduler, and retained the chosen provider through terminal review. Focused Go and full browser checks passed.
+- [x] (2026-12-14) Received approval to preserve the selected Move account and provider when returning from Add machine.
+- [x] (2026-12-14) Carried the Move choice through Settings and required deliberate reselection after an observed account or provider removal. Focused terminal and full browser checks passed.
 - [ ] Complete integrated validation and review, then push the current branch to `origin/master`.
 
 ## Surprises & Discoveries
@@ -38,16 +40,19 @@ Review after the terminal redesign found that preparation can report transcript 
 
 The next review traced apparent choices that preparation would always refuse. A reviewer cannot change harness, and Muse ACP requires one workspace root. A shared source-based restriction now determines which accounts the pickers can offer and the scheduler can draw. The terminal also needs to keep the original provider attached to an automatically chosen account so provider reassignment invalidates that choice.
 
+The follow-up review found that Add machine rebuilt Move from the source session's default account. It also found that a named account's removal was treated as temporary even if a different account was configured using the same ID. The same-ID return path applies to the browser and desktop too.
+
 ## Decision Log
 
 - Keep automatic selection scoped to a chosen provider. Create's Auto (Primary) operates across configured primary models. A Move starts from an existing session and defaults to its current profile when available. This keeps the default predictable and lets users opt into automatic selection by choosing a provider. 2026-12-14, Codex.
 - Resolve an automatic choice through the existing scheduler before preparing the Move. Prepare and confirmation use the same account ID so users can review the concrete destination and its continuity implications. 2026-12-14, Codex.
 - Offer known accounts while discovery runs and show automatic selection after a provider has an identity. The terminal's temporary groups are grouped by harness and can split when individual accounts resolve. Keeping the account selected by ID avoids carrying a temporary group's ambiguous meaning across discovery. 2026-12-14, Codex.
 - Use one destination choice throughout the terminal wizard. Resolve a provider choice to an account ID before preparing, and require a deliberate new choice if the selected account or provider disappears. Publish terminal, browser and desktop together once the fix passes review. 2026-12-14, user decision.
+- Keep the destination choice when Add machine opens Settings. Check it against current configuration and build a fresh preparation after returning. If the account or provider disappeared, wait for a deliberate new choice even if the old ID becomes available again. 2026-12-14, user decision.
 
 ## Outcomes & Retrospective
 
-The three interfaces now offer provider and named account selection. Named accounts are selectable during discovery. The terminal keeps the chosen destination through configuration reloads and asks for a new choice if it becomes unavailable. Move review shows the prepared transcript-loss warning, and the scheduler keeps reviewer Moves on their source harness. The final browser bundle and desktop build passed their checks. Go validation and review are in progress.
+The three interfaces now offer provider and named account selection. Named accounts are selectable during discovery. Terminal Move keeps its destination through configuration reloads and Add machine. Each interface asks for a new choice after a confirmed removal. Move review shows the prepared transcript-loss warning, and the scheduler keeps reviewer Moves on their source harness. The final browser bundle and desktop build passed their checks. Final Go validation and review are in progress.
 
 ## Context and Orientation
 
@@ -66,6 +71,8 @@ In the shared terminal `ResumeWizard`, store the account ID at initialization an
 Pass the Move session ID to the existing provider selection request. Reuse the controller's reviewer harness constraint to filter candidates before the quota scheduler chooses an account. Render the terminal transcript-loss warning from the preparation that powers confirmation. In the browser and desktop, refresh the provider map when configured account discovery inputs change. Keep named profiles visible during refresh and require the restored provider map to resolve an automatic choice before preparing again.
 
 Share the reviewer and workspace-root restriction through `go/internal/core/move_profile_eligibility.go`. Browser and desktop read the service's excluded harness IDs from the session detail. Terminal uses the same restriction against its projected checkout and reviewer role. Both render only eligible account rows and provider groups. Terminal preparation and confirmation recheck the account and any provider attached to its selection so the user can choose again when the account moves to a different provider.
+
+Use the existing Add machine return record in `go/internal/tui/wizards_dashboard_targets.go` to carry the profile choice while Settings is open. Observe config, availability, and provider discovery for that choice without advancing the wizard. Seed the rebuilt Move from the retained choice before deciding whether the profile step can be skipped. Cover both unchanged and removed choices, including removal and reappearance under the same ID. Preserve the browser's missing-choice state until explicit reselection as well.
 
 ## Milestones
 
@@ -89,10 +96,10 @@ Canceling or retrying a provider lookup leaves the session intact. The lookup on
 
 Focused terminal tests passed with `go/scripts/go-dev test ./internal/tui -run 'Test.*(Move|Wizard|ProfilePicker)' -count=1`. The focused browser and Create/Move React suites passed with two and twenty tests respectively. The browser test uses Chromium against the fixture server and checks the concrete destination through the preparation handed to confirmation.
 
-The full web suite passed 482 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, and eligibility propagation into viewer session detail. The previous full Go package validation passed for the terminal, CLI, daemon, controller, server and client. Final terminal, core and server rechecks are in progress.
+The full web suite passed 484 tests, and the deterministic Chromium suite passed 35 tests. The desktop renderer and main process built successfully. Focused Go tests cover terminal selection and rendering, pending and changed providers, mixed-harness reviewer and multi-root workspace pools, eligibility propagation into viewer session detail, and preserving the destination through Add machine. The previous full Go package validation passed for the terminal, CLI, daemon, controller, server and client. Final terminal, core and server rechecks are in progress.
 
 ## Interfaces and Dependencies
 
 Reuse `client.ProviderProfileSelectionRequest` and the browser API functions `getProfileProviders` and `selectProviderProfile`. The selection request accepts an optional `move_session_id` so the service can apply the source session's Move eligibility before the draw. The existing `MoveSelection.ProfileID` carries the resolved account. Go's terminal dashboard and the React renderer keep their respective UI implementations, with Create and Move sharing picker behavior within each.
 
-Updated on 2026-12-14 with the approved terminal destination design, reviewer eligibility and transcript-loss checks, and validation results.
+Updated on 2026-12-14 with the approved terminal destination design, reviewer eligibility and transcript-loss checks, and preservation through Add machine.

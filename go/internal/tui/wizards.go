@@ -223,8 +223,8 @@ type profilePicker struct {
 }
 
 // ProfileChoice is what the profile page has chosen, apart from a provider
-// group: the configured primary list (AutoPrimary) or a profile id. Two
-// choices are equal when both fields are.
+// group: the configured primary list (AutoPrimary) or a profile id, with
+// any provider expectation and invalidation retained for Move.
 type ProfileChoice struct {
 	// AutoPrimary: the configured primary list picks the profile.
 	AutoPrimary bool
@@ -232,7 +232,7 @@ type ProfileChoice struct {
 	ID string
 	// ExpectedProvider pins the provider selected for an automatic Move.
 	ExpectedProvider core.QuotaProvider
-	// Invalid requires a fresh choice after that provider changes or disappears.
+	// Invalid requires a fresh choice after the account or provider is lost.
 	Invalid bool
 }
 
@@ -271,8 +271,9 @@ type ProfilePickerItem interface {
 type ProfilePickerItemAuto struct{}
 
 type ProfilePickerItemProvider struct {
-	Provider   core.QuotaProvider
-	Candidates []string
+	Provider    core.QuotaProvider
+	Candidates  []string
+	Unavailable bool
 }
 
 type ProfilePickerItemProfile struct {
@@ -333,11 +334,11 @@ func (w *profilePicker) items(d *DashboardState, expanded map[core.QuotaProvider
 	if w.moveSessionID == "" {
 		return items
 	}
-	if w.focusedProvider != nil && !slices.ContainsFunc(items, func(item ProfilePickerItem) bool {
+	if w.focusedProvider != nil && (w.profile.Invalid || !slices.ContainsFunc(items, func(item ProfilePickerItem) bool {
 		provider, ok := item.(ProfilePickerItemProvider)
 		return ok && provider.Provider == w.focusedProvider
-	}) {
-		items = append(items, ProfilePickerItemProvider{Provider: w.focusedProvider})
+	})) {
+		items = append(items, ProfilePickerItemProvider{Provider: w.focusedProvider, Unavailable: true})
 	} else if w.focusedProvider == nil && w.profile.ID != "" && !w.moveAccountEligible(d) {
 		items = append(items, ProfilePickerItemProfile{ID: w.profile.ID, Unavailable: true})
 	}
@@ -430,11 +431,36 @@ func (w *profilePicker) moveAccountEligible(d *DashboardState) bool {
 // observeMoveAccount preserves invalidation until the user makes a fresh
 // choice. An unresolved provider blocks progress without deciding its identity.
 func (w *profilePicker) observeMoveAccount(d *DashboardState) {
-	if w.moveSessionID == "" || w.profile.ExpectedProvider == nil || w.profile.Invalid {
+	if w.moveSessionID == "" || w.profile.Invalid {
+		return
+	}
+	if provider := w.focusedProvider; provider != nil {
+		if w.providerOffered(d, provider) {
+			return
+		}
+		// Only accounts that could still be resolving this provider make its
+		// disappearance uncertain. A removed account cannot preserve the choice.
+		for _, candidate := range d.moveProfiles(w.moveSessionID) {
+			profile := d.config.Get().Profiles[candidate.ID]
+			current := profileProvider(candidate.ID, &profile, &d.quotaProviders)
+			if newWizardIsResolvingProvider(current) || d.quotaProviders.tasks[candidate.ID] != nil {
+				previous, known := d.quotaProviders.resolved[candidate.ID]
+				if !known || previous.Provider == provider {
+					return
+				}
+			}
+		}
+		w.profile.Invalid = true
+		return
+	}
+	if w.profile.ID == "" {
 		return
 	}
 	if !w.accountOffered(d, w.profile.ID) {
 		w.profile.Invalid = true
+		return
+	}
+	if w.profile.ExpectedProvider == nil {
 		return
 	}
 	if d.quotaProviders.refreshRequested || d.quotaProviders.tasks[w.profile.ID] != nil {

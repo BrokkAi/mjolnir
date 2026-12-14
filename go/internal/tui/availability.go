@@ -82,6 +82,7 @@ func (d *DashboardState) SetRuntimeConfig(config core.Config, availability core.
 		d.availability.snapshot.Equal(availability, func(a, b *wiretypes.RuntimeAvailability) bool {
 			return reflect.DeepEqual(a, b)
 		}) {
+		d.observeMoveChoices()
 		return
 	}
 	selected := d.resumeWizardSelection()
@@ -289,7 +290,7 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	if mode.moving {
 		mode.picker.observeMoveAccount(d)
 		if mode.picker.focusedProvider != nil {
-			profileGone = !mode.picker.providerOffered(d, mode.picker.focusedProvider)
+			profileGone = mode.picker.profile.Invalid || !mode.picker.providerOffered(d, mode.picker.focusedProvider)
 		} else {
 			profileGone = !mode.picker.moveAccountEligible(d)
 		}

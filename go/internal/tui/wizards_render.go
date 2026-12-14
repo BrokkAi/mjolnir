@@ -225,7 +225,7 @@ func newWizardProfileRows(dashboard *DashboardState, wizard *profilePicker, sess
 			}
 			profileCell, weekly, fiveHour := predictedCells(profileID, predicted)
 			choice := pickerChoiceTable([]PickerCell{pickerCellBlank(), pickerCellStyled(arrow+" "+strings.ToUpper(item.Provider.DisplayName()), headingStyle), profileCell, weekly, fiveHour})
-			if wizard.moveSessionID != "" && len(item.Candidates) == 0 {
+			if wizard.moveSessionID != "" && (item.Unavailable || len(item.Candidates) == 0) {
 				choice = choice.withNote(l10n.T("(unavailable)"))
 			}
 			rows = append(rows, choice)
@@ -1599,7 +1599,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		selectedIsLossy := profileIndex >= 0 && profileIndex < len(profiles) &&
 			sessionHarness != nil && *sessionHarness != profiles[profileIndex].Kind
 		providerFocused := wizard.moving && wizard.picker.effectiveFocusedProvider(dashboard) != nil
-		unavailable := wizard.moving && ((providerFocused && !wizard.picker.providerOffered(dashboard, wizard.picker.focusedProvider)) || (!providerFocused && !wizard.picker.moveAccountEligible(dashboard)))
+		unavailable := wizard.moving && ((providerFocused && (wizard.picker.profile.Invalid || !wizard.picker.providerOffered(dashboard, wizard.picker.focusedProvider))) || (!providerFocused && !wizard.picker.moveAccountEligible(dashboard)))
 		if unavailable {
 			help = append(help, pickerHelp(l10n.T("Choose an available profile or provider.")))
 		} else if selectedIsLossy && !providerFocused {
