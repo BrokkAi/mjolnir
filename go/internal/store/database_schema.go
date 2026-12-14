@@ -152,12 +152,16 @@ func openConnectionWith(path string, query string) (*Connection, error) {
 }
 
 // Exec runs one or more statements without results: rusqlite's execute and
-// execute_batch. A statement outside a transaction commits itself, so on a
-// connection whose writes are observed it gets a transaction, whose Commit
-// can check it first. That does not depend on a writer job running now: one
-// can start while the statement waits for the write lock.
+// execute_batch. A statement outside a transaction commits itself, so in a
+// writer job it gets a transaction, whose Commit can check it first. Any
+// other statement runs as it is given: BEGIN, VACUUM and some pragmas fail,
+// or do nothing, inside a transaction.
 func (c *Connection) Exec(query string, args ...any) (sql.Result, error) {
 	if c.open != nil || c.observed == nil {
+		return c.conn.ExecContext(context.Background(), query, args...)
+	}
+	if c.observed.beginOutsideJobs() {
+		defer c.observed.endOutsideJobs()
 		return c.conn.ExecContext(context.Background(), query, args...)
 	}
 	transaction, err := c.BeginWith(TransactionImmediate)

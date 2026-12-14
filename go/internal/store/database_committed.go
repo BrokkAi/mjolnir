@@ -85,6 +85,10 @@ func init() {
 type observedConnection struct {
 	id   int64
 	path string
+	// outside is set while a lone statement runs that began when no writer
+	// job was in progress. It belongs to no job, also when one starts while
+	// the statement waits for the write lock. Guarded by pending.
+	outside bool
 }
 
 // observedConnections finds a connection by the number its triggers pass. An
@@ -95,10 +99,29 @@ var observedConnections = struct {
 	byID map[int64]*observedConnection
 }{byID: map[int64]*observedConnection{}}
 
-// operation is the writer job in progress on the connection's store, nil
-// outside one. The caller holds pending.
+// operation is the writer job the connection's writes belong to, nil outside
+// one. The caller holds pending.
 func (o *observedConnection) operation() *writerOperation {
+	if o.outside {
+		return nil
+	}
 	return pending.byPath[o.path]
+}
+
+// beginOutsideJobs decides, once for a lone statement, whether it belongs to
+// a writer job. It reports true when it does not; endOutsideJobs then ends
+// the statement.
+func (o *observedConnection) beginOutsideJobs() bool {
+	pending.Lock()
+	defer pending.Unlock()
+	o.outside = o.operation() == nil
+	return o.outside
+}
+
+func (o *observedConnection) endOutsideJobs() {
+	pending.Lock()
+	defer pending.Unlock()
+	o.outside = false
 }
 
 // changedRecord records one changed (kind, key) for the job in progress on
