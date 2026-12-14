@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -516,6 +517,35 @@ func DeleteWorkspaceAt(path, workspaceID string) error {
 	})
 }
 
+// WorkspaceOpenSessionsError identifies the sessions that prevented deletion.
+type WorkspaceOpenSessionsError struct {
+	SessionIDs []string
+}
+
+func (e *WorkspaceOpenSessionsError) Error() string {
+	return fmt.Sprintf("workspace is not empty (%d active sessions remain)", len(e.SessionIDs))
+}
+
+func activeWorkspaceSessionIDs(conn Queryer, workspaceID string) ([]string, error) {
+	ids, err := valuesQueryMap(conn, `SELECT s.session_id, s.harness_kind, s.state
+ FROM session_contexts c JOIN sessions s USING(session_id)
+ WHERE c.workspace_id = ?1 ORDER BY s.session_id`, []any{workspaceID}, func(rows *sql.Rows) (string, error) {
+		var id string
+		var harness, state *string
+		if err := rows.Scan(&id, &harness, &state); err != nil {
+			return "", err
+		}
+		if activeSessionGroupCount(harness, state, 1) == 0 {
+			return "", nil
+		}
+		return id, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return id == "" }), nil
+}
+
 // CloseWorkspace finishes a normal workspace close, retaining history but
 // discarding unsent text.
 func CloseWorkspace(workspaceID string) error {
@@ -530,12 +560,12 @@ func CloseWorkspaceAt(path, workspaceID string) error {
 
 func removeInactiveWorkspaceAt(path, workspaceID string, discardSessionDrafts bool) error {
 	return workspacesImmediate(path, func(tx *Transaction) error {
-		activeCount, err := activeWorkspaceSessionCount(tx, workspaceID)
+		activeIDs, err := activeWorkspaceSessionIDs(tx, workspaceID)
 		if err != nil {
 			return err
 		}
-		if activeCount != 0 {
-			return fmt.Errorf("workspace is not empty (%d active sessions remain)", activeCount)
+		if len(activeIDs) != 0 {
+			return &WorkspaceOpenSessionsError{SessionIDs: activeIDs}
 		}
 		if discardSessionDrafts {
 			if _, err := tx.Exec(`UPDATE sessions SET draft_input = '' WHERE session_id IN
