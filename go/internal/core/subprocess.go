@@ -449,12 +449,6 @@ func waitForExit(command *exec.Cmd) waitResult {
 	return waitResult{err: err}
 }
 
-// killAndReap kills a started command and waits for it.
-func killAndReap(command *exec.Cmd) {
-	_ = command.Process.Kill()
-	_ = command.Wait()
-}
-
 // boundedOutput is pipe output owned by the caller: a reader abandoned at
 // the drain deadline leaves what it read so far.
 type boundedOutput struct {
