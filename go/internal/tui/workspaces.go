@@ -194,7 +194,7 @@ const (
 func (m WorkspaceMutation) progress() string {
 	switch m {
 	case WorkspaceMutationClose:
-		return l10n.T("Working: deleting workspace")
+		return ""
 	case WorkspaceMutationLoad:
 		return l10n.T("Working: Load")
 	case WorkspaceMutationCreate:
@@ -978,7 +978,6 @@ handleForm:
 	case chat.InteractionCancel[WorkspaceControl]:
 		if manager.busy != nil && *manager.busy == WorkspaceMutationClose {
 			d.CancelModal()
-			d.SetNotice(l10n.T("Deleting workspace in the background."))
 			break
 		}
 		if manager.busy != nil && *manager.busy == WorkspaceMutationRecover {
@@ -1618,11 +1617,7 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 				message = l10n.T("Enter saves the new name · Esc returns to the list")
 			}
 		case WorkspaceManagerViewClose:
-			if busyIs(WorkspaceMutationClose) {
-				message = l10n.T("Deleting workspace · Esc returns to the dashboard")
-			} else {
-				message = l10n.T("Confirm deleting the workspace · Esc cancels")
-			}
+			message = l10n.T("Confirm deleting the workspace · Esc cancels")
 		default:
 			if busyIs(WorkspaceMutationRecover) {
 				message = l10n.T("Recovering draft · Esc closes this dialog")

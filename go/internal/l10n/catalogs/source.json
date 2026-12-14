@@ -7146,16 +7146,6 @@
         "internal/tui/workspaces.go"
       ]
     },
-    "Deleting workspace in the background.": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ]
-    },
-    "Deleting workspace · Esc returns to the dashboard": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ]
-    },
     "Delivery may already have occurred. Retrying can deliver the prompt twice.": {
       "in": [
         "internal/chat/chat_turn_control.go"
@@ -12078,7 +12068,8 @@
     },
     "PgUp/PgDn scroll the full details. Esc dismisses.": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/workspaces.go"
       ]
     },
     "PgUp/PgDn: scroll": {
@@ -18528,11 +18519,6 @@
       ]
     },
     "Working: Rename": {
-      "in": [
-        "internal/tui/workspaces.go"
-      ]
-    },
-    "Working: deleting workspace": {
       "in": [
         "internal/tui/workspaces.go"
       ]
