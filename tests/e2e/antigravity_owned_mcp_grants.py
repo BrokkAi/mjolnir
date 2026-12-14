@@ -17,6 +17,13 @@ checks against the real agy, in its Default mode, that
      writes, and read-only commands still ask, so the read grant covers no
      write or command. (`command(gh)`, Mjolnir's GitHub CLI approval, is
      staged too but not exercised.)
+  5. a later process that loads the session, as after a worker restart, still
+     runs the owned server's tool with no permission request.
+
+Sessions are opened as the worker opens them, naming their MCP servers in
+`_meta.antigravity.eagerMcpServers`. Since 1.5.26 agy otherwise offers a
+client's MCP tools only through its own `call_mcp_tool`, so the call by name in
+(1) is refused as an unknown tool.
 
 The golden's @USER_HOME@ is replaced with the home agy sees plus a directory
 separator. agy exposes read_file for viewing files; it has no dedicated listing
@@ -160,6 +167,15 @@ class FakeGemini:
         }
 
 
+def opening(workspace: Path, servers: list[dict]) -> dict:
+    """What a request that opens a session carries, as the worker sends it
+    (`antigravityEagerServers` in go/internal/worker/acp_launch.go)."""
+    params: dict = {"cwd": str(workspace), "mcpServers": servers}
+    if servers:
+        params["_meta"] = {"antigravity": {"eagerMcpServers": [server["name"] for server in servers]}}
+    return params
+
+
 class Agy:
     """One `agy acp` process that denies every permission request it makes."""
 
@@ -204,13 +220,26 @@ class Agy:
             self.handle(message)
         raise SystemExit(f"timed out waiting for {method}")
 
-    def start(self, workspace: Path, servers: list[dict]) -> str:
-        """Sign in with the dummy key and open a Default-mode session."""
+    def sign_in(self) -> None:
+        """Sign in with the dummy key."""
         self.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
         self.call("authenticate", {"methodId": "gemini-api-key"})
-        session = self.call("session/new", {"cwd": str(workspace), "mcpServers": servers})["sessionId"]
+
+    def start(self, workspace: Path, servers: list[dict]) -> str:
+        """Open a new Default-mode session."""
+        self.sign_in()
+        session = self.call("session/new", opening(workspace, servers))["sessionId"]
         self.call("session/set_mode", {"sessionId": session, "modeId": "default"})
         return session
+
+    def reopen(self, session: str, workspace: Path, servers: list[dict]) -> None:
+        """Load a session an earlier process made, in Default mode."""
+        self.sign_in()
+        self.call("session/load", {"sessionId": session, **opening(workspace, servers)})
+        self.call("session/set_mode", {"sessionId": session, "modeId": "default"})
+        # The replayed history is not this process's own tool calls.
+        self.completed_tools.clear()
+        self.permission_titles.clear()
 
     def handle(self, message: dict) -> None:
         self.messages.append(message)
@@ -302,7 +331,10 @@ def run_filesystem_scenario(agy: str, trace: Path | None = None) -> Agy:
         return client
 
 
-def run_scenario(agy: str, grants: bool, server: str, tool: str) -> Agy:
+def run_scenario(agy: str, grants: bool, server: str, tool: str, reopened: bool = False) -> Agy:
+    """Call the server's tool in a new session and return the process that did.
+    With `reopened`, that is a second process that loaded the session of the
+    first."""
     with tempfile.TemporaryDirectory(prefix="agy-grants-") as scratch:
         scratch = Path(scratch)
         home = scratch / "home"
@@ -311,19 +343,29 @@ def run_scenario(agy: str, grants: bool, server: str, tool: str) -> Agy:
             stage_grants(home, Path.home())
         workspace = scratch / "workspace"
         workspace.mkdir()
+        servers = [{
+            "name": server,
+            "command": sys.executable,
+            "args": [str(Path(__file__).resolve()), "--stub", server, tool],
+            "env": [],
+        }]
         model = FakeGemini()
         client = Agy(agy, home, model)
-        try:
-            session = client.start(workspace, [{
-                "name": server,
-                "command": sys.executable,
-                "args": [str(Path(__file__).resolve()), "--stub", server, tool],
-                "env": [],
-            }])
+
+        def call_tool(session: str) -> None:
             model.script(f"mcp_{server}_{tool}", {"toolSummary": "Stub call"})
             client.call("session/prompt", {"sessionId": session, "prompt": [{
                 "type": "text", "text": f"Call the MCP tool mcp_{server}_{tool} once.",
             }]})
+
+        try:
+            session = client.start(workspace, servers)
+            if reopened:
+                call_tool(session)
+                client.close()
+                client = Agy(agy, home, model)
+                client.reopen(session, workspace, servers)
+            call_tool(session)
         finally:
             client.close()
         return client
@@ -427,6 +469,11 @@ def main() -> None:
     assert owned.permission_titles == [], f"owned server asked: {owned.permission_titles}"
     assert owned.completed_tools == ["mcp_mj-agents_send_message"], owned.completed_tools
     print("granted owned server: ran with no permission request")
+
+    reloaded = run_scenario(arguments.agy, True, "mj-agents", "send_message", reopened=True)
+    assert reloaded.permission_titles == [], f"owned server asked: {reloaded.permission_titles}"
+    assert reloaded.completed_tools == ["mcp_mj-agents_send_message"], reloaded.completed_tools
+    print("loaded session: the owned server still ran with no permission request")
 
     lookalike = run_scenario(arguments.agy, True, "mj-agents_send", "message")
     assert lookalike.permission_titles == ["Run mcp_mj-agents_send_message"], lookalike.permission_titles
