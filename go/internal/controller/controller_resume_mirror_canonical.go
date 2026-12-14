@@ -215,6 +215,18 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	}
 	droppedWakes := restoreQueue(&canonical.QueuedPrompts, fields.Mailbox.WakePrompts)
 	seedMailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
+	if fields.QueuedPrompts == nil && activeToSettle == "" && projection.LastTurnOutcome != nil {
+		if ordinal, ok := projection.LastTurnOutcome.InterruptionOrdinal(); ok &&
+			fields.Ordinal < ordinal && ordinal <= originalFrontier &&
+			projection.LastTurnOutcome.CommandID != "" {
+			interruptedID := projection.LastTurnOutcome.CommandID
+			if continuationID := queuedRestartContinuationID(canonical.QueuedPrompts, interruptedID); continuationID != "" {
+				rekeyMirrorMailboxCommands(&seedMailbox, map[string]string{interruptedID: continuationID})
+			} else {
+				activeToSettle = interruptedID
+			}
+		}
+	}
 	reconcileMirrorMailbox(&seedMailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, activeToSettle)
 	if fields.QueuedPrompts != nil {
 		dedupeMirrorReplayQueuedPrompts(&projection, canonical.QueuedPrompts, &seedMailbox)
@@ -596,6 +608,19 @@ func adoptConfirmedMirrorReplayIDs(accepted *core.MovePreparation, queued []core
 	}
 	rekeyMirrorMailboxCommands(mailbox, renames)
 	return true
+}
+
+func queuedRestartContinuationID(queued []core.CanonicalQueuedPrompt, commandID string) string {
+	root := core.CarriedCommand(commandID)
+	for i := range queued {
+		if queued[i].Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
+			continue
+		}
+		if queued[i].CommandID != commandID && core.CarriedCommand(queued[i].CommandID) == root {
+			return queued[i].CommandID
+		}
+	}
+	return ""
 }
 
 func rekeyMirrorMailboxCommands(mailbox *core.CanonicalMailbox, renames map[string]string) {

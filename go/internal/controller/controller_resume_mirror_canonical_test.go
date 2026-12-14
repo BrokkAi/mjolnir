@@ -1062,6 +1062,117 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		if resLegacy.Canonical.PendingPromptContext != nil {
 			t.Fatalf("legacy completed turn must not carry frozen/mail context, got %q", *resLegacy.Canonical.PendingPromptContext)
 		}
+
+		// 4d + 4e: Legacy mirror (QueuedPrompts == nil) where prompt-int was
+		// interrupted in (S, F] with no continuation queued must preserve its
+		// claimed mail/quota context into PendingPromptContext / QuotaInput.Pending
+		// (both on the initial restore and on a retry after settlement).
+		const idLegacyInt = "legacy-s-lt-f-interrupted-preserved"
+		sessionLegacyInt := store.CheckpointTestSession(idLegacyInt)
+		stateLegacyInt := core.NewStateState()
+		stateLegacyInt.Sessions.Insert(idLegacyInt, sessionLegacyInt)
+		requireNoError(t, store.SaveState(&stateLegacyInt))
+
+		projLegacyInt := core.MaterializedSessionEmpty(idLegacyInt)
+		mirrorCanonicalApply(t, &projLegacyInt, core.RelayObservationCommandQueued{
+			CommandID:   "prompt-int",
+			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}},
+			CreatedAtMs: 100,
+		})
+		mirrorCanonicalApply(t, &projLegacyInt, core.RelayObservationCommandStarted{CommandID: "prompt-int", StartedAtMs: 100})
+		sLegacyIntOrdinal := projLegacyInt.AppliedEventOrdinal
+		mirrorCanonicalApply(t, &projLegacyInt, core.RelayObservationCommandInterrupted{
+			CommandID: "prompt-int",
+			Command:   core.RelayCommandKindPrompt,
+			Message:   "interrupted before loss",
+		})
+		requireNoError(t, store.SaveMaterializedSession(&projLegacyInt))
+
+		fieldsLegacyInt := core.SyncWorkerFields{
+			Ordinal: sLegacyIntOrdinal,
+			Mailbox: core.CheckpointMailboxRead{
+				Mailbox: core.CanonicalMailbox{
+					DeliveredEventKeys: map[string]uint64{"peer-msg-int": sLegacyIntOrdinal},
+					PromptContexts:     map[string]string{"prompt-int": "interrupted-mail"},
+					QuotaInput: core.CanonicalQuotaInput{
+						Claimed:              map[string][]json.RawMessage{"prompt-int": {rawBlock("int-claimed")}},
+						Steered:              map[string][]json.RawMessage{"prompt-int": {rawBlock("int-steered")}},
+						FrozenPromptContexts: map[string]string{"prompt-int": "int-frozen"},
+					},
+				},
+				WakePrompts: map[string][]json.RawMessage{},
+			},
+		}
+		for attempt := 1; attempt <= 2; attempt++ {
+			resLegacyInt, err := prepareMirrorCanonicalWithFields(idLegacyInt, fieldsLegacyInt)
+			requireNoError(t, err)
+			requireNoError(t, resLegacyInt.Canonical.Validate())
+			wantCtx := "interrupted-mail\n\nint-frozen"
+			if resLegacyInt.Canonical.PendingPromptContext == nil || *resLegacyInt.Canonical.PendingPromptContext != wantCtx {
+				t.Fatalf("attempt %d: PendingPromptContext = %v, want %q", attempt, resLegacyInt.Canonical.PendingPromptContext, wantCtx)
+			}
+			if resLegacyInt.Canonical.Mailbox == nil || len(resLegacyInt.Canonical.Mailbox.QuotaInput.Pending) != 2 {
+				t.Fatalf("attempt %d: QuotaInput.Pending = %+v, want 2 blocks", attempt, resLegacyInt.Canonical.Mailbox)
+			}
+			if len(resLegacyInt.Canonical.Mailbox.PromptContexts) != 0 {
+				t.Fatalf("attempt %d: PromptContexts = %+v, want pruned", attempt, resLegacyInt.Canonical.Mailbox.PromptContexts)
+			}
+		}
+
+		// 4f: Legacy mirror where prompt-cont was interrupted in (S, F] and its
+		// restart continuation is already queued must re-key captured context
+		// onto the queued continuation rather than leaking it onto another prompt.
+		const idLegacyCont = "legacy-s-lt-f-interrupted-continuation"
+		sessionLegacyCont := store.CheckpointTestSession(idLegacyCont)
+		stateLegacyCont := core.NewStateState()
+		stateLegacyCont.Sessions.Insert(idLegacyCont, sessionLegacyCont)
+		requireNoError(t, store.SaveState(&stateLegacyCont))
+
+		projLegacyCont := core.MaterializedSessionEmpty(idLegacyCont)
+		mirrorCanonicalApply(t, &projLegacyCont, core.RelayObservationCommandQueued{
+			CommandID:   "prompt-cont",
+			Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}},
+			CreatedAtMs: 100,
+		})
+		mirrorCanonicalApply(t, &projLegacyCont, core.RelayObservationCommandStarted{CommandID: "prompt-cont", StartedAtMs: 100})
+		sLegacyContOrdinal := projLegacyCont.AppliedEventOrdinal
+		contID := core.RestartContinuationID("prompt-cont")
+		reasonRestart := core.OutcomeReasonWorkerRestarted
+		mirrorCanonicalApply(t, &projLegacyCont, core.RelayObservationCommandInterrupted{
+			CommandID:      "prompt-cont",
+			Command:        core.RelayCommandKindPrompt,
+			Message:        "worker restarted",
+			Reason:         &reasonRestart,
+			ContinuationID: &contID,
+		})
+		requireNoError(t, store.SaveMaterializedSession(&projLegacyCont))
+
+		fieldsLegacyCont := core.SyncWorkerFields{
+			Ordinal: sLegacyContOrdinal,
+			Mailbox: core.CheckpointMailboxRead{
+				Mailbox: core.CanonicalMailbox{
+					DeliveredEventKeys: map[string]uint64{"peer-msg-cont": sLegacyContOrdinal},
+					PromptContexts:     map[string]string{"prompt-cont": "cont-mail"},
+					QuotaInput: core.CanonicalQuotaInput{
+						Claimed:              map[string][]json.RawMessage{"prompt-cont": {rawBlock("cont-claimed")}},
+						FrozenPromptContexts: map[string]string{"prompt-cont": "cont-frozen"},
+					},
+				},
+				WakePrompts: map[string][]json.RawMessage{},
+			},
+		}
+		resLegacyCont, err := prepareMirrorCanonicalWithFields(idLegacyCont, fieldsLegacyCont)
+		requireNoError(t, err)
+		requireNoError(t, resLegacyCont.Canonical.Validate())
+		if resLegacyCont.Canonical.PendingPromptContext != nil {
+			t.Fatalf("queued continuation should hold its own mail context, got PendingPromptContext %q", *resLegacyCont.Canonical.PendingPromptContext)
+		}
+		if resLegacyCont.Canonical.Mailbox == nil ||
+			resLegacyCont.Canonical.Mailbox.PromptContexts[contID] != "cont-mail" ||
+			resLegacyCont.Canonical.Mailbox.QuotaInput.FrozenPromptContexts[contID] != "cont-frozen" ||
+			len(resLegacyCont.Canonical.Mailbox.QuotaInput.Claimed[contID]) != 1 {
+			t.Fatalf("continuation mailbox = %+v, want re-keyed under %q", resLegacyCont.Canonical.Mailbox, contID)
+		}
 	}
 
 	// Case 5: real worker SessionRestarted at F is never misidentified as a
