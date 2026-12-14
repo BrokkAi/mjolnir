@@ -291,30 +291,21 @@ func (o *observedConnection) hook(driverConn any) error {
 	return nil
 }
 
-// inWriterOperation is whether a writer job is running on the connection's
-// store.
-func (c *Connection) inWriterOperation() bool {
-	if c.observed == nil {
-		return false
-	}
-	pending.Lock()
-	defer pending.Unlock()
-	return c.observed.operation() != nil
-}
-
-// uncheckedOperation is the writer job whose published records the open
-// transaction changed, nil when there is nothing to check.
-func (c *Connection) uncheckedOperation() *writerOperation {
+// operationToCheck is the writer job transaction belongs to, nil when the
+// commit has nothing to check. Once a job has changed a published record,
+// every later transaction that holds the write lock is checked too: part of a
+// record can come from a table that has no trigger of its own.
+func (c *Connection) operationToCheck(transaction *Transaction) *writerOperation {
 	if c.observed == nil {
 		return nil
 	}
 	pending.Lock()
 	defer pending.Unlock()
 	operation := c.observed.operation()
-	if operation == nil {
+	if operation == nil || len(operation.keys) == 0 {
 		return nil
 	}
-	if _, unchecked := operation.unchecked[c.observed.id]; !unchecked {
+	if _, unchecked := operation.unchecked[c.observed.id]; !unchecked && !transaction.immediate {
 		return nil
 	}
 	return operation
@@ -323,7 +314,7 @@ func (c *Connection) uncheckedOperation() *writerOperation {
 // commitChecked commits transaction once the state it leaves is known to be
 // valid, and keeps that state for the job's publication.
 func (c *Connection) commitChecked(transaction *Transaction) error {
-	operation := c.uncheckedOperation()
+	operation := c.operationToCheck(transaction)
 	if operation == nil {
 		return transaction.Tx.Commit()
 	}
@@ -366,16 +357,16 @@ func beginOperation(label, path string, previous *CommittedState) *writerOperati
 
 // finish ends the job and returns what it publishes, nil when nothing
 // published changed.
-func (o *writerOperation) finish(connection *Connection) (*CommittedState, *committedMailboxWakes, error) {
+func (o *writerOperation) finish(connection *Connection) (*CommittedState, committedMailboxWakes, error) {
 	pending.Lock()
 	delete(pending.byPath, o.path)
 	pending.Unlock()
 	if !connection.isAutocommit() {
-		return nil, nil, errors.New("writer job left a transaction open")
+		return nil, committedMailboxWakes{}, errors.New("writer job left a transaction open")
 	}
 	o.committing.Lock()
 	defer o.committing.Unlock()
-	return o.next, &o.wakes, nil
+	return o.next, o.wakes, nil
 }
 
 type CommittedState struct {
@@ -696,6 +687,14 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 	var mountHistory map[string][]string
 	changed := false
 	relations := map[string]struct{}{}
+	addChildren := func(parent string) error {
+		children, err := committedStrings(transaction,
+			"SELECT child_session_id FROM subagent_sessions WHERE parent_session_id=?1", parent)
+		for _, child := range children {
+			relations[child] = struct{}{}
+		}
+		return err
+	}
 	startupKeys := map[string]struct{}{}
 	reportKeys := map[string]struct{}{}
 	directReportKeys := map[string]struct{}{}
@@ -871,16 +870,16 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 					state.EnvironmentOwners.Remove(key)
 				}
 				changed = true
+				// What a session may spawn depends on whether it owns its
+				// environment.
+				if err := addChildren(key); err != nil {
+					return nil, err
+				}
 			}
 		case "relation":
 			relations[key] = struct{}{}
-			children, err := committedStrings(transaction,
-				"SELECT child_session_id FROM subagent_sessions WHERE parent_session_id=?1", key)
-			if err != nil {
+			if err := addChildren(key); err != nil {
 				return nil, err
-			}
-			for _, child := range children {
-				relations[child] = struct{}{}
 			}
 		case "operator_away":
 			var presence core.OperatorPresence

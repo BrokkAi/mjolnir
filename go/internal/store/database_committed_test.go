@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -583,6 +584,113 @@ func TestAWriteTheStateCheckRejectsIsRolledBackAndTheWriterKeepsServing(t *testi
 				t.Fatalf("reopened title = %q, history = %v", title, state.MountHistory)
 			}
 		})
+	}
+}
+
+// committedRelate stores child as a sub-agent of parent.
+func committedRelate(t *testing.T, writer *DatabaseWriter, parent, child string, change func(*core.SubagentRecord)) {
+	t.Helper()
+	record := testSubagent(parent, child)
+	change(&record)
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := committedExecute(writer, "relate "+child, func(connection *Connection) error {
+		_, err := connection.Exec("INSERT INTO subagent_sessions(child_session_id, parent_session_id, request_key, record_json) VALUES (?1, ?2, ?3, ?4)",
+			child, parent, record.RequestKey, string(encoded))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Whether a session may have an oracle depends on its owning an environment,
+// so a change to the ownership alone can make the stored relation invalid.
+func TestAnOwnershipChangeIsCheckedAgainstTheSessionsChildren(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	committedSaveSessions(t, path, "root", "orchestrator", "oracle")
+	owner := committedTestWriter(t, path)
+	committedRelate(t, owner.writer, "root", "orchestrator", func(record *core.SubagentRecord) { record.Orchestrator = true })
+	committedRelate(t, owner.writer, "orchestrator", "oracle", func(record *core.SubagentRecord) { record.Kind = core.SubagentKindOracle })
+	err := committedExecute(owner.writer, "borrow the root's environment", func(connection *Connection) error {
+		_, err := connection.Exec(`UPDATE environment_bindings SET environment_id=(
+                     SELECT environment_id FROM environment_bindings WHERE session_id='root'
+                 ) WHERE session_id='orchestrator'`)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "borrowed orchestrators cannot spawn oracles") {
+		t.Fatalf("ownership change = %v", err)
+	}
+	if err := owner.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if owns, known := committedSnapshot(t, committedTestWriter(t, path).writer).State.OwnsEnvironment("orchestrator"); !known || !owns {
+		t.Fatalf("orchestrator owns its environment = %v, %v", owns, known)
+	}
+}
+
+// A child's category comes from a table with no trigger of its own, so the
+// transaction that changes it must still refresh what the job publishes.
+func TestALaterTransactionRefreshesARecordTheJobAlreadyChanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	committedSaveSessions(t, path, "parent", "child")
+	owner := committedTestWriter(t, path)
+	committedRelate(t, owner.writer, "parent", "child", func(*core.SubagentRecord) {})
+	if err := committedExecute(owner.writer, "categorize", func(connection *Connection) error {
+		if _, err := connection.Exec("UPDATE subagent_sessions SET record_json=json_set(record_json, '$.task_name', 'renamed')"); err != nil {
+			return err
+		}
+		_, err := connection.Exec(`INSERT INTO subagent_accounting(child_session_id, parent_session_id, task_name, category)
+                 VALUES ('child', 'parent', 'renamed', 'subtle')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	published := committedSnapshot(t, owner.writer).State.Subagents.Index("child")
+	if err := owner.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if stored := committedSnapshot(t, committedTestWriter(t, path).writer).State.Subagents.Index("child"); !reflect.DeepEqual(published, stored) {
+		t.Fatalf("published %+v, stored %+v", published, stored)
+	}
+}
+
+func TestAWriteOutsideTheQueueIsNotRefusedWhenAJobStartsWhileItWaits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	committedSaveSessions(t, path, "selected")
+	owner := committedTestWriter(t, path)
+	opened := func() *Connection {
+		connection, err := open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = connection.Close() })
+		return connection
+	}
+	outside := opened()
+	blocker, err := opened().BeginWith(TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	written := make(chan error, 1)
+	go func() {
+		_, err := outside.Exec("UPDATE sessions SET title='outside'")
+		written <- err
+	}()
+	// Long enough for the write to be waiting for the lock. A slower start
+	// only makes the test easier to pass.
+	time.Sleep(100 * time.Millisecond)
+	job := beginOperation("meanwhile", path, committedSnapshot(t, owner.writer))
+	if err := blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-written; err != nil {
+		t.Errorf("a valid write was refused: %v", err)
+	}
+	if _, _, err := job.finish(opened()); err != nil {
+		t.Fatal(err)
 	}
 }
 

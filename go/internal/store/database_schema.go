@@ -64,6 +64,9 @@ type Connection struct {
 type Transaction struct {
 	*sql.Tx
 	connection *Connection
+	// immediate is whether the transaction took the write lock when it
+	// began.
+	immediate bool
 }
 
 // Commit commits the transaction. Inside a writer job it first checks the
@@ -149,10 +152,12 @@ func openConnectionWith(path string, query string) (*Connection, error) {
 }
 
 // Exec runs one or more statements without results: rusqlite's execute and
-// execute_batch. A statement outside a transaction commits itself, so in a
-// writer job it gets a transaction whose Commit can check it first.
+// execute_batch. A statement outside a transaction commits itself, so on a
+// connection whose writes are observed it gets a transaction, whose Commit
+// can check it first. That does not depend on a writer job running now: one
+// can start while the statement waits for the write lock.
 func (c *Connection) Exec(query string, args ...any) (sql.Result, error) {
-	if c.open != nil || !c.inWriterOperation() {
+	if c.open != nil || c.observed == nil {
 		return c.conn.ExecContext(context.Background(), query, args...)
 	}
 	transaction, err := c.BeginWith(TransactionImmediate)
@@ -203,7 +208,7 @@ func (c *Connection) BeginWith(behavior TransactionBehavior) (*Transaction, erro
 	if err != nil {
 		return nil, err
 	}
-	c.open = &Transaction{Tx: transaction, connection: c}
+	c.open = &Transaction{Tx: transaction, connection: c, immediate: behavior == TransactionImmediate}
 	return c.open, nil
 }
 
