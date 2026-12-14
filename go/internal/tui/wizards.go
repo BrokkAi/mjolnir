@@ -209,7 +209,7 @@ type profilePicker struct {
 	// from the picker's current contents, so a configuration reload cannot
 	// shift the choice onto another profile.
 	profile           ProfileChoice
-	hideAuto          bool
+	forMove           bool
 	expandedProviders map[core.QuotaProvider]struct{}
 	// focusedProvider is nil when no provider header has focus.
 	focusedProvider core.QuotaProvider
@@ -277,8 +277,8 @@ func (ProfilePickerItemAuto) isProfilePickerItem()     {}
 func (ProfilePickerItemProvider) isProfilePickerItem() {}
 func (ProfilePickerItemProfile) isProfilePickerItem()  {}
 
-func newWizardProfileItems(dashboard *DashboardState, expanded map[core.QuotaProvider]struct{}, hideAuto bool) []ProfilePickerItem {
-	hasAuto := dashboard.newWizardHasAutoPrimary() && !hideAuto
+func newWizardProfileItems(dashboard *DashboardState, expanded map[core.QuotaProvider]struct{}, forMove bool) []ProfilePickerItem {
+	hasAuto := dashboard.newWizardHasAutoPrimary() && !forMove
 	var items []ProfilePickerItem
 	if hasAuto {
 		items = append(items, ProfilePickerItemAuto{})
@@ -287,6 +287,10 @@ func newWizardProfileItems(dashboard *DashboardState, expanded map[core.QuotaPro
 	groups := map[core.QuotaProvider][]string{}
 	for id, profile := range dashboard.offeredProfiles() {
 		provider := profileProvider(id, &profile, &dashboard.quotaProviders)
+		if forMove && newWizardIsResolvingProvider(provider) {
+			items = append(items, ProfilePickerItemProfile{ID: id})
+			continue
+		}
 		if _, seen := groups[provider]; !seen {
 			providers = append(providers, provider)
 		}
@@ -343,7 +347,11 @@ func (w *profilePicker) providerOfChoice(dashboard *DashboardState) core.QuotaPr
 	if w.profile.AutoPrimary {
 		return nil
 	}
-	return newWizardProviderForProfile(dashboard, w.profile.ID)
+	provider := newWizardProviderForProfile(dashboard, w.profile.ID)
+	if w.forMove && newWizardIsResolvingProvider(provider) {
+		return nil
+	}
+	return provider
 }
 
 // providerSelectionRequest is the question the daemon must answer before
@@ -445,6 +453,14 @@ func (w *profilePicker) effectiveExpandedProviders(dashboard *DashboardState) ma
 	expanded := maps.Clone(w.expandedProviders)
 	if expanded == nil {
 		expanded = map[core.QuotaProvider]struct{}{}
+	}
+	if w.forMove {
+		if w.focusedProvider == nil {
+			if provider := w.providerOfChoice(dashboard); provider != nil {
+				expanded[provider] = struct{}{}
+			}
+		}
+		return expanded
 	}
 	for id, profile := range dashboard.offeredProfiles() {
 		resolving := core.QuotaProviderOther{Value: profile.Kind.DisplayName(), Placeholder: core.QuotaProviderResolving}
@@ -860,7 +876,7 @@ func movePickersEqual(left, right *profilePicker) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return left.profile == right.profile && left.hideAuto == right.hideAuto && maps.Equal(left.expandedProviders, right.expandedProviders) && left.focusedProvider == right.focusedProvider && wizardProviderSelectionsEqual(left.profileSelectionRequest, right.profileSelectionRequest) && wizardOptionalEqual(left.resolvedProfile, right.resolvedProfile)
+	return left.profile == right.profile && left.forMove == right.forMove && maps.Equal(left.expandedProviders, right.expandedProviders) && left.focusedProvider == right.focusedProvider && wizardProviderSelectionsEqual(left.profileSelectionRequest, right.profileSelectionRequest) && wizardOptionalEqual(left.resolvedProfile, right.resolvedProfile)
 }
 
 func removeSelectedMount(mounts *MountWizard) {

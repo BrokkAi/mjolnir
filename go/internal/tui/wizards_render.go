@@ -183,7 +183,7 @@ func missingProfileHelp(dashboard *DashboardState) []chat.Line {
 
 func newWizardProfileRows(dashboard *DashboardState, wizard *profilePicker, sessionHarness ...core.HarnessKind) []PickerChoice {
 	expandedProviders := wizard.effectiveExpandedProviders(dashboard)
-	items := newWizardProfileItems(dashboard, expandedProviders, wizard.hideAuto)
+	items := newWizardProfileItems(dashboard, expandedProviders, wizard.forMove)
 	predictedCells := func(id string, predicted bool) (PickerCell, PickerCell, PickerCell) {
 		if !predicted {
 			return pickerCellStyled(chat.ThemeGlyphs().None, chat.Muted()), pickerCellBlank(), pickerCellBlank()

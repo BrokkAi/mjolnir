@@ -526,14 +526,14 @@ func (w *profilePicker) handleProviderShortcut(dashboard *DashboardState, key te
 		if provider == nil {
 			return
 		}
-		if _, expanded := w.expandedProviders[provider]; !expanded {
+		if _, expanded := w.effectiveExpandedProviders(dashboard)[provider]; !expanded {
 			if w.expandedProviders == nil {
 				w.expandedProviders = map[core.QuotaProvider]struct{}{}
 			}
 			w.expandedProviders[provider] = struct{}{}
 			return
 		}
-		items := newWizardProfileItems(dashboard, w.expandedProviders, w.hideAuto)
+		items := newWizardProfileItems(dashboard, w.effectiveExpandedProviders(dashboard), w.forMove)
 		position := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
 			header, ok := item.(ProfilePickerItemProvider)
 			return ok && header.Provider == provider
@@ -562,7 +562,7 @@ func (w *profilePicker) focusedOrCollapsedProvider(dashboard *DashboardState) co
 		return w.focusedProvider
 	}
 	provider := w.providerOfChoice(dashboard)
-	if _, expanded := w.expandedProviders[provider]; expanded {
+	if _, expanded := w.effectiveExpandedProviders(dashboard)[provider]; expanded {
 		return nil
 	}
 	return provider
@@ -580,17 +580,19 @@ func (w *NewWizard) ReconcileProfilePicker(dashboard *DashboardState) {
 
 func (w *profilePicker) reconcile(dashboard *DashboardState) {
 	w.focusedProvider = w.effectiveFocusedProvider(dashboard)
-	w.expandedProviders = w.effectiveExpandedProviders(dashboard)
+	if !w.forMove {
+		w.expandedProviders = w.effectiveExpandedProviders(dashboard)
+	}
 }
 
 func (w *profilePicker) ProfileListLen(dashboard *DashboardState) int {
-	return len(newWizardProfileItems(dashboard, w.effectiveExpandedProviders(dashboard), w.hideAuto))
+	return len(newWizardProfileItems(dashboard, w.effectiveExpandedProviders(dashboard), w.forMove))
 }
 
 func (w *profilePicker) ProfileListSelected(dashboard *DashboardState) int {
 	focused := w.effectiveFocusedProvider(dashboard)
 	expanded := w.effectiveExpandedProviders(dashboard)
-	items := newWizardProfileItems(dashboard, expanded, w.hideAuto)
+	items := newWizardProfileItems(dashboard, expanded, w.forMove)
 	if focused != nil {
 		if position := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
 			header, ok := item.(ProfilePickerItemProvider)
@@ -634,7 +636,8 @@ func (w *profilePicker) ProfileAdvanceEnabled(dashboard *DashboardState) bool {
 func (w *profilePicker) SelectProfileRow(dashboard *DashboardState, row int, toggleProvider bool) {
 	w.profileSelectionRequest = nil
 	w.resolvedProfile = nil
-	items := newWizardProfileItems(dashboard, w.expandedProviders, w.hideAuto)
+	expanded := w.effectiveExpandedProviders(dashboard)
+	items := newWizardProfileItems(dashboard, expanded, w.forMove)
 	if row < 0 || row >= len(items) {
 		return
 	}
@@ -646,6 +649,7 @@ func (w *profilePicker) SelectProfileRow(dashboard *DashboardState, row int, tog
 		w.focusedProvider = nil
 		w.profile = profileChoiceProfile(item.ID)
 	case ProfilePickerItemProvider:
+		w.expandedProviders = expanded
 		w.focusedProvider = item.Provider
 		if toggleProvider {
 			w.toggleProvider(item.Provider)
@@ -958,7 +962,7 @@ func (w *ResumeWizard) ProfileCount(dashboard *DashboardState) int {
 
 func (w *ResumeWizard) moveProfilePicker(dashboard *DashboardState) *profilePicker {
 	if w.movePicker == nil {
-		w.movePicker = &profilePicker{hideAuto: true, profile: profileChoiceProfile(w.destinationProfile(dashboard))}
+		w.movePicker = &profilePicker{forMove: true, profile: profileChoiceProfile(w.destinationProfile(dashboard))}
 	}
 	return w.movePicker
 }

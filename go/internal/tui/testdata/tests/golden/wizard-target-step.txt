@@ -1458,11 +1458,11 @@ action: None
 │› · ACP pretty name        │                                                                                  │                           │
 │  Idle  machine/project    │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
 │  │ No messages yet        │   ▸ ANTHROPIC  claude-1  refreshing                                              │                           │
-│  │                        │   ▸ OPENAI     codex-1   refreshing                                              │                           │
+│  │                        │   ▾ OPENAI     codex-1   refreshing                                              │                           │
+│                           │                codex-1   refreshing                                              │                           │
+│                           │                codex-2   refreshing                                              │                           │
 │                           │                                                                                  │                           │
 │                           │ Same agent: the conversation continues natively.                                 │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -1542,11 +1542,11 @@ action: None
 │› · ACP pretty name        │                                                                                  │                           │
 │  Idle  localhost/project  │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
 │  │ No messages yet        │   ▸ ANTHROPIC  claude-1  refreshing                                              │                           │
-│  │                        │   ▸ OPENAI     codex-1   refreshing                                              │                           │
+│  │                        │   ▾ OPENAI     codex-1   refreshing                                              │                           │
+│                           │                codex-1   refreshing                                              │                           │
+│                           │                codex-2   refreshing                                              │                           │
 │                           │                                                                                  │                           │
 │                           │ Same agent: the conversation continues natively.                                 │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │

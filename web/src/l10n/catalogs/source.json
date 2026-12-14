@@ -3466,6 +3466,11 @@
         "web/src/features/settings/SettingsView.tsx"
       ]
     },
+    "Loading providers…": {
+      "in": [
+        "web/src/features/profile-picker/ProfilePicker.tsx"
+      ]
+    },
     "Loading question…": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"

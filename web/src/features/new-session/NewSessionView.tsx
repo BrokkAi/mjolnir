@@ -301,7 +301,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       );
     }
     const preferred = options.profiles.find(profile => profile.id === preferredProfile) ?? (!options.primary_configured ? options.profiles[0] : undefined);
-    if (preferred && providers[preferred.id]) picker.setExpanded([JSON.stringify(providers[preferred.id])]);
+    if (preferred && providers[preferred.id] && (!picker.picked.current || !profileId)) {
+      picker.setExpanded([JSON.stringify(providers[preferred.id])]);
+    }
     setTargetId(initialTarget(listedTargets(options), preferredTarget));
   }, [options, providers, providersLoaded]);
 

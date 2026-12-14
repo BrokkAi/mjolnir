@@ -284,6 +284,27 @@ describe('new session wizard', () => {
     expect(screen.getByRole('button', { name: 'Auto (Primary)' })).toHaveAttribute('aria-pressed', 'true');
   });
 
+  it('keeps an explicit account picked while provider discovery is pending', async () => {
+    let releaseProviders: () => void = () => {};
+    const providersReady = new Promise<void>(resolve => { releaseProviders = resolve; });
+    mockFetch({
+      '/api/v1/options': () => jsonResponse({ ...LAUNCH_OPTIONS, profiles: [
+        { id: 'p1', harness: 'claude' }, { id: 'p2', harness: 'codex' },
+      ] }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/profiles/providers': async () => {
+        await providersReady;
+        return jsonResponse({ providers: { p1: 'Anthropic', p2: 'OpenAI' } });
+      },
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'p2 (codex)' }));
+    releaseProviders();
+    expect(await screen.findByRole('button', { name: 'p2 (codex)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByRole('button', { name: 'Auto (OpenAI)' })).toBeInTheDocument();
+  });
+
   it('keeps profiles missing from the provider map available for manual selection', async () => {
     mockFetch({
       '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),

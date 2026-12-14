@@ -227,7 +227,8 @@ export function ProfilePicker({ picker, profileId, primary, onChange }: {
           <button type="button" onClick={picker.reload} className="underline">{t('Retry')}</button>
         </div>
       )}
-      {loaded && ungrouped.map(profile => (
+      {!loaded && <p role="status" className="text-xs text-muted">{t('Loading providers…')}</p>}
+      {ungrouped.map(profile => (
         <button
           key={profile.id}
           type="button"

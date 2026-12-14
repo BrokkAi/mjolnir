@@ -136,6 +136,31 @@ afterEach(() => {
 });
 
 describe('move session', () => {
+  it('prepares a named account while provider discovery is pending and keeps it afterwards', async () => {
+    useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles: [viewerProfile('p1'), viewerProfile('p2')],
+      targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
+    } }));
+    let finish: (response: Response) => void = () => {};
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/profiles/providers': () => new Promise<Response>(resolve => { finish = resolve; }),
+      '/api/v1/moves/prepare': (_url, init) => {
+        selections.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    expect(screen.getByText('Loading providers…')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'p2 (claude)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(selections).toHaveLength(1));
+    expect(selections[0].profile_id).toBe('p2');
+    await act(async () => finish(jsonResponse({ providers: { p1: 'Anthropic', p2: 'Anthropic' } })));
+    expect(screen.getByRole('button', { name: 'p2 (claude)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
+  });
+
   it('ignores a stale provider selection after a target change and pins the new result', async () => {
     useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
       profiles: [viewerProfile('p1'), viewerProfile('p2')],
