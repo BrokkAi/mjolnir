@@ -544,6 +544,8 @@ func TestUnmanagedRawSessionsExplainWhereTheyCanResume(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 	local := RawSessionOn("local-bare", "/home/dev/project")
 	remote := RawSessionOn("ssh-bare", "/srv/project")
+	remoteRuntime := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
+	remote.TargetRuntime = &remoteRuntime
 
 	if plan, err := client.ResumeCompatibility(&local, &config, "local-bare"); err != nil || plan != client.ResumePlanInPlace {
 		t.Fatalf("local on local-bare = (%v, %v), want InPlace", plan, err)
@@ -564,9 +566,32 @@ func TestUnmanagedRawSessionsExplainWhereTheyCanResume(t *testing.T) {
 		if err == nil {
 			t.Fatalf("a raw session resumed on %s", row.target)
 		}
+		if _, ok := core.RefusalOf(err); !ok {
+			t.Fatalf("refusal for %s is not a core.Refusal: %T", row.target, err)
+		}
 		if reason := err.Error(); reason != row.want {
 			t.Fatalf("reason = %q, want %q", reason, row.want)
 		}
+	}
+
+	repointed := ResumeCompatibilityConfig()
+	ssh := repointed.Targets["ssh-bare"].(core.TargetTemplateSshBare)
+	ssh.SSH.Host = "other-builder"
+	repointed.Targets["ssh-bare"] = ssh
+	if _, err := client.ResumeCompatibility(&remote, &repointed, "local-bare"); err == nil || err.Error() != "this session opens /srv/project on dev@builder; resume it on a bare target on that host" {
+		t.Fatalf("repointed target refusal = %v, want the recorded host", err)
+	}
+
+	noRecordedHost := remote
+	noRecordedHost.TargetRuntime = nil
+	const generic = "this session opens /srv/project directly on the host it last ran on; resume it on a bare target on that host"
+	if _, err := client.ResumeCompatibility(&noRecordedHost, &config, "local-bare"); err == nil || err.Error() != generic {
+		t.Fatalf("missing runtime refusal = %v, want %q", err, generic)
+	}
+	nonSSHRuntime := remote
+	nonSSHRuntime.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionLocal{}}
+	if _, err := client.ResumeCompatibility(&nonSSHRuntime, &config, "local-bare"); err == nil || err.Error() != generic {
+		t.Fatalf("non-SSH runtime refusal = %v, want %q", err, generic)
 	}
 }
 

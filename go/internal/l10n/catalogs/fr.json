@@ -5125,6 +5125,7 @@
     "this session has no turn to cancel": "cette session n'a aucun tour à annuler",
     "this session is active": "cette session est active",
     "this session is not ready to take a prompt after %d seconds; check `mj sessions` for its startup or lifecycle operation before trying again": "cette session n'est pas prête à recevoir un prompt après %d secondes ; consultez `mj sessions` pour voir son opération de démarrage ou de cycle de vie avant de réessayer",
+    "this session opens %s directly on the host it last ran on; resume it on a bare target on that host": "cette session ouvre %s directement sur l'hôte utilisé lors de sa dernière exécution ; reprenez-la sur une cible bare de cet hôte",
     "this session opens %s on %s; resume it on a bare target on that host": "cette session ouvre %s sur %s ; reprenez-la sur une cible bare de cet hôte",
     "this session opens %s on this machine; resume it on a local bare target": "cette session ouvre %s sur cette machine ; reprenez-la sur une cible bare locale",
     "this session records no %s; name one in the request": "cette session n'a aucun %s enregistré ; indiquez-le dans la requête",

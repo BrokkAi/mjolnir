@@ -2212,6 +2212,7 @@
         "internal/daemon/daemon_session_move.go",
         "internal/reviewhost/review_host_persist.go",
         "internal/server/server_actions.go",
+        "internal/server/server_viewer_types.go",
         "internal/sessiontypes/lib.go"
       ]
     },
@@ -23838,6 +23839,11 @@
     "this session is not ready to take a prompt after %d seconds; check `mj sessions` for its startup or lifecycle operation before trying again": {
       "in": [
         "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session opens %s directly on the host it last ran on; resume it on a bare target on that host": {
+      "in": [
+        "internal/client/target.go"
       ]
     },
     "this session opens %s on %s; resume it on a bare target on that host": {

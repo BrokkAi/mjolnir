@@ -116,13 +116,9 @@ func ResumeCompatibilityWithCheckout(
 				return ResumePlanInPlace, nil
 			}
 			if previousLocal {
-				return 0, errors.New(l10n.F("this session opens %s on this machine; resume it on a local bare target", directory))
+				return 0, core.RefusalUnusableMsg(l10n.Msg("this session opens %s on this machine; resume it on a local bare target", directory))
 			}
-			previousTarget, err := ManagedWorktreeTarget(previous)
-			if err == nil {
-				return 0, errors.New(l10n.F("this session opens %s on %s; resume it on a bare target on that host", directory, managedWorktreeLocation(previousTarget)))
-			}
-			return 0, fmt.Errorf("this session opens %s directly on its host; resume it on the same kind of bare target", directory)
+			return 0, rawCheckoutResumeRefusal(session, directory)
 		}
 		if session.Project != nil && session.Project.PrimaryIsPlainDirectory() {
 			return 0, fmt.Errorf("%s is a directory project without a committed Git checkout; resume it on a local bare target", directory)
@@ -134,11 +130,7 @@ func ResumeCompatibilityWithCheckout(
 		if previousLocal {
 			return ResumePlanRawToWorkspace, nil
 		}
-		previousTarget, err := ManagedWorktreeTarget(previous)
-		if err == nil {
-			return 0, errors.New(l10n.F("this session opens %s on %s; resume it on a bare target on that host", directory, managedWorktreeLocation(previousTarget)))
-		}
-		return 0, fmt.Errorf("this session opens %s on an SSH host; resume it on a bare target there", directory)
+		return 0, rawCheckoutResumeRefusal(session, directory)
 	}
 	resumeTarget, err := ManagedWorktreeTarget(target)
 	if err == nil {
@@ -157,6 +149,21 @@ func ResumeCompatibilityWithCheckout(
 		return ResumePlanRawToWorkspace, nil
 	}
 	return 0, fmt.Errorf("this session opens %s, a subdirectory of its checkout; resume it on a bare target", directory)
+}
+
+// rawCheckoutResumeRefusal uses the launch-recorded SSH connection when it
+// can name the checkout's host; the current target template may have moved.
+func rawCheckoutResumeRefusal(session *core.SessionRecord, directory string) core.Refusal {
+	if session.TargetRuntime != nil {
+		if connection, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh); ok && connection.SSH.Host != "" {
+			destination := connection.SSH.Host
+			if connection.SSH.User != nil {
+				destination = *connection.SSH.User + "@" + destination
+			}
+			return core.RefusalUnusableMsg(l10n.Msg("this session opens %s on %s; resume it on a bare target on that host", directory, destination))
+		}
+	}
+	return core.RefusalUnusableMsg(l10n.Msg("this session opens %s directly on the host it last ran on; resume it on a bare target on that host", directory))
 }
 
 // resumeNeedsDaemonDecision is whether a raw checkout attached on another
