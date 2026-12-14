@@ -2623,7 +2623,7 @@
     "Oracle model for this session, independent of delegation": "Modèle de l'oracle pour cette session, indépendant de la délégation",
     "Oracles": "Oracles",
     "Orchestrators": "Orchestrateurs",
-    "Orchestrators with their own placement are not yet supported on Windows targets": "Les orchestrateurs ayant leur propre emplacement ne sont pas encore disponibles sur les cibles Windows",
+    "Orchestrators with their own placement are not yet supported on Windows targets (#1791)": "Les orchestrateurs ayant leur propre emplacement ne sont pas encore disponibles sur les cibles Windows (#1791)",
     "Organize": "Organiser",
     "Origin depends on clone": "L'origine dépend du clone",
     "Original cwd: %s": "Répertoire de travail d'origine : %s",

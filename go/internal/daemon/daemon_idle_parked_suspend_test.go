@@ -592,6 +592,9 @@ func TestIdleParkedInputCancelsUncommittedSuspend(t *testing.T) {
 }
 
 func TestIdleParkedCloseWaitsForCommittedAutoSuspend(t *testing.T) {
+	if (core.TargetTemplateLocalBare{}).HostOS().IsWindows() {
+		t.Skip("Windows orchestrators with their own placement are unsupported (#1791)")
+	}
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}

@@ -11536,7 +11536,7 @@
         "internal/tui/wizards_render.go"
       ]
     },
-    "Orchestrators with their own placement are not yet supported on Windows targets": {
+    "Orchestrators with their own placement are not yet supported on Windows targets (#1791)": {
       "in": [
         "internal/controller/controller.go"
       ]

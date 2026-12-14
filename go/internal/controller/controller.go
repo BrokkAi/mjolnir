@@ -942,7 +942,7 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 	}
 	if sourceWindows && c.State.Subagents.ContainsKey(sessionID) {
 		if owns, known := c.State.OwnsEnvironment(sessionID); known && owns {
-			return windowsTargetUnsupported{core.RefusalPreconditionf("Orchestrators with their own placement are not yet supported on Windows targets")}
+			return windowsTargetUnsupported{core.RefusalPreconditionf("Orchestrators with their own placement are not yet supported on Windows targets (#1791)")}
 		}
 	}
 	if operation == "resume" && sourceWindows && session != nil && target != nil {
