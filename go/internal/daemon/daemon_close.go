@@ -543,7 +543,10 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 		return startedLifecycle{}, err
 	}
 	if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
-		return startedLifecycle{}, core.RefusalUnusablef("suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session", sessionID)
+		if controller.IsWindowsTargetUnsupported(err) {
+			return startedLifecycle{}, core.RefusalUnusablef("suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session", sessionID)
+		}
+		return startedLifecycle{}, err
 	}
 	origin := core.LifecycleOriginPerson
 	if invocation == suspendInvocationRecovery || invocation == suspendInvocationIdleParked {

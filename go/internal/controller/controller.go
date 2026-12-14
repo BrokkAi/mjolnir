@@ -901,6 +901,17 @@ func RequireManagedCloneTarget(template core.TargetTemplate) error {
 	return nil
 }
 
+// windowsTargetUnsupported marks the confirmed Windows policy refusal while
+// preserving its underlying refusal for callers and error reporting.
+type windowsTargetUnsupported struct{ error }
+
+func (e windowsTargetUnsupported) Unwrap() error { return e.error }
+
+func IsWindowsTargetUnsupported(err error) bool {
+	var unsupported windowsTargetUnsupported
+	return errors.As(err, &unsupported)
+}
+
 // EnsureSupportedOnWindowsTarget refuses operation for a session that runs on
 // a Windows host, or for a move or resume toward one (destination), before
 // anything is mutated or probed. A Windows worker cannot yet checkpoint,
@@ -928,7 +939,7 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 	}
 	if sourceIsWindows || destinationIsWindows {
 		// The person asked for it, so they are told why it cannot run.
-		return core.RefusalUnusablef("%s is not yet supported on Windows targets", operation)
+		return windowsTargetUnsupported{core.RefusalUnusablef("%s is not yet supported on Windows targets", operation)}
 	}
 	return nil
 }
