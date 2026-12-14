@@ -3325,8 +3325,12 @@ const (
 	// FailureCodeProtocol: a failed reply names its reason with
 	// `failure_code`, which an older client's strict reader rejects.
 	FailureCodeProtocol = providerOfProfileProtocol + 1
-	ProtocolVersion     = FailureCodeProtocol
-	MaxFrameBytes       = 8 * 1024 * 1024
+	// Version 134, HarnessScopedChoicesProtocol: SubagentChoice and
+	// BriefWriterConfig add an optional harness qualifier, which older strict
+	// decoders reject.
+	HarnessScopedChoicesProtocol = FailureCodeProtocol + 1
+	ProtocolVersion              = HarnessScopedChoicesProtocol
+	MaxFrameBytes                = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//

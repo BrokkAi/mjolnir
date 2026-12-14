@@ -317,10 +317,6 @@ func cloneSubagentChoicePointer(choice *core.SubagentChoice) *core.SubagentChoic
 	if choice == nil {
 		return nil
 	}
-	copied := *choice
-	if choice.Effort != nil {
-		effort := *choice.Effort
-		copied.Effort = &effort
-	}
+	copied := choice.Clone()
 	return &copied
 }

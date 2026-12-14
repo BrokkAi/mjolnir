@@ -535,7 +535,7 @@ func wizardSubagentChoicesEqual(left, right *core.SubagentChoice) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return left.Model == right.Model && wizardOptionalStringsEqual(left.Effort, right.Effort)
+	return left.Equal(*right)
 }
 
 func wizardSubagentPoliciesEqual(left, right *core.SubagentPolicy) bool {

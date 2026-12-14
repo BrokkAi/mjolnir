@@ -79,17 +79,17 @@ func TestPendingModelEffortsShareOneAttemptAndUnchangedProfilesStayWarm(t *testi
 		readerConfig := cloneConfig(&config)
 		reader := make(chan error, 1)
 		go func() {
-			_, err := catalog.OptionsFor(ctx, &readerConfig, "parent", stringPointer("other"))
+			_, err := catalog.OptionsFor(ctx, &readerConfig, "parent", ModelSelectionKey{Model: "other"})
 			reader <- err
 		}()
 		if got := receive(t, started); got != "parent" {
 			t.Fatalf("started %q", got)
 		}
 		synctest.Wait()
-		if core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil) == nil {
+		if core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil, nil) == nil {
 			t.Fatal("the default catalogue is not published")
 		}
-		partial := core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(stringPointer("other"))
+		partial := core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil, stringPointer("other"))
 		if partial == nil {
 			t.Fatal("no partial options")
 		}
@@ -115,12 +115,12 @@ func TestPendingModelEffortsShareOneAttemptAndUnchangedProfilesStayWarm(t *testi
 			t.Fatal(err)
 		}
 		catalog.SyncNow(ctx, &config)
-		if _, err := catalog.OptionsFor(ctx, &config, "parent", stringPointer("other")); err != nil {
+		if _, err := catalog.OptionsFor(ctx, &config, "parent", ModelSelectionKey{Model: "other"}); err != nil {
 			t.Fatal(err)
 		}
 		delete(config.Profiles, "sibling")
 		catalog.SyncNow(ctx, &config)
-		if _, err := catalog.OptionsFor(ctx, &config, "parent", stringPointer("other")); err != nil {
+		if _, err := catalog.OptionsFor(ctx, &config, "parent", ModelSelectionKey{Model: "other"}); err != nil {
 			t.Fatal(err)
 		}
 		expectCalls(t, calls, 2, "membership changes retain unchanged efforts")
@@ -129,7 +129,7 @@ func TestPendingModelEffortsShareOneAttemptAndUnchangedProfilesStayWarm(t *testi
 		// single thread is between its awaits.
 		synctest.Wait()
 		held := catalog.Snapshot()
-		if _, err := catalog.OptionsFor(ctx, &config, "parent", stringPointer("other")); err != nil {
+		if _, err := catalog.OptionsFor(ctx, &config, "parent", ModelSelectionKey{Model: "other"}); err != nil {
 			t.Fatal(err)
 		}
 		if !held.PtrEq(catalog.Snapshot()) {
@@ -177,7 +177,7 @@ func TestOnlySelectedModelsLaunchEffortProbes(t *testing.T) {
 		settled := func(model string) {
 			t.Helper()
 			waitUntil(t, "selected efforts are discovered", func() bool {
-				return core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(&model) != nil
+				return core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil, &model) != nil
 			})
 		}
 		settled("provider/model-7")
@@ -269,7 +269,7 @@ func TestConcurrentReadersJoinStartupHydration(t *testing.T) {
 		if candidates, err := catalog.Candidates(); err != nil || len(candidates) != 2 {
 			t.Fatalf("candidates %v, %v", candidates, err)
 		}
-		if core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil) != nil {
+		if core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil, nil) != nil {
 			t.Fatal("options before any probe completed")
 		}
 		release.send(true)
@@ -367,7 +367,7 @@ func TestDraftsShareGlobalEntriesWithoutAdoptingTheirProfileList(t *testing.T) {
 		errs := make(chan error, 2)
 		for range 2 {
 			reads.Go(func() {
-				_, err := catalog.OptionsFor(ctx, &draft, "parent", nil)
+				_, err := catalog.OptionsFor(ctx, &draft, "parent", ModelSelectionKey{})
 				errs <- err
 			})
 		}
@@ -386,7 +386,7 @@ func TestDraftsShareGlobalEntriesWithoutAdoptingTheirProfileList(t *testing.T) {
 		if adopted.Profiles["parent"].Home != live.Profiles["parent"].Home {
 			t.Fatal("a draft became the live configuration")
 		}
-		if _, err := catalog.OptionsFor(ctx, &live, "parent", nil); err != nil {
+		if _, err := catalog.OptionsFor(ctx, &live, "parent", ModelSelectionKey{}); err != nil {
 			t.Fatal(err)
 		}
 		expectCalls(t, calls, 2, "the live entry stays warm")
@@ -443,7 +443,7 @@ func TestFailuresAreReportedAndOnlyTheOwnerRetriesAfterBackoff(t *testing.T) {
 			}
 		}
 		expectCalls(t, calls, 1, "failed UI queries cannot launch retries")
-		options := core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil)
+		options := core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil, nil)
 		if options == nil || len(options.Unavailable) == 0 || !strings.Contains(options.Unavailable[0], "harness is not installed") {
 			t.Fatalf("options %+v", options)
 		}
@@ -793,7 +793,7 @@ func TestADiscoveryNoRetryCanFixWaitsForASessionToReportChoices(t *testing.T) {
 		time.Sleep(600 * time.Second)
 		synctest.Wait()
 		expectCalls(t, calls, 1, "no retry")
-		options := core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil)
+		options := core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil, nil)
 		if options == nil || len(options.Unavailable) == 0 || !strings.Contains(options.Unavailable[0], "runs no local Mjolnir worker") {
 			t.Fatalf("%+v", options)
 		}
@@ -807,11 +807,11 @@ func TestADiscoveryNoRetryCanFixWaitsForASessionToReportChoices(t *testing.T) {
 		if want := TestChoices("parent"); !sameChoices(choices, want) {
 			t.Fatalf("choices %+v, want %+v", choices, want)
 		}
-		options = core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil)
+		options = core.DaemonCapabilitiesView(catalog.Snapshot().Get(), &config).Options(nil, nil)
 		if options == nil || len(options.Unavailable) != 0 {
 			t.Fatalf("%+v", options)
 		}
-		if want := TestChoices("parent").Models; !sameChoiceList(options.Models, want) {
+		if want := TestChoices("parent").Models; !sameChoiceList(configSessionChoices(options.Models), want) {
 			t.Fatalf("models %+v, want %+v", options.Models, want)
 		}
 	})

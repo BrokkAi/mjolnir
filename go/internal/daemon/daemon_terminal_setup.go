@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -214,7 +215,11 @@ func (r *RuntimeState) SubagentOptions(ctx context.Context, request client.Subag
 	if !found {
 		return core.SubagentOptions{}, errors.New("profile catalogue unavailable")
 	}
-	return catalog.OptionsFor(ctx, &config, request.Profile, request.Model)
+	selection := profilecatalog.ModelSelectionKey{}
+	if request.Model != nil {
+		selection.Model = *request.Model
+	}
+	return catalog.OptionsFor(ctx, &config, request.Profile, selection)
 }
 
 // Rust: `SetupOperations::warm_profile_capabilities`.

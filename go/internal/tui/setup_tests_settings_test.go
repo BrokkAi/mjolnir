@@ -467,7 +467,7 @@ func TestDraftCapabilityResponsesFollowGenerationAndPushOrdering(t *testing.T) {
 	snapshot := setupCapabilities(dashboard, map[string][]string{"fast": {"high"}, "smart": {"low"}})
 	dashboard.SetProfileCapabilities(snapshot)
 	dashboard.beginSettingsSection("subagents", nil)
-	if options := dashboard.draftCapabilities(&config).Options(nil); options == nil || len(options.Models) == 0 {
+	if options := dashboard.draftCapabilities(&config).Options(nil, nil); options == nil || len(options.Models) == 0 {
 		t.Fatal("editor did not start with live choices")
 	}
 	first, ok := dashboard.takeProfileHydration().(DashboardActionDraftProfileCapabilities)
@@ -485,7 +485,7 @@ func TestDraftCapabilityResponsesFollowGenerationAndPushOrdering(t *testing.T) {
 	if !dashboard.profileHydrationPending || !maps.Equal(view.Keys, keys) {
 		t.Fatal("selecting a model discarded unchanged profiles' keys while the request was pending")
 	}
-	if options := view.Options(nil); options == nil || len(options.Models) == 0 {
+	if options := view.Options(nil, nil); options == nil || len(options.Models) == 0 {
 		t.Fatal("selecting a model discarded other profiles' choices")
 	}
 	dashboard.SetProfileCapabilities(snapshot)

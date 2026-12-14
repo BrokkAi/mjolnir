@@ -210,9 +210,7 @@ func reviewOptionalEqual(a, b *string) bool {
 
 // subagentChoicesEqual is `Vec<SubagentChoice>`'s PartialEq.
 func subagentChoicesEqual(a, b []core.SubagentChoice) bool {
-	return slices.EqualFunc(a, b, func(left, right core.SubagentChoice) bool {
-		return left.Model == right.Model && reviewOptionalEqual(left.Effort, right.Effort)
-	})
+	return slices.EqualFunc(a, b, core.SubagentChoice.Equal)
 }
 
 // sessionConfigChoiceEqual is SessionConfigChoice's PartialEq.
@@ -257,18 +255,21 @@ func (d *ReviewSettingsDialog) prepareDialogState() {
 
 func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core.ProfileCapabilitiesSnapshot, usagePriced map[string]struct{}, keys map[string]string) {
 	view := core.ProfileCapabilitiesView{Snapshot: snapshot, Config: config, Keys: keys}
-	models := view.Options(nil)
+	models := view.Options(nil, nil)
 	offers := view.ModelOffers(func(profile string) bool {
 		_, priced := usagePriced[profile]
 		return priced
 	})
 	efforts := func(model string) ([]core.SessionConfigChoice, bool) {
-		return knownEfforts(view, model)
+		return knownEfforts(view, nil, model)
 	}
 	d.modelsKnown = models != nil
 	if models != nil {
 		d.modelsPartial = len(models.Unavailable) > 0
-		d.models = models.Models
+		d.models = make([]core.SessionConfigChoice, 0, len(models.Models))
+		for _, model := range models.Models {
+			d.models = append(d.models, model.SessionConfigChoice)
+		}
 		if configured, ok := core.Autoconfigure(offers, efforts); ok {
 			d.suggestedAdjustments = slices.Clone(configured.Adjusted)
 			reviewers := configured.Reviewers
@@ -291,8 +292,8 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 		ready := true
 		for _, choice := range pendingChoices {
 			model := choice.Model
-			options := view.Options(&model)
-			if options == nil || (len(view.EffortBlockers(choice.Model)) != 0 &&
+			options := view.Options(choice.Harness, &model)
+			if options == nil || (len(view.EffortBlockers(choice.Harness, choice.Model)) != 0 &&
 				(choice.Effort == nil || !sessionConfigChoicesOffer(options.Efforts, *choice.Effort))) {
 				ready = false
 				break
@@ -314,8 +315,8 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 			for index := range resolved {
 				choice := &resolved[index]
 				model := choice.Model
-				offered := view.Options(&model)
-				blockers := view.EffortBlockers(choice.Model)
+				offered := view.Options(choice.Harness, &model)
+				blockers := view.EffortBlockers(choice.Harness, choice.Model)
 				unknown := offered == nil || (len(blockers) != 0 &&
 					(choice.Effort == nil || !sessionConfigChoicesOffer(offered.Efforts, *choice.Effort)))
 				if !unknown {
@@ -356,7 +357,7 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 	d.effortFailures = []string{}
 	for _, reviewer := range d.review.Reviewers {
 		model := reviewer.Model
-		if options := view.Options(&model); options != nil {
+		if options := view.Options(reviewer.Harness, &model); options != nil {
 			d.effortFailures = append(d.effortFailures, strings.Join(options.Unavailable, "; "))
 			d.effortsPartial = append(d.effortsPartial, len(options.Unavailable) > 0)
 			d.efforts = append(d.efforts, options.Efforts)
@@ -639,11 +640,11 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 				capabilities := dashboard.draftCapabilities(&updated)
 				unknown := slices.ContainsFunc(reviewers, func(choice core.SubagentChoice) bool {
 					model := choice.Model
-					options := capabilities.Options(&model)
+					options := capabilities.Options(choice.Harness, &model)
 					if options == nil {
 						return true
 					}
-					return len(capabilities.EffortBlockers(choice.Model)) != 0 &&
+					return len(capabilities.EffortBlockers(choice.Harness, choice.Model)) != 0 &&
 						choice.Effort != nil && !sessionConfigChoicesOffer(options.Efforts, *choice.Effort)
 				})
 				if unknown {
@@ -892,9 +893,9 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 // knownEfforts is a model's offered efforts, or false while a profile that
 // may offer the model has not reported them. Profiles that do not offer the
 // model are irrelevant to this.
-func knownEfforts(view core.ProfileCapabilitiesView, model string) ([]core.SessionConfigChoice, bool) {
-	options := view.Options(&model)
-	if options == nil || len(view.EffortBlockers(model)) != 0 {
+func knownEfforts(view core.ProfileCapabilitiesView, harness *core.HarnessKind, model string) ([]core.SessionConfigChoice, bool) {
+	options := view.Options(harness, &model)
+	if options == nil || len(view.EffortBlockers(harness, model)) != 0 {
 		return nil, false
 	}
 	return options.Efforts, true

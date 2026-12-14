@@ -64,10 +64,11 @@ func recordTurnSelectionAt(connection Queryer, session, command string, configur
 	// the column. A session with no accounting row is top-level, so it is
 	// `primary`. Older writers name columns and leave `category` untouched.
 	_, err = connection.Exec(`INSERT INTO session_turn_selections(
-            session_id, command_id, model, effort, profile, category, started_at_ms
+            session_id, command_id, model, effort, profile, harness_kind, category, started_at_ms
         ) VALUES (
             ?1, ?2, ?3, ?4,
             (SELECT last_profile FROM sessions WHERE session_id=?1),
+            (SELECT harness_kind FROM sessions WHERE session_id=?1),
             CASE
                 WHEN EXISTS (
                     SELECT 1 FROM subagent_accounting WHERE child_session_id=?1

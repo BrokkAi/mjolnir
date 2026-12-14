@@ -31,9 +31,21 @@ func (s SettingsText) FillSubagentOptionsForConfig(draft *any, capabilities *cor
 	return s.FillSubagentOptionsForView(draft, core.DaemonCapabilitiesView(capabilities, config))
 }
 
+func settingsDraftHarness(choice any) *core.HarnessKind {
+	text, ok := settingsString(settingsGet(choice, "harness"))
+	if !ok || text == "" {
+		return nil
+	}
+	harness, err := core.ParseHarnessFlag(text)
+	if err != nil {
+		return nil
+	}
+	return &harness
+}
+
 func (s SettingsText) FillSubagentOptionsForView(draft *any, view core.ProfileCapabilitiesView) *string {
 	var unreachable *string
-	baseModels := view.Options(nil)
+	baseModels := view.Options(nil, nil)
 	root := jsonvalue.Object{}
 	for _, task := range settingsTasks {
 		if baseModels == nil {
@@ -50,7 +62,7 @@ func (s SettingsText) FillSubagentOptionsForView(draft *any, view core.ProfileCa
 				options := cloneSubagentOptions(baseModels)
 				effortsPending := false
 				if options != nil {
-					if efforts := view.Options(model); efforts != nil {
+					if efforts := view.Options(settingsDraftHarness(entry), model); efforts != nil {
 						options.TakeEffortsFrom(efforts)
 					} else {
 						effortsPending = true
@@ -101,7 +113,7 @@ func subagentOptionsValue(options *core.SubagentOptions) any {
 	}
 	normalized := *options
 	if normalized.Models == nil {
-		normalized.Models = []core.SessionConfigChoice{}
+		normalized.Models = []core.ModelOption{}
 	}
 	if normalized.Efforts == nil {
 		normalized.Efforts = []core.SessionConfigChoice{}
@@ -133,7 +145,7 @@ func FillReviewerOptionsForView(draft *any, view core.ProfileCapabilitiesView) {
 	if !ok {
 		return
 	}
-	models := view.Options(nil)
+	models := view.Options(nil, nil)
 	options := jsonvalue.Object{}
 	for index, reviewer := range reviewers {
 		var model *string
@@ -142,7 +154,7 @@ func FillReviewerOptionsForView(draft *any, view core.ProfileCapabilitiesView) {
 		}
 		current := cloneSubagentOptions(models)
 		if current != nil {
-			efforts := view.Options(model)
+			efforts := view.Options(settingsDraftHarness(reviewer), model)
 			if efforts == nil {
 				value := subagentOptionsValue(current).(jsonvalue.Object)
 				value.Set(EffortsPending, true)

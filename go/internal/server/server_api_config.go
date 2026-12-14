@@ -93,7 +93,11 @@ func subagentOptions(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	options, err := profilecatalog.SubagentOptionsWith(ctx, &config, profileID, query.Model,
+	selection := profilecatalog.ModelSelectionKey{}
+	if query.Model != nil {
+		selection.Model = *query.Model
+	}
+	options, err := profilecatalog.SubagentOptionsWith(ctx, &config, profileID, selection,
 		func(ctx context.Context, id string, model *string) (core.ProfileConfig, error) {
 			return backend.ProfileConfig(ctx, id, model, false)
 		})

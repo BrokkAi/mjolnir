@@ -418,8 +418,12 @@ func discover(settings client.SettingsText, draft *any, capabilities *core.Profi
 			}
 		}
 		reason := any(loc.T("Checking reviewer models…"))
-		if offered := core.DaemonCapabilitiesView(current, &config).Options(nil); offered != nil {
-			_, configurable := core.Autoconfigure(core.MergedModelOffers(offered.Models), func(string) ([]core.SessionConfigChoice, bool) {
+		if offered := core.DaemonCapabilitiesView(current, &config).Options(nil, nil); offered != nil {
+			models := make([]core.SessionConfigChoice, 0, len(offered.Models))
+			for _, model := range offered.Models {
+				models = append(models, model.SessionConfigChoice)
+			}
+			_, configurable := core.Autoconfigure(core.MergedModelOffers(models), func(string) ([]core.SessionConfigChoice, bool) {
 				return nil, false
 			})
 			switch {
