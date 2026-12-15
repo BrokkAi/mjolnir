@@ -1086,7 +1086,7 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 	}
 }
 
-func TestSessionTextSearchRequestsActiveOnlyWhenRequested(t *testing.T) {
+func TestSessionTextSearchRequestsUserOnlyWhenRequested(t *testing.T) {
 	listener := httpTestListen(t)
 	client, err := NewHttpDaemonClient("http://"+listener.Addr().String(), "endpoint-secret")
 	if err != nil {
@@ -1095,7 +1095,7 @@ func TestSessionTextSearchRequestsActiveOnlyWhenRequested(t *testing.T) {
 	serverDone := httpTestServe(func() error {
 		for _, expected := range []string{
 			"GET /api/v1/sessions/text-search?q=words HTTP/1.1",
-			"GET /api/v1/sessions/text-search?q=words&user_only=true&active=true HTTP/1.1",
+			"GET /api/v1/sessions/text-search?q=words&user_only=true HTTP/1.1",
 		} {
 			request, err := httpTestReadRequest(listener)
 			if err != nil {
@@ -1113,10 +1113,10 @@ func TestSessionTextSearchRequestsActiveOnlyWhenRequested(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := client.SessionTextSearch(ctx, "words", SessionTextSearchOptions{}); err != nil {
+	if _, err := client.SessionTextSearch(ctx, "words", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.SessionTextSearch(ctx, "words", SessionTextSearchOptions{UserOnly: true, Active: true}); err != nil {
+	if _, err := client.SessionTextSearch(ctx, "words", true); err != nil {
 		t.Fatal(err)
 	}
 	httpTestWaitServer(t, ctx, serverDone)

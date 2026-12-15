@@ -87,8 +87,8 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived, &title, &project, &mtime, &size); err != nil {
 			return tabSearchFilter{}, err
 		}
-		if nativeID, ok := brokksessionwiki.NativeIDOf(path); ok {
-			nativeIDs[sessionID] = nativeID
+		if _, nativeID, ok := brokksessionwiki.ResolveWikiNative(tool, path, nil, nil); ok {
+			nativeIDs[sessionID] = core.ASCIILowercase(nativeID)
 		}
 		row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived}
 		if tab == client.WikiSearchTabArchived && tabAdmitsSession(client.WikiSearchTabImport, sessionID, tool, path, project, kind, archived, live, active, ownership) && !tabChild(visibility, &row, mtime, size) {
@@ -198,7 +198,7 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 		}) {
 			return false
 		}
-		_, owned := ownership.nativeToSession[core.ASCIILowercase(importID)]
+		_, owned := ownership.adoptedNative[store.NativeConversationKey{Harness: harness, NativeSessionID: importID}]
 		return !owned
 	case client.WikiSearchTabArchived:
 		return archived && (tool != mjolnirTool || !held)
@@ -557,6 +557,17 @@ func tabWikiRows(conn store.Queryer, candidates []searchCandidate, fts *string, 
 }
 
 func idLikeQuery(query string) bool {
+	if strings.HasPrefix(core.ASCIILowercase(query), "ses_") {
+		if len(query) < core.ShortIDLen {
+			return false
+		}
+		for _, character := range query[4:] {
+			if !(character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' || character >= '0' && character <= '9') {
+				return false
+			}
+		}
+		return true
+	}
 	hexDigits := 0
 	for _, character := range query {
 		isHex := character < 0x80 && strings.ContainsRune("0123456789abcdefABCDEF", character)

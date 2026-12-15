@@ -440,10 +440,10 @@ func wikiSessionIDs(records core.SnapshotMap[string, core.SessionRecord]) (map[s
 }
 
 // Search the live sessions from the index as it stands.
-func (r *RuntimeState) SessionTextSearch(ctx context.Context, query string, userOnly, activeOnly bool) (client.SessionTextSearchPage, error) {
-	live, active := wikiSessionIDs(r.sessionRecords())
-	if activeOnly {
-		live = active
+func (r *RuntimeState) SessionTextSearch(ctx context.Context, query string, userOnly bool) (client.SessionTextSearchPage, error) {
+	live := map[string]struct{}{}
+	for id := range r.sessionRecords().Keys() {
+		live[id] = struct{}{}
 	}
 	matches, err := blocking(ctx, func() ([]client.SessionTextMatch, error) {
 		return sessionwiki.SessionTextMatches(query, live, userOnly)

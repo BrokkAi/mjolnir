@@ -51,6 +51,8 @@ type topLevelSnapshot struct {
 	// to its Mjolnir id. A Mjolnir row's indexed path is synthetic, so its
 	// native UUID resolves here and nowhere else.
 	nativeToSession map[string]string
+	// adoptedNative is keyed like the resume dialog's native ownership set.
+	adoptedNative map[store.NativeConversationKey]struct{}
 	// localCheckoutRoots is the daemon's managed local checkouts. A native
 	// session in one belongs to that checkout's Mjolnir session.
 	localCheckoutRoots []string
@@ -77,6 +79,17 @@ type childPointer struct {
 // from that one decision, so the maps cannot disagree about who owns a
 // conversation.
 func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConversations) topLevelSnapshot {
+	adoptedNative := map[store.NativeConversationKey]struct{}{}
+	for _, conversations := range logged {
+		for key := range conversations {
+			adoptedNative[key] = struct{}{}
+		}
+	}
+	for _, record := range state.Sessions.All() {
+		if record.NativeSessionID != nil {
+			adoptedNative[store.NativeConversationKey{Harness: record.HarnessKind, NativeSessionID: *record.NativeSessionID}] = struct{}{}
+		}
+	}
 	childSessionIDs := map[string]struct{}{}
 	for id := range state.Subagents.Keys() {
 		childSessionIDs[id] = struct{}{}
@@ -170,6 +183,7 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		activeSessionIDs:   activeSessionIDs,
 		childPointers:      childPointers,
 		nativeToSession:    nativeToSession,
+		adoptedNative:      adoptedNative,
 		localCheckoutRoots: core.LocalCheckoutRoots(state, state.Sessions),
 	}
 }

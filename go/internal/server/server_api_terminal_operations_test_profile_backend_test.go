@@ -414,7 +414,7 @@ func (b *profileBackend) GoStartupSession(ctx context.Context, workspaceID strin
 	panic("not implemented")
 }
 
-func (b *profileBackend) SessionTextSearch(ctx context.Context, q string, userOnly, activeOnly bool) (client.SessionTextSearchPage, error) {
+func (b *profileBackend) SessionTextSearch(ctx context.Context, q string, userOnly bool) (client.SessionTextSearchPage, error) {
 	panic("not implemented")
 }
 

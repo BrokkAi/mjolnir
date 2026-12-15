@@ -192,18 +192,10 @@ func (c *HttpDaemonClient) GoStartupSession(ctx context.Context, workspaceID str
 	return HttpGetJSON[*core.SessionRecord](ctx, c, path)
 }
 
-type SessionTextSearchOptions struct {
-	UserOnly bool
-	Active   bool
-}
-
-func (c *HttpDaemonClient) SessionTextSearch(ctx context.Context, query string, options SessionTextSearchOptions) (SessionTextSearchPage, error) {
+func (c *HttpDaemonClient) SessionTextSearch(ctx context.Context, query string, userOnly bool) (SessionTextSearchPage, error) {
 	pairs := [][2]string{{"q", query}}
-	if options.UserOnly {
+	if userOnly {
 		pairs = append(pairs, [2]string{"user_only", "true"})
-	}
-	if options.Active {
-		pairs = append(pairs, [2]string{"active", "true"})
 	}
 	return HttpGetJSONQuery[SessionTextSearchPage](ctx, c, "/api/v1/sessions/text-search", pairs)
 }

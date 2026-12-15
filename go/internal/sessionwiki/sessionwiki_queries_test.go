@@ -1026,8 +1026,9 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	connection := TagsTestingIsolatedIndex(t)
 	defer skipWhileQueryDependenciesUnported(t)
 	const (
-		ownedNative = "0a000000-0000-4000-8000-000000000001"
-		childNative = "0a000000-0000-4000-8000-000000000002"
+		ownedNative  = "0a000000-0000-4000-8000-000000000001"
+		childNative  = "0a000000-0000-4000-8000-000000000002"
+		sharedNative = "0a000000-0000-4000-8000-000000000011"
 	)
 	index := func(id, tool, path, kind, title, text, ended string, archived bool) {
 		TagsTestingIndexRow(t, connection, id, tool)
@@ -1061,6 +1062,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	index("archived-owned-copy", "codex", "/retained/"+ownedNative+".jsonl", "main", "owned archive", "", "2028-05-01T00:00:00Z", true)
 	index("import-title", "codex", "/native/0a000000-0000-4000-8000-000000000004.jsonl", "main", "restic import title", "unrelated", "2026-06-01T00:00:00Z", false)
 	index("owned-native", "codex", "/native/"+ownedNative+".jsonl", "main", "owned", "restic owned", "2026-09-01T00:00:00Z", false)
+	index("shared-codex", "codex", "/native/"+sharedNative+".jsonl", "main", "cross harness", "", "2026-05-01T00:00:00Z", false)
 	index("child-native", "codex", "/native/"+childNative+".jsonl", "main", "native child", "restic native child", "2026-08-01T00:00:00Z", false)
 	index("kind-child", "codex", "/native/kind-child.jsonl", "sub", "kind child", "restic kind child", "2026-07-01T00:00:00Z", false)
 	index("claude-path-child", "claude-code", "/native/parent/subagents/child.jsonl", "main", "restic path child", "restic path child", "2026-12-19T00:00:00Z", false)
@@ -1081,12 +1083,20 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		"suspended-message": {}, "suspended-title": {}, "active-held": {}, "child-held": {}, "archived-active": {},
 	}
 	active := map[string]struct{}{"active-held": {}, "archived-active": {}}
-	ownership := &topLevelSnapshot{
-		childSessionIDs:    map[string]struct{}{"child-held": {}},
-		childNativeIDs:     map[string]struct{}{childNative: {}},
-		nativeToSession:    map[string]string{ownedNative: "suspended-message"},
-		localCheckoutRoots: []string{"/managed/checkout"},
-	}
+	state := core.NewStateState()
+	ownedID, sharedID := ownedNative, sharedNative
+	owned := store.TestSession("suspended-message", "project")
+	owned.NativeSessionID = &ownedID
+	state.Sessions.Insert(owned.ID, owned)
+	claude := store.TestSession("held-claude", "project")
+	claude.HarnessKind = core.HarnessKindClaude
+	claude.NativeSessionID = &sharedID
+	state.Sessions.Insert(claude.ID, claude)
+	snapshot := topLevelSnapshotFromState(&state, nil)
+	ownership := &snapshot
+	ownership.childSessionIDs = map[string]struct{}{"child-held": {}}
+	ownership.childNativeIDs = map[string]struct{}{childNative: {}}
+	ownership.localCheckoutRoots = []string{"/managed/checkout"}
 	index("unicode-title", mjolnirTool, "/checkpoints/unicode-title", "main", "Équipe", "unrelated", "2026-02-15T00:00:00Z", false)
 	live["unicode-title"] = struct{}{}
 	for _, tc := range []struct {
@@ -1153,13 +1163,29 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		t.Fatalf("user-only rows = %+v, want no title match", rows)
 	}
 
-	index("opencode-hit", "opencode", "/data/opencode.db\x1fses_test", "main", "unique open code", "", "2027-01-01T00:00:00Z", false)
+	index("opencode-hit", "opencode", "/data/opencode.db\x1fses_testNative123", "main", "unique open code", "", "2027-01-01T00:00:00Z", false)
 	openRows, err := queryRowsTabbedFrom(connection, "unique open code", 1, live, active, false, true, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(openRows) != 1 || openRows[0].NativeID == nil || *openRows[0].NativeID != "ses_test" {
+	if len(openRows) != 1 || openRows[0].NativeID == nil || *openRows[0].NativeID != "ses_testNative123" {
 		t.Fatalf("OpenCode result: %+v", openRows)
+	}
+	for _, recent := range []bool{false, true} {
+		byID, err := queryRowsTabbedFrom(connection, "SES_TEST", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(byID) != 1 || byID[0].ID != "opencode-hit" {
+			t.Fatalf("recent=%v OpenCode ID search = %+v", recent, byID)
+		}
+		cross, err := queryRowsTabbedFrom(connection, "cross harness", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cross) != 1 || cross[0].ID != "shared-codex" {
+			t.Fatalf("recent=%v cross-harness import = %+v", recent, cross)
+		}
 	}
 
 	// Two indexed copies of one native transcript join the same Import row:
