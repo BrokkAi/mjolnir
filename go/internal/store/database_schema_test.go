@@ -5744,6 +5744,7 @@ func TestPreparedSpawnHarnessJSON(t *testing.T) {
 	}
 	kind := core.HarnessKindClaude
 	spawn.Harness = &kind
+	spawn.ReplacesOracle = "oracle-1"
 	encoded, err := json.Marshal(spawn)
 	schemaTestMust(t, err)
 	var restored PreparedSpawn

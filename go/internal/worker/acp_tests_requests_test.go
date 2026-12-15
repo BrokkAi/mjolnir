@@ -178,6 +178,45 @@ func TestEveryLaunchRequestRegistersOnlyAcpDeliveredMcpServers(t *testing.T) {
 	spec.SubagentMCPSocket.ReviewTools = false
 }
 
+func TestKimiOwnedServersTravelOverAcpOnEveryOpen(t *testing.T) {
+	spec := acpTestsSpec(core.HarnessKindKimi, "/worker/hel", "/workspace/app")
+	socket := workerSocket(core.SubagentMcpRoleParent)
+	socket.ReviewTools = true
+	spec.SubagentMCPSocket = &socket
+	spec.UtilMCPSocket = &UtilMcpSocket{Path: "/worker/util.sock", GithubSubscribe: true}
+	spec.ProjectMemory = &core.ProjectMemoryLaunchConfig{
+		HistorySocket: acpTestsStringPointer("/worker/history.sock"),
+		MCPDelivery:   core.ProjectMemoryMcpDeliveryHarnessProfile,
+	}
+	spec.ExtraMCPServers = []ReviewerMcpServer{NewReviewerMcpServer(core.ReviewMcpServer{Name: "context7", Command: "user-server"})}
+	newSession, resume, load := acpTestsOpenRequests(t, &spec, true)
+	for _, request := range []any{newSession, resume, load} {
+		if got, want := acpTestsServerNames(request), []string{"mj-agents", "mj-review", "mj-util", "mj-memory"}; !slices.Equal(got, want) {
+			t.Fatalf("Kimi owned ACP servers = %v, want %v: %v", got, want, request)
+		}
+		// Kimi 2.6.3's acpMcpServersToConfigRecord binds untagged stdio
+		// entries to the local environment on the worker's target.
+		for _, server := range acpTestsArray(acpTestsGet(request, "mcpServers")) {
+			if acpTestsHas(server, "type") || !acpTestsHas(server, "command") {
+				t.Fatalf("expected an untagged stdio registration: %v", server)
+			}
+			if acpTestsGet(server, "name") == "mj-memory" && (acpTestsGet(server, "command") != spec.Command ||
+				!acpTestsJSONEqual(t, acpTestsGet(server, "args"), []string{"worker", "memory-mcp", "--history-socket", "/worker/history.sock"})) {
+				t.Fatalf("wrong target worker or history socket: %v", server)
+			}
+		}
+	}
+	spec.SubagentMCPSocket = nil
+	spec.UtilMCPSocket = nil
+	spec.ProjectMemory = nil
+	newSession, resume, load = acpTestsOpenRequests(t, &spec, true)
+	for _, request := range []any{newSession, resume, load} {
+		if got := acpTestsServerNames(request); len(got) != 0 {
+			t.Fatalf("inactive and profile-delivered servers must not be registered over ACP: %v", got)
+		}
+	}
+}
+
 func TestAConfiguredMcpServerTravelsOverAcpWithItsEnvironment(t *testing.T) {
 	configured := func() ReviewerMcpServer {
 		return NewReviewerMcpServer(core.ReviewMcpServer{

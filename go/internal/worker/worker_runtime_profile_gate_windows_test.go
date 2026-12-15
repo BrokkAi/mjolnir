@@ -90,7 +90,7 @@ func TestWindowsCodexAndKimiProfilesRegisterIntegrations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !registered || boundary {
+			if registered != (harness == core.HarnessKindCodex) || boundary {
 				t.Fatalf("integration availability: MCP=%v hook=%v", registered, boundary)
 			}
 			if _, ok := config.Environment[subagentsCodexConfigEnv]; ok {
@@ -98,7 +98,10 @@ func TestWindowsCodexAndKimiProfilesRegisterIntegrations(t *testing.T) {
 			}
 			name := "config.toml"
 			if harness == core.HarnessKindKimi {
-				name = "mcp.json"
+				if _, err := os.Stat(filepath.Join(home, "mcp.json")); !os.IsNotExist(err) {
+					t.Fatalf("Kimi profile unexpectedly written: %v", err)
+				}
+				return
 			}
 			body, err := os.ReadFile(filepath.Join(home, name))
 			if err != nil {

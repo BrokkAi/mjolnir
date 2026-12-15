@@ -443,18 +443,7 @@ func (r *RuntimeState) resumeCandidates(ctx context.Context) (client.ResumeCandi
 	taken := withOwner(r, func(owner *runtimeStateOwner) snapshot {
 		ctrl := owner.controller()
 		records := owner.projectedRecords()
-		var roots []string
-		for id := range records.Keys() {
-			checkout, err := ctrl.State.Checkout(id)
-			if err != nil {
-				continue
-			}
-			if worktree, ok := checkout.(core.CheckoutManagedWorktree); ok && worktree.Worktree != nil {
-				if _, local := worktree.Worktree.Target.(core.ManagedWorktreeTargetLocal); local {
-					roots = append(roots, worktree.Worktree.WorktreeRoot)
-				}
-			}
-		}
+		roots := core.LocalCheckoutRoots(&ctrl.State, records)
 		var moves core.SnapshotMap[string, core.MoveOperation]
 		if committed := owner.committed(); committed != nil {
 			moves = committed.Moves
@@ -466,23 +455,12 @@ func (r *RuntimeState) resumeCandidates(ctx context.Context) (client.ResumeCandi
 	// log come from one snapshot, and taken after the records, so every
 	// identity a park or Move replaced between the two reads is in it: the
 	// overwrite that committed has already logged what it replaced.
-	adoptedRows, err := blocking(ctx, store.AdoptedNativeSessions)
+	adopted, err := adoptedNativeSessions(ctx, taken.records)
 	if err != nil {
 		return client.ResumeCandidates{}, err
 	}
-	adopted := maps.Clone(adoptedRows)
-	if adopted == nil {
-		adopted = map[store.NativeConversationKey]struct{}{}
-	}
 	candidates := client.ResumeCandidates{LocalCheckoutRoots: taken.localCheckoutRoots}
 	for id, record := range taken.records.All() {
-		// A record can name an identity its row does not carry: a resume or
-		// a parent recovery sets it in memory, and the lifecycle save that
-		// follows deliberately does not own the column. That cannot race
-		// the log, which only grows from committed overwrites.
-		if record.NativeSessionID != nil {
-			adopted[store.NativeConversationKey{Harness: record.HarnessKind, NativeSessionID: *record.NativeSessionID}] = struct{}{}
-		}
 		if record.State.IsActive() || taken.subagents.ContainsKey(id) || core.IsViewID(id) {
 			continue
 		}
@@ -501,6 +479,24 @@ func (r *RuntimeState) resumeCandidates(ctx context.Context) (client.ResumeCandi
 		candidates.AdoptedNativeSessions = append(candidates.AdoptedNativeSessions, wiretypes.DaemonPair[core.HarnessKind, string]{First: key.Harness, Second: key.NativeSessionID})
 	}
 	return candidates, nil
+}
+
+// adoptedNativeSessions combines durable adoption with identities projected
+// in memory before their rows have been saved.
+func adoptedNativeSessions(ctx context.Context, records core.SnapshotMap[string, core.SessionRecord]) (map[store.NativeConversationKey]struct{}, error) {
+	adopted, err := blocking(ctx, store.AdoptedNativeSessions)
+	if err != nil {
+		return nil, err
+	}
+	if adopted == nil {
+		adopted = map[store.NativeConversationKey]struct{}{}
+	}
+	for _, record := range records.All() {
+		if record.NativeSessionID != nil {
+			adopted[store.NativeConversationKey{Harness: record.HarnessKind, NativeSessionID: *record.NativeSessionID}] = struct{}{}
+		}
+	}
+	return adopted, nil
 }
 
 // The session `mj go` opens in `workspace_id`: `last_session_id` while it

@@ -1048,6 +1048,8 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 			"POST /api/v1/wiki/sync HTTP/1.1",
 			"GET /api/v1/wiki/sync/watch?epoch=original&after=17 HTTP/1.1",
 			"GET /api/v1/wiki/search?q=words&limit=2 HTTP/1.1",
+			"GET /api/v1/wiki/search?q=words&limit=2&tab=import HTTP/1.1",
+			"GET /api/v1/wiki/search?q=words&limit=2&order=recent&tab=suspended HTTP/1.1",
 			"GET /api/v1/events HTTP/1.1",
 		} {
 			request, err := httpTestReadRequest(initial)
@@ -1068,9 +1070,11 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 	defer cancel()
 	_, syncErr := client.WikiSyncRequest(ctx)
 	_, watchErr := client.WikiSyncWatch(ctx, "original", 17)
-	_, searchErr := client.WikiSearch(ctx, "words", 2, false)
+	_, searchErr := client.WikiSearch(ctx, "words", 2, false, nil)
+	_, recentSearchErr := client.WikiSearch(ctx, "words", 2, false, &WikiSearchScope{Tab: WikiSearchTabImport})
+	_, tabSearchErr := client.WikiSearch(ctx, "words", 2, false, &WikiSearchScope{Tab: WikiSearchTabSuspended, Recent: true})
 	_, streamErr := client.GetStream(ctx, "/api/v1/events")
-	for _, err := range []error{syncErr, watchErr, searchErr, streamErr} {
+	for _, err := range []error{syncErr, watchErr, searchErr, recentSearchErr, tabSearchErr, streamErr} {
 		var failure *HttpApiError
 		if !errors.As(err, &failure) || !failure.IsHandoff() {
 			t.Fatalf("error %v is not a handoff refusal", err)
@@ -1080,6 +1084,42 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 	if count := reconnects.Load(); count != 0 {
 		t.Fatalf("%d reconnect probes", count)
 	}
+}
+
+func TestSessionTextSearchRequestsUserOnlyWhenRequested(t *testing.T) {
+	listener := httpTestListen(t)
+	client, err := NewHttpDaemonClient("http://"+listener.Addr().String(), "endpoint-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverDone := httpTestServe(func() error {
+		for _, expected := range []string{
+			"GET /api/v1/sessions/text-search?q=words HTTP/1.1",
+			"GET /api/v1/sessions/text-search?q=words&user_only=true HTTP/1.1",
+		} {
+			request, err := httpTestReadRequest(listener)
+			if err != nil {
+				return err
+			}
+			if request.line != expected {
+				request.conn.Close()
+				return fmt.Errorf("request line %q, want %q", request.line, expected)
+			}
+			if err := httpTestRespond(request, "200 OK", `{"matches":[]}`); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := client.SessionTextSearch(ctx, "words", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SessionTextSearch(ctx, "words", true); err != nil {
+		t.Fatal(err)
+	}
+	httpTestWaitServer(t, ctx, serverDone)
 }
 
 func TestAuthenticatesJSONAndBinaryRequestsAndDecodesAPIFailures(t *testing.T) {

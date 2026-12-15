@@ -611,6 +611,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		workerUpgrades.Observer(),
 		workspaces,
 	)
+	go state.Wiki().RunWarm(cancellation)
 	state.launchID = launchID
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.seedMaterialized(materializedSeed)

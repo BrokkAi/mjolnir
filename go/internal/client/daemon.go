@@ -478,6 +478,7 @@ type WikiRow struct {
 	Project string  `json:"project"`
 	Title   string  `json:"title"`
 	Started *string `json:"started"`
+	Ended   *string `json:"ended,omitempty"`
 	Msgs    int64   `json:"msgs"`
 	Preview *string `json:"preview"`
 	// Archived: the tool deleted its own copy and the history index kept the
@@ -703,7 +704,8 @@ func (k *SessionTextMatchKind) UnmarshalText(text []byte) error {
 }
 
 // SessionTextMatch is one live session whose conversation contains a search
-// query.
+// query. A SessionTextSearchPage lists matches best match first, by each
+// session's best-ranked message.
 type SessionTextMatch struct {
 	SessionID string               `json:"session_id"`
 	Kind      SessionTextMatchKind `json:"kind"`
@@ -732,6 +734,16 @@ func (v *SessionTextSearchPage) UnmarshalJSON(data []byte) error {
 	type plain SessionTextSearchPage
 	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
+
+// WikiSearchTab is the resume-dialog history tab a search answers. The empty
+// value requests the untabbed search used by the web viewer and agents.
+type WikiSearchTab string
+
+const (
+	WikiSearchTabSuspended WikiSearchTab = "suspended"
+	WikiSearchTabImport    WikiSearchTab = "import"
+	WikiSearchTabArchived  WikiSearchTab = "archived"
+)
 
 // WikiSearchPage is one page of search results with the state of the index
 // behind them.
