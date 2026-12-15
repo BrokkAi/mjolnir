@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,7 +118,7 @@ func TestEc2ReplacementUncertainLaunchNeverCreatesDuplicatePaidVm(t *testing.T) 
 		}
 		if opts.Zone == "z1" {
 			executor.calls = append(executor.calls, "run-instances")
-			err = &smithy.OperationError{ServiceID: "EC2", OperationName: "RunInstances", Err: &smithy.GenericAPIError{Code: "InsufficientInstanceCapacity", Message: "denied"}}
+			err = &smithy.OperationError{ServiceID: "EC2", OperationName: "RunInstances", Err: &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}}, Err: &smithy.GenericAPIError{Code: "InsufficientInstanceCapacity", Message: "denied"}}}}
 			return *rec, err
 		}
 		rec.LaunchUncertain = true

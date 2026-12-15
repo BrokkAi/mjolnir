@@ -590,9 +590,7 @@ func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 	logs := &lifecycleLogBuffer{}
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	bin := t.TempDir()
-	core.InstallFakeCommand(bin, "aws", "#!/bin/sh\necho retry-fixture-denied >&2\nexit 1\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	aws := newMoveAWSFixture(t, true)
 	session := runtimeTestSession("move-cleanup-retry", core.DefaultWorkspaceID, core.SessionStateStopped)
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
@@ -617,6 +615,9 @@ func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 		return strings.Contains(logs.String(), "EC2 Move destination cleanup remains pending; retry in 30s")
 	})
 	text := logs.String()
+	if !aws.saw("TerminateInstances", instance) || !strings.Contains(text, "retry-fixture-denied") {
+		t.Fatalf("missing EC2 denial in cleanup retry: %s", text)
+	}
 	if !strings.Contains(text, "level=DEBUG msg=\"lifecycle cleanup will retry\"") {
 		t.Fatalf("missing retry lifecycle diagnostic:\n%s", text)
 	}
@@ -734,9 +735,7 @@ func TestMoveDestinationCleanupReloadFailureAfterSuccessDoesNotReportPendingRetr
 	logs := &lifecycleLogBuffer{}
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	bin := t.TempDir()
-	core.InstallFakeCommand(bin, "aws", "#!/bin/sh\nexit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	aws := newMoveAWSFixture(t, false)
 	config := core.DefaultConfig()
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
@@ -782,6 +781,9 @@ func TestMoveDestinationCleanupReloadFailureAfterSuccessDoesNotReportPendingRetr
 		})
 		return removed && strings.Contains(logs.String(), "could not reload the controller after a lifecycle operation")
 	})
+	if !aws.saw("TerminateInstances", instance) || !aws.saw("DescribeInstances", instance) {
+		t.Fatal("cleanup did not terminate and wait for the destination instance")
+	}
 	text := logs.String()
 	if !strings.Contains(text, "level=ERROR msg=\"could not reload the controller after a lifecycle operation\"") {
 		t.Fatalf("missing reload failure:\n%s", text)

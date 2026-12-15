@@ -24,7 +24,10 @@ import (
 // the caller's worker permit, which Rust's `retire_owned_environment` finds in
 // the task.
 func (c *Controller) CleanupPreparedMoveDestination(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) error {
-	cleanup := core.NewCleanupTimeout(executor, moveSourceCleanupTimeout)
+	// Rollback must outlive the Move cancellation, but still stop for daemon
+	// shutdown. Keep the worker permit carried by ctx while dropping its deadline.
+	ctx = context.WithoutCancel(ctx)
+	cleanup := core.NewCleanupTimeout(core.NewShutdownOnly(executor), moveSourceCleanupTimeout)
 	if operation.PreparedDestination == nil || !operation.PreparedDestination.OwnsResource() {
 		return nil
 	}
