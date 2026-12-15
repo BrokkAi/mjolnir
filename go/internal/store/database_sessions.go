@@ -617,27 +617,42 @@ func decodeSubagentRecords(stored []string) ([]core.SubagentRecord, error) {
 }
 
 // SubagentListingDetails is a child's durable role and latest turn selection
-// for the parent's listing.
+// for the parent's listing. SelectionProfile is the profile that ran the
+// selected turn, or nil for a selection recorded before profiles were
+// stored with turns.
 type SubagentListingDetails struct {
-	Relation  core.SubagentRecord
-	Category  *string
-	Selection core.UsageSelection
+	Relation         core.SubagentRecord
+	Category         *string
+	Selection        core.UsageSelection
+	SelectionProfile *string
 }
 
-func ListSubagentDetails(parent string) ([]SubagentListingDetails, error) {
+// ListSubagentDetailsAmong returns the parent's listing details for the given
+// children, in registration order. Callers filter relations before loading
+// selections so omitted children pay for neither the category nor the
+// selection subqueries.
+func ListSubagentDetailsAmong(parent string, childSessionIDs []string) ([]SubagentListingDetails, error) {
+	if len(childSessionIDs) == 0 {
+		return []SubagentListingDetails{}, nil
+	}
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
 	}
 	defer connection.Close()
-	rows, err := connection.Query(`SELECT c.record_json, `+storedSubagentCategorySQL+`, t.model, t.effort
+	ids, err := databaseMarshalJSON(nonNilSlice(childSessionIDs))
+	if err != nil {
+		return nil, err
+	}
+	rows, err := connection.Query(`SELECT c.record_json, `+storedSubagentCategorySQL+`, t.model, t.effort, t.profile
          FROM subagent_sessions c
-         LEFT JOIN sessions s ON s.session_id = c.child_session_id
          LEFT JOIN session_turn_selections t ON t.rowid = (
              SELECT rowid FROM session_turn_selections
              WHERE session_id = c.child_session_id ORDER BY rowid DESC LIMIT 1
-         ) AND (t.profile IS NULL OR t.profile = s.last_profile)
-         WHERE c.parent_session_id = ?1 ORDER BY c.rowid`, parent)
+         )
+         WHERE c.parent_session_id = ?1
+           AND c.child_session_id IN (SELECT value FROM json_each(?2))
+         ORDER BY c.rowid`, parent, string(ids))
 	if err != nil {
 		return nil, err
 	}
@@ -646,7 +661,7 @@ func ListSubagentDetails(parent string) ([]SubagentListingDetails, error) {
 	for rows.Next() {
 		var record string
 		var detail SubagentListingDetails
-		if err := rows.Scan(&record, &detail.Category, &detail.Selection.Model, &detail.Selection.Effort); err != nil {
+		if err := rows.Scan(&record, &detail.Category, &detail.Selection.Model, &detail.Selection.Effort, &detail.SelectionProfile); err != nil {
 			return nil, err
 		}
 		if detail.Relation, err = decodeSubagentRecord(record); err != nil {
