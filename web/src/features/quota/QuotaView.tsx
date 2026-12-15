@@ -17,13 +17,10 @@ import type {
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
+import { quotaRemainingPercent } from './quotaReading';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type QuotaViewProps = Record<string, never>;
-
-function clampPercent(value: number): number {
-  return Math.min(100, Math.max(0, value));
-}
 
 function formatPercent(value: number): string {
   const rounded = Math.round(value * 10) / 10;
@@ -80,14 +77,8 @@ function AvailabilityBadge({ verdict }: { verdict: AvailabilityVerdict }) {
 }
 
 function QuotaWindow({ window, nowMs }: { window: ViewerQuotaWindow; nowMs: number }) {
-  const used =
-    window.percent_used !== undefined
-      ? clampPercent(window.percent_used)
-      : window.fable_remaining_percent !== undefined
-        ? clampPercent(100 - window.fable_remaining_percent)
-        : undefined;
-  const remaining = used === undefined ? undefined : 100 - used;
-  const tone = used === undefined ? 'bg-muted' : used >= 90 ? 'bg-danger' : used >= 75 ? 'bg-warn' : 'bg-accent';
+  const remaining = quotaRemainingPercent(window);
+  const tone = remaining === undefined ? 'bg-muted' : remaining <= 10 ? 'bg-danger' : remaining <= 25 ? 'bg-warn' : 'bg-accent';
   const resetSeconds =
     window.resets_at_epoch_seconds !== undefined
       ? window.resets_at_epoch_seconds - nowMs / 1000
@@ -119,27 +110,20 @@ function QuotaWindow({ window, nowMs }: { window: ViewerQuotaWindow; nowMs: numb
         </div>
       </div>
 
-      {used !== undefined && (
+      {remaining !== undefined && (
         <>
           <div
             role="progressbar"
-            aria-label={tf('%s usage', window.label)}
+            aria-label={tf('%s remaining', window.label)}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={Math.round(used)}
+            aria-valuenow={Math.round(remaining)}
             className="h-2 overflow-hidden rounded-full bg-raised"
           >
-            <div className={`h-full rounded-full ${tone}`} style={{ width: `${used}%` }} />
+            <div className={`h-full rounded-full ${tone}`} style={{ width: `${remaining}%` }} />
           </div>
           <div className="flex items-baseline justify-between gap-2 text-xs tabular-nums">
-            <span className="text-fg">
-              {window.percent_used !== undefined
-                ? tf('%s used', formatPercent(used))
-                : tf('%s remaining', formatPercent(remaining ?? 0))}
-            </span>
-            {remaining !== undefined && window.percent_used === undefined && (
-              <span className="text-muted">{tf('%s used', formatPercent(used))}</span>
-            )}
+            <span className="text-fg">{tf('%s remaining', formatPercent(remaining))}</span>
           </div>
         </>
       )}
