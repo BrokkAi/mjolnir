@@ -241,6 +241,35 @@ func readCloseRecoveryRelay(ctx context.Context, manager *sessionruntime.Session
 	return relay, snapshot.Operational.Get().Execution, nil
 }
 
+func holdsSuspendBarrier(relay controllerRelayLease) bool {
+	managed, ok := relay.(controllerRelayLeaseManaged)
+	return ok && managed.lease != nil && managed.lease.BarrierCommandID != ""
+}
+
+// An idle Suspend's barrier belongs to the old worker. Retire it before
+// staging an upgrade so the actor can use the connection during downloads.
+// The swap and the replacement each need their own atomic idle reservation.
+func releaseForSuspendUpgrade(ctx context.Context, relay controllerRelayLease) (bool, error) {
+	if relay == nil {
+		return false, nil
+	}
+	if !holdsSuspendBarrier(relay) {
+		controllerRelayLeaseRelease(relay)
+		return false, nil
+	}
+	managed := relay.(controllerRelayLeaseManaged)
+	_, closed, err := closeCheckpointBarrier(ctx, managed.lease.ConnectionMut(), &managed.lease.BarrierCommandID)
+	if err != nil || !closed {
+		managed.lease.Close()
+		if err == nil {
+			err = errors.New("worker did not release the suspend barrier before upgrade")
+		}
+		return false, err
+	}
+	managed.lease.Release()
+	return true, nil
+}
+
 // The result is the legacy sealed close's outcome when the close was already
 // sealed (second result true), and `Ok(None)` otherwise.
 func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, mirrorSuspend bool, exclusivity latchExclusivity, relaySealed *bool) (bool, bool, error) {
@@ -380,19 +409,11 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						needsUpgrade = controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol
 					}
 					if needsUpgrade {
+						idleOnly, err := releaseForSuspendUpgrade(ctx, takeHeldRelay(heldRelay))
+						if err != nil {
+							return err
+						}
 						upgrade := func() error {
-							// Compatibility upgrades only operate on live harness workers.
-							// An idle Suspend has already reserved this worker. Keep
-							// its barrier through replacement, or close it on failure.
-							var reserved *sessionruntime.ManagedSessionLease
-							if relay := takeHeldRelay(heldRelay); relay != nil {
-								if managed, ok := relay.(controllerRelayLeaseManaged); ok && managed.lease.BarrierCommandID != "" {
-									reserved = managed.lease
-									defer reserved.Close()
-								} else {
-									controllerRelayLeaseRelease(relay)
-								}
-							}
 							if manager == nil {
 								return errors.New("older worker cannot be upgraded for origin-delta suspend without a session manager")
 							}
@@ -400,7 +421,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							if err != nil {
 								return err
 							}
-							if reserved == nil && pending != nil && reflect.DeepEqual(c.State.Sessions.Index(sessionID).Target, pending.Target) {
+							if pending != nil && reflect.DeepEqual(c.State.Sessions.Index(sessionID).Target, pending.Target) {
 								// Reattach a live replacement without starting a harness
 								// if it has exited since the liveness observation.
 								relay, err := attempt.startWorker(
@@ -422,7 +443,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								controllerRelayLeaseRelease(relay)
 							}
 							if needsUpgrade {
-								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, !quotaMove, reserved, func() {})(ctx); err != nil {
+								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, !quotaMove && !idleOnly, func() {})(ctx); err != nil {
 									return err
 								}
 								capable, err := attempt.workerCapable(executor)
@@ -440,6 +461,24 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								return upgrade
 							}
 							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend)
+						}
+						if idleOnly {
+							// Reconnecting schedules a project-memory transfer. It
+							// would invalidate the new barrier while we confirm it.
+							guard, err := manager.HoldLiveSync(ctx, sessionID)
+							if err != nil {
+								return err
+							}
+							defer guard.Release()
+							reservation, err := ReserveSuspendIdle(ctx, admission, manager, sessionID, false)
+							if refusal, busy := core.RefusalOf(err); busy {
+								deferred := CheckpointDeferredHarnessBusy()
+								return refusal.Wrap(&deferred)
+							}
+							if err != nil {
+								return err
+							}
+							*heldRelay = takeReservationLease(&reservation)
 						}
 					}
 					// Move already holds the source lease. Keep it through stop.
@@ -489,6 +528,10 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								return err
 							}
 							if snapshot.Operational.Get().Execution == core.RelayExecutionStateRunning {
+								if holdsSuspendBarrier(*heldRelay) {
+									deferred := CheckpointDeferredHarnessBusy()
+									return &deferred
+								}
 								commandID, err := core.NewCommandID("suspend-interrupt")
 								if err != nil {
 									return err

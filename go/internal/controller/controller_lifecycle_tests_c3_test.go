@@ -614,11 +614,13 @@ func TestLegacyDestroyingFinishesFromInstalledCheckpointWithoutRelayOrExport(t *
 	}
 }
 
-func TestSuspendUpgradeKeepsTheIdleReservation(t *testing.T) {
+func TestSuspendUpgradeRenewsTheIdleReservation(t *testing.T) {
 	const child = "MJ_TEST_SUSPEND_UPGRADE_RESERVATION"
-	if !originDeltaChild(t, child, []string{"reserved"}, func(test *targets.IsolatedTest, root string) {
-		test.Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelaySkipCheckoutHoldersProtocol-1))
-	}) {
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+			Env(child, "1").
+			Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelaySkipCheckoutHoldersProtocol-1)).
+			IsolatedStore(t.TempDir()))
 		return
 	}
 	installIsolatedWriter(t)
@@ -632,16 +634,24 @@ func TestSuspendUpgradeKeepsTheIdleReservation(t *testing.T) {
 	if got := held.ConnectionMut().ProtocolVersion(); got != core.RelaySkipCheckoutHoldersProtocol-1 {
 		t.Fatalf("protocol = %d", got)
 	}
-	swap := workerSwap{purpose: workerSwapPurposeSuspendUpgrade, suspendLease: held}
-	lease, acquired, err := swap.acquireLease(ctx, &admission, handle, core.HarnessKindCodex)
+	idleOnly, err := releaseForSuspendUpgrade(ctx, takeReservationLease(&reservation))
+	requireNoError(t, err)
+	if !idleOnly {
+		t.Fatal("upgrade lost the idle requirement")
+	}
+	lease, acquired, err := idleWorkspaceLeaseAcquireForReplacement(ctx, &admission, handle, core.HarnessKindCodex, core.WorkerReplacementOther)
 	requireNoError(t, err)
 	if !acquired {
-		t.Fatal("upgrade refused the worker already reserved for Suspend")
+		t.Fatal("old suspend barrier blocked upgrade")
 	}
-	t.Cleanup(func() { dropIdleWorkspaceLease(&lease) })
 	verified, err := lease.verifyForUpgrade(ctx)
 	requireNoError(t, err)
-	if !verified || lease.commandID != reservation.barrierCommandID {
-		t.Fatal("upgrade lost the original suspend barrier")
+	if !verified || lease.commandID == reservation.barrierCommandID {
+		t.Fatal("upgrade did not obtain a fresh idle barrier")
 	}
+	requireNoError(t, lease.Release(ctx))
+	replacement, err := ReserveSuspendIdle(ctx, &admission, &channels.Control, handle.SessionID, false)
+	requireNoError(t, err)
+	t.Cleanup(replacement.Close)
+	requireNoError(t, replacement.ConfirmIdle(ctx))
 }

@@ -38,9 +38,8 @@ const workerRestartTimeout time.Duration = 300 * time.Second
 const upgradeLeaseTimeout time.Duration = 5 * time.Second
 
 type workerSwap struct {
-	purpose      workerSwapPurpose
-	interrupt    bool
-	suspendLease *sessionruntime.ManagedSessionLease
+	purpose   workerSwapPurpose
+	interrupt bool
 }
 
 type workerSwapPurpose int
@@ -714,32 +713,11 @@ func (c *Controller) projectMemoryTargetAfterRestart(sessionID string, message s
 // Upgrade an older worker in place before an OriginDelta suspend instead
 // of falling back to version-2 capture. Unlike `upgrade_session_worker`,
 // Explicit closes may interrupt a turn; automatic closes defer if busy.
-func (c *Controller) upgradeSessionWorkerForSuspend(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, interrupt bool, reserved *sessionruntime.ManagedSessionLease, onAccepted func()) func(ctx context.Context) error {
+func (c *Controller) upgradeSessionWorkerForSuspend(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, interrupt bool, onAccepted func()) func(ctx context.Context) error {
 	return c.replaceSessionWorkerFor(ctx, admission, sessionID, executor, manager, workerSwap{
-		purpose:      workerSwapPurposeSuspendUpgrade,
-		interrupt:    interrupt,
-		suspendLease: reserved,
+		purpose:   workerSwapPurposeSuspendUpgrade,
+		interrupt: interrupt,
 	}, onAccepted)
-}
-
-// A suspend lease already holds an atomic idle barrier on this connection.
-// Confirm private worker admissions under the same command ID, then use the
-// normal cursor and idle checks immediately before replacement.
-func (swap workerSwap) acquireLease(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, harness core.HarnessKind) (IdleWorkspaceLease, bool, error) {
-	const replacement = core.WorkerReplacementOther
-	held := swap.suspendLease
-	if held == nil {
-		return idleWorkspaceLeaseAcquireForReplacement(ctx, admission, handle, harness, replacement)
-	}
-	confirmed, err := held.ConnectionMut().ReserveIdle(ctx, held.BarrierCommandID, replacement.Unrequested())
-	if err != nil || !confirmed {
-		return IdleWorkspaceLease{}, false, err
-	}
-	owner, err := store.WorkerPermitAcquire(ctx, handle.ID(), admission)
-	if err != nil {
-		return IdleWorkspaceLease{}, false, err
-	}
-	return IdleWorkspaceLease{lease: held, commandID: held.BarrierCommandID, readyCursor: held.BarrierReadyCursor, harness: harness, replacement: replacement, workerOwner: owner}, true, nil
 }
 
 // replaceSessionWorkerFor builds the replacement; nothing runs until the
@@ -840,7 +818,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return err
 		}
 		// Interrupt any running turn before attempting the atomic idle lease.
-		if interrupt && swapOptions.suspendLease == nil {
+		if interrupt {
 			if err := interruptRunningTurn(ctx, admission, handle, purpose); err != nil {
 				return err
 			}
@@ -852,7 +830,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return fmt.Errorf("%s: %w", purpose.drainingContext(), err)
 		}
 		defer swap.Release()
-		lease, acquired, err := swapOptions.acquireLease(ctx, admission, handle, harness)
+		lease, acquired, err := idleWorkspaceLeaseAcquireForReplacement(ctx, admission, handle, harness, core.WorkerReplacementOther)
 		if err != nil {
 			return err
 		}
