@@ -215,10 +215,15 @@ func parseDSHMjolnirTitle(title string) (MjolnirMCPTool, string, bool) {
 	return MjolnirMCPTool{}, "", false
 }
 
-// ParseMjolnirMCPToolTitle is ParseMjolnirMCPTool over ToolTitleToken: the
-// Mjolnir MCP tool a title names, with its bracketed status suffix (for
-// the dsh-acp spaced spelling, the argument suffix instead).
+// ParseMjolnirMCPToolTitle identifies the Mjolnir MCP tool a title names,
+// with its bracketed status suffix or the argument suffix used by dsh-acp.
+// It also recognizes the Codex ACP title `<server>: <tool>`.
 func ParseMjolnirMCPToolTitle(title string) (MjolnirMCPTool, string, bool) {
+	if server, name, found := strings.Cut(strings.TrimSpace(title), ": "); found {
+		if tool, ok := mjolnirMCPToolParts(server, name); ok {
+			return tool, "", true
+		}
+	}
 	if tool, suffix, ok := parseDSHMjolnirTitle(title); ok {
 		return tool, suffix, true
 	}

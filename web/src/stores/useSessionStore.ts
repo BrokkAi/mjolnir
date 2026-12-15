@@ -17,7 +17,7 @@
 
 import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
-import { attentionSessions, countsDecisionCard } from './selectors';
+import { attentionSessions, countsDecisionCard, visibleLaunchFailures } from './selectors';
 import {
   ApiError,
   configureApi,
@@ -94,6 +94,9 @@ interface SessionState {
   missingEpoch: number;
   attentionRowIds: ReadonlySet<string>;
   elicitationRowIds: ReadonlySet<string>;
+  dismissedLaunchFailureIds: Record<string, true>;
+  /** Daemon incarnation for the displayed snapshot; survives `reset_required` until replaced. */
+  snapshotIncarnation: string | null;
   attentionCount: number;
   interned: InternedTable;
   cursor: RuntimeCursor | null;
@@ -101,6 +104,8 @@ interface SessionState {
   conversationVersions: Record<string, ConversationVersion>;
 
   boot: () => Promise<void>;
+  /** Reconnect the active runtime stream after the desktop window resumes. */
+  reconnectAfterResume: () => void;
   signIn: (code: string) => Promise<void>;
   signOut: () => Promise<void>;
   /** Install a snapshot and start the stream. Public so tests and re-sync can use it. */
@@ -110,6 +115,7 @@ interface SessionState {
   /** Fetch detail for a summary row or a stale detail row; resolves with the fresh row. */
   ensureSessionDetail: (id: string, options?: { force?: boolean }) => Promise<SessionRow | undefined>;
   dispatchAction: (action: ControllerAction) => Promise<ActionResult>;
+  dismissLaunchFailure: (id: string) => void;
   noteDestroyRequested: (id: string) => void;
   /** Record a conversation version seen outside the stream; never lowers a known `latest_seq`. */
   noteConversationVersion: (id: string, version: ConversationVersion) => void;
@@ -374,10 +380,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   decisionCardsCursor: null,
   sessionsById: {},
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
-  attentionRowIds: new Set(), elicitationRowIds: new Set(), attentionCount: 0,
+  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0,
   interned: {},
   cursor: null,
   conversationVersions: {},
+
+  reconnectAfterResume: () => {
+    if (get().auth !== 'signed_in' || !stream) return;
+    stream.reconnectNow();
+  },
 
   boot: async () => {
     const generation = ++bootGeneration;
@@ -432,6 +443,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       useUiStore.getState().pushToast('error', tf('Could not sign out: %s', describe(error)));
       return;
     }
+    useUiStore.getState().setPendingDecisionId(null);
     get().handleSignedOut();
   },
 
@@ -443,7 +455,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       detail.request?.abort();
     }
     decisionCardBatch = null;
-    // Nothing from the previous viewer survives a sign-out in this tab.
+    // Nothing from the previous viewer survives a sign-out in this tab, except
+    // UI navigation intent (route, tab, pending decision target) across an
+    // initial 401 sign-in prompt.
     useTranscriptStore.getState().clearAll();
     clearAllDraftState();
     clearAllElicitationDrafts();
@@ -458,7 +472,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCardsCursor: null,
       sessionsById: {},
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
-  attentionRowIds: new Set(), elicitationRowIds: new Set(), attentionCount: 0,
+  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0,
       interned: {},
       cursor: null,
       conversationVersions: {},
@@ -488,6 +502,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         else if (detail.row && state.meta !== null) detail.stale = true;
         putDetail(details, id, detail, Boolean(rows[id]));
       }
+      const incarnation = cursor?.incarnation || null;
+      const sameIncarnation = incarnation !== null && incarnation === state.snapshotIncarnation;
+      const dismissedLaunchFailureIds = sameIncarnation
+        ? pruneDismissedFailures(state.dismissedLaunchFailureIds, meta.launch_failures)
+        : {};
       return {
       ...catalog,
       catalogResetEpoch: state.catalogResetEpoch + (state.meta !== null ? 1 : 0),
@@ -496,7 +515,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCardsCursor: snapshot.decision_cards !== undefined ? snapshot.cursor : null,
       sessionsById: rows,
       sessionRemovalEpoch: state.sessionRemovalEpoch + (Object.keys(state.sessionsById).some(id => !rows[id]) ? 1 : 0),
-      ...derived(state, rows, Object.keys(rows), snapshot.decision_cards ?? state.decisionCards, meta.launch_failures, true),
+      dismissedLaunchFailureIds,
+      snapshotIncarnation: incarnation,
+      ...derived(state, rows, Object.keys(rows), snapshot.decision_cards ?? state.decisionCards, visibleLaunchFailures(meta.launch_failures, dismissedLaunchFailureIds), true),
       details,
       onDemandOrder: state.onDemandOrder.filter(id => Boolean(details[id]?.row)),
       interned,
@@ -679,11 +700,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         changes.length > 0 ||
         frame.metadata.decision_cards !== undefined ||
         frame.metadata.launch_failures !== undefined;
+      const nextFailures = frame.metadata.launch_failures ?? current.meta?.launch_failures;
+      const dismissedLaunchFailureIds = frame.metadata.launch_failures !== undefined
+        ? pruneDismissedFailures(current.dismissedLaunchFailureIds, nextFailures)
+        : current.dismissedLaunchFailureIds;
       return {
-        sessionsById, details, onDemandOrder, sessionRemovalEpoch,
+        sessionsById, details, onDemandOrder, sessionRemovalEpoch, dismissedLaunchFailureIds,
         ...catalogEpochs(current, membershipChanges, frame.suspended_sessions_changed === true, frame.children_changed_parents ?? []),
         ...(needsDerived
-          ? derived(current, sessionsById, changes.map(([id]) => id), frame.metadata.decision_cards ?? current.decisionCards, frame.metadata.launch_failures ?? current.meta?.launch_failures)
+          ? derived(current, sessionsById, changes.map(([id]) => id), frame.metadata.decision_cards ?? current.decisionCards, visibleLaunchFailures(nextFailures, dismissedLaunchFailureIds))
           : {}),
         conversationVersions,
         interned,
@@ -753,7 +778,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             const rows = { ...state.sessionsById, [id]: changed ? overlaySummary(row, held as SessionSummary) : row };
             if (changed) detail.stale = true; else delete detail.stale;
             details[id] = detail;
-            return { sessionsById: rows, details, ...withoutMissing(state, [id]), ...derived(state, rows, [id], state.decisionCards, state.meta?.launch_failures) };
+            return { sessionsById: rows, details, ...withoutMissing(state, [id]), ...derived(state, rows, [id], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)) };
           }
           details[id] = detail;
           return { details, ...withoutMissing(state, [id]) };
@@ -801,6 +826,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     return result;
   },
+
+  dismissLaunchFailure: id =>
+    set(state => {
+      if (state.dismissedLaunchFailureIds[id]) return state;
+      const dismissedLaunchFailureIds: Record<string, true> = {
+        ...state.dismissedLaunchFailureIds,
+        [id]: true,
+      };
+      return {
+        dismissedLaunchFailureIds,
+        ...derived(state, state.sessionsById, [], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, dismissedLaunchFailureIds)),
+      };
+    }),
 
   noteDestroyRequested: id => {
     // An accepted destroy changes what the catalogs list; a 404 refreshes lists through
@@ -891,13 +929,32 @@ function derived(state: SessionState, rows: Record<string, SessionRow>, ids: str
   return { attentionRowIds, elicitationRowIds, attentionCount: counted.size + (failures?.length ?? 0) };
 }
 
+function pruneDismissedFailures(
+  dismissed: Record<string, true>,
+  failures: SnapshotMetadata['launch_failures'] | undefined,
+): Record<string, true> {
+  const keys = Object.keys(dismissed);
+  if (keys.length === 0) return dismissed;
+  const active = new Set((failures ?? []).map(failure => failure.id));
+  if (keys.every(id => active.has(id))) return dismissed;
+  const next: Record<string, true> = {};
+  for (const id of keys) {
+    if (active.has(id)) next[id] = true;
+  }
+  return next;
+}
+
 useSessionStore.subscribe((state, previous) => {
   if (state.sessionsById !== previous.sessionsById && state.attentionRowIds === previous.attentionRowIds) {
-    useSessionStore.setState(derived(state, state.sessionsById, Object.keys(state.sessionsById), state.decisionCards, state.meta?.launch_failures, true));
+    useSessionStore.setState(derived(state, state.sessionsById, Object.keys(state.sessionsById), state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds), true));
     return;
   }
-  if (state.decisionCards !== previous.decisionCards || state.meta?.launch_failures !== previous.meta?.launch_failures) {
-    const next = derived(state, state.sessionsById, [], state.decisionCards, state.meta?.launch_failures);
+  if (
+    state.decisionCards !== previous.decisionCards ||
+    state.meta?.launch_failures !== previous.meta?.launch_failures ||
+    state.dismissedLaunchFailureIds !== previous.dismissedLaunchFailureIds
+  ) {
+    const next = derived(state, state.sessionsById, [], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds));
     if (next.attentionCount !== state.attentionCount) useSessionStore.setState({ attentionCount: next.attentionCount });
   }
 });

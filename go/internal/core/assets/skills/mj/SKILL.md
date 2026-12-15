@@ -98,7 +98,10 @@ first: an unknown setting or value is refused with the reason and nothing
 changes, so correct it and send it again. A 409 means no dashboard is open;
 then edit the configuration file as described above, or ask the user to start
 `mj`. Prefer `mj ui settings` whenever a dashboard is open, so the user sees and
-approves each change.
+approves each change. For a harness-pinned model use combined JSON, for example
+`subagents.subtle.0.model={"harness":"dsh","model":"deepseek-flash"}`; the
+`.harness` path is hidden. `[[subagents.*]]`, `[[review.reviewers]]`, and
+`[review.brief_writer]` accept an optional `harness` alongside `model` and `effort`.
 
 ## Check availability first
 
@@ -209,7 +212,7 @@ Running a turn:
   the elapsed time, and the agent's final message.
 - `mj interrupt-turn` — interrupt the current turn while keeping the environment.
 - `mj set-config` — apply a session configuration setting, such as the model.
-- `mj models` — the models and efforts a profile offers.
+- `mj models` — the models and efforts a profile offers, grouped by harness in aggregate output.
 
 Reading a session:
 
@@ -344,3 +347,5 @@ from `--prompt-file`, or from standard input when the argument is `-`.
   goes in `$MJ_KEEP_DIR` (it travels with Move and is not saved on suspend).
   Keeping a managed branch does not preserve work held only in the environment.
 - Report the session id in anything you tell the user, so they can open it.
+
+Live-delta checkpoints mirror running sessions to the daemon on attach, turn completion, Git ref or commit changes, Spot notice, and Suspend. `$MJ_KEEP_DIR` is excluded from the mirror. On EC2 Spot it syncs to S3 by default; on other EC2 targets use `--keep-s3` or `keep_s3 = true`. Set `--keep-bucket` or `keep_bucket` to an S3 URI or `off`. The daemon presigns uploads; Resume after host loss verifies and restores S3 keep before worker start. Suspend discards keep with consent, and Move transfers it directly. `mj ec2 create --spot --auto-replace` replaces interrupted hosts and resumes sessions; all active Spot Podman hosts flush on the IMDSv2 interruption notice.

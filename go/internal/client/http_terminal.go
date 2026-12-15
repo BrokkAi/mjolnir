@@ -66,6 +66,7 @@ type ProviderProfileSelectionRequest struct {
 	Provider         core.QuotaProvider `json:"provider"`
 	ProfileID        *string            `json:"profile_id"`
 	TargetTemplateID *string            `json:"target_template_id"`
+	MoveSessionID    *string            `json:"move_session_id,omitempty"`
 }
 
 // MarshalJSON refuses a nil Provider: Rust's provider is not an Option, so

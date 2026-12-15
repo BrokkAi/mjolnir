@@ -1,7 +1,7 @@
 ---
 title: Durabilité et récupération
 description: Comprendre comment les journaux, les points de contrôle, l'arrêt et la reprise, la survie des workers, l'adoption des orphelins et les mises à niveau protègent une session Mjolnir.
-sourceHash: "02fb8beef6b7"
+sourceHash: "d65abb98e10d"
 ---
 
 Mjolnir sépare une session logique de la cible qui l'exécute actuellement. Le
@@ -76,8 +76,7 @@ L'archive contient :
 
 - la transcription canonique et l'état de la session à la frontière capturée ;
 - les prompts en file d'attente et les changements de configuration en file d'attente ;
-- le delta commité de chaque dépôt, les modifications indexées et non indexées, et les fichiers
-  non suivis ;
+- le delta commité de chaque dépôt et les modifications indexées et non indexées des fichiers suivis (ajoutez d’abord les fichiers non suivis à Git ; les fichiers ignorés ne sont pas conservés) ;
 - un ensemble, défini par liste d'autorisation, d'artefacts de session natifs pour le harness choisi,
   y compris l'objectif Codex choisi et son budget et sa comptabilité ; et
 - des manifestes décrivant la session, le bundle, la provenance de la cible, les versions et les
@@ -93,6 +92,14 @@ répertoire personnel de l'utilisateur de la cible, `/tmp`, les couches de conte
 l'espace de travail de projet déclaré sont éphémères. Les répertoires attachés ne remplacent pas
 le stockage de l'espace de travail de projet ; copiez les résultats durables dans un dépôt
 de projet ou faites-en un push vers un dépôt distant.
+
+### Fichiers temporaires et récupération EC2 S3
+
+`$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`) contient les fichiers temporaires volumineux, les preuves et les reçus. Il est exclu de Git et des miroirs de points de contrôle du démon. Déplacer vers une autre machine le transfère directement ; Suspendre l'abandonne après confirmation de l'abandon de keep.
+
+Sur les cibles EC2 Spot, `.mj/keep` est synchronisé avec S3 par défaut ; sur les autres cibles EC2, activez-le avec `keep_s3 = true` (le paramètre de la cible EC2 ; Automatique l’active sur Spot) ou `mj ec2 create --keep-s3`. Le bucket par défaut, `mj-keep-<account-id>-<region>`, est créé au besoin avec l'accès public bloqué, le chiffrement AES-256 par défaut, le versionnement désactivé et une règle d'annulation des uploads multipart incomplets après un jour. Remplacez-le avec `keep_bucket = "s3://bucket[/prefix]"` ou `--keep-bucket s3://bucket[/prefix]` ; utilisez `keep_bucket = "off"` ou `--keep-bucket off` pour désactiver la synchronisation, y compris sur Spot.
+
+Le démon présigne des URL de courte durée avec ses identifiants AWS et les envoie par le relay SSH ; aucun rôle IAM d'instance n'est requis. Le worker envoie directement à S3 les fichiers modifiés à la connexion, à la fin d’un tour, lors d’un changement de référence ou de commit Git et lors d’un avis d’interruption Spot, en multipart au-delà de 16 MiB ; le démon termine les uploads multipart et supprime les clés retirées. Après la perte d'un hôte EC2, le remplacement automatique ou `mj resume` sur toute cible télécharge les fichiers enregistrés et vérifie leur SHA-256 avant de démarrer le worker. Si le téléchargement ou la vérification échoue, Reprendre s'arrête avant le démarrage du worker, empêchant un répertoire vide d'écraser S3. La barrière après perte Spot préserve le préfixe ; une suspension ou destruction volontaire, ou un déplacement vers une cible sans configuration keep S3 correspondante, supprime le préfixe de session et les uploads multipart incomplets.
 
 ## Vérification avant le démontage
 
@@ -110,9 +117,7 @@ supprime pas une cible simplement parce qu'un point de contrôle a été tenté.
 ## Enregistrer un point de contrôle de récupération
 
 La suspension enregistre un point de contrôle de récupération vérifié avant de libérer l'environnement.
-Les sessions en cours d'exécution ne reçoivent pas de copies de récupération automatiques, et la commande
-explicite de point de contrôle a été supprimée. Pour enregistrer un point de récupération, suspendez la
-session et reprenez-la lorsque vous voulez continuer.
+Les sessions en cours publient des points de contrôle à chaud incrémentaux dans le stockage local `session-mirrors/` du démon lors de la connexion du worker, de la fin d'un tour, d'un changement de référence ou de commit Git, d'un avis d'interruption EC2 Spot et d'une suspension explicite. Le travail postérieur au dernier miroir publié peut encore être perdu si la cible disparaît. La commande explicite de point de contrôle a été supprimée.
 
 Le déplacement, le redémarrage de l'agent et l'export d'une session active sous forme de bundle utilisent toujours leurs
 chemins de point de contrôle existants. Si le disque d'une cible est définitivement perdu, le travail effectué depuis
@@ -225,7 +230,8 @@ Les commandes de session et les écrans de confirmation sont décrits dans
 | `mj daemon stop` ou redémarrage du contrôleur | Les workers des cibles détachés continuent ; un nouveau démon se reconnecte et rattrape son retard à partir de leurs journaux |
 | L'hôte du contrôleur est indisponible | Les workers distants peuvent poursuivre le travail déjà en file d'attente ; les cibles locales dépendent toujours du maintien de cet hôte en fonctionnement |
 | Le processus du worker meurt ou ne répond plus | Mjolnir le diagnostique, redémarre un worker dont la mort ou l'absence de réponse est confirmée, et récupère l'état du relais à partir du snapshot et du journal présents sur la cible |
-| La cible est perdue | La reprise ne peut récupérer qu'à partir de l'archive vérifiée la plus récente côté contrôleur |
+| La cible est perdue | Reprendre peut récupérer le dernier miroir vérifié côté contrôleur |
+| Interruption EC2 Spot | L’avis IMDSv2 déclenche l’envoi du miroir et, si activé, de keep vers S3 ; `--auto-replace` provisionne aussi un remplacement et reprend les sessions |
 | L'état du contrôleur perd la trace d'une cible gérée toujours en cours d'exécution | `mj recover scan` peut trouver l'orpheline et `mj recover adopt` peut la réintégrer |
 
 Si l'historique natif du fournisseur a disparu et qu'aucun point de contrôle de récupération correspondant n'existe,

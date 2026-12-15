@@ -389,8 +389,9 @@ type RuntimeState struct {
 	quotaReserveRefresh *async.Notify
 	// machineGained is the owner's signal that the configuration gained a
 	// machine (runtimeStateOwner.machineGained).
-	machineGained    *async.Notify
-	ec2ImdsReconcile *async.Notify
+	machineGained     *async.Notify
+	ec2ImdsReconcile  *async.Notify
+	keepS3CleanupWake *async.Notify
 }
 
 // One monotonic cursor shared by daemon snapshots and their wake-up feed.
@@ -936,6 +937,7 @@ type daemonLifecycleResult interface{ isDaemonLifecycleResult() }
 type daemonLifecycleResultDone struct {
 	alreadyPermanentlyClosed bool
 	idleSkipped              bool
+	retryPreparation         bool
 }
 
 type daemonLifecycleResultDeferredCleanup struct{}

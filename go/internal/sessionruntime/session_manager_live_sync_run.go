@@ -99,8 +99,14 @@ type SyncPublication struct {
 
 // RunLiveSync runs a sync while the caller holds the session's sync
 // exclusion (guard). nil publication means nothing needed publishing.
+// Ordinary actor-driven syncs call runOrdinaryLiveSync so the actor catches
+// the projection up through S before PublishGeneration commits.
 func RunLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs) (*SyncPublication, error) {
-	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, nil, nil)
+	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, false, nil, nil, nil)
+}
+
+func runOrdinaryLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, projection *async.Unbounded[ProjectionRequest], keepS3Provider KeepS3SyncProvider) (*SyncPublication, error) {
+	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, false, projection, nil, keepS3Provider)
 }
 
 // ProjectionRequest asks the actor to catch its projection up to an ordinal;
@@ -111,7 +117,7 @@ type ProjectionRequest struct {
 }
 
 func runFinalLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *async.Unbounded[ProjectionRequest]) (SyncPublication, error) {
-	publication, err := runLiveSyncInner(ctx, target, guard, trigger, inputs, historyOnly, projection, nil)
+	publication, err := runLiveSyncInner(ctx, target, guard, trigger, inputs, historyOnly, true, projection, nil, nil)
 	if err != nil {
 		return SyncPublication{}, err
 	}
@@ -132,11 +138,12 @@ type liveSyncContextError struct {
 func (e *liveSyncContextError) Error() string { return e.context }
 func (e *liveSyncContextError) Unwrap() error { return e.cause }
 
-// runLiveSyncInner is the shared body of the live and final syncs. A nil
-// projection is a plain sync; measurement is the test-only counter.
-func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, projection *async.Unbounded[ProjectionRequest], measurement *liveSyncMeasurement) (*SyncPublication, error) {
+// runLiveSyncInner is the shared body of the live and final syncs. When
+// projection is non-nil, publication waits until the actor's projection has
+// applied through WorkerFieldsOrdinal so S <= F holds for published mirrors.
+// measurement is the test-only counter.
+func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, historyOnly bool, isFinal bool, projection *async.Unbounded[ProjectionRequest], measurement *liveSyncMeasurement, keepS3Provider KeepS3SyncProvider) (*SyncPublication, error) {
 	sessionID := target.SessionID
-	isFinal := projection != nil
 	record, err := store.LoadPublishedGeneration(sessionID)
 	if err != nil {
 		return nil, err
@@ -177,7 +184,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		return nil, errors.New("worker does not support live sync")
 	}
 	repositories := inputs.Repositories
-	if projection != nil && !historyOnly && slices.ContainsFunc(repositories, func(repo core.SyncRepository) bool { return repo.Managed }) {
+	if isFinal && !historyOnly && slices.ContainsFunc(repositories, func(repo core.SyncRepository) bool { return repo.Managed }) {
 		if client.ProtocolVersion() < core.RelayManagedWorktreeSyncProtocol {
 			return nil, errors.New("worker does not support managed linked-worktree capture for final sync")
 		}
@@ -222,7 +229,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	}
 	// A periodic sync inherits the previous Git part for a failed capture; a
 	// final sync authorizes teardown, so it must cover every repository now.
-	if projection != nil {
+	if isFinal {
 		for _, capture := range git {
 			if failed, isFailed := capture.Capture.(core.GitCaptureFailed); isFailed {
 				return nil, fmt.Errorf("final live sync could not capture repository %s: %s", core.RustDebugString(capture.ID), failed.Error)
@@ -368,12 +375,30 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		if releaseErr != nil {
 			slog.Warn("live sync staging cleanup failed", "session_id", sessionID, "error", releaseErr.Error())
 		}
+		if err := syncKeepS3AfterPublication(ctx, sessionID, client, isFinal, receipt, nil, keepS3Provider); err != nil {
+			return receipt, err
+		}
 		return receipt, nil
 	case releaseErr == nil:
 		return nil, resultErr
 	default:
 		return nil, &liveSyncContextError{context: fmt.Sprintf("also failed to release staging: %s", releaseErr), cause: resultErr}
 	}
+}
+
+type keepS3SyncError struct{ err error }
+
+func (e *keepS3SyncError) Error() string { return e.err.Error() }
+func (e *keepS3SyncError) Unwrap() error { return e.err }
+
+func syncKeepS3AfterPublication(ctx context.Context, sessionID string, client *RelayClient, isFinal bool, receipt *SyncPublication, resultErr error, provider KeepS3SyncProvider) error {
+	if isFinal || resultErr != nil || receipt == nil || provider == nil || client.ProtocolVersion() < core.RelayKeepS3Protocol {
+		return nil
+	}
+	if err := provider(ctx, sessionID, client); err != nil && ctx.Err() == nil {
+		return &keepS3SyncError{err: err}
+	}
+	return nil
 }
 
 func awaitProjectionRendezvous(ctx context.Context, projection *async.Unbounded[ProjectionRequest], ordinal uint64) error {

@@ -28,6 +28,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -41,6 +42,64 @@ import (
 
 // moveSessionModule is `module_path!()` of controller_tests/move_session.rs.
 const moveSessionModule = "mj_daemon::controller_tests::move_session"
+
+func TestMoveProviderChangeIsRefusedBeforeEitherAdmission(t *testing.T) {
+	if !moveSessionIsolatedTestChild(t, "MJ_MOVE_PROVIDER_TRANSPORT_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindCodex, core.HarnessKindCodex)
+	defer fixture.Drop()
+	moveSessionMust(t, fixture.Controller.Config.Save())
+	selection := controller.InPlaceOperation(&fixture.Controller, controller.InPlaceDestinationProfile).Selection
+	catalog := profilecatalog.NewProfileCatalog(ctx)
+	prepared, err := fixture.Controller.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, nil)
+	moveSessionMust(t, err)
+	profile := fixture.Controller.Config.Profiles[controller.InPlaceDestinationProfile]
+	moveSessionMust(t, os.WriteFile(filepath.Join(profile.Home, "config.toml"), []byte("model_provider = \"ollama\"\n"), 0o600))
+	remote, err := sessionruntime.SpawnRemoteSessionManager(ctx)
+	moveSessionMust(t, err)
+	defer remote.Shutdown.Close()
+	recovery := remote.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
+	defer func() {
+		if err := upgrades.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}()
+	state := runtimeStateNewWithControllerLoader(remote.Control, fixture.Controller, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	request := core.MoveSessionRequest{Preparation: prepared, ExpectedProvider: core.QuotaProviderOpenAI{}, AcknowledgeInterruption: true}
+
+	api := startTestHTTPAPI(t, state)
+	_, err = api.HTTP.StartSessionLifecycle(ctx, client.SessionLifecycleRequestMove{Request: request})
+	var apiErr *client.HttpApiError
+	if !errors.As(err, &apiErr) || apiErr.Code == nil || *apiErr.Code != core.MoveProviderChangedCode {
+		t.Fatalf("terminal admission error = %#v, want provider-changed HTTP refusal", err)
+	}
+	api.Stop(t)
+
+	action := server.ControllerActionMove{Request: &request}
+	reply, answer := async.NewOneshot[server.ActionOutcome]()
+	defer answer.Drop()
+	spawn := phoneActionSpawn{action: action, control: phoneActionControlForAction(action), daemonRuntime: state, sessions: state.sessionManager}
+	err = runPhoneAction(ctx, &spawn, &reply)
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("phone admission error = %v, want refusal", err)
+	}
+	if code, ok := refusal.Code(); !ok || code != core.MoveProviderChangedCode {
+		t.Fatalf("phone refusal code = %q, present %t", code, ok)
+	}
+	if reply == nil {
+		t.Fatal("phone action acknowledged a refused Move")
+	}
+	operation, err := store.LoadMoveOperation(selection.SessionID)
+	moveSessionMust(t, err)
+	if operation != nil {
+		t.Fatalf("refused Move left an operation: %+v", operation)
+	}
+}
 
 // moveSessionChild is `IsolatedTest::new(test_name(..))` for the calling test
 // with its own store and the fake worker dispatcher.

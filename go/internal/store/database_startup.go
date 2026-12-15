@@ -55,54 +55,45 @@ type StartupLastDone struct {
 	// was read.
 	ParseError      string
 	AcceptedOrdinal *uint64
+	sequence        int64
 }
 
-// StartupGroupStatusOf summarizes a group's steps; nil when the group has no
-// steps (Rust's StartupGroupStatus::of).
-func StartupGroupStatusOf(steps []StartupDelivery) *StartupGroupStatus {
-	if len(steps) == 0 {
+type startupStatusRow struct {
+	sequence        int64
+	groupID         *string
+	phase           string
+	err             *string
+	acceptedOrdinal *uint64
+}
+
+func startupStatusSummary(rows []startupStatusRow) *StartupGroupStatus {
+	if len(rows) == 0 {
 		return nil
 	}
-	last := steps[len(steps)-1]
-	status := &StartupGroupStatus{GroupID: startupCloneString(last.GroupID)}
-	for _, step := range steps {
-		if step.Phase == "failed" || step.Phase == "rejecting" {
-			failure := startupCloneString(step.Error)
+	last := rows[len(rows)-1]
+	status := &StartupGroupStatus{GroupID: last.groupID}
+	for _, row := range rows {
+		if status.Failure == nil && (row.phase == "failed" || row.phase == "rejecting") {
+			failure := row.err
 			status.Failure = &failure
-			break
 		}
-	}
-	for _, step := range steps {
-		if step.Phase == "pending" || step.Phase == "delivering" || step.Phase == "accepted" {
+		if row.phase == "pending" || row.phase == "delivering" || row.phase == "accepted" {
 			status.Pending = true
-			break
 		}
 	}
-	if last.Phase == "done" {
-		done := &StartupLastDone{}
-		if last.AcceptedOrdinal != nil {
-			ordinal := *last.AcceptedOrdinal
-			done.AcceptedOrdinal = &ordinal
-		}
-		step, err := UnmarshalStartupStep([]byte(last.StepJSON))
-		if err != nil {
-			done.ParseError = err.Error()
-		} else {
-			_, done.APIPrompt = step.(StartupStepApiPrompt)
-		}
-		status.LastDone = done
+	if last.phase == "done" {
+		status.LastDone = &StartupLastDone{sequence: last.sequence, AcceptedOrdinal: last.acceptedOrdinal}
 	}
 	return status
 }
 
-// startupCloneString copies an optional string, so a status shares nothing
-// with the steps it summarizes.
-func startupCloneString(value *string) *string {
-	if value == nil {
-		return nil
+func decodeStartupLastDone(done *StartupLastDone, body string) {
+	step, err := UnmarshalStartupStep([]byte(body))
+	if err != nil {
+		done.ParseError = err.Error()
+	} else {
+		_, done.APIPrompt = step.(StartupStepApiPrompt)
 	}
-	copied := *value
-	return &copied
 }
 
 // startupDeliveryColumns is the column list every StartupDelivery read
@@ -137,11 +128,54 @@ func startupOptionalOrdinal(ordinal *uint64) any {
 }
 
 func loadLatestStartupStatusWith(conn Queryer, sessionID string) (*StartupGroupStatus, error) {
-	group, err := loadLatestStartupGroupWith(conn, sessionID)
+	statement, err := conn.Prepare(startupStatusQuery)
 	if err != nil {
 		return nil, err
 	}
-	return StartupGroupStatusOf(group), nil
+	defer statement.Close()
+	return loadStartupStatusWith(conn, statement, sessionID, nil)
+}
+
+// LoadLatestStartupStatus reads the latest group summary from one snapshot.
+func LoadLatestStartupStatus(sessionID string) (*StartupGroupStatus, error) {
+	tx, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return loadLatestStartupStatusWith(tx, sessionID)
+}
+
+func loadStartupStatusWith(conn Queryer, statement *sql.Stmt, sessionID string, hint *StartupGroupStatus) (*StartupGroupStatus, error) {
+	rows, err := statement.Query(sessionID, nil)
+	if err != nil {
+		return nil, err
+	}
+	metadata, err := valuesScanRows(rows, func(rows *sql.Rows) (startupStatusRow, error) {
+		var row startupStatusRow
+		err := rows.Scan(&row.sequence, &row.groupID, &row.phase, &row.err, &row.acceptedOrdinal)
+		return row, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	status := startupStatusSummary(metadata)
+	if status == nil || status.LastDone == nil {
+		return status, nil
+	}
+	done := status.LastDone
+	// A step's payload can only change while pending. A matching done sequence
+	// therefore identifies the same decoded payload across snapshots.
+	if hint != nil && hint.LastDone != nil && hint.LastDone.sequence != 0 && hint.LastDone.sequence == done.sequence {
+		done.APIPrompt, done.ParseError = hint.LastDone.APIPrompt, hint.LastDone.ParseError
+		return status, nil
+	}
+	var body string
+	if err := conn.QueryRow("SELECT step_json FROM startup_steps WHERE sequence=?1", done.sequence).Scan(&body); err != nil {
+		return nil, err
+	}
+	decodeStartupLastDone(done, body)
+	return status, nil
 }
 
 func EnqueueStartupDeliveries(deliveries []StartupDelivery) ([]StartupDelivery, error) {
@@ -570,9 +604,8 @@ func StartupPromptOutcomes(sessionID string, commandIDs []string) (map[string]wi
 }
 
 // LoadLatestStartupGroup is a session's latest startup group, the only one
-// the API reports on. The daemon reads it from its published records
-// (CommittedState's startup groups); this store read serves a process
-// without the writer.
+// the API reports on. Historical sessions and offline readers use this store
+// read; retained sessions can use the published startup status instead.
 func LoadLatestStartupGroup(sessionID string) ([]StartupDelivery, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
@@ -595,12 +628,16 @@ func loadLatestStartupGroupWith(conn Queryer, sessionID string) ([]StartupDelive
 	return loadStartupGroupWith(conn, sessionID, nil)
 }
 
-func loadStartupGroupWith(conn Queryer, sessionID string, groupID *string) ([]StartupDelivery, error) {
-	deliveries, err := valuesQueryMap(conn, `SELECT `+startupDeliveryColumns+`
-         FROM startup_steps WHERE session_id=?1 AND group_id=coalesce(?2, (
+const startupGroupFrom = ` FROM startup_steps WHERE session_id=?1 AND group_id=coalesce(?2, (
             SELECT group_id FROM startup_steps WHERE session_id=?1 AND group_id IS NOT NULL
             ORDER BY sequence DESC LIMIT 1
-         )) ORDER BY sequence`, []any{sessionID, groupID}, scanStartupDeliveryRows)
+         )) ORDER BY sequence`
+
+const startupGroupQuery = `SELECT ` + startupDeliveryColumns + startupGroupFrom
+const startupStatusQuery = `SELECT sequence,group_id,phase,error,accepted_ordinal` + startupGroupFrom
+
+func loadStartupGroupWith(conn Queryer, sessionID string, groupID *string) ([]StartupDelivery, error) {
+	deliveries, err := valuesQueryMap(conn, startupGroupQuery, []any{sessionID, groupID}, scanStartupDeliveryRows)
 	if err != nil {
 		return nil, err
 	}
@@ -688,27 +725,34 @@ func dismissFailedStartupGroupsWith(conn Queryer, sessionID string) error {
 	return nil
 }
 
+// SQLite otherwise scans the full table twice, including large prompt
+// payloads. The index contains every filter column except step_json,
+// which only the first delete's candidates need.
+const pruneLegacyStartupStepsSQL = `DELETE FROM startup_steps INDEXED BY startup_steps_session_sequence
+WHERE (phase='dismissed' OR (group_id IS NULL AND phase IN ('done','failed')))
+  AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'
+  AND NOT (group_id IS NULL AND phase='failed' AND json_type(step_json, '$.SessionMessage') IS 'object')`
+
+const pruneSupersededStartupStepsSQL = `DELETE FROM startup_steps AS old INDEXED BY startup_steps_session_sequence
+WHERE old.group_id IS NOT NULL AND old.phase IN ('done','failed')
+  AND old.group_id <> (
+      SELECT latest.group_id FROM startup_steps AS latest
+       WHERE latest.session_id = old.session_id
+         AND latest.group_id IS NOT NULL
+       ORDER BY latest.sequence DESC LIMIT 1)`
+
 // PruneSettledStartupDeliveries removes rows that nothing will read again:
 // dismissed groups, settled legacy steps outside any group, and settled
 // groups that a newer group for the same session has superseded (the API
-// reads only a session's latest group). Run at daemon start so a store
-// upgraded from a build that kept them does not carry them forever. Returns
-// how many rows it removed.
+// reads only a session's latest group). Keep structured prompt outcomes and
+// failed peer message receipts for retries across daemon restarts.
 func PruneSettledStartupDeliveries() (int, error) {
 	return submitDatabaseWrite("prune settled startup deliveries", func(connection *Connection) (int, error) {
-		removed, err := startupRowsAffected(connection.Exec(`DELETE FROM startup_steps WHERE (phase='dismissed'
-               OR (group_id IS NULL AND phase IN ('done','failed')))
-               AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'`))
+		removed, err := startupRowsAffected(connection.Exec(pruneLegacyStartupStepsSQL))
 		if err != nil {
 			return 0, err
 		}
-		superseded, err := startupRowsAffected(connection.Exec(`DELETE FROM startup_steps AS old
-              WHERE old.group_id IS NOT NULL AND old.phase IN ('done','failed')
-                AND old.group_id <> (
-                    SELECT latest.group_id FROM startup_steps AS latest
-                     WHERE latest.session_id = old.session_id
-                       AND latest.group_id IS NOT NULL
-                     ORDER BY latest.sequence DESC LIMIT 1)`))
+		superseded, err := startupRowsAffected(connection.Exec(pruneSupersededStartupStepsSQL))
 		if err != nil {
 			return 0, err
 		}

@@ -2,20 +2,49 @@
 // operating-system integration. Everything about sessions lives in the
 // renderer and the daemon; this file owns only what a browser tab cannot do.
 
-import { app, BrowserWindow, ipcMain, Menu, net, Notification, protocol, safeStorage, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
+import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { Connections, type Persisted, type StoredConnection } from './connections.ts';
 import { findMj, installerDirectory, type Fetch } from './daemon.ts';
+import { parseDeepLink, type DeepLinkTarget } from './deeplink.ts';
 import { installerFor, installMjolnir } from './installer.ts';
 import { activeLanguage, setLanguage, t, tc, tf } from './l10n.ts';
 import { forward, isDaemonPath } from './proxy.ts';
 import { MjUpdater } from './updates.ts';
+import { WindowStateStore, resolveInitialBounds, clampZoomLevel, windowAppearanceFor, ZOOM_STEP } from './windowState.ts';
+import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
+import { CrashRecoveryTracker } from './crashRecovery.ts';
 
 const SCHEME = 'mj';
 const APP_ORIGIN = `${SCHEME}://app`;
 const DEEP_LINK = 'mjolnir';
+const APP_URL = APP_ORIGIN + '/';
+const windowState = new WindowStateStore(join(app.getPath('userData'), 'window-state.json'));
+const crashRecovery = new CrashRecoveryTracker();
+let quitting = false;
+let flushedBeforeQuit = false;
+function beginQuit(): void {
+  quitting = true;
+}
+// An update can fail before quitting. On success the native updater closes
+// windows before app's before-quit event, so allow those closes here too.
+nativeUpdater.on('before-quit-for-update', beginQuit);
+app.on('before-quit', event => {
+  beginQuit();
+  if (flushedBeforeQuit || !windowState.hasPendingWork()) return;
+  event.preventDefault();
+  flushedBeforeQuit = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  void Promise.race([
+    windowState.flush(),
+    new Promise<void>(resolve => { timer = setTimeout(resolve, 1500); }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+    app.quit();
+  });
+});
 const rendererRoot = join(__dirname, '..', 'dist');
 
 // Must run before the app is ready. `standard` gives the scheme real origins
@@ -180,15 +209,16 @@ function handleProtocol(request: Request): Promise<Response> {
   if (isDaemonPath(url.pathname)) return forward(request, connections, daemonFetch);
   // The shared client asks the daemon's root whether an upgrade handoff has
   // ended. A page load of `/` wants the app; that probe wants the daemon.
-  if (url.pathname === '/' && request.headers.get('sec-fetch-dest') === 'empty') {
+  if (url.pathname === '/' && request.method === 'HEAD') {
     return forward(request, connections, daemonFetch);
   }
   return serveRenderer(url.pathname);
 }
 
 let window: BrowserWindow | null = null;
-let pendingSession: string | null = null;
-
+let ready = false;
+let rendererReady = false;
+let pendingTarget: DeepLinkTarget | null = null;
 function send(channel: string, value: unknown): void {
   window?.webContents.send(channel, value);
 }
@@ -197,21 +227,25 @@ function command(name: string): () => void {
   return () => send('mj:command', name);
 }
 
-function sessionFromLink(link: string | undefined): string | null {
-  if (!link?.startsWith(`${DEEP_LINK}://`)) return null;
-  const match = /^mjolnir:\/\/session\/([A-Za-z0-9_-]+)/.exec(link);
-  return match?.[1] ?? null;
+function deliverTarget(target: DeepLinkTarget): void {
+  if (target.kind === 'session') send('mj:open-session', target.sessionId);
+  else send('mj:open-priority', { tab: target.tab, decisionId: target.decisionId });
 }
 
-function openSession(id: string): void {
+function openTarget(target: DeepLinkTarget): void {
   if (!window) {
-    pendingSession = id;
+    pendingTarget = target;
+    if (ready) createWindow();
     return;
   }
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
-  send('mj:open-session', id);
+  if (!rendererReady) {
+    pendingTarget = target;
+    return;
+  }
+  deliverTarget(target);
 }
 
 /**
@@ -290,15 +324,20 @@ function buildMenu(): Menu {
       label: tc('menu', 'View'),
       submenu: [
         { label: t('Command Palette…'), accelerator: 'CmdOrCtrl+K', click: command('palette') },
+        { label: t('Priority'), accelerator: 'CmdOrCtrl+P', click: command('priority') },
         { label: t('Toggle Sidebar'), accelerator: 'CmdOrCtrl+B', click: command('toggle-sidebar') },
         { label: t('Toggle Changes Panel'), accelerator: 'CmdOrCtrl+D', click: command('toggle-panel') },
         { label: t('Toggle Split View'), accelerator: 'CmdOrCtrl+\\', click: command('toggle-split') },
         { label: t('Toggle Terminal'), accelerator: 'Ctrl+`', click: command('toggle-terminal') },
         { label: t('Start or Stop Dictation'), accelerator: 'CmdOrCtrl+Shift+M', click: command('dictate') },
         { type: 'separator' },
-        { role: 'resetZoom', label: t('Actual Size') },
-        { role: 'zoomIn', label: t('Zoom In') },
-        { role: 'zoomOut', label: t('Zoom Out') },
+        { label: t('Actual Size'), accelerator: 'CmdOrCtrl+0', click: () => { if (window && !window.isDestroyed()) applyZoom(window, 0); } },
+        { label: t('Zoom In'), accelerator: 'CmdOrCtrl+=', click: () => { if (window && !window.isDestroyed()) applyZoom(window, window.webContents.getZoomLevel() + ZOOM_STEP); } },
+        { label: t('Zoom In'), accelerator: 'CmdOrCtrl+Plus', visible: false, click: () => { if (window && !window.isDestroyed()) applyZoom(window, window.webContents.getZoomLevel() + ZOOM_STEP); } },
+        ...(process.platform === 'darwin'
+          ? [{ label: t('Zoom In'), accelerator: 'CmdOrCtrl+Shift+=', visible: false, click: () => { if (window && !window.isDestroyed()) applyZoom(window, window.webContents.getZoomLevel() + ZOOM_STEP); } }]
+          : []),
+        { label: t('Zoom Out'), accelerator: 'CmdOrCtrl+-', click: () => { if (window && !window.isDestroyed()) applyZoom(window, window.webContents.getZoomLevel() - ZOOM_STEP); } },
         { role: 'togglefullscreen', label: t('Toggle Full Screen') },
         { type: 'separator' },
         { role: 'reload', label: t('Reload') },
@@ -328,32 +367,108 @@ function buildMenu(): Menu {
   return Menu.buildFromTemplate(template);
 }
 
+function applyZoom(target: BrowserWindow, next: number): void {
+  const clamped = clampZoomLevel(next);
+  target.webContents.setZoomLevel(clamped);
+  windowState.update({ zoomLevel: clamped });
+}
+
+function applyWindowTheme(theme: 'dark' | 'light'): void {
+  windowState.update({ resolvedTheme: theme });
+  if (window && !window.isDestroyed()) {
+    const appearance = windowAppearanceFor(theme);
+    window.setBackgroundColor(appearance.backgroundColor);
+    if (process.platform !== 'darwin' && typeof window.setTitleBarOverlay === 'function') {
+      window.setTitleBarOverlay({ color: '#00000000', symbolColor: appearance.symbolColor, height: 40 });
+    }
+  }
+}
+
 function createWindow(): void {
-  window = new BrowserWindow({
-    width: 1500,
-    height: 950,
-    minWidth: 900,
-    minHeight: 600,
+  const initialTheme = windowState.get().resolvedTheme ?? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
+  const appearance = windowAppearanceFor(initialTheme);
+  const displays = screen.getAllDisplays().map(d => d.workArea);
+  const primary = screen.getPrimaryDisplay().workArea;
+  const ordered = [primary, ...displays.filter(d => d.x !== primary.x || d.y !== primary.y || d.width !== primary.width || d.height !== primary.height)];
+  const bounds = resolveInitialBounds(windowState.get().bounds, ordered);
+  const created = new BrowserWindow({
+    ...bounds,
     show: false,
-    backgroundColor: '#0b0d12',
+    backgroundColor: appearance.backgroundColor,
     title: 'Mjolnir',
-    // On macOS the app draws its own title bar under the window buttons.
-    // macOS takes the icon from the app bundle. Elsewhere the window carries it,
-    // which is what a taskbar shows for an AppImage nobody installed.
     ...(process.platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset' as const }
-      : { autoHideMenuBar: true, icon: join(__dirname, '..', 'build', 'icon.png') }),
+      ? { titleBarStyle: 'hiddenInset' as const, titleBarOverlay: true, trafficLightPosition: { x: 14, y: 14 } }
+      : { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#00000000', symbolColor: appearance.symbolColor, height: 40 }, autoHideMenuBar: true, icon: join(__dirname, '..', 'build', 'icon.png') }),
     webPreferences: {
-      preload: join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-      spellcheck: true,
+      preload: join(__dirname, 'preload.cjs'), contextIsolation: true,
+      sandbox: true, nodeIntegration: false, spellcheck: true,
     },
   });
-  window.once('ready-to-show', () => window?.show());
-  window.on('closed', () => {
+  window = created;
+  rendererReady = false;
+  let crashReloadTimer: ReturnType<typeof setTimeout> | undefined;
+  let crashPromptOpen = false;
+  const reloadRenderer = () => {
+    if (quitting || created.isDestroyed() || window !== created) return;
+    if (created.webContents.getURL()) created.webContents.reload();
+    else void created.loadURL(APP_URL);
+  };
+  const recordBounds = () => {
+    if (!created.isDestroyed() && !created.isMinimized() && !created.isMaximized() && !created.isFullScreen()) {
+      windowState.update({ bounds: created.getNormalBounds() });
+    }
+  };
+  created.once('ready-to-show', () => { if (windowState.get().maximized) created.maximize(); created.show(); });
+  created.on('move', recordBounds);
+  created.on('resize', recordBounds);
+  created.on('maximize', () => windowState.update({ maximized: true }));
+  created.on('unmaximize', () => { windowState.update({ maximized: false }); recordBounds(); });
+  created.on('close', event => {
+    if (process.platform === 'darwin' && !quitting) { event.preventDefault(); created.hide(); return; }
+    void windowState.flush();
+  });
+  created.on('closed', () => {
+    if (crashReloadTimer) clearTimeout(crashReloadTimer);
     window = null;
+    rendererReady = false;
+  });
+  created.webContents.on('did-finish-load', () => {
+    const z = windowState.get().zoomLevel;
+    if (typeof z === 'number') created.webContents.setZoomLevel(z);
+  });
+  created.webContents.on('zoom-changed', (_event, direction) => applyZoom(created, created.webContents.getZoomLevel() + (direction === 'in' ? ZOOM_STEP : -ZOOM_STEP)));
+  created.webContents.on('context-menu', (_event, params) => {
+    const template = buildContextMenuTemplate(params, {
+      replaceMisspelling: word => created.webContents.replaceMisspelling(word),
+      addToDictionary: word => { created.webContents.session.addWordToSpellCheckerDictionary(word); },
+      openLink: url => { if (isSafeHttpUrl(url)) void shell.openExternal(url); },
+      copyText: text => clipboard.writeText(text),
+      copyImageAt: (x, y) => created.webContents.copyImageAt(x, y),
+    });
+    if (template.length > 0) Menu.buildFromTemplate(template).popup({ window: created });
+  });
+  created.webContents.on('render-process-gone', (_event, details) => {
+    if (quitting || created.isDestroyed() || window !== created) return;
+    rendererReady = false;
+    if (crashReloadTimer) clearTimeout(crashReloadTimer);
+    const decision = crashRecovery.record(details.reason);
+    if (decision.action === 'ignore') return;
+    console.warn('Mjolnir renderer process gone:', details.reason, details.exitCode);
+    if (decision.action === 'reload') {
+      crashReloadTimer = setTimeout(() => {
+        crashReloadTimer = undefined;
+        reloadRenderer();
+      }, decision.delayMs);
+    } else if (!crashPromptOpen) {
+      crashPromptOpen = true;
+      created.show();
+      created.focus();
+      void dialog.showMessageBox(created, { type: 'error', title: t('Mjolnir stopped unexpectedly'), message: t('The Mjolnir window stopped unexpectedly.'), detail: tf('Reason: %s (exit code %d).', details.reason, details.exitCode), buttons: [t('Reload'), t('Quit')], defaultId: 0, cancelId: 1 }).then(({ response }) => {
+        crashPromptOpen = false;
+        if (response === 0 && !created.isDestroyed()) { crashRecovery.reset(); reloadRenderer(); }
+        else if (!created.isDestroyed()) app.quit();
+      });
+    }
   });
   // The window only ever shows the app. Links open in the person's browser.
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -365,16 +480,14 @@ function createWindow(): void {
     event.preventDefault();
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
-  window.webContents.once('did-finish-load', () => {
-    if (pendingSession) {
-      send('mj:open-session', pendingSession);
-      pendingSession = null;
-    }
+  window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) { rendererReady = false; }
   });
   void window.loadURL(APP_ORIGIN + '/');
 }
 
 function registerIpc(): void {
+  ipcMain.on('mj:theme', (_event, value: unknown) => { if (value === 'dark' || value === 'light') applyWindowTheme(value); });
   ipcMain.on('mj:version', event => {
     event.returnValue = app.getVersion();
   });
@@ -386,6 +499,7 @@ function registerIpc(): void {
   ipcMain.handle('mj:state-now', () => connections.state());
   ipcMain.handle('mj:select', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
+    rendererReady = false;
     await connections.select(id);
     window?.webContents.reload();
   });
@@ -397,18 +511,21 @@ function registerIpc(): void {
   ipcMain.handle('mj:remove', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
     const wasActive = connections.state().activeId === id;
+    if (wasActive) rendererReady = false;
     await connections.remove(id);
     if (wasActive) window?.webContents.reload();
   });
   ipcMain.handle('mj:install', async () => {
     const failure = await runInstaller();
     if (failure === null) {
+      rendererReady = false;
       await connections.select('local');
       window?.webContents.reload();
     }
     return failure;
   });
   ipcMain.handle('mj:retry-local', async () => {
+    rendererReady = false;
     await connections.select('local');
     window?.webContents.reload();
   });
@@ -420,8 +537,8 @@ function registerIpc(): void {
     if (typeof count === 'number' && Number.isFinite(count)) app.setBadgeCount(Math.max(0, Math.floor(count)));
   });
   ipcMain.on('mj:terminal-focus', (_event, focused: unknown) => {
-    // While the terminal has the keyboard, Ctrl+D, Ctrl+B, Ctrl+K, Ctrl+L and
-    // Ctrl+N are the shell's, not the menu's. macOS needs none of this: its menu
+    // While the terminal has the keyboard, Ctrl+D, Ctrl+B, Ctrl+K, Ctrl+L,
+    // Ctrl+N and Ctrl+P are the shell's, not the menu's. macOS needs none of this: its menu
     // shortcuts use Command, which a shell does not, and copy and paste there
     // are menu shortcuts the terminal must keep.
     if (process.platform !== 'darwin') window?.webContents.setIgnoreMenuShortcuts(focused === true);
@@ -435,16 +552,29 @@ function registerIpc(): void {
   });
   // A window that loads after the download finished still learns of it.
   ipcMain.handle('mj:app-update', () => appUpdate);
+  // The renderer claims any deep link or notification target queued while the
+  // window was launching or reloading, and opens direct delivery for later ones.
+  ipcMain.handle('mj:take-pending-target', () => {
+    rendererReady = true;
+    const target = pendingTarget;
+    pendingTarget = null;
+    return target;
+  });
   ipcMain.on('mj:restart-to-update', () => {
     // Without a question, and opening the app again afterwards.
     if (appUpdate !== null) autoUpdater.quitAndInstall(true, true);
   });
   ipcMain.on('mj:notify', (_event, input: unknown) => {
-    const { title, body, sessionId } = (input ?? {}) as { title?: unknown; body?: unknown; sessionId?: unknown };
-    if (typeof title !== 'string' || typeof body !== 'string' || typeof sessionId !== 'string') return;
+    const { title, body, sessionId, decisionId } = (input ?? {}) as { title?: unknown; body?: unknown; sessionId?: unknown; decisionId?: unknown };
+    const hasDecision = typeof decisionId === 'string' && decisionId.length > 0;
+    const hasSession = typeof sessionId === 'string' && sessionId.length > 0;
+    if (typeof title !== 'string' || typeof body !== 'string' || (!hasDecision && !hasSession)) return;
     if (!Notification.isSupported()) return;
     const notification = new Notification({ title: title.slice(0, 120), body: body.slice(0, 400) });
-    notification.on('click', () => openSession(sessionId));
+    notification.on('click', () => {
+      if (hasDecision) openTarget({ kind: 'priority', tab: 'decisions', decisionId });
+      else if (hasSession) openTarget({ kind: 'session', sessionId });
+    });
     notification.show();
   });
 }
@@ -519,27 +649,32 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.setAsDefaultProtocolClient(DEEP_LINK);
   app.on('second-instance', (_event, argv) => {
-    const id = sessionFromLink(argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
-    if (id) openSession(id);
+    const target = parseDeepLink(argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
+    if (target) openTarget(target);
     else if (window) {
       if (window.isMinimized()) window.restore();
+      window.show();
       window.focus();
     }
   });
   app.on('open-url', (event, url) => {
     event.preventDefault();
-    const id = sessionFromLink(url);
-    if (id) openSession(id);
+    const target = parseDeepLink(url);
+    if (target) openTarget(target);
   });
   app.on('window-all-closed', () => {
     // Sessions run in the daemon and its workers; closing the window stops nothing.
     if (process.platform !== 'darwin') app.quit();
   });
   app.on('activate', () => {
+    if (!ready) return;
     if (!window) createWindow();
+    else { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
   });
 
   void app.whenReady().then(async () => {
+    await windowState.load();
+    powerMonitor.on('resume', () => send('mj:resume', undefined));
     protocol.handle(SCHEME, handleProtocol);
     // The renderer needs the clipboard, notifications and, for voice input,
     // the microphone. Everything else a page could ask for is refused.
@@ -558,10 +693,12 @@ if (!app.requestSingleInstanceLock()) {
     // Before anything is drawn or said: the menus, and what finding the daemon reports.
     await loadLanguage();
     Menu.setApplicationMenu(buildMenu());
-    pendingSession = sessionFromLink(process.argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
+    // Preserve a macOS `open-url` target received before `whenReady` settled.
+    pendingTarget ??= parseDeepLink(process.argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
     // The window opens at once and shows "Connecting…"; finding or starting
     // the daemon must not hold up the first paint.
     void connections.start();
+    ready = true;
     createWindow();
     keepUpdated();
   });

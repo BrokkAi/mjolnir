@@ -1026,6 +1026,7 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	s.TurnCompletion = &core.TurnCompletion{CommandID: "cmd", CompletedOrdinal: 7, Decision: core.DecisionKeepCurrent}
 	s.Continuation.Attempts = 2
 	s.CancelSteerReceivers["cancel"] = "receiver"
+	s.OperatorInterruptID = "interrupt-turn-123"
 	s.CancellingPromptID = str("prompt")
 	eight, nine := int64(8), int64(9)
 	notIdle := false

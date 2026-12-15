@@ -2911,12 +2911,8 @@
     },
     "%s is not one of %s": {
       "in": [
-        "internal/client/settings_edit.go"
-      ]
-    },
-    "%s is not yet supported on Windows targets": {
-      "in": [
-        "internal/controller/controller.go"
+        "internal/client/settings_edit.go",
+        "internal/client/settings_model_choice.go"
       ]
     },
     "%s is older than %s, the oldest Git version Mjolnir supports. Before-push review cannot review merged work with it.": {
@@ -3578,6 +3574,11 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
+    "--keep-s3 cannot be combined with --keep-bucket off": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "--mbx-remote-region requires --mbx-remote": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -4031,7 +4032,7 @@
         "internal/setup/doctor_catalog.go"
       ]
     },
-    "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.": {
+    "Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -4679,6 +4680,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Automatic (on for Spot)": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": {
       "in": [
         "internal/profilecatalog/profile_catalog.go"
@@ -4717,6 +4723,11 @@
     "Automatically replace an interrupted Podman Spot host": {
       "in": [
         "internal/cli/ec2.go"
+      ]
+    },
+    "Automatically sync keep files to S3 on Spot hosts, or choose on or off for this target.": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Available logical CPUs": {
@@ -5443,6 +5454,11 @@
     "Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow.": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Choose an available profile or provider.": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Choose and remember a new account, target, or isolation for this project.": {
@@ -7072,6 +7088,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Default (mj-keep-<account>-<region>)": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Default (on)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -8094,6 +8115,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "Enter off or a valid s3://bucket[/prefix] location.": {
+      "in": [
+        "internal/client/settings_edit.go"
+      ]
+    },
     "Enter opens or edits a setting. Changes stay in this draft until you save.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -8891,6 +8917,29 @@
     "Harness default": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Harness for the oracle sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Harness for the selected model": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Harness for the straightforward sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Harness for the subtle sub-agent": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
       ]
     },
     "Harness home discovery": {
@@ -10558,6 +10607,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Move is not yet supported on Windows targets": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Move is unavailable now: %s.": {
       "in": [
         "internal/tui/wizards_dashboard_targets.go"
@@ -11849,6 +11903,11 @@
       "in": [
         "internal/core/usage_report.go",
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Orchestrators with their own placement are not yet supported on Windows targets (#1791)": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Organize": {
@@ -13902,9 +13961,19 @@
         "internal/tui/lib.go"
       ]
     },
+    "Resuming a Windows session on another target is not yet supported; resume on its original target": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Resuming an OriginDelta checkpoint onto an SSH bare target is not supported yet; resume on a local bare or container target.": {
       "in": [
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Resuming will start from a fresh checkout with your conversation history intact.": {
@@ -14364,6 +14433,16 @@
         "internal/tui/pane_controls.go"
       ]
     },
+    "S3 destination as s3://bucket[/prefix], or off": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "S3 keep bucket": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "SESSION": {
       "in": [
         "internal/tui/resume.go"
@@ -14699,6 +14778,7 @@
     },
     "Select a model": {
       "in": [
+        "internal/client/settings_model_choice.go",
         "internal/client/settings_schema.go"
       ]
     },
@@ -14759,6 +14839,9 @@
     },
     "Selected profile %s is no longer available. Choose a profile again.": {
       "in": [
+        "internal/cli/dashboard_actions.go",
+        "internal/controller/controller_move_session_prepare.go",
+        "internal/tui/wizards_dashboard_begin.go",
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
@@ -14779,7 +14862,8 @@
     },
     "Selecting profile…": {
       "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
+        "internal/tui/wizards_dashboard_new_session.go",
+        "internal/tui/wizards_dashboard_resume.go"
       ]
     },
     "Send": {
@@ -15734,6 +15818,11 @@
         "internal/daemon/daemon_ec2_replace_imds.go"
       ]
     },
+    "Spot interruption monitoring failed for %s (%s); pre-termination mirror and keep flushes may not run.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_imds.go"
+      ]
+    },
     "Spot interruption monitoring resumed for %s.": {
       "in": [
         "internal/daemon/daemon_ec2_replace_imds.go"
@@ -16326,6 +16415,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Sync keep files to S3": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "Sync session keep files to S3": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Synced skills for profile %s to %d session.": {
       "in": [
         "internal/daemon/pollers_credential_sync.go"
@@ -16587,6 +16686,7 @@
     },
     "That is not one of this setting's choices.": {
       "in": [
+        "internal/client/settings_model_choice.go",
         "internal/client/settings_view.go"
       ]
     },
@@ -17145,6 +17245,11 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "The session placement changed during suspension preparation; retry the suspension.": {
+      "in": [
+        "internal/daemon/daemon_close.go"
+      ]
+    },
     "The session was not imported.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -17217,7 +17322,14 @@
     },
     "The sub-agent's current target is no longer configured.": {
       "in": [
+        "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_resume.go"
+      ]
+    },
+    "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": {
+      "in": [
+        "internal/controller/controller.go",
+        "internal/daemon/daemon_resume.go"
       ]
     },
     "The target's permission policy sets this setting. Use plan mode to enter or leave Plan.": {
@@ -18045,6 +18157,11 @@
     "Use project": {
       "in": [
         "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Use s3://bucket[/prefix] for a custom destination, or off to disable S3 sync.": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Use several repositories together": {
@@ -20754,9 +20871,19 @@
         "internal/core/config.go"
       ]
     },
+    "harness conflicts with profile_id": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "harness default": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "harness requires a model": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "harness session started": {
@@ -22629,9 +22756,19 @@
         "internal/core/config_harness.go"
       ]
     },
+    "profile %s does not belong to the selected provider": {
+      "in": [
+        "internal/daemon/daemon_dashboard_api.go"
+      ]
+    },
     "profile %s has an empty home path": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "profile %s is not eligible for this Move": {
+      "in": [
+        "internal/daemon/daemon_dashboard_api.go"
       ]
     },
     "profile %s is unavailable: %s": {
@@ -23623,6 +23760,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "selected profile %s does not use harness %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "send": {
       "in": [
         "internal/chat/chat_active_render.go",
@@ -24104,11 +24246,6 @@
     "susp": {
       "in": [
         "internal/tui/session_usage_report.go"
-      ]
-    },
-    "suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session": {
-      "in": [
-        "internal/daemon/daemon_close.go"
       ]
     },
     "suspend requested before the upgrade needs consent: %s": {

@@ -272,11 +272,23 @@ GENERATED_PROMPT_PREFIXES = (
 )
 # Retry ids end in the ordinal of the turn they retry; nothing else matches.
 ORDINAL_PREFIXES = ("server-retry-", "capacity-retry-", "auth-retry-")
+MIRROR_REPLAY_PREFIX = "mirror-replay-"
 PARENT_WAIT_PROMPT_TEXT = "One or more sub-agents finished. Call wait to collect their reports."
 CONTEXT_BOUNDARY_PREFIX = "context-cleared:"
 
 
+def unwrap_mirror_replay(command_id):
+    if not command_id.startswith(MIRROR_REPLAY_PREFIX):
+        return command_id
+    rest = command_id[len(MIRROR_REPLAY_PREFIX):]
+    generation, sep, root = rest.partition("-")
+    if sep and generation and generation[0] != "0" and generation.isascii() and generation.isdigit() and root:
+        return root
+    return command_id
+
+
 def is_generated_prompt(command_id):
+    command_id = unwrap_mirror_replay(command_id)
     for prefix in GENERATED_PROMPT_PREFIXES:
         if command_id.startswith(prefix):
             ordinal = command_id[len(prefix):]

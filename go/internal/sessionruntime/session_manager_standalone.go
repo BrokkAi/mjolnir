@@ -1425,6 +1425,10 @@ func cloneMaterializedSession(source *core.MaterializedSession) core.Materialize
 	clone.QueuedPrompts = slices.Clone(source.QueuedPrompts)
 	clone.PendingElicitations = slices.Clone(source.PendingElicitations)
 	clone.Configuration.Values = maps.Clone(source.Configuration.Values)
+	if source.Configuration.ModelIdentity != nil {
+		identity := *source.Configuration.ModelIdentity
+		clone.Configuration.ModelIdentity = &identity
+	}
 	if source.Configuration.Goal != nil {
 		goal := *source.Configuration.Goal
 		clone.Configuration.Goal = &goal

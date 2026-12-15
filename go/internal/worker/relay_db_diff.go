@@ -68,6 +68,7 @@ var relayDBParts = []relayDBPart{
 		{"continuation", func(s *core.RelaySnapshot) any { return s.Continuation }},
 		{"steering", func(s *core.RelaySnapshot) any { return s.Steering }},
 		{"cancel_steer_receivers", func(s *core.RelaySnapshot) any { return s.CancelSteerReceivers }},
+		{"operator_interrupt_id", func(s *core.RelaySnapshot) any { return s.OperatorInterruptID }},
 		{"cancelling_prompt_id", func(s *core.RelaySnapshot) any { return s.CancellingPromptID }},
 		{"capacity_retry", func(s *core.RelaySnapshot) any { return s.CapacityRetry }},
 		{"harness_turn", func(s *core.RelaySnapshot) any { return s.HarnessTurn }},

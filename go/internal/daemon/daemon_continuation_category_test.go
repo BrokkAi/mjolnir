@@ -35,15 +35,24 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 		t.Fatal(err)
 	}
 	subtle := "subtle"
+	brief := "brief_writer"
 	for _, spec := range []struct {
 		id       string
 		category *string
-	}{{"subtle-child", &subtle}, {"legacy-child", nil}} {
+	}{{"subtle-child", &subtle}, {"legacy-child", nil}, {"writer-role", nil}, {"writer-task", &brief}} {
 		child := runtimeTestSession(spec.id, core.DefaultWorkspaceID, core.SessionStateParked)
 		child.HarnessKind = core.HarnessKindClaude
 		child.LastProfile = "source"
 		child.Target = posixContainerPlacement(spec.id)
 		relation := runtimeTestSubagent(spec.id, "parent")
+		if spec.id == "writer-role" {
+			relation.Kind = core.SubagentKindReviewer
+			relation.ReviewerLaunch = &core.ReviewerLaunchConfig{Role: core.ReviewChildRoleBriefWriter, Harness: core.HarnessKindClaude, ExecutionPolicy: core.ExecutionPolicyConfiguredApprovals}
+		}
+		if spec.id == "writer-task" {
+			relation.Kind = core.SubagentKindReviewer
+			relation.TaskType = &brief
+		}
 		if err := store.RegisterSubagentWithStartup(&child, &relation, nil, nil, spec.category, false); err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +88,7 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 	if low >= 3 || high <= 3 {
 		t.Fatalf("burn low=%v high=%v", low, high)
 	}
-	state.quotaTelemetry.ReplaceCategoryStats(map[string]accounts.CategoryBurnStats{"straightforward": {MeanAPIUsd: 5, RunwayDurationHours: 1}, "subtle": {MeanAPIUsd: 40, RunwayDurationHours: 1}})
+	state.quotaTelemetry.ReplaceCategoryStats(map[string]accounts.CategoryBurnStats{"straightforward": {MeanAPIUsd: 5, RunwayDurationHours: 1}, "subtle": {MeanAPIUsd: 40, RunwayDurationHours: 1}, "brief_writer": {MeanAPIUsd: 40, RunwayDurationHours: 1}})
 	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
 		return func(context.Context) (core.ProfileConfig, error) {
 			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: 1}, nil
@@ -104,7 +113,7 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 	backend = backend.WithProfileCatalog(catalog)
 	backend = backend.withQuotaReports(reports)
 	state.installReportBackend(&backend)
-	for _, spec := range []struct{ id, want string }{{"legacy-child", "subscription"}, {"subtle-child", "peer"}} {
+	for _, spec := range []struct{ id, want string }{{"legacy-child", "subscription"}, {"subtle-child", "peer"}, {"writer-role", "peer"}, {"writer-task", "peer"}} {
 		fallback := core.QuotaRecovery{ProfileID: "source"}
 		chosen, err := prepareQuotaMovePlan(t.Context(), state, spec.id, endedTurn{}, core.HarnessKindClaude, model, &fallback, quotaMoveShape{child: true}, nil, now*1000)
 		if err != nil {

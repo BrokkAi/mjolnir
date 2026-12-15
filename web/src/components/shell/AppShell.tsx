@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from 'react';
 import { reconcilePendingPush } from '../../features/push/useWebPush';
 import { SessionActionModal } from '../../features/lifecycle/SessionActionModal';
 import { useOperatorActivity } from '../../features/notifications/operatorPresence';
-import { useUiStore } from '../../stores/useUiStore';
+import { usePendingDecisionInputGuard, useUiStore } from '../../stores/useUiStore';
 import { BottomNav } from './BottomNav';
 import { DesktopSidebar } from './DesktopSidebar';
 import { MobileHeader } from './MobileHeader';
@@ -24,6 +24,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   useConversationRoute();
   // Input on any screen counts as presence for auto-AFK, not only on Priority.
   useOperatorActivity();
+  usePendingDecisionInputGuard();
   // Settle leftover Web Push intent when signed in, and whenever the person
   // comes back to the page or the network returns.
   useEffect(() => {

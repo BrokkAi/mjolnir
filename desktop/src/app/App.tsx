@@ -4,9 +4,11 @@ import { SessionActionModal } from '@/features/lifecycle/SessionActionModal';
 import { ToastContainer } from '@/components/shell/ToastContainer';
 import { UpgradeBanner } from '@/components/shell/UpgradeBanner';
 import { useConversationRoute } from '@/components/shell/useConversationRoute';
+import { useAttentionCount } from '@/components/shell/useSessionSelectors';
+import { attentionSessions, countsDecisionCard } from '@/stores/selectors';
 import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { startTranscriptSync } from '@/stores/useTranscriptStore';
-import { installUiListeners, useUiStore } from '@/stores/useUiStore';
+import { installUiListeners, usePendingDecisionInputGuard, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
 import { DICTATE_EVENT } from '@/features/conversation/dictation';
 import { operatorAwayShown, useOperatorActivity } from '@/features/notifications/operatorPresence';
@@ -15,14 +17,13 @@ import { AwayScreen, goAfk } from './Away';
 import { bridge, type ConnectionState } from './bridge';
 import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, TitleBar } from './Chrome';
 import { Conversation, useSplitConversation } from './Conversation';
-import { rank } from './model';
 import { openNewSession } from './newSession';
 import { ConnectionsDialog, isPageRoute, Page } from './Pages';
 import { PhoneDialog } from './PhoneDialog';
 import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
 import { Sidebar, visibleSessionIds } from './Sidebar';
 import { SidePanel } from './SidePanel';
-import { useDesktop, useFocusedSessionId } from './store';
+import { openPriority, useDesktop, useFocusedSessionId } from './store';
 import { TerminalDrawer } from './TerminalDrawer';
 import { Button, Divider, withElements } from './ui';
 
@@ -55,6 +56,9 @@ function runCommand(name: string): void {
       break;
     case 'palette':
       desktop.set({ paletteOpen: !desktop.paletteOpen, shortcutsOpen: false });
+      break;
+    case 'priority':
+      openPriority();
       break;
     case 'toggle-terminal':
       desktop.set({ terminalOpen: !desktop.terminalOpen });
@@ -148,22 +152,70 @@ function useShortcuts(): void {
 /** Tell the operating system what needs the person: the dock badge and a notification per new request. */
 function useSystemAttention(): void {
   const rows = useSessionStore(state => state.sessionsById);
-  const seen = useRef<Set<string> | null>(null);
+  const decisionCards = useSessionStore(state => state.decisionCards);
+  const attentionCount = useAttentionCount();
+  const loaded = useSessionStore(state => state.meta !== null);
+  const decisionCardsSynced = useSessionStore(state => state.decisionCardsCursor !== null);
+  const incarnation = useSessionStore(state => state.cursor?.incarnation ?? null);
+  const seenSessions = useRef<Set<string> | null>(null);
+  const seenDecisions = useRef<{ incarnation: string | null; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    bridge?.setAttention(loaded ? attentionCount : 0);
+  }, [loaded, attentionCount]);
   useEffect(() => {
     if (!bridge) return;
-    const waiting = Object.values(rows).filter(row => rank(row.attention) <= 2 && !(row.detail !== false && row.notifications_ignored));
-    bridge.setAttention(waiting.length);
+    if (!loaded) {
+      seenSessions.current = null;
+      return;
+    }
+    const waiting = attentionSessions(Object.values(rows));
     const ids = new Set(waiting.map(row => row.id));
     // The first snapshot is the state of the world, not news.
-    if (seen.current) {
+    if (seenSessions.current) {
       for (const row of waiting) {
-        if (seen.current.has(row.id) || document.hasFocus()) continue;
-        bridge.notify({ title: row.title || 'Mjolnir', body: row.question_message || (row.attention === 'failed' ? t('The session failed.') : t('The session needs you.')), sessionId: row.id });
+        if (seenSessions.current.has(row.id) || document.hasFocus()) continue;
+        const body =
+          row.question_message ||
+          row.notification_card?.form?.message ||
+          (row.attention === 'failed' ? t('The session failed.') : t('The session needs you.'));
+        bridge.notify({ title: row.title || 'Mjolnir', body, sessionId: row.id });
       }
     }
-    seen.current = ids;
-  }, [rows]);
-  useEffect(() => bridge?.onOpenSession(id => useDesktop.getState().open(id)), []);
+    seenSessions.current = ids;
+  }, [rows, loaded]);
+  useEffect(() => {
+    if (!bridge) return;
+    if (!loaded) {
+      seenDecisions.current = null;
+      return;
+    }
+    // Keep the last synchronized baseline across a same-daemon `reset_required`
+    // catch-up so cards raised while disconnected still notify once synced.
+    if (!decisionCardsSynced) return;
+    const visible = decisionCards.filter(card => countsDecisionCard(card, rows[card.session_id]));
+    const ids = new Set(visible.map(card => card.decision_id));
+    if (seenDecisions.current && seenDecisions.current.incarnation === incarnation) {
+      for (const card of visible) {
+        if (seenDecisions.current.ids.has(card.decision_id) || document.hasFocus()) continue;
+        bridge.notify({ title: rows[card.session_id]?.title || 'Mjolnir', body: card.headline, sessionId: card.session_id, decisionId: card.decision_id });
+      }
+    }
+    seenDecisions.current = { incarnation, ids };
+  }, [rows, decisionCards, loaded, decisionCardsSynced, incarnation]);
+  useEffect(() => {
+    if (!bridge) return;
+    const offSession = bridge.onOpenSession(id => useDesktop.getState().open(id));
+    const offPriority = bridge.onOpenPriority(openPriority);
+    void bridge.takePendingTarget().then(target => {
+      if (!target) return;
+      if (target.kind === 'session') useDesktop.getState().open(target.sessionId);
+      else openPriority(target);
+    });
+    return () => {
+      offSession();
+      offPriority();
+    };
+  }, []);
 }
 
 function Welcome({ onConnections }: { onConnections: () => void }) {
@@ -346,6 +398,7 @@ function Boot({ onConnections }: { onConnections: () => void }) {
   if (auth === 'signed_out' && !noDaemon && !finding) {
     return (
       <div className="relative h-full">
+        <div className="drag-region absolute inset-x-0 top-0 h-10" aria-hidden />
         <LoginView />
         {bridge && (
           <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2 text-[12px] text-muted">
@@ -389,9 +442,33 @@ function useConfiguredLanguage(): void {
   }, [configured]);
 }
 
+function useDesktopThemeSync(): void {
+  const theme = useUiStore(state => state.theme);
+  useEffect(() => {
+    if (!bridge) return;
+    const desktop = bridge;
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    const sync = () => desktop.setTheme(theme === 'system' ? (media.matches ? 'light' : 'dark') : theme);
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, [theme]);
+}
+
+function usePowerEvents(): void {
+  useEffect(() => {
+    if (!bridge) return;
+    return bridge.onResume(() => {
+      useSessionStore.getState().reconnectAfterResume();
+    });
+  }, []);
+}
+
 export function App() {
   const language = useLanguage();
   useConfiguredLanguage();
+  useDesktopThemeSync();
+  usePowerEvents();
   // The menus and what the main process says follow the window's language.
   useEffect(() => bridge?.setLanguage(language), [language]);
   // What the main process has to tell the person, such as an update of Mjolnir on this computer.
@@ -412,6 +489,8 @@ export function App() {
   const lastConversation = useRef<string | null>(null);
   const mainId = route.name === 'conversation' ? route.sessionId : null;
   if (mainId) lastConversation.current = mainId;
+  const lastId = lastConversation.current;
+  const hasConversation = useSessionStore(state => Boolean(lastId && selectSessionRow(state, lastId)));
 
   useEffect(() => {
     const removeListeners = installUiListeners();
@@ -424,24 +503,81 @@ export function App() {
   }, []);
   useConversationRoute();
   useSplitConversation(splitId);
-  // A launch that names no screen opens the session that most needs the
-  // person, which is the first row of the inbox.
+  // A launch that names no screen opens Priority when anything needs the
+  // person, otherwise the first row of the inbox right away so a stalled or
+  // failing event stream never leaves the window on Welcome. If the person has
+  // not moved on or acted before the first decision-card sync arrives, open
+  // Priority when synced cards need them.
   const implicit = useUiStore(state => state.implicitRoute);
-  const opened = useRef(false);
+  const decisionCardsSynced = useSessionStore(state => state.decisionCardsCursor !== null);
+  const startup = useRef<'pending' | 'done' | { route: typeof route }>('pending');
   useEffect(() => {
-    if (!loaded || opened.current) return;
-    opened.current = true;
-    if (!implicit || route.name !== 'workspace') return;
-    const first = visibleSessionIds()[0];
-    if (first) useDesktop.getState().open(first);
-  }, [loaded, implicit, route.name]);
+    if (!loaded) {
+      if (startup.current !== 'pending') startup.current = 'done';
+      return;
+    }
+    if (startup.current === 'done') return;
+    if (startup.current === 'pending') {
+      if (!implicit || route.name !== 'workspace') {
+        startup.current = 'done';
+        return;
+      }
+      if (useSessionStore.getState().attentionCount > 0) {
+        startup.current = 'done';
+        useUiStore.getState().navigate({ name: 'priority' });
+        return;
+      }
+      const first = visibleSessionIds()[0];
+      if (first) useDesktop.getState().open(first);
+      if (decisionCardsSynced) {
+        startup.current = 'done';
+        return;
+      }
+      startup.current = { route: useUiStore.getState().route };
+    } else {
+      if (route !== startup.current.route || splitId !== null || paletteOpen || phoneOpen || shortcutsOpen || connectionsOpen) {
+        startup.current = 'done';
+        return;
+      }
+      if (decisionCardsSynced) {
+        startup.current = 'done';
+        if (useSessionStore.getState().attentionCount > 0) {
+          useUiStore.getState().navigate({ name: 'priority' });
+        }
+        return;
+      }
+    }
+    const cancel = () => {
+      startup.current = 'done';
+    };
+    window.addEventListener('pointerdown', cancel, { capture: true, once: true });
+    window.addEventListener('keydown', cancel, { capture: true, once: true });
+    window.addEventListener('wheel', cancel, { capture: true, once: true, passive: true });
+    window.addEventListener('touchstart', cancel, { capture: true, once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', cancel, true);
+      window.removeEventListener('keydown', cancel, true);
+      window.removeEventListener('wheel', cancel, true);
+      window.removeEventListener('touchstart', cancel, true);
+    };
+  }, [loaded, decisionCardsSynced, implicit, route, splitId, paletteOpen, phoneOpen, shortcutsOpen, connectionsOpen]);
   useShortcuts();
   useSystemAttention();
   // Input anywhere in the window counts as presence for auto-AFK.
   useOperatorActivity();
+  usePendingDecisionInputGuard(loaded);
+  useEffect(() => {
+    if (loaded && (paletteOpen || phoneOpen || shortcutsOpen || connectionsOpen)) {
+      useUiStore.getState().setPendingDecisionId(null);
+    }
+  }, [loaded, paletteOpen, phoneOpen, shortcutsOpen, connectionsOpen]);
 
   const back = () => {
     const ui = useUiStore.getState();
+    if (ui.route.name === 'resume' && ui.route.from === 'priority') {
+      ui.navigate({ name: 'priority' });
+      return;
+    }
     if (lastConversation.current && selectSessionRow(useSessionStore.getState(), lastConversation.current)) {
       ui.navigate({ name: 'conversation', sessionId: lastConversation.current });
     } else {
@@ -486,7 +622,7 @@ export function App() {
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1">
             {page ? (
-              <Page route={page} onBack={back} />
+              <Page route={page} onBack={back} hasConversation={hasConversation} />
             ) : (
               <>
                 {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome onConnections={() => setConnectionsOpen(true)} />}

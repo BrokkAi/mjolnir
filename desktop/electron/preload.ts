@@ -12,6 +12,8 @@ function listen<T>(channel: string, handler: (value: T) => void): () => void {
 
 contextBridge.exposeInMainWorld('mjDesktop', {
   platform: process.platform,
+  setTheme: (theme: 'dark' | 'light') => ipcRenderer.send('mj:theme', theme),
+  onResume: (listener: () => void) => listen('mj:resume', listener),
   appVersion: ipcRenderer.sendSync('mj:version') as string,
   state: () => ipcRenderer.invoke('mj:state'),
   stateNow: () => ipcRenderer.invoke('mj:state-now'),
@@ -24,8 +26,10 @@ contextBridge.exposeInMainWorld('mjDesktop', {
   onInstallOutput: (handler: (line: string) => void) => listen('mj:install-output', handler),
   openExternal: (url: string) => ipcRenderer.invoke('mj:open-external', url),
   setAttention: (count: number) => ipcRenderer.send('mj:attention', count),
-  notify: (input: { title: string; body: string; sessionId: string }) => ipcRenderer.send('mj:notify', input),
+  notify: (input: { title: string; body: string; sessionId?: string; decisionId?: string }) => ipcRenderer.send('mj:notify', input),
   onOpenSession: (handler: (sessionId: string) => void) => listen('mj:open-session', handler),
+  onOpenPriority: (handler: (target: { tab?: 'activity' | 'decisions' | null; decisionId?: string | null }) => void) => listen('mj:open-priority', handler),
+  takePendingTarget: () => ipcRenderer.invoke('mj:take-pending-target'),
   onCommand: (handler: (command: string) => void) => listen('mj:command', handler),
   setTerminalFocus: (focused: boolean) => ipcRenderer.send('mj:terminal-focus', focused),
   setLanguage: (language: string) => ipcRenderer.send('mj:language', language),

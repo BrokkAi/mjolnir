@@ -336,6 +336,24 @@ exit 0
 		_, err = applyFencePage(preRestoreGeneration, rebuilt.AppliedEventOrdinal+1, rebuilt.AppliedEventDigest)
 		requireNoError(t, err)
 	}
+	testKeep := t.Name() == "TestInPlaceRestorePreservesLiveKeep"
+	keepPath := filepath.Join(checkout, ".mj", "keep", sessionID, "live")
+	keepRestoreCalls := 0
+	if testKeep {
+		requireNoError(t, os.MkdirAll(filepath.Dir(keepPath), 0700))
+		requireNoError(t, os.WriteFile(keepPath, []byte("live"), 0600))
+		requireNoError(t, store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: sessionID, Bucket: "bucket", Prefix: "prefix/", Region: "us-west-2", Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "live", SHA256: "old"}}}}))
+		old := ec2KeepS3Hooks.exportCredentials
+		oldRestore := ec2KeepS3Hooks.restoreViaWorker
+		ec2KeepS3Hooks.exportCredentials = func(context.Context, *string, core.CommandExecutor) (core.S3Credentials, error) {
+			return core.S3Credentials{}, errors.New("unexpected S3 access")
+		}
+		ec2KeepS3Hooks.restoreViaWorker = func(*core.TargetsTargetLocator, string, []byte, core.CommandExecutor) error {
+			keepRestoreCalls++
+			return errors.New("unexpected S3 restore")
+		}
+		defer func() { ec2KeepS3Hooks.exportCredentials = old; ec2KeepS3Hooks.restoreViaWorker = oldRestore }()
+	}
 	var restoreErr error
 	store.WorkerTestScopeAsync(ctx, sessionID, func(ctx context.Context) struct{} {
 		owner, err := store.Require(ctx, sessionID)
@@ -405,6 +423,12 @@ exit 0
 		)
 		return struct{}{}
 	})
+	if testKeep {
+		data, err := os.ReadFile(keepPath)
+		if err != nil || string(data) != "live" || keepRestoreCalls != 0 {
+			t.Fatalf("live keep changed or S3 restore attempted: %q, %v, calls %d", data, err, keepRestoreCalls)
+		}
+	}
 	if _, err := os.Stat(restoreSpec); err != nil {
 		t.Fatalf("resume did not reach restore: %v", restoreErr)
 	}
@@ -721,4 +745,8 @@ func TestOnlyTheArchivedUnusedSessionMayBeReplacedOnResume(t *testing.T) {
 	if store.RestoredNativeSessionAccepted("archived", "fresh", &another) {
 		t.Fatal("a fresh session replacing another session must be refused")
 	}
+}
+
+func TestInPlaceRestorePreservesLiveKeep(t *testing.T) {
+	freshNativeResumeForEachHarness(t, freshNativeOpeningNothingToLoad, freshNativeStoppedSubagentsNone)
 }

@@ -328,7 +328,7 @@ func TestIdleParkedUntrackedNoticeSurvivesSweeperRestart(t *testing.T) {
 	borrower := runtimeTestSession("33333333333333333333333333333333", workspace.ID, core.SessionStateRunning)
 	borrower.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, borrower.ID)}
 	resumeRegisterSubagent(t, &borrower, runtimeTestSubagent(borrower.ID, childID), false)
-	activeState := testRuntimeStateLoadingTheStore(t)
+	activeState := testRuntimeStateFollowingStore(t)
 	activeSweep := idleParkedSuspender{state: activeState, cfg: idleParkedSuspendConfig{now: time.Now, threshold: 24 * time.Hour}}
 	if err := activeSweep.runOnce(t.Context()); err != nil {
 		t.Fatal(err)
@@ -349,6 +349,7 @@ func TestIdleParkedUntrackedNoticeSurvivesSweeperRestart(t *testing.T) {
 	}
 	state := testRuntimeStateLoadingTheStore(t)
 	now := time.Now()
+	followActiveTestStore(t, state)
 	cfg := idleParkedSuspendConfig{now: func() time.Time { return now }, threshold: 24 * time.Hour}
 	s := idleParkedSuspender{state: state, cfg: cfg}
 	if err := s.runOnce(t.Context()); err != nil {
@@ -1007,7 +1008,7 @@ func TestIdleParkedHungCandidateDoesNotBlockOthers(t *testing.T) {
 	}
 	addChild(childA, false)
 	addChild(childB, true)
-	state := testRuntimeStateLoadingTheStore(t)
+	state := testRuntimeStateFollowingStore(t)
 	reached, resume, remove := hookPair(&suspendBeforeEnqueueTestHook)
 	defer remove()
 	sweepCtx, cancelSweep := context.WithCancel(t.Context())
@@ -1528,5 +1529,159 @@ func TestIdleParkedBackoffReportsChangedFailure(t *testing.T) {
 	s.backoff(key, now, errors.New("second"))
 	if got := strings.Count(logs.String(), "could not auto-suspend"); got != 3 {
 		t.Fatalf("warnings = %d, want 3: %s", got, logs.String())
+	}
+}
+
+func TestIdleParkedWindowsRefusalNotifiesOnce(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Windows idle refusal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const parentID = "11111111111111111111111111111111"
+	const childID = "22222222222222222222222222222222"
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession(childID, workspace.ID, core.SessionStateParked)
+	child.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + childID}
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+	child.TargetRuntime = &settings
+	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
+	relation := runtimeTestSubagent(childID, parentID)
+	relation.Orchestrator = true
+	resumeRegisterSubagent(t, &child, relation, true)
+	if err := store.SaveParkedSubagentSession(&child, child.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	cfg := idleParkedSuspendConfig{now: time.Now, threshold: 24 * time.Hour}
+	followActiveTestStore(t, state)
+	for range 2 {
+		s := idleParkedSuspender{state: state, cfg: cfg}
+		if err := s.runOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		key := core.SubagentAutoSuspendBlockedKey(parentID, childID, child.UpdatedAt)
+		exists, err := store.MailboxEventExists(key)
+		if err != nil || !exists {
+			t.Fatalf("notice=%v err=%v", exists, err)
+		}
+		saved := resumeDurableRecord(t, childID)
+		if saved.State != core.SessionStateParked {
+			t.Fatalf("state=%v", saved.State)
+		}
+		meta, err := store.LoadSubagent(childID)
+		if err != nil || meta == nil {
+			t.Fatalf("load subagent: %v", err)
+		}
+		_, episode, ok := core.ParkedSince(saved, meta.ParkedAt)
+		if !ok || episode != child.UpdatedAt {
+			t.Fatalf("episode=%q", episode)
+		}
+	}
+	if _, err := store.SaveIdleParkedSuspensionIntentWithCommit(&child, &core.SuspendConsent{}, nil, child.UpdatedAt, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.recoverSuspension(t.Context(), childID); err == nil {
+		t.Fatal("expected recovery refusal")
+	}
+	saved := resumeDurableRecord(t, childID)
+	meta, err := store.LoadSubagent(childID)
+	if err != nil || meta == nil {
+		t.Fatalf("load subagent: %v", err)
+	}
+	_, episode, ok := core.ParkedSince(saved, meta.ParkedAt)
+	if saved.State != core.SessionStateParked || !ok || episode != child.UpdatedAt {
+		t.Fatalf("rollback state=%v episode=%q", saved.State, episode)
+	}
+
+}
+
+func TestIdleParkedChecksWakeDestination(t *testing.T) {
+	const id = "22222222222222222222222222222222"
+	original := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
+	config := core.DefaultConfig()
+	config.Targets["win"] = original
+	session := runtimeTestSession(id, "workspace", core.SessionStateParked)
+	session.TargetTemplateID = "win"
+	settings := core.TargetRuntimeSettingsFromTemplate(original)
+	session.TargetRuntime = &settings
+	state := core.NewStateState()
+	state.Sessions.Insert(id, session)
+	loaded := &controller.Controller{Config: config, State: state}
+	if err := idleParkedSupportRefusal(loaded, &session); err != nil {
+		t.Fatal(err)
+	}
+	moved := original
+	moved.SSH.Host = "other.test"
+	loaded.Config.Targets["win"] = moved
+	if err := idleParkedSupportRefusal(loaded, &session); err == nil {
+		t.Fatal("accepted repointed Windows target")
+	}
+	moved.SSH.Os = core.SshHostOsPosix
+	loaded.Config.Targets["win"] = moved
+	if err := idleParkedSupportRefusal(loaded, &session); err == nil || !strings.Contains(err.Error(), "#1957") {
+		t.Fatalf("cross-OS refusal = %v", err)
+	}
+}
+
+func TestIdleParkedRechecksWakeDestinationAfterSweep(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Idle wake repointed")
+	resumeMust(t, err)
+	parent := runtimeTestSession("11111111111111111111111111111111", workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("22222222222222222222222222222222", workspace.ID, core.SessionStateParked)
+	child.TargetTemplateID = "repointed"
+	original := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	settings := core.TargetRuntimeSettingsFromTemplate(original)
+	child.TargetRuntime = &settings
+	child.Target = core.TargetLocatorSshBare{Host: "posix.test", Workspace: ".local/share/hel/workspaces/" + child.ID}
+	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
+	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["repointed"] = original
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	relation.Orchestrator = true
+	resumeRegisterSubagent(t, &child, relation, true)
+	resumeMust(t, store.SaveParkedSubagentSession(&child, child.UpdatedAt))
+	state, manager := resumeStoreRuntimeWithManager(t, child.ID)
+	followActiveTestStore(t, state)
+	resumeMust(t, manager.publisher.Publish(t.Context(), child.ID, client.ManagedSessionView{Connected: true}))
+	resumeWaitConnected(t, manager, child.ID)
+	reached, proceed, remove := hookPair(&suspendPreparedTestHook)
+	defer remove()
+	sweep := idleParkedSuspender{state: state, cfg: idleParkedSuspendConfig{now: time.Now, threshold: 24 * time.Hour}}
+	done := make(chan error, 1)
+	go func() { done <- sweep.runOnce(t.Context()) }()
+	waitHook(t, reached, "idle preparation after sweep")
+	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		changed := original
+		changed.SSH.Os = core.SshHostOsWindows
+		changed.WorkspacePrefix = `.local\share\hel\workspaces`
+		config.Targets["repointed"] = changed
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	proceed <- struct{}{}
+	resumeMust(t, <-done)
+	if saved := resumeDurableRecord(t, child.ID); saved.State != core.SessionStateParked || saved.Target == nil {
+		t.Fatalf("child after repoint = %+v", saved)
+	}
+	handle, err := manager.control.FindSession(t.Context(), child.ID)
+	resumeMust(t, err)
+	if handle == nil || !handle.CurrentView().Connected {
+		t.Fatal("parked child lost its connected worker")
+	}
+	exists, err := store.MailboxEventExists(core.SubagentAutoSuspendBlockedKey(parent.ID, child.ID, child.UpdatedAt))
+	resumeMust(t, err)
+	if !exists {
+		t.Fatal("wake destination refusal did not notify parent")
 	}
 }

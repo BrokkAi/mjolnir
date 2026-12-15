@@ -367,6 +367,7 @@ func (c *Controller) restoreSessionInPlaceWithMode(ctx context.Context, sessionI
 					// The repositories are already in the workspace, untouched
 					// by the swap; only the harness state is restored.
 					RestoreRepositories:  restoreRepositories,
+					RestoreKeepFromS3:    false,
 					NativeContinuity:     plan.nativeContinuity,
 					DiscardQueuedPrompts: discardQueuedPrompts,
 					ReplayQueue:          replayQueue,

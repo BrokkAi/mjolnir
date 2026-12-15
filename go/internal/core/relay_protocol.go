@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -1062,6 +1063,10 @@ func RelayRequestMethodName(request RelayRequest) string {
 		return "reserve_suspend_idle"
 	case RelayRequestInstallPromptContext:
 		return "install_prompt_context"
+	case RelayRequestKeepS3Scan:
+		return "keep_s3_scan"
+	case RelayRequestKeepS3Upload:
+		return "keep_s3_upload"
 	case RelayRequestPrepareSync:
 		return "prepare_sync"
 	case RelayRequestReadSyncRange:
@@ -1171,6 +1176,8 @@ func RelayRequestMethodName(request RelayRequest) string {
 // project-memory replacement in protocol 31.
 func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	switch request := request.(type) {
+	case RelayRequestKeepS3Scan, RelayRequestKeepS3Upload:
+		return RelayKeepS3Protocol
 	case RelayRequestRequestQuiesce:
 		return RelayCutCheckedQuiesceProtocol
 	case RelayRequestReadRetiredLogins, RelayRequestAckRetiredLogin:
@@ -3677,6 +3684,8 @@ func (v *RelayRequestReviewer) UnmarshalJSON(data []byte) error {
 // relayRequestVariants decodes each RelayRequest variant by its wire name.
 var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error){
 	"request_quiesce":                 relayContentVariant[RelayRequestRequestQuiesce, RelayRequest]("params", true),
+	"keep_s3_scan":                    relayContentVariant[RelayRequestKeepS3Scan, RelayRequest]("params", true),
+	"keep_s3_upload":                  relayContentVariant[RelayRequestKeepS3Upload, RelayRequest]("params", true),
 	"prepare_sync":                    relayContentVariant[RelayRequestPrepareSync, RelayRequest]("params", true),
 	"read_sync_range":                 relayContentVariant[RelayRequestReadSyncRange, RelayRequest]("params", true),
 	"release_sync":                    relayContentVariant[RelayRequestReleaseSync, RelayRequest]("params", true),
@@ -4512,6 +4521,12 @@ type SyncWorkerFields struct {
 	Mailbox              CheckpointMailboxRead     `json:"mailbox"`
 	NativeUseEvidence    *NativeSessionUseEvidence `json:"native_use_evidence"`
 	PendingPromptContext *string                   `json:"pending_prompt_context"`
+	// QueuedPrompts is the worker's queued commands captured atomically at
+	// Ordinal (S). Nil on legacy mirrors written before this field existed.
+	QueuedPrompts *[]CanonicalQueuedPrompt `json:"queued_prompts,omitempty"`
+	// ActivePromptID is the prompt currently executing on the worker at
+	// Ordinal (S), if any.
+	ActivePromptID *string `json:"active_prompt_id,omitempty"`
 }
 
 // UnmarshalJSON decodes as serde's derive does: ordinal and mailbox are
@@ -4525,6 +4540,8 @@ func (f *SyncWorkerFields) UnmarshalJSON(data []byte) error {
 		Mailbox              CheckpointMailboxRead     `json:"mailbox"`
 		NativeUseEvidence    *NativeSessionUseEvidence `json:"native_use_evidence"`
 		PendingPromptContext *string                   `json:"pending_prompt_context"`
+		QueuedPrompts        *[]CanonicalQueuedPrompt  `json:"queued_prompts"`
+		ActivePromptID       *string                   `json:"active_prompt_id"`
 	}
 	if err := SerdeDecodeStruct(data, &decoded, false); err != nil {
 		return err
@@ -4535,6 +4552,8 @@ func (f *SyncWorkerFields) UnmarshalJSON(data []byte) error {
 		Mailbox:              decoded.Mailbox,
 		NativeUseEvidence:    decoded.NativeUseEvidence,
 		PendingPromptContext: decoded.PendingPromptContext,
+		QueuedPrompts:        decoded.QueuedPrompts,
+		ActivePromptID:       decoded.ActivePromptID,
 	}
 	if decoded.AssessmentState != nil {
 		f.AssessmentState = *decoded.AssessmentState
@@ -5150,6 +5169,8 @@ func (v RelayResponsePayloadReviewRepositories) MarshalJSON() ([]byte, error) {
 
 // relayResponsePayloadVariants decodes each RelayResponsePayload variant by its wire name.
 var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayResponsePayload, error){
+	"keep_s3_scanned":           relayContentVariant[RelayResponsePayloadKeepS3Scanned, RelayResponsePayload]("data", false),
+	"keep_s3_uploaded":          relayContentVariant[RelayResponsePayloadKeepS3Uploaded, RelayResponsePayload]("data", false),
 	"sync_prepared":             relayContentVariant[RelayResponsePayloadSyncPrepared, RelayResponsePayload]("data", false),
 	"sync_range":                relayContentVariant[RelayResponsePayloadSyncRange, RelayResponsePayload]("data", false),
 	"sync_released":             relayVariant[RelayResponsePayloadSyncReleased, RelayResponsePayload](false),
@@ -5599,3 +5620,207 @@ func (v SuspendBusyReasonActiveCheckpointBarrier) String() string { //l10n:ignor
 	}
 	return "a checkpoint barrier is active"
 }
+
+// KeepS3KnownFile caches a file hash for a worker scan.
+// KeepS3MaxFramePayloadBytes leaves room for relay envelopes within MaxFrameBytes.
+const KeepS3MaxFramePayloadBytes = MaxFrameBytes / 4
+
+type KeepS3KnownFile struct {
+	Unreadable bool   `json:"unreadable,omitempty"`
+	Unstable   bool   `json:"unstable,omitempty"`
+	Path       string `json:"path"`
+	Size       uint64 `json:"size"`
+	MtimeNs    int64  `json:"mtime_ns"`
+	CtimeNs    int64  `json:"ctime_ns,omitempty"`
+	Executable bool   `json:"executable,omitempty"`
+	Inode      uint64 `json:"inode"`
+	SHA256     string `json:"sha256"`
+}
+type KeepS3ScannedFile = KeepS3KnownFile
+type KeepS3UploadPart struct {
+	PartNumber int    `json:"part_number"`
+	Offset     uint64 `json:"offset"`
+	Size       uint64 `json:"size"`
+	URL        string `json:"url"`
+}
+
+func (KeepS3UploadPart) String() string     { return "KeepS3UploadPart{redacted}" } //l10n:ignore debug formatting
+func (v KeepS3UploadPart) GoString() string { return v.String() }
+
+type KeepS3UploadItem struct {
+	MtimeNs   int64              `json:"mtime_ns,omitempty"`
+	CtimeNs   int64              `json:"ctime_ns,omitempty"`
+	Inode     uint64             `json:"inode,omitempty"`
+	HashState []byte             `json:"hash_state,omitempty"`
+	Final     bool               `json:"final,omitempty"`
+	Path      string             `json:"path"`
+	Size      uint64             `json:"size"`
+	SHA256    string             `json:"sha256"`
+	URL       string             `json:"url"`
+	Parts     []KeepS3UploadPart `json:"parts"`
+}
+
+func (v KeepS3UploadItem) MarshalJSON() ([]byte, error) {
+	type plain KeepS3UploadItem
+	v.Parts = relayNonNil(v.Parts)
+	return json.Marshal(plain(v))
+}
+func (KeepS3UploadItem) String() string     { return "KeepS3UploadItem{redacted}" } //l10n:ignore debug formatting
+func (v KeepS3UploadItem) GoString() string { return v.String() }
+
+type KeepS3UploadedPart struct {
+	PartNumber int    `json:"part_number"`
+	ETag       string `json:"etag"`
+}
+type KeepS3UploadedItem struct {
+	HashState []byte               `json:"hash_state,omitempty"`
+	Path      string               `json:"path"`
+	ETag      string               `json:"etag"`
+	Parts     []KeepS3UploadedPart `json:"parts"`
+	Changed   bool                 `json:"changed,omitempty"`
+}
+
+func (v KeepS3UploadedItem) MarshalJSON() ([]byte, error) {
+	type plain KeepS3UploadedItem
+	v.Parts = relayNonNil(v.Parts)
+	return json.Marshal(plain(v))
+}
+
+type RelayRequestKeepS3Scan struct {
+	After string            `json:"after,omitempty"`
+	Known []KeepS3KnownFile `json:"known"`
+}
+
+func (RelayRequestKeepS3Scan) isRelayRequest() {}
+func (v RelayRequestKeepS3Scan) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestKeepS3Scan
+	v.Known = relayNonNil(v.Known)
+	return relayAdjacentJSON("method", "params", "keep_s3_scan", plain(v))
+}
+func (v *RelayRequestKeepS3Scan) UnmarshalJSON(data []byte) error {
+	type plain RelayRequestKeepS3Scan
+	var p plain
+	if err := SerdeDecodeStruct(data, &p, false); err != nil {
+		return err
+	}
+	*v = RelayRequestKeepS3Scan(p)
+	return nil
+}
+
+type RelayRequestKeepS3Upload struct {
+	Uploads []KeepS3UploadItem `json:"uploads"`
+}
+
+func (RelayRequestKeepS3Upload) isRelayRequest()    {}
+func (RelayRequestKeepS3Upload) String() string     { return "RelayRequestKeepS3Upload{redacted}" } //l10n:ignore debug formatting
+func (v RelayRequestKeepS3Upload) GoString() string { return v.String() }
+func (v RelayRequestKeepS3Upload) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestKeepS3Upload
+	v.Uploads = relayNonNil(v.Uploads)
+	return relayAdjacentJSON("method", "params", "keep_s3_upload", plain(v))
+}
+func (v *RelayRequestKeepS3Upload) UnmarshalJSON(data []byte) error {
+	type plain RelayRequestKeepS3Upload
+	var p plain
+	if err := SerdeDecodeStruct(data, &p, false); err != nil {
+		return err
+	}
+	*v = RelayRequestKeepS3Upload(p)
+	return nil
+}
+
+type RelayResponsePayloadKeepS3Scanned struct {
+	RootID          string              `json:"root_id,omitempty"`
+	SkippedInvalid  uint64              `json:"skipped_invalid,omitempty"`
+	Truncated       bool                `json:"truncated,omitempty"`
+	Files           []KeepS3ScannedFile `json:"files"`
+	SkippedSymlinks uint64              `json:"skipped_symlinks"`
+}
+
+func (RelayResponsePayloadKeepS3Scanned) isRelayResponsePayload() {}
+func (v RelayResponsePayloadKeepS3Scanned) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadKeepS3Scanned
+	v.Files = relayNonNil(v.Files)
+	return relayAdjacentJSON("type", "data", "keep_s3_scanned", plain(v))
+}
+func (v *RelayResponsePayloadKeepS3Scanned) UnmarshalJSON(data []byte) error {
+	type plain RelayResponsePayloadKeepS3Scanned
+	var p plain
+	if err := SerdeDecodeStruct(data, &p, false); err != nil {
+		return err
+	}
+	*v = RelayResponsePayloadKeepS3Scanned(p)
+	return nil
+}
+
+type RelayResponsePayloadKeepS3Uploaded struct {
+	Uploads []KeepS3UploadedItem `json:"uploads"`
+}
+
+func (RelayResponsePayloadKeepS3Uploaded) isRelayResponsePayload() {}
+func (v RelayResponsePayloadKeepS3Uploaded) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadKeepS3Uploaded
+	v.Uploads = relayNonNil(v.Uploads)
+	return relayAdjacentJSON("type", "data", "keep_s3_uploaded", plain(v))
+}
+func (v *RelayResponsePayloadKeepS3Uploaded) UnmarshalJSON(data []byte) error {
+	type plain RelayResponsePayloadKeepS3Uploaded
+	var p plain
+	if err := SerdeDecodeStruct(data, &p, false); err != nil {
+		return err
+	}
+	*v = RelayResponsePayloadKeepS3Uploaded(p)
+	return nil
+}
+
+func (v *KeepS3KnownFile) UnmarshalJSON(data []byte) error {
+	type plain KeepS3KnownFile
+	var p plain
+	if err := SerdeDecodeStruct(data, &p, false); err != nil {
+		return err
+	}
+	*v = KeepS3KnownFile(p)
+	return nil
+}
+func (v *KeepS3UploadPart) UnmarshalJSON(data []byte) error {
+	type plain KeepS3UploadPart
+	var p plain
+	if err := SerdeDecodeStruct(data, &p, false); err != nil {
+		return err
+	}
+	*v = KeepS3UploadPart(p)
+	return nil
+}
+func (v *KeepS3UploadItem) UnmarshalJSON(data []byte) error {
+	type plain KeepS3UploadItem
+	var p plain
+	if err := SerdeDecodeStruct(data, &p, false); err != nil {
+		return err
+	}
+	*v = KeepS3UploadItem(p)
+	return nil
+}
+func (v *KeepS3UploadedPart) UnmarshalJSON(data []byte) error {
+	type plain KeepS3UploadedPart
+	var p plain
+	if err := SerdeDecodeStruct(data, &p, false); err != nil {
+		return err
+	}
+	*v = KeepS3UploadedPart(p)
+	return nil
+}
+func (v *KeepS3UploadedItem) UnmarshalJSON(data []byte) error {
+	type plain KeepS3UploadedItem
+	var p plain
+	if err := SerdeDecodeStruct(data, &p, false); err != nil {
+		return err
+	}
+	*v = KeepS3UploadedItem(p)
+	return nil
+}
+
+func (v KeepS3UploadPart) LogValue() slog.Value { return slog.StringValue(v.String()) }
+
+func (v KeepS3UploadItem) LogValue() slog.Value { return slog.StringValue(v.String()) }
+
+func (v RelayRequestKeepS3Upload) LogValue() slog.Value { return slog.StringValue(v.String()) }

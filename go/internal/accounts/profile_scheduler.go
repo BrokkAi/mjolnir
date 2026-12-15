@@ -346,6 +346,9 @@ type SchedulingContext struct {
 	Telemetry     *QuotaTelemetrySnapshot
 	PowerRanking  *PowerRankingSnapshot
 	NowSeconds    int64
+	// ReviewerChoice is the requested reviewer leg, including its harness and
+	// effort, rather than a model inferred from the surviving candidates.
+	ReviewerChoice *core.SubagentChoice
 	// SessionID is the session this draw is for, when known. Pinned
 	// sessions resolve their own synthetic reserve group instead of their
 	// role's.
@@ -921,15 +924,9 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 	if !ok {
 		canonicalCategory = category
 	}
-	// Protection is decided once at refresh time and looked up by role,
-	// never inferred from the candidates that survived this draw.
-	candidateModels := make([]string, 0, len(rawCandidates))
-	for _, item := range rawCandidates {
-		candidateModels = append(candidateModels, item.AsScheduledCandidate().Model)
-	}
-	slices.Sort(candidateModels)
-	candidateModels = slices.Compact(candidateModels)
-	callerMembership := ctx.Telemetry.ResolveCallerMembership(canonicalCategory, candidateModels, ctx.SessionID)
+	// Protection is decided once at refresh time and looked up by role and
+	// requested reviewer leg, never inferred from surviving candidates.
+	callerMembership := ctx.Telemetry.ResolveCallerMembership(canonicalCategory, ctx.ReviewerChoice, ctx.SessionID)
 
 	// 1. Price every eligible candidate before pool-first deduplication so
 	//    live cost observations can beat benchmark throughput on paid pools.
@@ -960,13 +957,14 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			lookup:           lookup,
 			entryTasksPer200: entryTasksPer200,
 			bench:            bench,
-			observation:      ctx.Telemetry.CellCostObservation(category, candidate.Model, candidate.Effort),
+			observation:      ctx.Telemetry.CellCostObservation(category, candidate.Harness, candidate.Model, candidate.Effort),
 		})
 	}
-	// Each (model, effort) cell counts once toward the calibration.
+	// Each (harness, model, effort) cell counts once toward the calibration.
 	type seenCell struct {
-		model  string
-		effort telemetryScope
+		harness core.HarnessKind
+		model   string
+		effort  telemetryScope
 	}
 	seenCells := map[seenCell]bool{}
 	var priorCells []priorCell
@@ -976,8 +974,9 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		}
 		candidate := entry.item.AsScheduledCandidate()
 		cell := seenCell{
-			model:  core.UsagePricingNormalizeModel(strings.TrimSpace(candidate.Model)),
-			effort: telemetryScopeOf(normalizedCellEffort(candidate.Effort)),
+			harness: candidate.Harness,
+			model:   core.UsagePricingNormalizeModel(strings.TrimSpace(candidate.Model)),
+			effort:  telemetryScopeOf(normalizedCellEffort(candidate.Effort)),
 		}
 		if seenCells[cell] {
 			continue
@@ -1280,11 +1279,15 @@ func (s *subscriptionScoring) placementCost(placement *RecentPlacement) float64 
 		return s.ctx.Telemetry.CategoryStatsFor(pCat).MeanAPIUsd
 	}
 	model, effort := *placement.Model, placement.Effort
-	observation := s.ctx.Telemetry.CellCostObservation(pCat, model, effort)
+	harness := s.candidate.Harness
+	if placement.Harness != nil {
+		harness = *placement.Harness
+	}
+	observation := s.ctx.Telemetry.CellCostObservation(pCat, harness, model, effort)
 	var prior float64
 	if sameCategory {
 		var bench *float64
-		if lookup := s.ctx.PowerRanking.Lookup(model, effort, s.candidate.Harness); lookup != nil {
+		if lookup := s.ctx.PowerRanking.Lookup(model, effort, harness); lookup != nil {
 			bench = benchmarkTaskUsd(lookup)
 		}
 		prior = cellPriorUsd(bench, s.priorScale, s.catStats.MeanAPIUsd)

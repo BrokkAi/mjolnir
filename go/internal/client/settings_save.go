@@ -196,6 +196,9 @@ func MergeEdit(original, updated, current *any, at []string) (*any, error) {
 	if optionalValueEqual(original, current) {
 		return cloneOptionalValue(updated), nil
 	}
+	if slices.Equal(at, []string{"review", "brief_writer"}) {
+		return nil, &EditConflict{Keys: slices.Clone(at)}
+	}
 	if updated != nil && settingsIsObject(*updated) &&
 		(original == nil || settingsIsObject(*original)) &&
 		current != nil && settingsIsObject(*current) {

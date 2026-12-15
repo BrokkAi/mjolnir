@@ -33,6 +33,7 @@ import (
 func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) error {
 	switch operation.Phase {
 	case core.MovePhaseSourceRetired, core.MovePhaseQueueAdmitted, core.MovePhaseCompleted:
+		c.cleanupSettledMoveKeepS3(ctx, operation.Selection.SessionID, executor)
 		return nil
 	default:
 	}
@@ -62,7 +63,11 @@ func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *co
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindSourceRetired})
 	operation.UpdatedAt = now()
-	return store.CommitMoveSourceRetired(operation)
+	if err := store.CommitMoveSourceRetired(operation); err != nil {
+		return err
+	}
+	c.cleanupSettledMoveKeepS3(ctx, id, executor)
+	return nil
 }
 
 // Recover a pre-149 `LegacyMoveOperation` BEFORE deleting its durable row:
@@ -436,16 +441,32 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 		return nil, nil, errors.New("Move generation has no worker fields")
 	}
 	fields := selection.MirrorFields
-	materialized, err := store.LoadSessionQueuedPrompts(id)
-	if err != nil {
-		return nil, nil, err
-	}
-	queued, err := transcript.CanonicalQueuedPromptsFromMaterialized(materialized)
-	if err != nil {
-		return nil, nil, err
+	var queued []core.CanonicalQueuedPrompt
+	if fields.QueuedPrompts != nil {
+		queued = cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
+	} else {
+		materialized, err := store.LoadSessionQueuedPrompts(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		queued, err = transcript.CanonicalQueuedPromptsFromMaterialized(materialized)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	restoreQueue(&queued, fields.Mailbox.WakePrompts)
-	mailbox := fields.Mailbox.Mailbox
+	mailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
+	if fields.QueuedPrompts != nil {
+		if !(operation.QueueAdmissionStarted && adoptConfirmedMirrorReplayIDs(operation.AcceptedPreparation, queued, &mailbox)) {
+			loaded, _, err := store.LoadMaterializedSessionWithGeneration(id)
+			if err != nil {
+				return nil, nil, err
+			}
+			if loaded != nil {
+				dedupeMirrorReplayQueuedPrompts(loaded, queued, &mailbox)
+			}
+		}
+	}
 	return queued, &mailbox, nil
 }
 

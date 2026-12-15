@@ -58,16 +58,22 @@ func recordTurnSelectionAt(connection Queryer, session, command string, configur
 	if current, ok := surface.CurrentEffort(); ok {
 		effort = &current
 	}
+	var modelIdentity *string
+	if model != nil {
+		modelIdentity = configuration.ResolvedModelIdentity(*model)
+	}
 	// The session's profile at turn start: a later restart can switch it,
 	// and destroying a sub-agent deletes its session row. A child copies its
 	// accounting category, including NULL from a registration that predates
 	// the column. A session with no accounting row is top-level, so it is
 	// `primary`. Older writers name columns and leave `category` untouched.
 	_, err = connection.Exec(`INSERT INTO session_turn_selections(
-            session_id, command_id, model, effort, profile, category, started_at_ms
+            session_id, command_id, model, effort, profile, harness_kind, model_identity, category, started_at_ms
         ) VALUES (
             ?1, ?2, ?3, ?4,
             (SELECT last_profile FROM sessions WHERE session_id=?1),
+            (SELECT harness_kind FROM sessions WHERE session_id=?1),
+            ?6,
             CASE
                 WHEN EXISTS (
                     SELECT 1 FROM subagent_accounting WHERE child_session_id=?1
@@ -78,7 +84,7 @@ func recordTurnSelectionAt(connection Queryer, session, command string, configur
                 ELSE 'primary'
             END, ?5
         )
-        ON CONFLICT(session_id, command_id) DO NOTHING`, session, command, model, effort, startedAtMs)
+        ON CONFLICT(session_id, command_id) DO NOTHING`, session, command, model, effort, startedAtMs, modelIdentity)
 	return err
 }
 
@@ -567,6 +573,10 @@ func attribute(usage *core.TokenUsage, selected core.UsageSelection, groups *usa
 }
 
 func attributedTurnCostTicks(usage *core.TokenUsage, selected core.UsageSelection) (*uint64, error) {
+	return attributedTurnCostTicksWithModel(usage, selected, nil, "turn cost overflow")
+}
+
+func attributedTurnCostTicksWithModel(usage *core.TokenUsage, selected core.UsageSelection, resolveModel func(*string) *string, overflowMsg string) (*uint64, error) {
 	var attributed usageGroups
 	if err := attribute(usage, selected, &attributed); err != nil {
 		return nil, err
@@ -574,7 +584,11 @@ func attributedTurnCostTicks(usage *core.TokenUsage, selected core.UsageSelectio
 	var sum uint64
 	known := len(attributed) > 0
 	for _, group := range attributed {
-		part, err := estimateModelCost(usage, group.selection.Model, group.totals)
+		model := group.selection.Model
+		if resolveModel != nil {
+			model = resolveModel(model)
+		}
+		part, err := estimateModelCost(usage, model, group.totals)
 		if err != nil {
 			return nil, err
 		}
@@ -583,7 +597,7 @@ func attributedTurnCostTicks(usage *core.TokenUsage, selected core.UsageSelectio
 			continue
 		}
 		if sum > math.MaxUint64-*part {
-			return nil, errors.New("turn cost overflow")
+			return nil, errors.New(overflowMsg)
 		}
 		sum += *part
 	}
@@ -591,6 +605,29 @@ func attributedTurnCostTicks(usage *core.TokenUsage, selected core.UsageSelectio
 		return nil, nil
 	}
 	return &sum, nil
+}
+
+// snapshotBreakdownResolver maps breakdown entries keyed by the recorded launch
+// alias to the turn's immutable model_identity snapshot while leaving other
+// breakdown models untouched.
+func snapshotBreakdownResolver(rawModel, snapshotIdentity *string) func(*string) *string {
+	if snapshotIdentity == nil {
+		return nil
+	}
+	resolved := strings.TrimSpace(*snapshotIdentity)
+	if resolved == "" || rawModel == nil {
+		return nil
+	}
+	raw := strings.TrimSpace(*rawModel)
+	if raw == "" {
+		return nil
+	}
+	return func(model *string) *string {
+		if model != nil && strings.EqualFold(strings.TrimSpace(*model), raw) {
+			return &resolved
+		}
+		return model
+	}
 }
 
 func sessionSummary(connection Queryer, session string) (core.UsageSummary, error) {
@@ -882,6 +919,7 @@ type RecentPlacementRow struct {
 	SessionID             string
 	ProfileID             string
 	Category              string
+	Harness               *core.HarnessKind
 	Model                 *string
 	Effort                *string
 	CreatedAtEpochSeconds int64
@@ -932,18 +970,25 @@ func usageASCIILower(value string) string {
 	return string(out)
 }
 
-// CellCostKey is one (category, model, effort) cell. It is comparable so it
-// can key a Go map; Effort with HasEffort false is Rust's `None`.
+// CellCostKey is one (category, harness, model, effort) cell. It is
+// comparable so it can key a Go map; an empty Harness is a legacy unscoped
+// cell, and Effort with HasEffort false is Rust's `None`.
 type CellCostKey struct {
 	Category  string
+	Harness   core.HarnessKind
 	Model     string
 	Effort    string
 	HasEffort bool
 }
 
-// NewCellCostKey builds a key from an optional effort.
+// NewCellCostKey builds a legacy unscoped key from an optional effort.
 func NewCellCostKey(category, model string, effort *string) CellCostKey {
-	key := CellCostKey{Category: category, Model: model}
+	return NewHarnessCellCostKey(category, "", model, effort)
+}
+
+// NewHarnessCellCostKey builds a harness-scoped key from an optional effort.
+func NewHarnessCellCostKey(category string, harness core.HarnessKind, model string, effort *string) CellCostKey {
+	key := CellCostKey{Category: category, Harness: harness, Model: model}
 	if effort != nil {
 		key.Effort, key.HasEffort = *effort, true
 	}
@@ -963,6 +1008,7 @@ func (k CellCostKey) EffortOption() *string {
 func (k CellCostKey) Compare(other CellCostKey) int {
 	return cmp.Or(
 		cmp.Compare(k.Category, other.Category),
+		cmp.Compare(k.Harness, other.Harness),
 		cmp.Compare(k.Model, other.Model),
 		usageCompareBool(k.HasEffort, other.HasEffort),
 		cmp.Compare(k.Effort, other.Effort),
@@ -984,7 +1030,7 @@ type CellCostObservation struct {
 	SampleCount int
 }
 
-func turnCostTicks(usage *core.TokenUsage, model *string) (*uint64, error) {
+func turnCostTicks(usage *core.TokenUsage, model *string, resolveModel func(*string) *string) (*uint64, error) {
 	if usage.Scope != core.UsageScopeTurn {
 		return nil, nil
 	}
@@ -997,7 +1043,7 @@ func turnCostTicks(usage *core.TokenUsage, model *string) (*uint64, error) {
 		owned := *model
 		selection.Model = &owned
 	}
-	return attributedTurnCostTicks(usage, selection)
+	return attributedTurnCostTicksWithModel(usage, selection, resolveModel, "turn cost overflow")
 }
 
 func LoadCellCostObservations(maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
@@ -1034,25 +1080,47 @@ nextSession:
 		sessionID := session[0]
 		categories := map[string]bool{}
 		models := map[string]bool{}
+		snapshottedRawAliases := map[string]bool{}
 		efforts := map[string]bool{}
+		var sessionHarness *core.HarnessKind
+		harnessUnknown := false
 		err := func() error {
-			rows, err := connection.Query("SELECT category, model, effort FROM session_turn_selections WHERE session_id = ?1", sessionID)
+			rows, err := connection.Query("SELECT category, model, model_identity, effort, harness_kind FROM session_turn_selections WHERE session_id = ?1", sessionID)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var category, model, effort *string
-				if err := rows.Scan(&category, &model, &effort); err != nil {
+				var category, rawModel, modelIdentity, effort, harnessText *string
+				if err := rows.Scan(&category, &rawModel, &modelIdentity, &effort, &harnessText); err != nil {
 					return err
+				}
+				if harnessText == nil {
+					harnessUnknown = true
+				} else if harness, err := core.ParseHarnessKind(*harnessText); err != nil {
+					harnessUnknown = true
+				} else if sessionHarness != nil && *sessionHarness != harness {
+					harnessUnknown = true
+				} else {
+					sessionHarness = &harness
 				}
 				if category != nil {
 					if canonical, ok := CanonicalObservedCategory(*category); ok {
 						categories[canonical] = true
 					}
 				}
-				if model != nil {
-					if normalized := core.UsagePricingNormalizeModel(strings.TrimSpace(*model)); normalized != "" {
+				effectiveModel := rawModel
+				if modelIdentity != nil && strings.TrimSpace(*modelIdentity) != "" {
+					effectiveModel = modelIdentity
+					if rawModel != nil {
+						if raw := strings.TrimSpace(*rawModel); raw != "" {
+							snapshottedRawAliases[usageASCIILower(raw)] = true
+						}
+					}
+				}
+				if effectiveModel != nil && sessionHarness != nil && !harnessUnknown {
+					launchModel := strings.TrimSpace(*effectiveModel)
+					if normalized := core.UsagePricingNormalizeModel(launchModel); normalized != "" {
 						models[normalized] = true
 					}
 				}
@@ -1067,7 +1135,7 @@ nextSession:
 		if err != nil {
 			return nil, err
 		}
-		if len(categories) == 0 || len(models) != 1 || len(efforts) > 1 {
+		if sessionHarness == nil || harnessUnknown || len(categories) == 0 || len(models) != 1 || len(efforts) > 1 {
 			continue
 		}
 		var model string
@@ -1080,7 +1148,7 @@ nextSession:
 		}
 		var needingKeys []CellCostKey
 		for _, category := range slices.Sorted(maps.Keys(categories)) {
-			key := NewCellCostKey(category, model, effort)
+			key := NewHarnessCellCostKey(category, *sessionHarness, model, effort)
 			if observation, ok := results[key]; !ok || observation.SampleCount < maxPerCell {
 				needingKeys = append(needingKeys, key)
 			}
@@ -1106,7 +1174,16 @@ nextSession:
 				// A quota interruption can have no usage of its own.
 				continue
 			}
-			ticks, err := turnCostTicks(outcome.Usage, &model)
+			var resolveBreakdown func(*string) *string
+			if len(snapshottedRawAliases) > 0 {
+				resolveBreakdown = func(breakdownModel *string) *string {
+					if breakdownModel != nil && snapshottedRawAliases[usageASCIILower(strings.TrimSpace(*breakdownModel))] {
+						return &model
+					}
+					return breakdownModel
+				}
+			}
+			ticks, err := turnCostTicks(outcome.Usage, &model, resolveBreakdown)
 			if err != nil || ticks == nil {
 				continue nextSession
 			}
@@ -1171,7 +1248,7 @@ func usageRFC3339Seconds(seconds int64) string {
 func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]RecentPlacementRow, error) {
 	type placementRow struct {
 		sessionID, profileID, category, createdAt string
-		model, effort                             *string
+		harnessText, model, effort                *string
 	}
 	var rows []placementRow
 	err := func() error {
@@ -1180,7 +1257,8 @@ func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]Recen
             COALESCE(s.last_profile, sc.profile_id),
             COALESCE(sa.category, 'primary'),
             sc.created_at,
-            sts.model,
+            sts.harness_kind,
+            COALESCE(sts.model_identity, sts.model),
             sts.effort
          FROM session_contexts sc
          LEFT JOIN sessions s ON s.session_id = sc.session_id
@@ -1199,7 +1277,7 @@ func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]Recen
 		defer result.Close()
 		for result.Next() {
 			var row placementRow
-			if err := result.Scan(&row.sessionID, &row.profileID, &row.category, &row.createdAt, &row.model, &row.effort); err != nil {
+			if err := result.Scan(&row.sessionID, &row.profileID, &row.category, &row.createdAt, &row.harnessText, &row.model, &row.effort); err != nil {
 				return err
 			}
 			rows = append(rows, row)
@@ -1216,10 +1294,17 @@ func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]Recen
 			continue
 		}
 		if timestamp := parsed.Unix(); timestamp >= sinceEpochSeconds {
+			var harness *core.HarnessKind
+			if row.harnessText != nil {
+				if parsedHarness, err := core.ParseHarnessKind(*row.harnessText); err == nil {
+					harness = &parsedHarness
+				}
+			}
 			placements = append(placements, RecentPlacementRow{
 				SessionID:             row.sessionID,
 				ProfileID:             row.profileID,
 				Category:              row.category,
+				Harness:               harness,
 				Model:                 row.model,
 				Effort:                row.effort,
 				CreatedAtEpochSeconds: timestamp,
@@ -1239,8 +1324,15 @@ type HourlyRoleDemandBucket struct {
 	// column still attributes to the session's last profile. Nil when both
 	// are missing.
 	ProfileID *string
+	Harness   *core.HarnessKind
 	Role      string
 	Model     *string
+	// ModelIdentity is the immutable turn-start model identity snapshotted
+	// from session_turn_selections.model_identity, or nil for pre-upgrade and
+	// unresolved turns. When set, callers must treat it as authoritative
+	// rather than re-resolving it through live model discovery catalogs.
+	ModelIdentity *string
+	Effort        *string
 	// PinnedSessionID is populated only for `primary` and `orchestrator`
 	// turns so active legacy-pinned sessions can be partitioned at solve time
 	// without inflating ephemeral child bucket cardinality.
@@ -1253,7 +1345,7 @@ type HourlyRoleDemandBucket struct {
 // hourlyRoleDemandSQL matches the expression indexed by
 // `session_turn_usage_completed_time` (migration 125) exactly so the time
 // window reads as an index range scan.
-const hourlyRoleDemandSQL = `SELECT u.session_id, u.body, s.model, s.effort,
+const hourlyRoleDemandSQL = `SELECT u.session_id, u.body, s.model, s.model_identity, s.effort, s.harness_kind,
             COALESCE(s.profile, sess.last_profile), COALESCE(s.category, a.category),
             a.kind, a.child_session_id IS NOT NULL
     FROM session_turn_usage u
@@ -1289,7 +1381,7 @@ func hourlyDemandRole(isChild bool, category, kind *string) string {
 
 // LoadHourlyRoleDemandBuckets loads every completed turn in [sinceMs,
 // untilMs], aggregated into hourly role demand buckets by (hour, profile,
-// role, model, pinned session id).
+// harness, role, model, effort, pinned session id).
 func LoadHourlyRoleDemandBuckets(sinceMs, untilMs int64, catalogs core.ModelCatalogs) ([]HourlyRoleDemandBucket, error) {
 	return LoadHourlyRoleDemandBucketsFrom(DatabasePath(), sinceMs, untilMs, catalogs)
 }
@@ -1303,17 +1395,23 @@ func LoadHourlyRoleDemandBucketsFrom(path string, sinceMs, untilMs int64, catalo
 	return hourlyRoleDemandBuckets(connection, sinceMs, untilMs, catalogs)
 }
 
-// hourlyDemandKey is Rust's (hour, profile, role, model, pinned session)
-// tuple key; the Has fields false are Rust's `None`.
+// hourlyDemandKey is the (hour, profile, harness, role, model, effort,
+// pinned session) tuple key; the Has fields false are Rust's `None`.
 type hourlyDemandKey struct {
-	hourStartMs int64
-	profileID   string
-	hasProfile  bool
-	role        string
-	model       string
-	hasModel    bool
-	pinned      string
-	hasPinned   bool
+	hourStartMs      int64
+	profileID        string
+	hasProfile       bool
+	harness          core.HarnessKind
+	hasHarness       bool
+	role             string
+	model            string
+	hasModel         bool
+	modelIdentity    string
+	hasModelIdentity bool
+	effort           string
+	hasEffort        bool
+	pinned           string
+	hasPinned        bool
 }
 
 func usageOptionalKey(value *string) (string, bool) {
@@ -1330,15 +1428,28 @@ func usageOptionalValue(value string, present bool) *string {
 	return &value
 }
 
+func usageOptionalHarnessValue(value core.HarnessKind, present bool) *core.HarnessKind {
+	if !present {
+		return nil
+	}
+	return &value
+}
+
 // compare orders keys as Rust's tuple Ord does (`None` first).
 func (k hourlyDemandKey) compare(other hourlyDemandKey) int {
 	return cmp.Or(
 		cmp.Compare(k.hourStartMs, other.hourStartMs),
 		usageCompareBool(k.hasProfile, other.hasProfile),
 		cmp.Compare(k.profileID, other.profileID),
+		usageCompareBool(k.hasHarness, other.hasHarness),
+		cmp.Compare(k.harness, other.harness),
 		cmp.Compare(k.role, other.role),
 		usageCompareBool(k.hasModel, other.hasModel),
 		cmp.Compare(k.model, other.model),
+		usageCompareBool(k.hasModelIdentity, other.hasModelIdentity),
+		cmp.Compare(k.modelIdentity, other.modelIdentity),
+		usageCompareBool(k.hasEffort, other.hasEffort),
+		cmp.Compare(k.effort, other.effort),
 		usageCompareBool(k.hasPinned, other.hasPinned),
 		cmp.Compare(k.pinned, other.pinned),
 	)
@@ -1353,6 +1464,8 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 	type demandRow struct {
 		sessionID, body string
 		selection       core.UsageSelection
+		modelIdentity   *string
+		harnessText     *string
 		profileID       *string
 		category, kind  *string
 		isChild         bool
@@ -1372,7 +1485,7 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 	defer rows.Close()
 	for rows.Next() {
 		var row demandRow
-		if err := rows.Scan(&row.sessionID, &row.body, &row.selection.Model, &row.selection.Effort,
+		if err := rows.Scan(&row.sessionID, &row.body, &row.selection.Model, &row.modelIdentity, &row.selection.Effort, &row.harnessText,
 			&row.profileID, &row.category, &row.kind, &row.isChild); err != nil {
 			return nil, err
 		}
@@ -1383,7 +1496,22 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 		role := hourlyDemandRole(row.isChild, row.category, row.kind)
 		key := hourlyDemandKey{hourStartMs: core.HourStartMs(turn.CompletedAtMs), role: role}
 		key.profileID, key.hasProfile = usageOptionalKey(row.profileID)
-		key.model, key.hasModel = usageOptionalKey(pricedModel(row.profileID, row.selection.Model))
+		if row.harnessText != nil {
+			if harness, err := core.ParseHarnessKind(*row.harnessText); err == nil {
+				key.harness, key.hasHarness = harness, true
+			}
+		}
+		hasSnapshot := row.modelIdentity != nil && strings.TrimSpace(*row.modelIdentity) != ""
+		var resolved *string
+		if hasSnapshot {
+			trimmed := strings.TrimSpace(*row.modelIdentity)
+			resolved = &trimmed
+			key.modelIdentity, key.hasModelIdentity = trimmed, true
+		} else {
+			resolved = pricedModel(row.profileID, row.selection.Model)
+		}
+		key.model, key.hasModel = usageOptionalKey(resolved)
+		key.effort, key.hasEffort = usageOptionalKey(row.selection.Effort)
 		if role == "primary" || role == "orchestrator" {
 			key.pinned, key.hasPinned = row.sessionID, true
 		}
@@ -1394,29 +1522,19 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 		}
 		var priced *uint64
 		if usage := turn.Usage; usage != nil && usage.Scope == core.UsageScopeTurn {
-			var attributed usageGroups
-			if err := attribute(usage, row.selection, &attributed); err != nil {
+			selection := row.selection
+			selection.Model = resolved
+			var resolveBreakdown func(*string) *string
+			if hasSnapshot {
+				resolveBreakdown = snapshotBreakdownResolver(row.selection.Model, resolved)
+			} else {
+				resolveBreakdown = func(model *string) *string { return pricedModel(row.profileID, model) }
+			}
+			sum, err := attributedTurnCostTicksWithModel(usage, selection, resolveBreakdown, "hourly demand cost overflow")
+			if err != nil {
 				return nil, err
 			}
-			var sum uint64
-			known := len(attributed) > 0
-			for _, group := range attributed {
-				part, err := estimateModelCost(usage, pricedModel(row.profileID, group.selection.Model), group.totals)
-				if err != nil {
-					return nil, err
-				}
-				if part == nil {
-					known = false
-					continue
-				}
-				if sum > math.MaxUint64-*part {
-					return nil, errors.New("hourly demand cost overflow")
-				}
-				sum += *part
-			}
-			if known {
-				priced = &sum
-			}
+			priced = sum
 		}
 		if priced != nil {
 			if bucket.pricedTicks > math.MaxUint64-*priced {
@@ -1438,8 +1556,11 @@ func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalog
 		result = append(result, HourlyRoleDemandBucket{
 			HourStartMs:     key.hourStartMs,
 			ProfileID:       usageOptionalValue(key.profileID, key.hasProfile),
+			Harness:         usageOptionalHarnessValue(key.harness, key.hasHarness),
 			Role:            key.role,
 			Model:           usageOptionalValue(key.model, key.hasModel),
+			ModelIdentity:   usageOptionalValue(key.modelIdentity, key.hasModelIdentity),
+			Effort:          usageOptionalValue(key.effort, key.hasEffort),
 			PinnedSessionID: usageOptionalValue(key.pinned, key.hasPinned),
 			PricedUsd:       float64(bucket.pricedTicks) / float64(core.UsdTicksPerDollar),
 			PricedTurns:     bucket.pricedTurns,
@@ -1497,12 +1618,13 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 				durationHours = append(durationHours, float64(seconds)/3600.0)
 			}
 			type turnRow struct {
-				body  string
-				model *string
+				body          string
+				model         *string
+				modelIdentity *string
 			}
 			var turns []turnRow
 			err := func() error {
-				rows, err := connection.Query(`SELECT u.body, sts.model
+				rows, err := connection.Query(`SELECT u.body, sts.model, sts.model_identity
          FROM session_turn_usage u
          LEFT JOIN session_turn_selections sts
            ON sts.session_id = u.session_id AND sts.command_id = u.command_id
@@ -1513,7 +1635,7 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 				defer rows.Close()
 				for rows.Next() {
 					var row turnRow
-					if err := rows.Scan(&row.body, &row.model); err != nil {
+					if err := rows.Scan(&row.body, &row.model, &row.modelIdentity); err != nil {
 						return err
 					}
 					turns = append(turns, row)
@@ -1531,7 +1653,12 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 					continue
 				}
 				if usage := outcome.Usage; usage != nil {
-					if estimate, err := turnCostTicks(usage, turn.model); err == nil && estimate != nil {
+					effective := turn.model
+					if turn.modelIdentity != nil && strings.TrimSpace(*turn.modelIdentity) != "" {
+						trimmed := strings.TrimSpace(*turn.modelIdentity)
+						effective = &trimmed
+					}
+					if estimate, err := turnCostTicks(usage, effective, snapshotBreakdownResolver(turn.model, turn.modelIdentity)); err == nil && estimate != nil {
 						if sessionTicks > math.MaxUint64-*estimate {
 							sessionTicks = math.MaxUint64
 						} else {

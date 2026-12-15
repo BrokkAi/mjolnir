@@ -160,18 +160,18 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 	}
 	selection, err := server.ResolveOracleSelection(ctx, a.asSubagentBackend(), profile, []core.SubagentChoice{member.Choice})
 	if err != nil {
-		return earlier, errors.New(apiFailureText(err))
+		return false, errors.New(apiFailureText(err))
 	}
 	reservation := selection.Reservation
 	defer reservation.Release()
 	model := selection.Model
 	relation, err := a.StartSubagent(ctx, sessiontypes.RegisterSubagentRequest{
 		Kind: core.SubagentKindOracle, ParentSessionID: owner, TaskName: "oracle", ProfileID: selection.ProfileID,
-		Model: &model, Effort: selection.Effort, FastMode: selection.FastMode, InitialPrompt: question,
+		ExpectedHarness: &selection.SelectedHarness, Model: &model, Effort: selection.Effort, FastMode: selection.FastMode, InitialPrompt: question,
 		RequestKey: member.DispatchKey, Category: "oracle",
 	})
 	if err != nil {
-		return earlier, err
+		return false, err
 	}
 	reservation.Commit(relation.ChildSessionID)
 	_, err = oraclePoolStore(ctx, "bind new oracle pool member", func() (struct{}, error) {

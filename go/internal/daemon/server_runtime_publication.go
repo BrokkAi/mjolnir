@@ -27,6 +27,7 @@ type viewerPublication struct {
 	nativeAgents      map[string][]core.NativeAgent
 	moveRecoveries    viewerMoveRecoveries
 	subagents         core.SnapshotMap[string, core.SubagentMetadata]
+	environmentOwners core.SnapshotMap[string, string]
 	children          server.ViewerChildren
 	config            *core.Config
 	rows              server.ViewerSessions
@@ -257,9 +258,33 @@ func (v *viewerPublication) snapshotAt(controllerArg *controller.Controller, wor
 			v.dirty[id] = struct{}{}
 		}
 	}
-	for id := range v.records.Changes(controllerArg.State.Sessions, deepEqualValues[core.SessionRecord]) {
+	checkoutChanges := map[string]struct{}{}
+	hasProjectDirectory := func(record *core.SessionRecord) bool {
+		if record == nil {
+			return false
+		}
+		_, found := record.RecordCheckout().ProjectDirectory()
+		return found
+	}
+	for id, record := range v.records.Changes(controllerArg.State.Sessions, deepEqualValues[core.SessionRecord]) {
 		v.dirty[id] = struct{}{}
 		v.projectDirty[id] = struct{}{}
+		if hasProjectDirectory(v.records.GetShared(id)) != hasProjectDirectory(record) {
+			checkoutChanges[id] = struct{}{}
+		}
+	}
+	for id := range v.environmentOwners.Changes(controllerArg.State.EnvironmentOwners, deepEqualValues[string]) {
+		v.dirty[id] = struct{}{}
+	}
+	// A borrower reads the physical owner's checkout, even when that owner
+	// is not its sub-agent parent. Only directory presence affects Move
+	// eligibility, so ordinary changes to an owner do not scan the bindings.
+	if len(checkoutChanges) != 0 {
+		for id, owner := range controllerArg.State.EnvironmentOwners.All() {
+			if _, changed := checkoutChanges[*owner]; changed {
+				v.dirty[id] = struct{}{}
+			}
+		}
 	}
 	for id, relation := range v.subagents.Changes(controllerArg.State.Subagents, deepEqualValues[core.SubagentMetadata]) {
 		v.dirty[id] = struct{}{}
@@ -351,6 +376,7 @@ func (v *viewerPublication) snapshotAt(controllerArg *controller.Controller, wor
 		// A row the snapshot holds is shared with it; one it does not is gone.
 		v.rows.Rows.CopyEntry(snapshot.Sessions.Rows, id, true)
 	}
+	v.rows.IndexBrowserFeed()
 	snapshot.Sessions = v.rows
 	if v.capabilitiesDirty || configChanged {
 		v.capabilities = core.NewSharedSnapshot(core.DaemonCapabilitiesView(v.runtime.Metadata.ProfileCapabilities.Get(), &controllerArg.Config).ForConfig())
@@ -360,6 +386,7 @@ func (v *viewerPublication) snapshotAt(controllerArg *controller.Controller, wor
 	v.workspaceCount = len(workspaces)
 	v.records = controllerArg.State.Sessions
 	v.subagents = controllerArg.State.Subagents
+	v.environmentOwners = controllerArg.State.EnvironmentOwners
 	if configChanged {
 		config := controllerArg.Config
 		v.config = &config

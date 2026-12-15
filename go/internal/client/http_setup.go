@@ -115,9 +115,10 @@ func (v *ProbeQuotaProfilesRequest) UnmarshalJSON(data []byte) error {
 }
 
 type SubagentOptionsRequest struct {
-	Profile string       `json:"profile"`
-	Model   *string      `json:"model"`
-	Config  *core.Config `json:"config"`
+	Harness *core.HarnessKind `json:"harness,omitempty"`
+	Profile string            `json:"profile"`
+	Model   *string           `json:"model"`
+	Config  *core.Config      `json:"config"`
 }
 
 func (v SubagentOptionsRequest) MarshalJSON() ([]byte, error) {
@@ -273,9 +274,9 @@ func (c *HttpDaemonClient) ProbeQuotaProfiles(ctx context.Context, profileIDs []
 	return err
 }
 
-func (c *HttpDaemonClient) SubagentOptions(ctx context.Context, profile string, model *string, config *core.Config) (core.SubagentOptions, error) {
+func (c *HttpDaemonClient) SubagentOptions(ctx context.Context, profile string, model *string, harness *core.HarnessKind, config *core.Config) (core.SubagentOptions, error) {
 	body, err := HttpPostJSON[daemonBody[core.SubagentOptions]](ctx, c, "/api/v1/terminal/subagent-options",
-		SubagentOptionsRequest{Profile: profile, Model: model, Config: config})
+		SubagentOptionsRequest{Profile: profile, Model: model, Harness: harness, Config: config})
 	return body.value, err
 }
 

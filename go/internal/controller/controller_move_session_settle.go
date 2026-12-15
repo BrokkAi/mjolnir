@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 
@@ -22,6 +23,31 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+func (c *Controller) cleanupSettledMoveKeepS3(ctx context.Context, sessionID string, executor core.CommandExecutor) {
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil || current.Target == nil {
+		return
+	}
+	backend, err := targets.BackendLocator(current.Target, current, &c.Config)
+	if err == nil {
+		c.cleanupSettledKeepS3(ctx, sessionID, &backend, executor)
+	}
+}
+
+func (c *Controller) cleanupSettledKeepS3(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) {
+	current := c.State.Sessions.GetShared(sessionID)
+	if current == nil {
+		return
+	}
+	template, ok := c.Config.Targets[current.TargetTemplateID]
+	if !ok {
+		return
+	}
+	if err := c.CleanupSessionKeepS3AfterMove(ctx, sessionID, template, backend, executor); err != nil {
+		slog.Warn("could not clean up the previous EC2 keep S3 destination after Move", "session_id", sessionID, "error", err)
+	}
+}
 
 func (c *Controller) moveNativeContinuity(operation *core.MoveOperation) (bool, error) {
 	if preparation := operation.AcceptedPreparation; preparation != nil {
@@ -617,10 +643,33 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 	if err != nil {
 		return false, nil, "", err
 	}
+	useCapturedQueue := false
 	if operation != nil && operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
 		if !core.MoveSelectionEqual(&operation.Selection, selection) {
 			return false, nil, "", errors.New("queue admission is incomplete on the live destination; retry that move before selecting another destination")
 		}
+		useCapturedQueue = true
+	} else if operation != nil && !operation.InPlace && !operation.QueueAdmissionFinished {
+		generation, err := store.LoadSuspendGeneration(source.ID)
+		if err != nil {
+			return false, nil, "", err
+		}
+		retrySource := *source
+		if generation != nil {
+			retrySource.LifecycleGenerationPinned = true
+		}
+		if core.RetryMoveOperation(operation, &retrySource, selection) {
+			retained := false
+			if source.State == core.SessionStateParked && operation.RecoverySession != nil {
+				retained = operation.CheckpointRetained() || generation != nil
+			}
+			willRecapture := core.CrossTargetMoveCapturesSource(source.State) && !retained && operation.DestinationTarget == nil
+			if !willRecapture {
+				useCapturedQueue = operation.SourceSnapshot != nil || operation.RestoreArtifact() != nil || generation != nil
+			}
+		}
+	}
+	if useCapturedQueue {
 		var capturedPrompts []core.CanonicalQueuedPrompt
 		if snapshot := operation.SourceSnapshot; snapshot != nil {
 			capturedPrompts = snapshot.QueuedPrompts
@@ -634,7 +683,14 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 			}
 			capturedPrompts = verified.CanonicalSession.QueuedPrompts
 		} else {
-			prompts, _, err := c.moveMirrorQueue(operation)
+			mirrorOp := operation
+			if mirrorOp.RecoverySession == nil {
+				copied := *operation
+				recovery := *source
+				copied.RecoverySession = &recovery
+				mirrorOp = &copied
+			}
+			prompts, _, err := c.moveMirrorQueue(mirrorOp)
 			if err != nil {
 				return false, nil, "", err
 			}

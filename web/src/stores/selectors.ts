@@ -33,6 +33,15 @@ export function countsDecisionCard(card: DecisionCard, row: SessionRow | undefin
   return row !== undefined && card.status === 'open' && card.hidden_in_priority !== true;
 }
 
+/** Launch failures from the daemon that have not been dismissed in this client. */
+export function visibleLaunchFailures(
+  failures: readonly ViewerLaunchFailure[] | undefined,
+  dismissed?: Readonly<Record<string, true>>,
+): ViewerLaunchFailure[] {
+  if (!failures?.length) return [];
+  return dismissed ? failures.filter(failure => !dismissed[failure.id]) : [...failures];
+}
+
 export function attentionCount(
   rows: Iterable<SessionRow>,
   launchFailures: readonly ViewerLaunchFailure[] | undefined,

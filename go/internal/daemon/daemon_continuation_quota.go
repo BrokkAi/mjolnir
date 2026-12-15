@@ -43,8 +43,9 @@ type planMove struct {
 	destination string
 	reservation *accounts.PlacementReservation
 	// Why the session moves, as a clause for the destination's notice.
-	reason   string
-	fallback core.QuotaRecovery
+	reason    string
+	fallback  core.QuotaRecovery
+	childKind *core.SubagentKind
 }
 
 func (planObsolete) isPlan() {}
@@ -71,7 +72,11 @@ func eligibleDestinations(config *core.Config, source string, harness core.Harne
 		if _, unhealthy := c.Unhealthy[model]; unhealthy {
 			return true
 		}
-		_, ineligible := accounts.Ineligibility(&c, model, now)
+		identity := model
+		if strings.TrimSpace(model) != "" {
+			identity = core.ModelID(c.Choices.Models, model)
+		}
+		_, ineligible := accounts.Ineligibility(&c, identity, now)
 		return ineligible
 	})
 }
@@ -86,14 +91,22 @@ func (d *destinationCandidate) AsScheduledCandidate() *accounts.ScheduledCandida
 	return &d.scheduled
 }
 
-func wrapDestinations(candidates []accounts.SubagentCandidate, model string) []*destinationCandidate {
+func wrapDestinations(candidates []accounts.SubagentCandidate, model string, efforts ...*string) []*destinationCandidate {
+	var effort *string
+	if len(efforts) > 0 {
+		effort = efforts[0]
+	}
 	wrapped := make([]*destinationCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
+		identity := model
+		if strings.TrimSpace(model) != "" {
+			identity = core.ModelID(candidate.Choices.Models, model)
+		}
 		scheduled := accounts.ScheduledCandidate{
 			ProfileID:         candidate.ProfileID,
 			Harness:           candidate.Harness,
-			Model:             model,
-			Effort:            nil,
+			Model:             identity,
+			Effort:            effort,
 			Quota:             candidate.Quota,
 			MayConsumeCredits: candidate.MayConsumeCredits,
 			CacheIdentity:     candidate.CacheIdentity,
@@ -142,7 +155,7 @@ func localReset(ms int64) (string, bool) {
 	return fmt.Sprintf("%s %s (%s)", local.Format("2006-01-02 15:04:05"), offset, colon), true
 }
 
-type resolver = func(context.Context, string, client.ManagedSessionView) (plan, error)
+type resolver = func(context.Context, string, client.ManagedSessionView, bool) (plan, error)
 
 // How far ahead a quota reset may be and still earn an automatic resume.
 const autoresumeHorizonMs int64 = 16 * 60 * 60 * 1000
@@ -301,7 +314,7 @@ func spawnBlockingJoin[T any](ctx context.Context, joinContext string, work func
 	return joined.value, joined.err
 }
 
-func prepare(ctx context.Context, state *RuntimeState, id string, view *client.ManagedSessionView) (plan, error) {
+func prepare(ctx context.Context, state *RuntimeState, id string, view *client.ManagedSessionView, answerOnly bool) (plan, error) {
 	snapshot := view.Snapshot
 	if snapshot == nil {
 		return nil, errors.New("missing quota snapshot")
@@ -314,6 +327,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		profileID         string
 		profile           core.HarnessProfile
 		child             bool
+		childKind         *core.SubagentKind
 		ownedChild        bool
 		handedBack        bool
 		checkStoredReport bool
@@ -330,7 +344,12 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		if !found {
 			return sessionFacts{}, errors.New("profile was removed")
 		}
-		_, child := current.State.Subagents.Get(id)
+		relation, child := current.State.Subagents.Get(id)
+		var childKind *core.SubagentKind
+		if child {
+			kind := relation.Kind
+			childKind = &kind
+		}
 		owns, known := current.State.OwnsEnvironment(id)
 		handedBack := false
 		checkStoredReport := false
@@ -350,6 +369,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			profileID:         session.LastProfile,
 			profile:           profile,
 			child:             child,
+			childKind:         childKind,
 			ownedChild:        known && owns && child,
 			handedBack:        handedBack,
 			checkStoredReport: checkStoredReport && !handedBack,
@@ -359,6 +379,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		return nil, err
 	}
 	profileID, profile, child, ownedChild, handedBack := facts.profileID, facts.profile, facts.child, facts.ownedChild, facts.handedBack
+	childKind := facts.childKind
 	{
 		type provenance struct {
 			turnProfile    string
@@ -480,13 +501,14 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		seconds := *c.QuotaRecovery.ResetAtMs / 1000
 		consumed = &seconds
 	}
-	model := core.EffectiveSessionConfigFromOperational(operational.Config, operational.ConfigOptions).Model
+	effective := core.EffectiveSessionConfigFromOperational(operational.Config, operational.ConfigOptions)
+	model := effective.Model
 	windows = slices.DeleteFunc(windows, func(window wiretypes.QuotaWindow) bool {
 		return model != nil && !accounts.WindowApplies(&window, *model)
 	})
 	nowMs := core.EpochMillis()
 	reset := accounts.RetryDeadline(windows, stated, nowMs/1000, consumed)
-	if reset == nil && !handedBack && wait != nil {
+	if reset == nil && !handedBack && wait != nil && !answerOnly {
 		return planPending{value: *wait}, nil
 	}
 	// These are retained poller observations, not a provider query made for
@@ -521,6 +543,10 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			fallback.Notice = fmt.Sprintf("Profile %s is out of quota. The reset time is unknown.", fallback.ProfileID)
 		}
 	}
+	if answerOnly {
+		answerWithRecoveryOff(&fallback, childKind)
+		return planWait{value: fallback}, nil
+	}
 	var statedAt *int64
 	if stated != nil {
 		statedAt = &stated.At
@@ -529,7 +555,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	if model != nil {
 		modelName = *model
 	}
-	if !handedBack && accounts.LongWindowStop(windows, modelName, statedAt, reset, nowMs/1000) {
+	if !handedBack && (child || accounts.LongWindowStop(windows, modelName, statedAt, reset, nowMs/1000)) {
 		type committedMove struct {
 			operation *core.MoveOperation
 			present   bool
@@ -567,6 +593,9 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 				failure := fmt.Sprintf(" The automatic switch to profile %s after the quota stop failed: %s.",
 					destination, publicQuotaFailure(errors.New(moveError), operation.OperationID).English())
 				appendBounded(&fallback.Notice, failure)
+				if child {
+					appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
+				}
 				return planWait{value: fallback}, nil
 			}
 		}
@@ -576,12 +605,15 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		}
 		if err := controller.EnsureWorkerSupportsInPlaceMove(id, protocol, true); err != nil {
 			appendBounded(&fallback.Notice, " "+err.Error())
+			if child {
+				appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
+			}
 			return planWait{value: fallback}, nil
 		}
 		if model != nil {
 			moved, err := prepareQuotaMovePlan(ctx, state, id, turn, harness, *model, &fallback, quotaMoveShape{
-				child: child, ownedChild: ownedChild,
-			}, reset, nowMs)
+				child: child, childKind: childKind, ownedChild: ownedChild,
+			}, reset, nowMs, effective.Effort)
 			if err != nil {
 				return nil, err
 			}
@@ -594,9 +626,25 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		}
 	}
 	if child {
-		appendBounded(&fallback.Notice, " Start a new sub-agent or send again after quota resets.")
+		appendBounded(&fallback.Notice, childQuotaFallbackAdvice(childKind))
 	}
 	return planWait{value: fallback}, nil
+}
+
+// answerWithRecoveryOff turns a child's fallback into the no-retry answer
+// recorded while quota recovery is off.
+func answerWithRecoveryOff(fallback *core.QuotaRecovery, kind *core.SubagentKind) {
+	fallback.ResetAtMs = nil
+	fallback.RetryAtMs = nil
+	appendBounded(&fallback.Notice, " Automatic quota recovery is off.")
+	appendBounded(&fallback.Notice, childQuotaFallbackAdvice(kind))
+}
+
+func childQuotaFallbackAdvice(kind *core.SubagentKind) string {
+	if kind != nil && *kind == core.SubagentKindOracle {
+		return " Ask the oracle again after quota resets."
+	}
+	return " Start a new sub-agent or send again after quota resets."
 }
 
 // localResetOptional is `reset_ms.and_then(local_reset)`.
@@ -763,7 +811,7 @@ func wait(ctx context.Context, env *environment, id string, view *client.Managed
 		if c.QuotaRecovery != nil && c.QuotaRecovery.CompletedCommandID == recovery.CompletedCommandID {
 			return &current, nil
 		}
-		if !(env.claim(id) == claimAllowed && sameWaitFrontier(env, id, view, &current, recovery)) {
+		if !(env.claim(id).answers() && sameWaitFrontier(env, id, view, &current, recovery)) {
 			return nil, errors.New("quota evidence changed during refresh")
 		}
 		commandID, ok := waitCommandID(view)
@@ -895,18 +943,32 @@ func quotaSchedule(ctx context.Context, env *environment, id string, view client
 			failure = moveErr
 		}
 		reservation.Release()
-		slog.Warn("quota Move did not complete", "session_id", id, "profile_id", destination, "reference", reference, "error", failure.Error())
-		words := l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s.", destination, publicQuotaFailure(failure, reference))
-		if recovery != nil {
-			// The Move's own recovery advice is an English sentence.
-			words = l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s. %s", destination, publicQuotaFailure(failure, reference), *recovery)
+		if errors.Is(moveErr, errAutomaticQuotaRecoveryDisabled) {
+			// Recovery was turned off before Move admission: an expected
+			// outcome, answered without a retry.
+			fallback.RetryAtMs = nil
+			if planned.childKind != nil {
+				answerWithRecoveryOff(&fallback, planned.childKind)
+			} else {
+				appendBounded(&fallback.Notice, " Automatic quota recovery is off.")
+			}
+		} else {
+			slog.Warn("quota Move did not complete", "session_id", id, "profile_id", destination, "reference", reference, "error", failure.Error())
+			words := l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s.", destination, publicQuotaFailure(failure, reference))
+			if recovery != nil {
+				// The Move's own recovery advice is an English sentence.
+				words = l10n.Msg("The automatic switch to profile %s after the quota stop failed: %s. %s", destination, publicQuotaFailure(failure, reference), *recovery)
+			}
+			// text is the English the stored fallback notice keeps.
+			text := words.English()
+			if env.childSwitchRuntime != nil {
+				env.childSwitchRuntime.pushNoticeMsg(id, words)
+			}
+			appendBounded(&fallback.Notice, " "+text)
+			if planned.childKind != nil {
+				appendBounded(&fallback.Notice, childQuotaFallbackAdvice(planned.childKind))
+			}
 		}
-		// text is the English the stored fallback notice keeps.
-		text := words.English()
-		if env.childSwitchRuntime != nil {
-			env.childSwitchRuntime.pushNoticeMsg(id, words)
-		}
-		appendBounded(&fallback.Notice, " "+text)
 		waited, waitErr := func() (*client.ManagedSessionView, error) {
 			admission, err := gate.EnterUnlessDraining("quota Wait")
 			if err != nil {
@@ -1024,6 +1086,7 @@ func resume(ctx context.Context, env *environment, id string, view *client.Manag
 // quotaMoveShape is what kind of session a quota Move is for.
 type quotaMoveShape struct {
 	child      bool
+	childKind  *core.SubagentKind
 	ownedChild bool
 }
 
@@ -1031,11 +1094,11 @@ type quotaMoveShape struct {
 // profile of the harness that can take the session over, and returns the
 // Move plan for the first one that agrees. A nil plan means none did and
 // `fallback`'s notice says why.
-func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, turn endedTurn, harness core.HarnessKind, model string, fallback *core.QuotaRecovery, shape quotaMoveShape, reset *int64, nowMs int64) (plan, error) {
+func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, turn endedTurn, harness core.HarnessKind, model string, fallback *core.QuotaRecovery, shape quotaMoveShape, reset *int64, nowMs int64, efforts ...*string) (plan, error) {
 	var candidates []accounts.SubagentCandidate
 	var haveCandidates bool
 	if backend := state.quotaReportBackend(); backend != nil {
-		offered, err := backend.SessionProfileCandidates(ctx)
+		offered, err := backend.SessionProfileCandidates(ctx, []core.HarnessKind{harness})
 		if err != nil {
 			slog.Warn("quota Move candidates unavailable", "session_id", id, "error", err.Error())
 		} else {
@@ -1051,7 +1114,10 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 	reason := fmt.Sprintf("the quota for profile %s has no known reset time", source)
 	if resetMs, ok := scaleSeconds(reset); ok {
 		if text, ok := localReset(resetMs); ok {
-			reason = fmt.Sprintf("the quota for profile %s resets at %s, more than five hours away", source, text)
+			reason = fmt.Sprintf("the quota for profile %s resets at %s", source, text)
+			if resetMs-nowMs > 5*time.Hour.Milliseconds() {
+				reason += ", more than five hours away"
+			}
 		}
 	}
 	placement := accounts.PlacementTopLevel
@@ -1061,25 +1127,65 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 	case shape.child:
 		placement = accounts.PlacementChild
 	}
-	var childKind *core.SubagentKind
+	var childRecord *core.SubagentRecord
 	if shape.child {
-		childKind = withOwner(state, func(owner *runtimeStateOwner) *core.SubagentKind {
+		childRecord = withOwner(state, func(owner *runtimeStateOwner) *core.SubagentRecord {
 			if record, found := owner.controller().State.Subagents.Get(id); found {
-				return &record.Kind
+				return &core.SubagentRecord{Kind: record.Kind, ParentSessionID: record.ParentSessionID, RequestKey: record.RequestKey, TaskType: record.TaskType, Effort: record.Effort}
 			}
 			return nil
 		})
 	}
+	if childRecord != nil && childRecord.Kind == core.SubagentKindReviewer {
+		type loadedChild struct {
+			record *core.SubagentRecord
+			err    error
+		}
+		loaded, err := core.SpawnBlockingIn(ctx, func() loadedChild { record, err := store.LoadSubagent(id); return loadedChild{record, err} }).Join(ctx)
+		if err != nil {
+			slog.Warn("quota Move child lookup task failed", "session_id", id, "error", err)
+		} else if loaded.err != nil {
+			slog.Warn("quota Move child lookup failed", "session_id", id, "error", loaded.err)
+		} else if loaded.record != nil {
+			childRecord.ReviewerLaunch = loaded.record.ReviewerLaunch
+		}
+	}
+	var moveEffort *string
+	if len(efforts) > 0 {
+		moveEffort = efforts[0]
+	}
+	if moveEffort == nil && childRecord != nil {
+		moveEffort = childRecord.Effort
+	}
+	var reviewerChoice *core.SubagentChoice
 	var category string
 	switch {
 	case shape.ownedChild:
 		category = "orchestrator"
 	case shape.child:
 		switch {
-		case childKind != nil && *childKind == core.SubagentKindOracle:
+		case childRecord != nil && childRecord.Kind == core.SubagentKindOracle:
 			category = "oracle"
-		case childKind != nil && *childKind == core.SubagentKindReviewer:
+		case childRecord != nil && childRecord.Kind == core.SubagentKindReviewer:
 			category = "reviewer"
+			if (childRecord.ReviewerLaunch != nil && childRecord.ReviewerLaunch.Role == core.ReviewChildRoleBriefWriter) || (childRecord.TaskType != nil && strings.TrimSpace(*childRecord.TaskType) == "brief_writer") {
+				category = "brief_writer"
+			} else {
+				settings, brief := quotaMoveReviewSettings(ctx, id, childRecord)
+				if brief {
+					category = "brief_writer"
+				} else if settings != nil && settings.RequestedChoice != nil {
+					c := settings.RequestedChoice.Clone()
+					reviewerChoice = &c
+				} else if childRecord.TaskType == nil && childRecord.ReviewerLaunch == nil && func() bool {
+					c, ok := storedChildCategory(ctx, id)
+					return ok && strings.TrimSpace(c) == "brief_writer"
+				}() {
+					category = "brief_writer"
+				} else {
+					reviewerChoice = inferQuotaMoveReviewerChoice(config.Review.Reviewers, harness, model, moveEffort, candidates)
+				}
+			}
 		default:
 			// Preserve the child's registered accounting category
 			// (`subtle` vs `straightforward`) so the reserve check
@@ -1096,9 +1202,9 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 	}
 	powerRanking := state.powerRanking.Snapshot()
 	refused := false
-	remaining := wrapDestinations(eligibleDestinations(&config, source, harness, model, candidates, nowMs/1000), model)
+	remaining := wrapDestinations(eligibleDestinations(&config, source, harness, model, candidates, nowMs/1000), model, moveEffort)
 	for len(remaining) > 0 {
-		reservation, err := accounts.DrawAndReserveForSession(state.quotaTelemetry, &remaining, placement, &category, nil, &powerRanking, nowMs/1000, id)
+		reservation, err := accounts.DrawAndReserveForSession(state.quotaTelemetry, &remaining, placement, &category, nil, &powerRanking, nowMs/1000, id, reviewerChoice)
 		if err != nil {
 			return nil, err
 		}
@@ -1115,6 +1221,7 @@ func prepareQuotaMovePlan(ctx context.Context, state *RuntimeState, id string, t
 				reservation: reservation,
 				reason:      reason,
 				fallback:    *fallback,
+				childKind:   shape.childKind,
 			}, nil
 		}
 		reservation.Release()
@@ -1133,4 +1240,88 @@ func scaleSeconds(reset *int64) (int64, bool) {
 		return 0, false
 	}
 	return checkedMulInt64(*reset, 1000)
+}
+
+// quotaMoveReviewSettings reads the persisted registration without blocking the owner.
+func quotaMoveReviewSettings(ctx context.Context, id string, child *core.SubagentRecord) (*core.ResolvedReviewSettings, bool) {
+	if child.ParentSessionID == "" {
+		return nil, false
+	}
+	type loaded struct {
+		state *core.TurnReviewState
+		err   error
+	}
+	read, err := core.SpawnBlockingIn(ctx, func() loaded { state, err := store.TurnReviewState(child.ParentSessionID); return loaded{&state, err} }).Join(ctx)
+	if err != nil {
+		slog.Warn("quota Move review lookup task failed", "session_id", id, "error", err)
+		return nil, false
+	}
+	if read.err != nil {
+		slog.Warn("quota Move review lookup failed", "session_id", id, "error", read.err)
+		return nil, false
+	}
+	if read.state == nil {
+		return nil, false
+	}
+	for _, review := range read.state.OpenReviews {
+		group := review.ActiveGroup
+		if group == nil {
+			continue
+		}
+		idx := 0
+		for _, reg := range group.Registrations {
+			brief := reg.Role == core.BriefWriterRole
+			matched := (reg.ChildSessionID != nil && *reg.ChildSessionID == id) || (child.RequestKey != "" && reg.RequestKey == child.RequestKey)
+			if matched {
+				if brief {
+					return group.BriefWriter, true
+				}
+				if idx < len(group.Reviewers) {
+					return &group.Reviewers[idx], false
+				}
+				return nil, false
+			}
+			if !brief {
+				idx++
+			}
+		}
+	}
+	return nil, false
+}
+
+func inferQuotaMoveReviewerChoice(choices []core.SubagentChoice, harness core.HarnessKind, model string, effort *string, candidates []accounts.SubagentCandidate) *core.SubagentChoice {
+	var models []core.SessionConfigChoice
+	for _, candidate := range candidates {
+		if candidate.Harness == harness {
+			models = append(models, candidate.Choices.Models...)
+		}
+	}
+	identity := func(s string) string {
+		if len(models) == 0 {
+			return core.NormalizeModel(s)
+		}
+		return core.ModelID(models, s)
+	}
+	target := identity(model)
+	unique := make(map[accounts.ReviewerLegKey]core.SubagentChoice)
+	for _, choice := range choices {
+		if choice.Harness != nil && *choice.Harness != harness {
+			continue
+		}
+		if choice.Effort != nil && effort != nil && !strings.EqualFold(strings.TrimSpace(*choice.Effort), strings.TrimSpace(*effort)) {
+			continue
+		}
+		if identity(choice.Model) != target {
+			continue
+		}
+		unique[accounts.NewReviewerLegKey(&choice)] = choice
+	}
+	if len(unique) != 1 {
+		return nil
+	}
+	for _, choice := range unique {
+		c := choice.Clone()
+		return &c
+	}
+	return nil
 }

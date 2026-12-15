@@ -90,26 +90,86 @@ func ChoiceModelID(choice *SessionConfigChoice) string {
 	return value
 }
 
-// ModelID resolves a request once against all available advertised catalogs.
-// If profiles disagree about a moving alias, its newest advertised version
-// wins. Unknown values remain opaque; explicit versions never follow another
-// version.
-func ModelID(choices []SessionConfigChoice, wanted string) string {
-	wanted = strings.TrimSpace(wanted)
-	best, found := "", false
-	for i := range choices {
-		choice := &choices[i]
-		if !modelCatalogEqualFold(choice.Value, wanted) && !modelCatalogEqualFold(choice.Name, wanted) {
-			continue
-		}
-		id := ChoiceModelID(choice)
-		// Rust's max_by keeps the last of equal maxima.
-		if !found || ModelVersionCmp(id, best) >= 0 {
-			best, found = id, true
+// ModelOption is one advertised model in a merged multi-profile catalog.
+type ModelOption struct {
+	Harness     HarnessKind `json:"harness"`
+	HarnessName string      `json:"harness_name,omitempty"`
+	SessionConfigChoice
+}
+
+// HarnessCatalog keeps one harness's advertised choices together during
+// resolution so another harness's display names cannot capture an exact ID.
+type HarnessCatalog struct {
+	Harness HarnessKind
+	Models  []SessionConfigChoice
+}
+
+// ResolveHarnessModelID resolves wanted only against the selected harness,
+// or against every catalog for a legacy unqualified choice.
+func ResolveHarnessModelID(catalogs []HarnessCatalog, harness *HarnessKind, wanted string) string {
+	var models []SessionConfigChoice
+	for _, catalog := range catalogs {
+		if harness == nil || catalog.Harness == *harness {
+			models = append(models, catalog.Models...)
 		}
 	}
-	if found {
-		return best
+	return ModelID(models, wanted)
+}
+
+// MergeHarnessChoices merges identities within each harness while retaining
+// identical model identities offered by different harnesses.
+func MergeHarnessChoices(catalogs []HarnessCatalog) []ModelOption {
+	groups := map[HarnessKind][]SessionConfigChoice{}
+	var order []HarnessKind
+	for _, catalog := range catalogs {
+		if _, ok := groups[catalog.Harness]; !ok {
+			order = append(order, catalog.Harness)
+		}
+		groups[catalog.Harness] = append(groups[catalog.Harness], catalog.Models...)
+	}
+	merged := []ModelOption{}
+	for _, harness := range order {
+		for _, choice := range MergedChoices(groups[harness]) {
+			merged = append(merged, ModelOption{
+				Harness:             harness,
+				HarnessName:         harness.DisplayName(),
+				SessionConfigChoice: choice,
+			})
+		}
+	}
+	return merged
+}
+
+// ModelID resolves a request once against all available advertised catalogs.
+// Exact IDs precede canonical identities, which precede display names. If
+// profiles disagree about a moving alias, its newest advertised version wins.
+// Unknown values remain opaque; explicit versions never follow another version.
+func ModelID(choices []SessionConfigChoice, wanted string) string {
+	wanted = strings.TrimSpace(wanted)
+	resolveTier := func(matches func(*SessionConfigChoice) bool) (string, bool) {
+		best, found := "", false
+		for i := range choices {
+			choice := &choices[i]
+			if !matches(choice) {
+				continue
+			}
+			id := ChoiceModelID(choice)
+			// Rust's max_by keeps the last of equal maxima.
+			if !found || ModelVersionCmp(id, best) >= 0 {
+				best, found = id, true
+			}
+		}
+		return best, found
+	}
+	normalized := NormalizeModel(wanted)
+	for _, matches := range []func(*SessionConfigChoice) bool{
+		func(choice *SessionConfigChoice) bool { return modelCatalogEqualFold(choice.Value, wanted) },
+		func(choice *SessionConfigChoice) bool { return ChoiceModelID(choice) == normalized },
+		func(choice *SessionConfigChoice) bool { return modelCatalogEqualFold(choice.Name, wanted) },
+	} {
+		if best, found := resolveTier(matches); found {
+			return best
+		}
 	}
 	if isClaudeFamily(ASCIILowercase(wanted)) {
 		var bestChoice *SessionConfigChoice

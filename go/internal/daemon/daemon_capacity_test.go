@@ -183,7 +183,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 		if err := config.Save(); err != nil {
 			t.Fatal(err)
 		}
-		state := testRuntimeStateLoadingTheStore(t)
+		state := testRuntimeStateFollowingStore(t)
 		// Hard-won: 5e70f76a1: admission fixtures omitted the serving profile catalog.
 		state.profileCatalog.Set(profilecatalog.NewProfileCatalog(ctx))
 		targetIDs := []string{"podman", "apple", "strict-podman", "strict-docker"}
@@ -882,6 +882,23 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 		return
 	}
 	installIsolatedWriter(t)
+	config := core.DefaultConfig()
+	hardLimit := true
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &hardLimit}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	runtime := testRuntimeStateFollowingStore(t)
+	targetsTx, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{{
+		ID: "local", Host: "local", TargetIDs: []string{"docker", "podman"}, Kind: core.DeploymentCapacityKindHost, Local: true,
+	}}})
+	reading := defaultCapacityReading()
+	reading.latest.Usage = &core.DeploymentCapacityUsage{LogicalCores: 8, MemoryTotalBytes: 16 << 30, MemoryPool: true}
+	_, states := async.NewWatch(capacityReadings{"local": reading})
+	refresh, _ := async.NewWatch(uint64(0))
+	if !runtime.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh}) {
+		t.Fatal("the capacity feed was already set")
+	}
 	input := containerCapacityInput{
 		targetIDs:    []string{"docker", "podman"},
 		total:        core.HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30},
@@ -924,6 +941,10 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 		}
 
 		active := capacity()
+		if admission, err := runtime.admitContainerLaunch(t.Context(), "podman", container(2, 14<<30), nil, nil, nil); err == nil {
+			admission.Drop()
+			t.Fatalf("%s: admission ignored the retired container", entry.id)
+		}
 		if active.Complete != (session.ResourceAllocation != nil) {
 			t.Fatalf("%s: complete = %v", entry.id, active.Complete)
 		}
@@ -954,5 +975,19 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 		if reclaimed.Remaining != input.total {
 			t.Fatalf("%s: remaining = %+v, want %+v", entry.id, reclaimed.Remaining, input.total)
 		}
+		admission, err := runtime.admitContainerLaunch(t.Context(), "podman", container(2, 14<<30), nil, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: admission after reclamation: %v", entry.id, err)
+		}
+		admission.Drop()
+	}
+	publication := runtime.committed.Borrow()
+	runtime.committed.SendReplace(store.CommittedPublication{Err: "test publication failure"})
+	defer runtime.committed.SendReplace(publication)
+	if admission, err := runtime.admitContainerLaunch(t.Context(), "podman", container(2, 4<<30), nil, nil, nil); err == nil {
+		admission.Drop()
+		t.Fatal("admission ignored the publication failure")
+	} else if !strings.Contains(err.Error(), "test publication failure") {
+		t.Fatalf("admission publication error = %v", err)
 	}
 }

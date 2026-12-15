@@ -400,19 +400,32 @@ type CommittedState struct {
 	RetiredContainerAllocations RetiredContainerAllocations
 	Moves                       core.SnapshotMap[string, core.MoveOperation]
 	NativeAgents                core.SnapshotMap[string, core.SnapshotMap[string, core.NativeAgentSummary]]
-	// StartupGroups is each session's latest startup group, keyed by
-	// session. A session with no group has no entry. API status readers ask
-	// this record instead of the store, and a change to it publishes a
-	// revision.
-	StartupGroups core.SnapshotMap[string, StartupGroupStatus]
-	// SubagentReports and Turns cache records only for retained (active,
-	// non-parked) sessions so historical stopped and parked children are read
-	// from SQLite on demand instead of remaining pinned in daemon memory.
+	// StartupGroups, SubagentReports and Turns cache records only for retained
+	// (active, non-parked) sessions so historical stopped and parked records
+	// are read from SQLite on demand instead of remaining pinned in daemon
+	// memory. A retained session with no record has no entry.
+	StartupGroups   core.SnapshotMap[string, StartupGroupStatus]
 	SubagentReports core.SnapshotMap[string, core.SubagentReport]
 	Turns           core.SnapshotMap[string, CommittedTurn]
 	// WaitRevisions: only this session's committed wait inputs advance this
 	// token.
 	WaitRevisions core.SnapshotMap[string, uint64]
+}
+
+// StartupStatus returns the published status when it is authoritative.
+// Offline readers and historical sessions must read SQLite instead.
+func (c *CommittedState) StartupStatus(sessionID string) (*StartupGroupStatus, bool) {
+	if c == nil {
+		return nil, false
+	}
+	record := c.State.Sessions.GetShared(sessionID)
+	if record == nil {
+		return nil, true
+	}
+	if !SessionRuntimeStateRetained(record) {
+		return nil, false
+	}
+	return c.StartupGroups.GetShared(sessionID), true
 }
 
 type CommittedTurn struct {
@@ -535,10 +548,54 @@ func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (
 	}, nil
 }
 
-// SessionRuntimeStateRetained reports whether a session's SubagentReports and
-// Turns entries are cached in CommittedState.
+// SessionRuntimeStateRetained reports whether a session's runtime records are
+// cached in CommittedState.
 func SessionRuntimeStateRetained(record *core.SessionRecord) bool {
 	return record != nil && record.State.IsActive() && record.State != core.SessionStateParked
+}
+
+// refreshRuntimeRecords returns IDs whose cached record changed or whose
+// durable inputs changed directly while their session was uncached.
+func refreshRuntimeRecords[T any](
+	sessions core.SnapshotMap[string, core.SessionRecord],
+	records *core.SnapshotMap[string, T],
+	retentionKeys, directKeys map[string]struct{},
+	load func(id string, previous *T) (*T, error),
+	equal func(a, b *T) bool,
+) ([]string, error) {
+	keys := directKeys
+	if len(retentionKeys) != 0 {
+		keys = maps.Clone(directKeys)
+		maps.Copy(keys, retentionKeys)
+	}
+	var changedIDs []string
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		record := sessions.GetShared(key)
+		retained := SessionRuntimeStateRetained(record)
+		previous := records.GetShared(key)
+		var next *T
+		if retained {
+			var err error
+			next, err = load(key, previous)
+			if err != nil {
+				return nil, err
+			}
+		}
+		recordChanged := !equal(previous, next)
+		if recordChanged {
+			if next != nil {
+				records.InsertShared(key, *next)
+			} else {
+				records.RemoveShared(key)
+			}
+		} else if record != nil && !retained {
+			_, recordChanged = directKeys[key]
+		}
+		if recordChanged {
+			changedIDs = append(changedIDs, key)
+		}
+	}
+	return changedIDs, nil
 }
 
 // committedStateBootstrap is CommittedState::bootstrap: every published
@@ -549,61 +606,40 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 		return nil, err
 	}
 	defer transaction.Rollback()
-	state, err := LoadStateWith(transaction, sessionsRoot)
-	if err != nil {
-		return nil, err
-	}
-	ids, err := committedStrings(transaction, "SELECT session_id FROM materialized_sessions")
+	var retainedIDs []string
+	state, err := loadStateWith(transaction, sessionsRoot, &retainedIDs)
 	if err != nil {
 		return nil, err
 	}
 	turns := core.NewSnapshotMap[string, CommittedTurn]()
-	for _, id := range ids {
-		if !SessionRuntimeStateRetained(state.Sessions.GetShared(id)) {
-			continue
-		}
-		turn, err := committedTurnRead(transaction, id, nil)
+	startupGroups := core.NewSnapshotMap[string, StartupGroupStatus]()
+	startupGroupStatement, err := transaction.Prepare(startupStatusQuery)
+	if err != nil {
+		return nil, err
+	}
+	defer startupGroupStatement.Close()
+	subagentReports := core.NewSnapshotMap[string, core.SubagentReport]()
+	for _, sessionID := range retainedIDs {
+		turn, err := committedTurnRead(transaction, sessionID, nil)
 		if err != nil {
 			return nil, err
 		}
 		if turn != nil {
-			turns.InsertShared(id, *turn)
+			turns.InsertShared(sessionID, *turn)
 		}
-	}
-	startupGroups := core.NewSnapshotMap[string, StartupGroupStatus]()
-	sessionIDs, err := committedStrings(transaction, `SELECT s.session_id FROM sessions s
-         WHERE EXISTS (SELECT 1 FROM startup_steps st WHERE st.session_id = s.session_id AND st.group_id IS NOT NULL)`)
-	if err != nil {
-		return nil, err
-	}
-	for _, sessionID := range sessionIDs {
-		if !state.Sessions.ContainsKey(sessionID) {
-			continue
-		}
-		group, err := loadLatestStartupStatusWith(transaction, sessionID)
+		group, err := loadStartupStatusWith(transaction, startupGroupStatement, sessionID, nil)
 		if err != nil {
 			return nil, err
 		}
 		if group != nil {
 			startupGroups.Insert(sessionID, *group)
 		}
-	}
-	subagentReports := core.NewSnapshotMap[string, core.SubagentReport]()
-	children, err := committedStrings(transaction, `SELECT s.session_id FROM sessions s
-         WHERE EXISTS (SELECT 1 FROM subagent_handbacks h WHERE h.child_session_id = s.session_id)`)
-	if err != nil {
-		return nil, err
-	}
-	for _, child := range children {
-		if !SessionRuntimeStateRetained(state.Sessions.GetShared(child)) {
-			continue
-		}
-		report, err := loadSubagentReportWith(transaction, child)
+		report, err := loadSubagentReportWith(transaction, sessionID)
 		if err != nil {
 			return nil, err
 		}
 		if report != nil {
-			subagentReports.Insert(child, *report)
+			subagentReports.Insert(sessionID, *report)
 		}
 	}
 	operations, err := loadMoveOperationsWith(transaction)
@@ -720,13 +756,10 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 		}
 		return err
 	}
-	startupKeys := map[string]struct{}{}
-	reportKeys := map[string]struct{}{}
+	retentionKeys := map[string]struct{}{}
+	directStartupKeys := map[string]struct{}{}
 	directReportKeys := map[string]struct{}{}
-	unretainedReportKeys := map[string]struct{}{}
-	turnKeys := map[string]struct{}{}
 	directTurnKeys := map[string]struct{}{}
-	unretainedTurnKeys := map[string]struct{}{}
 	retiredAllocations := previous.RetiredContainerAllocations
 	environmentOwners := map[string]struct{}{}
 	for _, change := range keys {
@@ -738,7 +771,6 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 		kind, key := change[0], change[1]
 		switch kind {
 		case "turn":
-			turnKeys[key] = struct{}{}
 			directTurnKeys[key] = struct{}{}
 		case "move":
 			operation, err := loadMoveOperationWith(transaction, key)
@@ -865,14 +897,11 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 				changed = true
 			}
 			if retentionChanged {
-				reportKeys[key] = struct{}{}
-				turnKeys[key] = struct{}{}
+				retentionKeys[key] = struct{}{}
 			}
 			// A formerly unsupported parent/child may now be readable.
 			// Re-evaluate only its indexed relationships, not all history.
 			if membershipChanged {
-				startupKeys[key] = struct{}{}
-				reportKeys[key] = struct{}{}
 				children, err := committedStrings(transaction, `SELECT child_session_id FROM subagent_sessions
                          WHERE parent_session_id=?1 OR child_session_id=?1`, key)
 				if err != nil {
@@ -992,81 +1021,35 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 				changed = true
 			}
 		case "startup":
-			startupKeys[key] = struct{}{}
+			directStartupKeys[key] = struct{}{}
 		case "report":
-			reportKeys[key] = struct{}{}
 			directReportKeys[key] = struct{}{}
 		default:
 			return nil, fmt.Errorf("unknown committed record kind %s", kind)
 		}
 	}
-	for _, key := range slices.Sorted(maps.Keys(startupKeys)) {
-		var group *StartupGroupStatus
-		if state.Sessions.ContainsKey(key) {
-			var err error
-			group, err = loadLatestStartupStatusWith(transaction, key)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if !committedRecordEqual(startupGroups.GetShared(key), group) {
-			if group != nil {
-				startupGroups.Insert(key, *group)
-			} else {
-				startupGroups.Remove(key)
-			}
-			changed = true
-		}
+	startupChanges, err := refreshRuntimeRecords(state.Sessions, &startupGroups, retentionKeys, directStartupKeys,
+		func(key string, _ *StartupGroupStatus) (*StartupGroupStatus, error) {
+			return loadLatestStartupStatusWith(transaction, key)
+		}, committedRecordEqual[StartupGroupStatus])
+	if err != nil {
+		return nil, err
 	}
-	for _, key := range slices.Sorted(maps.Keys(reportKeys)) {
-		record := state.Sessions.GetShared(key)
-		var report *core.SubagentReport
-		if SessionRuntimeStateRetained(record) {
-			var err error
-			report, err = loadSubagentReportWith(transaction, key)
-			if err != nil {
-				return nil, err
-			}
-		} else if record != nil {
-			if _, direct := directReportKeys[key]; direct {
-				unretainedReportKeys[key] = struct{}{}
-				changed = true
-			}
-		}
-		if !committedRecordEqual(subagentReports.GetShared(key), report) {
-			if report != nil {
-				subagentReports.Insert(key, *report)
-			} else {
-				subagentReports.Remove(key)
-			}
-			changed = true
-		}
+	reportChanges, err := refreshRuntimeRecords(state.Sessions, &subagentReports, retentionKeys, directReportKeys,
+		func(key string, _ *core.SubagentReport) (*core.SubagentReport, error) {
+			return loadSubagentReportWith(transaction, key)
+		}, committedRecordEqual[core.SubagentReport])
+	if err != nil {
+		return nil, err
 	}
-	for _, key := range slices.Sorted(maps.Keys(turnKeys)) {
-		record := state.Sessions.GetShared(key)
-		current := turns.GetShared(key)
-		var turn *CommittedTurn
-		if SessionRuntimeStateRetained(record) {
-			var err error
-			turn, err = committedTurnRead(transaction, key, current)
-			if err != nil {
-				return nil, err
-			}
-		} else if record != nil {
-			if _, direct := directTurnKeys[key]; direct {
-				unretainedTurnKeys[key] = struct{}{}
-				changed = true
-			}
-		}
-		if !current.Equal(turn) {
-			if turn != nil {
-				turns.InsertShared(key, *turn)
-			} else {
-				turns.RemoveShared(key)
-			}
-			changed = true
-		}
+	turnChanges, err := refreshRuntimeRecords(state.Sessions, &turns, retentionKeys, directTurnKeys,
+		func(key string, previous *CommittedTurn) (*CommittedTurn, error) {
+			return committedTurnRead(transaction, key, previous)
+		}, (*CommittedTurn).Equal)
+	if err != nil {
+		return nil, err
 	}
+	changed = changed || len(startupChanges) > 0 || len(reportChanges) > 0 || len(turnChanges) > 0
 	for _, key := range slices.Sorted(maps.Keys(relations)) {
 		var text, category *string
 		err := transaction.QueryRow(`SELECT c.record_json, `+storedSubagentCategorySQL+`
@@ -1147,33 +1130,19 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			wakes.mailboxTargets = append(wakes.mailboxTargets, relation.ParentSessionID)
 		}
 	}
-	for id := range previous.StartupGroups.Changes(startupGroups, committedRecordEqual[StartupGroupStatus]) {
+	for _, id := range startupChanges {
 		waitRevisions.InsertShared(id, next)
 		if wakes != nil {
 			wakes.mailboxTargets = append(wakes.mailboxTargets, id)
 		}
 	}
-	notifiedReports := map[string]struct{}{}
-	for id := range previous.SubagentReports.Changes(subagentReports, committedRecordEqual[core.SubagentReport]) {
-		notifiedReports[id] = struct{}{}
+	for _, id := range reportChanges {
 		waitRevisions.InsertShared(id, next)
 		if wakes != nil {
 			wakes.reportTargets = append(wakes.reportTargets, id)
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(unretainedReportKeys)) {
-		if _, seen := notifiedReports[id]; seen {
-			continue
-		}
-		waitRevisions.InsertShared(id, next)
-		if wakes != nil {
-			wakes.reportTargets = append(wakes.reportTargets, id)
-		}
-	}
-	for id := range previous.Turns.Changes(turns, (*CommittedTurn).Equal) {
-		waitRevisions.InsertShared(id, next)
-	}
-	for _, id := range slices.Sorted(maps.Keys(unretainedTurnKeys)) {
+	for _, id := range turnChanges {
 		waitRevisions.InsertShared(id, next)
 	}
 	for _, id := range slices.Sorted(maps.Keys(environmentOwners)) {

@@ -2765,7 +2765,7 @@ func TestChildProjectionSummariesAndMailboxMetadata(t *testing.T) {
 	}
 	check(dtMust(LoadChildReportView(connection, record.ID)), dtMust(LoadProjectedMailboxDeliveries(connection, record.ID)))
 	connection.Close()
-	snapshots := dtMust(loadChildProgressSnapshotsFrom(path, []string{record.ID}))
+	snapshots := dtMust(loadChildProgressSnapshotsFrom(path, []string{record.ID}, nil))
 	check(snapshots[record.ID].ReportView, snapshots[record.ID].MailboxDeliveries)
 	connection = dtOpen(t, path)
 	dtExec(t, connection, "UPDATE session_turn_usage SET body='{}' WHERE session_id=?1 AND command_id='original'", record.ID)

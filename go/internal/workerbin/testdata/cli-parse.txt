@@ -13,6 +13,7 @@ Commands:
   export-checkpoint         Build a target-side archive for verified controller transfer
   resolve-suspend-blockers  Clear hidden index flags and move eligible external worktrees inside the clone
   suspend-preflight         Run read-only workspace inventory and optional dry-run size estimate on the target
+  restore-keep-s3           Restore verified keep files from S3
   restore-checkpoint        Restore a verified archive into a freshly cloned target
   install-resource          Install one streamed resource directory on a remote target
   util-mcp                  Serve selective worker utility tools over MCP stdio
@@ -43,7 +44,7 @@ exit=2
 === worker sto
 error: unrecognized subcommand 'sto'
 
-  tip: some similar subcommands exist: 'restore-checkpoint', 'store-fetch', 'stop'
+  tip: some similar subcommands exist: 'restore-checkpoint', 'restore-keep-s3', 'store-fetch', 'stop'
 
 Usage: mj-worker worker <COMMAND>
 
@@ -145,6 +146,7 @@ Commands:
   export-checkpoint         Build a target-side archive for verified controller transfer
   resolve-suspend-blockers  Clear hidden index flags and move eligible external worktrees inside the clone
   suspend-preflight         Run read-only workspace inventory and optional dry-run size estimate on the target
+  restore-keep-s3           Restore verified keep files from S3
   restore-checkpoint        Restore a verified archive into a freshly cloned target
   install-resource          Install one streamed resource directory on a remote target
   util-mcp                  Serve selective worker utility tools over MCP stdio

@@ -35,11 +35,14 @@ func (p *parkDeferred) Error() string {
 	return "worker lifecycle is busy"
 }
 
+var errAutomaticQuotaRecoveryDisabled = errors.New("automatic quota recovery is disabled")
+
 type lifecycleStart struct {
-	idleAutoSuspend   bool
-	origin            core.LifecycleOrigin
-	resumeWorkspaceID *string
-	requestKey        *string
+	idleAutoSuspend        bool
+	automaticQuotaRecovery bool
+	origin                 core.LifecycleOrigin
+	resumeWorkspaceID      *string
+	requestKey             *string
 	// The control the caller keeps to cancel or commit the operation; a new
 	// one when the caller does not need it.
 	control         *LifecycleControl
@@ -598,6 +601,9 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	var supersededRestartIntent *string
 	if err := lifecycleOwner.ensureAvailable(); err != nil {
 		return startedLifecycle{}, err
+	}
+	if start.automaticQuotaRecovery && !lifecycleOwner.controller().Config.QuotaRecoveryEnabled() {
+		return startedLifecycle{}, errAutomaticQuotaRecoveryDisabled
 	}
 	// The wake is decided here, under the lock that orders it against a
 	// close's registration. The caller's earlier snapshot is only an early
@@ -1422,6 +1428,7 @@ func (t *lifecycleTask) run() {
 		return struct{}{}
 	})
 	state.publishRevision()
+	state.wakeKeepS3Cleanup()
 	releaseStartupEnqueue()
 	// Keep the notice under upgrade admission, but publish the
 	// result first: the relay actor can queue submissions

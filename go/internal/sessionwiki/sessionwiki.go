@@ -2668,7 +2668,7 @@ func migrateTokenizer(conn store.Queryer) error {
 
 // QueryRows is one page of the index, newest first or best match first.
 //
-// live is the set of session ids this daemon still holds, which is what
+// hasSession reports whether this daemon still holds a session id, which is what
 // decides whether a Mjolnir row names a session the user can simply resume.
 // Only top-level sessions are answered. includeToolMatches keeps tool-only
 // hits for agent history; the resume list requires conversational matches.
@@ -2676,7 +2676,7 @@ func migrateTokenizer(conn store.Queryer) error {
 // message matches to the user's own messages. An empty tab keeps the untabbed
 // rank search used by agents and the web viewer; recent applies only to a tab.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
-func QueryRows(query string, limit int, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, tab client.WikiSearchTab) ([]client.WikiRow, error) {
+func QueryRows(query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, tab client.WikiSearchTab) ([]client.WikiRow, error) {
 	limit = min(max(limit, 1), MaxWikiLimit)
 	connection, err := readableIndex()
 	if err != nil {
@@ -2695,11 +2695,11 @@ func QueryRows(query string, limit int, live, active map[string]struct{}, includ
 	}
 	visibility := newQueryVisibility(&ownership, mjimport.NativeScanCacheShared())
 	if tab != "" {
-		return queryRowsTabbedFrom(connection, query, limit, live, active, userOnly, recent, tab, visibility)
+		return queryRowsTabbedFrom(connection, query, limit, live, active, userOnly, recent, tab, visibility, hasSession)
 	}
 	// Rows skipped as unclassifiable are logged by the visibility; the
 	// listing itself has no place to carry notices.
-	return queryRowsFrom(connection, query, limit, live, includeToolMatches, userOnly, visibility)
+	return queryRowsFrom(connection, query, limit, hasSession, includeToolMatches, userOnly, visibility)
 }
 
 // MjolnirSessionIDs is the session ids SessionWiki has indexed under
@@ -2759,7 +2759,7 @@ func readSnapshot(conn store.Queryer) (store.Queryer, func(), error) {
 	}, nil
 }
 
-func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool, visibility *queryVisibility) ([]client.WikiRow, error) {
+func queryRowsFrom(conn store.Queryer, query string, limit int, hasSession func(string) bool, includeToolMatches bool, userOnly bool, visibility *queryVisibility) ([]client.WikiRow, error) {
 	conn, release, err := readSnapshot(conn)
 	if err != nil {
 		return nil, err
@@ -2780,7 +2780,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 			if visibility.isChildLenient(&row) {
 				continue
 			}
-			visible = append(visible, wikiRow(row, nil, live))
+			visible = append(visible, wikiRow(row, nil, hasSession))
 		}
 		if err := fillSessionTags(conn, visible); err != nil {
 			return nil, err
@@ -2865,7 +2865,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 		}
 		found[hit.row.SessionID] = struct{}{}
 		if hit.messageID == 0 || snippetOf == nil {
-			rows = append(rows, wikiRow(hit.row, nil, live))
+			rows = append(rows, wikiRow(hit.row, nil, hasSession))
 			continue
 		}
 		var snippet string
@@ -2876,7 +2876,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 		if redacted := brokksessionwiki.Redact(plain); redacted != plain {
 			snippet = redacted
 		}
-		rows = append(rows, wikiRow(hit.row, &snippet, live))
+		rows = append(rows, wikiRow(hit.row, &snippet, hasSession))
 	}
 	if err := fillSessionTags(conn, rows); err != nil {
 		return nil, err
@@ -3859,19 +3859,19 @@ func sessionIDFromIndexPath(path string) string {
 	return path[strings.LastIndex(path, "/")+1:]
 }
 
-func liveSessionIDOf(row *brokksessionwiki.SessionRow, live map[string]struct{}) *string {
+func liveSessionIDOf(row *brokksessionwiki.SessionRow, hasSession func(string) bool) *string {
 	if row.Tool != mjolnirTool {
 		return nil
 	}
 	sessionID := sessionIDFromIndexPath(row.Path)
-	if _, isLive := live[sessionID]; !isLive {
+	if !hasSession(sessionID) {
 		return nil
 	}
 	return &sessionID
 }
 
-func wikiRow(row brokksessionwiki.SessionRow, snippet *string, live map[string]struct{}) client.WikiRow {
-	helSessionID := liveSessionIDOf(&row, live)
+func wikiRow(row brokksessionwiki.SessionRow, snippet *string, hasSession func(string) bool) client.WikiRow {
+	helSessionID := liveSessionIDOf(&row, hasSession)
 	var nativeID *string
 	if _, id, ok := brokksessionwiki.ResolveWikiNative(row.Tool, row.Path, nil, nil); ok {
 		nativeID = &id
@@ -4095,7 +4095,7 @@ func WikiContinuationOf(wikiID string, tool string, path string, hasRecord bool)
 // concerned, or nil when the id names none. The daemon serves it for `mj
 // resume --wiki` and for `mj sessions --session` when the id names no
 // Mjolnir session.
-func WikiSession(wikiID string, knownSessions map[string]struct{}) (*client.WikiSessionInfo, error) {
+func WikiSession(wikiID string, knownSessions func(string) bool) (*client.WikiSessionInfo, error) {
 	connection, err := readableIndex()
 	if err != nil {
 		return nil, err
@@ -4111,7 +4111,7 @@ func WikiSession(wikiID string, knownSessions map[string]struct{}) (*client.Wiki
 	return wikiSessionFrom(connection, wikiID, knownSessions, &ownership, mjimport.NativeScanCacheShared())
 }
 
-func wikiSessionFrom(conn store.Queryer, wikiID string, knownSessions map[string]struct{}, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) (*client.WikiSessionInfo, error) {
+func wikiSessionFrom(conn store.Queryer, wikiID string, knownSessions func(string) bool, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) (*client.WikiSessionInfo, error) {
 	row, err := visibleRowByID(conn, wikiID, ownership, cache)
 	if err != nil || row == nil {
 		return nil, err
@@ -4122,7 +4122,7 @@ func wikiSessionFrom(conn store.Queryer, wikiID string, knownSessions map[string
 	if isMjolnir {
 		sessionID := row.SessionID
 		mjolnirSessionID = &sessionID
-		_, hasRecord = knownSessions[sessionID]
+		hasRecord = knownSessions(sessionID)
 	}
 	var status client.WikiSessionStatus
 	switch {

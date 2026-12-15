@@ -149,7 +149,7 @@ func Defaults(path []string, value any) any {
 			{Key: "oracle", Value: []any{}},
 		}
 	case first == "subagents" && len(path) == 3 && isSettingsTask(path[1]):
-		return jsonvalue.Object{{Key: "model", Value: ""}, {Key: "effort", Value: nil}}
+		return jsonvalue.Object{{Key: "harness", Value: nil}, {Key: "model", Value: ""}, {Key: "effort", Value: nil}}
 	case first == "profiles" && len(path) == 2:
 		return profileDefaults(kindOr("codex"))
 	case first == "machines" && len(path) == 2:
@@ -260,6 +260,8 @@ func targetDefaults(kind string) any {
 	if kind == "bare" {
 		fields.Set("permissions", nil)
 	} else {
+		fields.Set("keep_s3", nil)
+		fields.Set("keep_bucket", nil)
 		fields.Set("image", DefaultImage)
 		fields.Set("pull_policy", "auto")
 		fields.Set("platform", nil)
@@ -318,6 +320,9 @@ func Expand(value *any, path *[]string) {
 			*path = (*path)[:len(*path)-1]
 		}
 		*value = expanded
+		if len(*path) == 0 {
+			refreshAllKeepS3Targets(value)
+		}
 	case []any:
 		for index := range typed {
 			*path = append(*path, strconv.Itoa(index))
@@ -493,6 +498,8 @@ var settingsLabels = map[string]l10n.Text{
 	"memory":                             "Memory limit",
 	"workspace_storage":                  "Workspace storage",
 	"memory_hard_limit":                  "Enforce host RAM budget",
+	"keep_s3":                            "Sync keep files to S3",
+	"keep_bucket":                        "S3 keep bucket",
 	"gpus":                               "GPUs",
 	"shm_size":                           "Shared memory (/dev/shm)",
 	"host":                               "SSH host",
@@ -589,6 +596,11 @@ func NullLabel(path []string, draft any) string { return settingsHere().NullLabe
 // NullLabel is NullLabel in s's language.
 func (s SettingsText) NullLabel(path []string, draft any) string {
 	switch {
+	case settingsPathIs(path, "targets", "*", "keep_s3"):
+		return s.loc.T("Automatic (on for Spot)")
+	case settingsPathIs(path, "targets", "*", "keep_bucket"):
+		return s.loc.T("Default (mj-keep-<account>-<region>)")
+
 	case settingsPathIs(path, "guardian", "gpu_device"):
 		return s.loc.F("%d (default)", 0)
 	case settingsPathIs(path, "subagents", "*", "*", "model"):
@@ -864,7 +876,10 @@ var choiceLabels = map[string]l10n.Text{
 
 // ChoiceLabel is how value reads as the setting at path's current choice.
 func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
-	if settingsPathIs(path, "guardian", "gpu_device") || settingsPathIs(path, "guardian", "container_permissions") {
+	if modelFieldPath(path) {
+		return FormatModelSelectionLabel(s.loc, value)
+	}
+	if settingsPathIs(path, "targets", "*", "keep_s3") || settingsPathIs(path, "guardian", "gpu_device") || settingsPathIs(path, "guardian", "container_permissions") {
 		return s.OptionLabel(path, value, draft)
 	}
 	text, ok := settingsString(value)
@@ -956,6 +971,9 @@ func OptionLabel(path []string, value, draft any) string {
 
 // OptionLabel is OptionLabel in s's language.
 func (s SettingsText) OptionLabel(path []string, value, draft any) string {
+	if modelFieldPath(path) {
+		return FormatModelSelectionLabel(s.loc, value)
+	}
 	if settingsPathIs(path, "guardian", "gpu_device") {
 		if value == nil {
 			return s.loc.T("Automatic")
@@ -974,6 +992,15 @@ func (s SettingsText) OptionLabel(path []string, value, draft any) string {
 		return s.loc.T("Unknown")
 	}
 	switch {
+	case settingsPathIs(path, "targets", "*", "keep_s3"):
+		switch value {
+		case nil:
+			return s.loc.T("Automatic (on for Spot)")
+		case true:
+			return s.loc.T("On")
+		default:
+			return s.loc.T("Off")
+		}
 	case IsBuildCacheField(path, "enabled"):
 		switch value {
 		case nil:
@@ -1015,6 +1042,12 @@ func BuildCacheGigabytesLabel(size string) string {
 }
 
 func Choices(path []string, draft any) []any {
+	if settingsPathIs(path, "targets", "*", "keep_s3") {
+		return []any{nil, true, false}
+	}
+	if modelFieldPath(path) {
+		return ModelSelectionChoices(draft, path[:len(path)-1])
+	}
 	key := ""
 	if len(path) > 0 {
 		key = path[len(path)-1]
@@ -1028,30 +1061,19 @@ func Choices(path []string, draft any) []any {
 	}
 	task, index, subagent := SubagentOptionsPath(path)
 	reviewer := len(path) == 4 && path[0] == "review" && path[1] == "reviewers"
-	if (subagent || reviewer) && (key == "model" || key == "effort") {
-		var choices []any
-		if key == "model" {
-			current, found := settingsPointer(draft, Pointer(path))
-			model, isString := settingsString(current)
-			if !found || !isString || strings.TrimSpace(model) == "" {
-				choices = []any{""}
-			} else {
-				choices = []any{}
-			}
-		} else {
-			choices = []any{nil}
-		}
+	brief := settingsPathIs(path, "review", "brief_writer", "effort")
+	if (subagent || reviewer || brief) && key == "effort" {
+		choices := []any{nil}
 		var options any
-		if subagent {
+		switch {
+		case subagent:
 			options = settingsPath(draft, "_subagent_options", task, index)
-		} else {
+		case reviewer:
 			options = settingsPath(draft, "_reviewer_options", path[2])
+		case brief:
+			options = settingsPath(draft, "_reviewer_options", "brief_writer")
 		}
-		list := "efforts"
-		if key == "model" {
-			list = "models"
-		}
-		if values, ok := settingsArray(settingsGet(options, list)); ok {
+		if values, ok := settingsArray(settingsGet(options, "efforts")); ok {
 			for _, value := range values {
 				if text, ok := settingsString(settingsGet(value, "value")); ok && text != "adaptive" {
 					choices = append(choices, text)
@@ -1060,6 +1082,7 @@ func Choices(path []string, draft any) []any {
 		}
 		return choices
 	}
+
 	var values []string
 	switch {
 	case key == "language" && len(path) == 1:
@@ -1226,6 +1249,10 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 		return s.loc.T("Arguments passed to the command, one per entry."), true
 	case settingsPathIs(path, "mcp", "servers", "*", "env"):
 		return s.loc.T("Variables set for the server. Values typed here are stored as literal text; `mj mcp add --env-from-env` or `--env-from-secret` stores a reference instead."), true
+	case settingsPathIs(path, "targets", "*", "keep_s3"):
+		return s.loc.T("Automatically sync keep files to S3 on Spot hosts, or choose on or off for this target."), true
+	case settingsPathIs(path, "targets", "*", "keep_bucket"):
+		return s.loc.T("Use s3://bucket[/prefix] for a custom destination, or off to disable S3 sync."), true
 	case settingsPathIs(path, "targets", "*", "gpus"):
 		return s.loc.T("Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable."), true
 	case settingsPathIs(path, "targets", "*", "shm_size"):
@@ -1327,7 +1354,7 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 	case last == "archive_after_days":
 		return s.loc.T("Suspended sessions older than this are archived once indexed. Blank keeps every session."), true
 	case last == "subagents":
-		return s.loc.T("Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents."), true
+		return s.loc.T("Add (model, effort) pairs per category (one per quota pool). Straightforward enables Mjolnir sub-agents."), true
 	case last == "primary":
 		return s.loc.T("Optional. Top-level primary sessions (bare `mj new`) and orchestrators."), true
 	case last == "straightforward":

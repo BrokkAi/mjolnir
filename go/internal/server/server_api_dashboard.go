@@ -175,6 +175,12 @@ func selectProviderProfile(ctx context.Context, state *serverState, r *http.Requ
 	if err != nil {
 		return nil, err
 	}
+	if request.MoveSessionID != nil && !loopbackAuthenticated(state, r.Header) {
+		snapshot := state.snapshotRx.Borrow()
+		if err := validateMoveSession(*request.MoveSessionID, &snapshot); err != nil {
+			return nil, err
+		}
+	}
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err

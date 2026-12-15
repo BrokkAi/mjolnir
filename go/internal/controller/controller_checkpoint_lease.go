@@ -245,13 +245,6 @@ const (
 	latchExclusivityQuota
 )
 
-func (l latchExclusivity) closePurpose() (core.MovePurpose, bool) {
-	if l == latchExclusivityQuota {
-		return core.MovePurposeQuotaRetry, true
-	}
-	return 0, false
-}
-
 // Whether a latched checkpoint must export a fresh archive.
 type checkpointExportPolicy int
 

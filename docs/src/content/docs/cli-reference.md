@@ -81,7 +81,9 @@ mj ec2 tune <host>
 mj migrate <destination> [--dry-run]
 ```
 
-EC2 create provisions a managed host; `--spot` requests a one-time Spot host, and `--spot-max-price <USD/h>` optionally sets a maximum price. Without a maximum the On-Demand price is the cap. Spot capacity refusals fall through to the next type and zone in preference order; a maximum price below the Spot price stops the search, because AWS keeps that request open. Spot hosts cannot be stopped or started; AWS can reclaim them with approximately two minutes of best-effort notice, and sessions lose work since their last checkpoint. List shows managed hosts and unfinished operations, destroy terminates one and removes its resources, and tune reapplies host tuning. Create also accepts `--type` and `--zone`; run `mj ec2 create --help` for its full options. `migrate` moves the instance store to an SSH destination; `--dry-run` inspects without changing hosts.
+EC2 create provisions a managed host; `--spot` requests a one-time Spot host, and `--spot-max-price <USD/h>` optionally sets a maximum price. Without a maximum the On-Demand price is the cap. Spot capacity refusals fall through to the next type and zone in preference order; a maximum price below the Spot price stops the search, because AWS keeps that request open. Spot hosts cannot be stopped or started; AWS can reclaim them with approximately two minutes of best-effort notice, and an IMDSv2 watcher flushes the live checkpoint and, when enabled, the S3 keep copy. `--auto-replace` with `--spot` also provisions a replacement and resumes interrupted sessions. List shows managed hosts and unfinished operations, destroy terminates one and removes its resources, and tune reapplies host tuning. Create also accepts `--type` and `--zone`; run `mj ec2 create --help` for its full options. `migrate` moves the instance store to an SSH destination; `--dry-run` inspects without changing hosts.
+
+`--keep-s3` enables `.mj/keep` S3 sync on non-Spot EC2 targets (it is enabled by default on Spot). `--keep-bucket s3://bucket[/prefix]` selects a bucket and prefix; `--keep-bucket off` disables sync. Resume after host loss restores and verifies the saved files before worker start. See [checkpoint contents and S3 recovery](/durability/#scratch-files-and-ec2-s3-recovery).
 
 ## Diagnose the installation
 
@@ -174,7 +176,7 @@ database, and DSH imports dsh-acp session records.
 | `--allow-dirty-local` | Compatibility alias for `--allow-dirty`. |
 | `--allow-omitted-non-git` | Acknowledge that modified non-Git or scratch directories will be omitted. |
 | `--review <off\|push>` | Set the imported session's review mode, overriding global reviewers. |
-| `--reviewer MODEL[:EFFORT]` | Add a reviewer choice; repeat up to three times. The final colon is an effort separator only for `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` (for example, `x:0:high` uses model `x:0` and effort `high`). A trailing colon means no effort and removes that colon, so `foo:high:` selects model `foo:high`. Other suffixes, such as `:free` or `:latest`, remain part of the model ID. |
+| `--reviewer [HARNESS:]MODEL[:EFFORT]` | Add a reviewer choice; repeat up to three times. The final colon is an effort separator only for `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` (for example, `x:0:high` uses model `x:0` and effort `high`). A trailing colon means no effort and removes that colon, so `foo:high:` selects model `foo:high`. Prefix a literal model beginning with a harness name with `:`, for example `:claude:private`. Other suffixes, such as `:free` or `:latest`, remain part of the model ID. |
 | `--workspace <name>` | Workspace to put the imported session in. Needed when the instance has more than one workspace. |
 
 Import leaves the source checkout and the harness's source transcript unchanged. The imported session starts suspended and is available through `prefix+g`.
@@ -338,11 +340,11 @@ mj new (--workspace <name> | --workspace-id <id>) [--profile <id>] [--target <id
        [--project-directory <path>] [--at <sha> [--no-later-history]]
        [--branch <name>] [--base <revision>]
        [--title <text>]
-       [--model <name>] [--effort <name>] [--subagents native|mjolnir|none] [--orchestrators]
+       [--model <name>] [--harness <name>] [--effort <name>] [--subagents native|mjolnir|none] [--orchestrators]
        [--subagent-straightforward <model>] [--subagent-straightforward-effort <effort>]
        [--subagent-subtle <model>] [--subagent-subtle-effort <effort>]
        [--subagent-oracle <model>] [--subagent-oracle-effort <effort>]
-       [--review <off|push>] [--reviewer MODEL[:EFFORT]]...
+       [--review <off|push>] [--reviewer [HARNESS:]MODEL[:EFFORT]]...
        [--ignore-notifications]
        [--no-project-memory] [--no-github-events] [--no-github-credentials] [--cpus <count>] [--memory-gib <GiB>]
        [--prompt-file <path>] [<prompt>|-] [--json]
@@ -431,7 +433,8 @@ mj new --workspace eval --bundle product --target builder \
   `--ignore-notifications` to suppress notifications for that session.
 - `mj new --model <name>` chooses the enabled, usable profile offering that
   exact model with the strongest quota headroom relative to its reset times,
-  then starts the session on it. It conflicts with
+  then starts the session on it. `--harness` restricts the selection to that
+  harness, requires `--model`, and conflicts with `--profile`. It conflicts with
   `--profile`; the saved default profile breaks quota ties. If `--effort` is
   supplied, the selected profile must offer that exact effort for the model or
   the request fails.
@@ -446,6 +449,9 @@ mj new --workspace eval --bundle product --target builder \
   parents and requires a choice in `[subagents.straightforward]` or a session
   override. The subtle choice is optional. Configure global choices in
   config.toml or TUI Settings → Sub-agents.
+  On `mj new` and `mj move`, `--subagent-straightforward-harness`,
+  `--subagent-subtle-harness`, and `--subagent-oracle-harness` pin their
+  respective choices to a harness; each requires its matching model flag.
   `--subagent-straightforward M` and `--subagent-subtle M` override only their
   named task type; an unspecified type uses its global choice. Either implies
   `--subagents mjolnir` and cannot be combined with `native` or `none`. Each
@@ -465,7 +471,7 @@ mj new --workspace eval --bundle product --target builder \
   invalid.
 - `mj new --review off|push` sets the session's review mode, overriding
   `[review]`. `mj import <harness>` takes the same option for the session it
-  adopts. Repeat `--reviewer MODEL[:EFFORT]` up to three times to choose reviewers. See
+  adopts. Repeat `--reviewer [HARNESS:]MODEL[:EFFORT]` up to three times to choose reviewers. See
   [per-session settings](/turn-review/#per-session-settings). An empty global reviewer list means no reviewers; choose rows or press **Autoconfigure** in Settings → Code Review.
 - `mj new --no-project-memory` starts the session with no project memory:
   nothing from the workspace's project memory is put in the agent's startup
@@ -505,8 +511,8 @@ mj new --workspace eval --bundle product --target builder \
   target to this machine and prints where it landed. See below.
 - `mj models` lists the models and efforts a profile offers, after the profile's
   `models` allow-list; `--unrestricted` lists everything the harness advertises.
-  Without `--profile` it aggregates every enabled profile: one row per model,
-  normalized across providers, naming the profiles that offer it;
+  Without `--profile` it aggregates every enabled profile: one row per model and harness, displaying `<model> [<Harness>]` and naming
+  the profiles that offer it; JSON includes `harness` and `harness_name`;
   `--with-disabled` includes disabled profiles in the aggregate.
   Usage-priced profiles
   include known per-million-token rates; subscription and unknown billing modes

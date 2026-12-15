@@ -197,3 +197,18 @@ func TestRecordDecodingRefusesDuplicateFieldsAndFindsTheRecordBesideAKeyWithTrai
 		t.Error("a repeated unknown member is ignored by serde")
 	}
 }
+
+func TestLookupEc2CheckedRejectsInvalidManagedRecord(t *testing.T) {
+	root := t.TempDir()
+	key := filepath.Join(root, ec2RecordsOperation, "id_ed25519")
+	if _, ok, err := LookupEc2HostForIdentityChecked(key, root); err == nil || ok {
+		t.Fatalf("missing: %v %v", ok, err)
+	}
+	ec2WriteRecord(t, root, ec2RecordsOperation, "invalid json")
+	if _, ok, err := LookupEc2HostForLocatorCheckedIn(ec2RecordsPodman("-i", key), root); err == nil || ok {
+		t.Fatalf("corrupt: %v %v", ok, err)
+	}
+	if _, ok, err := LookupEc2HostForIdentityChecked(filepath.Join(root, "other-key"), root); err != nil || ok {
+		t.Fatalf("unmanaged: %v %v", ok, err)
+	}
+}

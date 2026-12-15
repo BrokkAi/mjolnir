@@ -476,6 +476,7 @@ type sessionActor struct {
 	memory              syncTask
 	memoryPending       bool
 	livePending         *string
+	lastKeepS3Error     string
 	liveFailures        uint32
 	liveRetryAt         time.Time
 	finalPending        []pendingFinalSync
@@ -673,6 +674,10 @@ func (a *sessionActor) beginPass() bool {
 	scheduleMemorySync(&a.target, a.connection, a.memorySlot, &a.memory, &a.memoryPending)
 	wasIdle := a.memory.task == nil
 	repositoryProvider, hasProvider := a.updates.SyncRepositories.Get()
+	var keepS3Provider KeepS3SyncProvider
+	if a.updates.KeepS3Sync != nil {
+		keepS3Provider, _ = a.updates.KeepS3Sync.Get()
+	}
 	var protocol *uint32
 	if a.connection != nil {
 		version := a.connection.ProtocolVersion()
@@ -693,19 +698,19 @@ func (a *sessionActor) beginPass() bool {
 		pendingTrigger = &finalTrigger
 	}
 	resultTx, resultRx := async.NewOneshot[async.Result[*FinalSyncReceipt]]()
-	var projection *async.Unbounded[ProjectionRequest]
+	isFinal := len(a.finalPending) > 0
+	projection := a.projection
 	var selectedRepositories *[]core.SyncRepository
 	historyOnly := false
 	finalCoversLive := false
 	var caller context.Context
-	if len(a.finalPending) > 0 {
+	if isFinal {
 		caller = a.finalPending[0].ctx
-		projection = a.projection
 		selectedRepositories = a.finalPending[0].repositories
 		historyOnly = a.finalPending[0].historyOnly
 		finalCoversLive = !historyOnly && selectedRepositories == nil
 	}
-	coversLive := len(a.finalPending) == 0 || finalCoversLive
+	coversLive := !isFinal || finalCoversLive
 	if a.liveSyncReady(time.Now()) {
 		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol, caller: caller}, a.memorySlot, &a.memory, pendingTrigger,
 			func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error {
@@ -725,7 +730,7 @@ func (a *sessionActor) beginPass() bool {
 					if provided.Err != nil {
 						return nil, provided.Err
 					}
-					if projection != nil {
+					if isFinal {
 						publication, err := runFinalLiveSync(ctx, &target, guard, trigger, provided.Value, historyOnly, projection)
 						if err != nil {
 							return nil, err
@@ -737,13 +742,13 @@ func (a *sessionActor) beginPass() bool {
 							SyncExclusion:       guard,
 						}, nil
 					}
-					_, err = RunLiveSync(ctx, &target, guard, trigger, provided.Value)
+					_, err = runOrdinaryLiveSync(ctx, &target, guard, trigger, provided.Value, projection, keepS3Provider)
 					return nil, err
 				}()
 				// The receipt carries the exclusion on; every other end releases
 				// it here, as dropping the guard does.
 				// Record the outcome while this sync still owns the exclusion.
-				a.liveLastError.report(target.SessionID, err, coversLive)
+				a.reportLiveSyncOutcome(target.SessionID, err, coversLive)
 				sent := resultTx.Send(async.Result[*FinalSyncReceipt]{Value: receipt, Err: err})
 				if receipt == nil || !sent {
 					guard.Release()
@@ -1023,7 +1028,7 @@ func (a *sessionActor) handle(event actorEvent) (stop bool) {
 	case evAborted, evCommandClosed:
 		return true
 	case evProjection:
-		event.request.Reply.Send(a.catchUpForFinalSync(event.request.Ordinal))
+		event.request.Reply.Send(a.catchUpForLiveSync(event.request.Ordinal))
 	case evActivity:
 		return a.handleActivity(event.activity)
 	case evOwnerChanged:
@@ -1066,20 +1071,23 @@ func (a *sessionActor) handle(event actorEvent) (stop bool) {
 	return false
 }
 
-// catchUpForFinalSync catches the projection up to ordinal for a final live
-// sync, which reads the projection the actor owns.
-func (a *sessionActor) catchUpForFinalSync(ordinal uint64) error {
+// catchUpForLiveSync catches the projection up to ordinal before a live sync
+// publishes, so every published mirror satisfies capture_ordinal <= frontier.
+func (a *sessionActor) catchUpForLiveSync(ordinal uint64) error {
 	if a.lifecycle.IsLeased() {
-		return errors.New("session connection is leased during final live sync")
+		return errors.New("session connection is leased during live sync")
 	}
 	if a.connection == nil {
-		return errors.New("session connection is unavailable during final live sync")
+		return errors.New("session connection is unavailable during live sync")
+	}
+	if a.connection.Materialized.AppliedEventOrdinal >= ordinal {
+		return nil
 	}
 	if _, err := a.connection.SyncInPlace(a.ctx); err != nil {
-		return fmt.Errorf("catch up projection for final live sync: %w", err)
+		return fmt.Errorf("catch up projection for live sync: %w", err)
 	}
 	if applied := a.connection.Materialized.AppliedEventOrdinal; applied < ordinal {
-		return fmt.Errorf("projection reached ordinal %d but final live sync requires %d", applied, ordinal)
+		return fmt.Errorf("projection reached ordinal %d but live sync requires %d", applied, ordinal)
 	}
 	return nil
 }
@@ -1220,6 +1228,14 @@ func (a *sessionActor) deliver(submission DeferredSubmit) {
 	DeliverSubmit(a.ctx, &a.target, &a.connection, submission, a.viewTx, a.updates, &a.repairWaiting)
 }
 
+func (a *sessionActor) reportLiveSyncOutcome(sessionID string, err error, coversLive bool) {
+	var keepErr *keepS3SyncError
+	if errors.As(err, &keepErr) {
+		err = nil
+	}
+	a.liveLastError.report(sessionID, err, coversLive)
+}
+
 func (a *sessionActor) handleMemoryDone(taskErr error) {
 	a.memory.task = nil
 	if result := a.liveResult; result != nil {
@@ -1235,12 +1251,28 @@ func (a *sessionActor) handleMemoryDone(taskErr error) {
 		a.finalCoversLive = false
 		a.finalCoveredPending = nil
 		if answer.Err == nil {
+			a.lastKeepS3Error = ""
 			if reply == nil || coversLive {
 				a.liveFailures = 0
 				a.liveRetryAt = time.Time{}
 			}
 			if reply != nil && coveredPending != nil && a.livePending == coveredPending {
 				a.livePending = nil
+			}
+		} else if keepErr := (*keepS3SyncError)(nil); errors.As(answer.Err, &keepErr) {
+			if msg := keepErr.Error(); msg != a.lastKeepS3Error {
+				slog.Warn("EC2 keep S3 sync failed; retrying with backoff while the published live mirror remains intact", "session_id", a.target.SessionID, "error", msg)
+				a.lastKeepS3Error = msg
+			}
+			if reply == nil && !isSyncCancelled(answer.Err) {
+				if a.liveFailures < ^uint32(0) {
+					a.liveFailures++
+				}
+				if a.livePending == nil {
+					trigger := "keep_s3_retry"
+					a.livePending = &trigger
+					a.liveRetryAt = time.Now().Add(reconnectDelay(a.reconnectDelayBase(), a.liveFailures))
+				}
 			}
 		} else if reply == nil && !isSyncCancelled(answer.Err) {
 			if a.liveFailures < ^uint32(0) {
@@ -1270,7 +1302,8 @@ func (a *sessionActor) handleMemoryDone(taskErr error) {
 		a.memory.cancel()
 		a.memory.cancel = nil
 	}
-	if taskErr != nil {
+	var keepErr *keepS3SyncError
+	if taskErr != nil && !errors.As(taskErr, &keepErr) {
 		slog.Warn("project-memory synchronization task failed", "session_id", a.target.SessionID, "error", taskErr)
 	}
 }
@@ -2489,6 +2522,7 @@ func (a *sessionActor) shutdown() {
 	if a.memory.cancel != nil {
 		a.memory.cancel()
 	}
+	a.projection.Close()
 	if task := a.memory.task; task != nil {
 		live := a.liveResult
 		go func() {

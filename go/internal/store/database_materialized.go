@@ -152,7 +152,12 @@ func AdvanceProjectionGenerationIfFrontierWithMirror(sessionID string, expectedO
 			return false, err
 		}
 		defer tx.Rollback()
-		matched, err := advanceProjectionGenerationIfFrontierWith(tx, sessionID, expectedOrdinal, expectedDigest, queue)
+		var mirrorCutOrdinal *uint64
+		if mirrorMailbox != nil {
+			ordinal := mirrorMailbox.Ordinal
+			mirrorCutOrdinal = &ordinal
+		}
+		matched, err := advanceProjectionGenerationIfFrontierWithMirrorCut(tx, sessionID, expectedOrdinal, expectedDigest, queue, mirrorCutOrdinal)
 		if err != nil {
 			return false, err
 		}
@@ -169,6 +174,10 @@ func AdvanceProjectionGenerationIfFrontierWithMirror(sessionID string, expectedO
 }
 
 func advanceProjectionGenerationIfFrontierWith(tx *Transaction, sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt) (bool, error) {
+	return advanceProjectionGenerationIfFrontierWithMirrorCut(tx, sessionID, expectedOrdinal, expectedDigest, replaceQueue, nil)
+}
+
+func advanceProjectionGenerationIfFrontierWithMirrorCut(tx *Transaction, sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt, mirrorCutOrdinal *uint64) (bool, error) {
 	result, err := tx.Exec("UPDATE materialized_sessions SET projection_generation = projection_generation + 1 WHERE session_id=?1 AND applied_event_ordinal=?2 AND applied_event_digest=?3",
 		sessionID, expectedOrdinal, expectedDigest)
 	if err != nil {
@@ -182,7 +191,7 @@ func advanceProjectionGenerationIfFrontierWith(tx *Transaction, sessionID string
 		return false, nil
 	}
 	if replaceQueue != nil {
-		if err := replaceMaterializedQueue(tx, sessionID, *replaceQueue); err != nil {
+		if err := replaceRestoredMaterializedQueue(tx, sessionID, *replaceQueue, mirrorCutOrdinal); err != nil {
 			return false, err
 		}
 	}
@@ -2851,7 +2860,12 @@ func SaveRestoredMaterializedSession(materialized *core.MaterializedSession, pre
 		if _, err := tx.Exec("INSERT INTO materialized_sessions(session_id,projection_generation) VALUES (?1,0) ON CONFLICT(session_id) DO NOTHING", materializedCopy.SessionID); err != nil {
 			return unitResult{}, err
 		}
-		if err := writeMaterializedSession(tx, &materializedCopy, preserveQueue, true); err != nil {
+		var mirrorCutOrdinal *uint64
+		if mirrorMailbox != nil {
+			ordinal := mirrorMailbox.Ordinal
+			mirrorCutOrdinal = &ordinal
+		}
+		if err := writeMaterializedSessionWithMirrorCut(tx, &materializedCopy, preserveQueue, true, mirrorCutOrdinal); err != nil {
 			return unitResult{}, err
 		}
 		if cut != nil {
@@ -4500,26 +4514,31 @@ func ChildReportViewFrom(path, sessionID string) (*ChildReportView, error) {
 	return LoadChildReportView(tx, sessionID)
 }
 
-// ChildProgressSnapshot is one child's turn, report, and mailbox facts, all
-// read from one snapshot.
+// ChildProgressSnapshot is one child's turn, startup, report, and mailbox
+// facts from one SQLite snapshot.
 type ChildProgressSnapshot struct {
 	// TurnState is nil when the session has no materialized projection row.
 	TurnState         *MaterializedTurnState
 	Subagent          *core.SubagentRecord
 	Report            core.SubagentReport
 	Session           *core.SessionRecord
+	StartupStatus     *StartupGroupStatus
 	ReportView        *ChildReportView
 	MailboxDeliveries []ProjectedMailboxDelivery
 }
 
-// LoadChildProgressSnapshots reads every child's turn, progress, report, and
-// delivery facts from one snapshot, so a turn completing between two reads
-// cannot pair an older finish identity with a newer report.
+// LoadChildProgressSnapshots reads child facts from one SQLite snapshot, so a
+// turn completing between two reads cannot pair an older finish identity with
+// a newer report. Published startup statuses only cache immutable step decoding.
 func LoadChildProgressSnapshots(ids []string) (map[string]ChildProgressSnapshot, error) {
-	return loadChildProgressSnapshotsFrom(DatabasePath(), ids)
+	committed, err := WriterCommittedState()
+	if err != nil {
+		return nil, err
+	}
+	return loadChildProgressSnapshotsFrom(DatabasePath(), ids, committed)
 }
 
-func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]ChildProgressSnapshot, error) {
+func loadChildProgressSnapshotsFrom(path string, ids []string, committed *CommittedState) (map[string]ChildProgressSnapshot, error) {
 	reader, err := openReader(path)
 	if err != nil {
 		return nil, err
@@ -4530,6 +4549,11 @@ func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]Child
 		return nil, err
 	}
 	defer connection.Rollback()
+	startupStatement, err := connection.Prepare(startupStatusQuery)
+	if err != nil {
+		return nil, err
+	}
+	defer startupStatement.Close()
 	sessionsRoot := configuredSessionsRoot()
 	snapshots := make(map[string]ChildProgressSnapshot, len(ids))
 	for _, id := range ids {
@@ -4552,6 +4576,14 @@ func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]Child
 		if err != nil {
 			return nil, err
 		}
+		var startupStatus *StartupGroupStatus
+		if session != nil {
+			hint, _ := committed.StartupStatus(id)
+			startupStatus, err = loadStartupStatusWith(connection, startupStatement, id, hint)
+			if err != nil {
+				return nil, err
+			}
+		}
 		turns, err := projectedTurnSummaries(connection, id)
 		if err != nil {
 			return nil, err
@@ -4573,6 +4605,7 @@ func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]Child
 			Subagent:          subagent,
 			Report:            *report,
 			Session:           session,
+			StartupStatus:     startupStatus,
 			ReportView:        reportView,
 			MailboxDeliveries: mailboxDeliveries,
 		}

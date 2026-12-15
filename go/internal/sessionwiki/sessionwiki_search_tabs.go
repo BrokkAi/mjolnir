@@ -219,7 +219,7 @@ func jsonIDs[V any](set map[string]V) (string, error) {
 	return string(encoded), nil
 }
 
-func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, active map[string]struct{}, userOnly bool, recent bool, tab client.WikiSearchTab, visibility *queryVisibility) ([]client.WikiRow, error) {
+func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, active map[string]struct{}, userOnly bool, recent bool, tab client.WikiSearchTab, visibility *queryVisibility, hasSession func(string) bool) ([]client.WikiRow, error) {
 	conn, release, err := readSnapshot(conn)
 	if err != nil {
 		return nil, err
@@ -241,7 +241,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 		if err != nil {
 			return nil, err
 		}
-		return tabWikiRows(conn, filter.onePerCopy(candidates, pageLimit), nil, live)
+		return tabWikiRows(conn, filter.onePerCopy(candidates, pageLimit), nil, hasSession)
 	}
 	if err := ensureSearchTokenizer(conn); err != nil {
 		return nil, err
@@ -340,7 +340,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 	if err := fillTabCandidateRows(conn, candidates); err != nil {
 		return nil, err
 	}
-	return tabWikiRows(conn, candidates, fts, live)
+	return tabWikiRows(conn, candidates, fts, hasSession)
 }
 
 func rankedTabCandidates(conn store.Queryer, fts string, userOnly bool, filter tabSearchFilter, found map[string]struct{}, limit int) ([]searchCandidate, error) {
@@ -520,7 +520,7 @@ func readTabCandidates(conn store.Queryer, statement string, args []any, limit i
 	return candidates, nil
 }
 
-func tabWikiRows(conn store.Queryer, candidates []searchCandidate, fts *string, live map[string]struct{}) ([]client.WikiRow, error) {
+func tabWikiRows(conn store.Queryer, candidates []searchCandidate, fts *string, hasSession func(string) bool) ([]client.WikiRow, error) {
 	var snippetOf *sql.Stmt
 	var err error
 	if fts != nil {
@@ -533,7 +533,7 @@ func tabWikiRows(conn store.Queryer, candidates []searchCandidate, fts *string, 
 	rows := make([]client.WikiRow, 0, len(candidates))
 	for _, hit := range candidates {
 		if hit.messageID == 0 || snippetOf == nil {
-			row := wikiRow(hit.row, nil, live)
+			row := wikiRow(hit.row, nil, hasSession)
 			row.Ended = hit.row.Ended
 			rows = append(rows, row)
 			continue
@@ -546,7 +546,7 @@ func tabWikiRows(conn store.Queryer, candidates []searchCandidate, fts *string, 
 		if redacted := brokksessionwiki.Redact(plain); redacted != plain {
 			snippet = redacted
 		}
-		row := wikiRow(hit.row, &snippet, live)
+		row := wikiRow(hit.row, &snippet, hasSession)
 		row.Ended = hit.row.Ended
 		rows = append(rows, row)
 	}

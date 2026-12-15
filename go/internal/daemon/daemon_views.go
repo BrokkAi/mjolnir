@@ -542,10 +542,8 @@ func (r *RuntimeState) controllerProjection() controller.Controller {
 func (r *RuntimeState) activeControllerProjection() controller.Controller {
 	return withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
 		state := core.NewStateState()
-		for id := range owner.indexes.active.Keys() {
-			if record, ok := owner.controller().State.Sessions.Get(id); ok {
-				state.Sessions.Insert(id, record)
-			}
+		for record := range owner.activeRecords() {
+			state.Sessions.Insert(record.ID, *record)
 		}
 		return controller.Controller{Config: owner.controller().Config, State: state}
 	})

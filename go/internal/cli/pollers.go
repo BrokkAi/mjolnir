@@ -44,6 +44,7 @@ const (
 type dashboardLifecycleFailure struct {
 	kind    dashboardLifecycleFailureKind
 	message string
+	code    string
 }
 
 // dashboardLifecycleFailureFrom is Rust's `From<anyhow::Error>`: an
@@ -59,6 +60,10 @@ func dashboardLifecycleFailureFrom(err error) dashboardLifecycleFailure {
 	case errors.As(err, &unavailable):
 		slog.Warn("daemon lifecycle observation is unavailable", "error", err.Error())
 		return dashboardLifecycleFailure{kind: dashboardLifecycleObservationUnavailable}
+	}
+	var refusal client.DaemonRefusal
+	if errors.As(err, &refusal) {
+		return dashboardLifecycleFailure{kind: dashboardLifecycleFailed, message: err.Error(), code: refusal.Code}
 	}
 	return dashboardLifecycleFailure{kind: dashboardLifecycleFailed, message: err.Error()}
 }

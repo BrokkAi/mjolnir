@@ -46,7 +46,11 @@ const ec2HostReplacementsRevision int64 = 197
 const oraclePoolRevision int64 = 198
 const phoneEligibleRevision int64 = 199
 const acceptedCommandsRevision int64 = phoneEligibleRevision + 1
-const schemaVersion int64 = acceptedCommandsRevision
+const harnessScopedChoicesRevision int64 = acceptedCommandsRevision + 1
+const startupStepsMetadataIndexRevision int64 = harnessScopedChoicesRevision + 1
+const sessionKeepS3Revision int64 = startupStepsMetadataIndexRevision + 1
+const descendantInterruptsRevision int64 = sessionKeepS3Revision + 1
+const schemaVersion int64 = descendantInterruptsRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

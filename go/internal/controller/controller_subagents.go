@@ -242,6 +242,9 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 	if !ok {
 		return core.SubagentRecord{}, fmt.Errorf("sub-agent profile %s is unavailable", core.RustDebugString(request.ProfileID))
 	}
+	if request.ExpectedHarness != nil && profile.Kind != *request.ExpectedHarness {
+		return core.SubagentRecord{}, fmt.Errorf("sub-agent profile %s harness changed from %s to %s", request.ProfileID, *request.ExpectedHarness, profile.Kind)
+	}
 	if err := profile.EnsureReady(request.ProfileID); err != nil {
 		return core.SubagentRecord{}, err
 	}

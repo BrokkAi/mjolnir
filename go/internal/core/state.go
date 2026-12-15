@@ -4499,46 +4499,6 @@ func deriveRecordCheckout(session *SessionRecord) Checkout {
 	return CheckoutManagedWorkspace{}
 }
 
-// SessionIsLive reports whether a terminal dashboard follows record live
-// through the runtime feed. Stopped is the one settled state that
-// accumulates, so a stopped session is left to the resume dialog unless
-// something still holds it: a lifecycle operation or move in flight
-// (inOperation), or a live parent whose Sub-agents view shows it
-// (parentLive). Lost and data-loss sessions stay live: they are unsettled
-// failures that need attention.
-func SessionIsLive(record *SessionRecord, inOperation, parentLive bool) bool {
-	return record.State != SessionStateStopped || inOperation || parentLive
-}
-
-// LiveSessionIDs is every session SessionIsLive keeps, given the ids that
-// have an operation in flight. A stopped sub-agent follows its parent, so
-// membership settles parent before child.
-func LiveSessionIDs(sessions *SnapshotMap[string, SessionRecord], subagents *SnapshotMap[string, SubagentMetadata], operations map[string]struct{}) map[string]struct{} {
-	live := map[string]struct{}{}
-	for id, record := range sessions.All() {
-		_, inOperation := operations[id]
-		if SessionIsLive(record, inOperation, false) {
-			live[id] = struct{}{}
-		}
-	}
-	for {
-		var joined []string
-		for child, relation := range subagents.All() {
-			_, childLive := live[child]
-			_, parentLive := live[relation.ParentSessionID]
-			if !childLive && sessions.ContainsKey(child) && parentLive {
-				joined = append(joined, child)
-			}
-		}
-		if len(joined) == 0 {
-			return live
-		}
-		for _, child := range joined {
-			live[child] = struct{}{}
-		}
-	}
-}
-
 // EnvironmentOwnerID is the ledger owner of sessionID's environment. The
 // owner ID may outlive the owner's session record.
 func (s *StateState) EnvironmentOwnerID(sessionID string) (string, bool) {

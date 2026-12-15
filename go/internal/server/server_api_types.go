@@ -263,7 +263,8 @@ type StartSessionRequest struct {
 	WorkspaceID          *string `json:"workspace_id" serde:"default"`
 	// ProfileID omitted follows the saved default, or anchors model-based
 	// profile selection when Model is supplied.
-	ProfileID *string `json:"profile_id" serde:"default"`
+	ProfileID *string           `json:"profile_id" serde:"default"`
+	Harness   *core.HarnessKind `json:"harness,omitempty"`
 	// TargetID omitted follows the saved default. See the type's own
 	// documentation.
 	TargetID *string `json:"target_id" serde:"default"`

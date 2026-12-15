@@ -7677,3 +7677,68 @@ func TestAPreDeltaWorkerIsNeverSentADeltaRequest(t *testing.T) {
 		t.Fatalf("a request a worker cannot parse was written to it: %q, %v", line, err)
 	}
 }
+
+func TestOrdinaryLiveSyncRendezvousBeforePublish(t *testing.T) {
+	const child = "MJ_TEST_ORDINARY_SYNC_RENDEZVOUS"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, "TestOrdinaryLiveSyncRendezvousBeforePublish", map[string]string{
+			child:         "1",
+			"MJ_INSTANCE": "ordinary-sync-rendezvous",
+		})
+		return
+	}
+	ctx := context.Background()
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	session := store.CheckpointTestSession(SessionID)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	var slot core.ProjectMemorySyncSlot
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+
+	// 1. When projection rendezvous fails, ordinary live sync refuses to publish
+	// a generation whose capture ordinal exceeds the applied projection.
+	projection := async.NewUnbounded[ProjectionRequest]()
+	seenOrdinal := make(chan uint64, 2)
+	responder := make(chan struct{})
+	go func() {
+		defer close(responder)
+		if request, ok := projection.Recv(ctx); ok {
+			seenOrdinal <- request.Ordinal
+			request.Reply.Send(errors.New("projection lags worker fields"))
+		}
+		if request, ok := projection.Recv(ctx); ok {
+			seenOrdinal <- request.Ordinal
+			request.Reply.Send(nil)
+		}
+	}()
+	peer := liveSyncProtocol104Peer(false)
+	if _, err := runOrdinaryLiveSync(ctx, &peer, guard, "turn_settled", SyncInputs{Repositories: []core.SyncRepository{}}, projection, nil); err == nil || !strings.Contains(err.Error(), "projection lags worker fields") {
+		t.Fatalf("expected rendezvous error, got %v", err)
+	}
+	if got := <-seenOrdinal; got != 1 {
+		t.Fatalf("first rendezvous ordinal = %d, want 1", got)
+	}
+	if published, err := store.LoadPublishedGeneration(SessionID); err != nil || published != nil {
+		t.Fatalf("expected no published generation after failed rendezvous, got %+v, %v", published, err)
+	}
+
+	// 2. Once projection rendezvous confirms catch-up, ordinary live sync publishes.
+	publication, err := runOrdinaryLiveSync(ctx, &peer, guard, "turn_settled", SyncInputs{Repositories: []core.SyncRepository{}}, projection, nil)
+	if err != nil {
+		t.Fatalf("ordinary live sync failed after catch-up: %v", err)
+	}
+	if publication == nil || publication.Generation != 1 || publication.WorkerFieldsOrdinal != 1 {
+		t.Fatalf("publication = %+v, want generation 1 at ordinal 1", publication)
+	}
+	if got := <-seenOrdinal; got != 1 {
+		t.Fatalf("second rendezvous ordinal = %d, want 1", got)
+	}
+	projection.Close()
+	<-responder
+}

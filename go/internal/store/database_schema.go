@@ -6166,6 +6166,122 @@ PRAGMA user_version=%[1]d;`, acceptedCommandsRevision))
 		}
 	}
 
+	// Breaking: older readers reject the optional harness key inside persisted SubagentChoice JSON (sessions.subagents, sessions.review_json, sessions.oracle_choice, oracle_pool_members.choice_json, subagent_preference.policy, role_assignment_state.snapshot_json).
+	if version < harnessScopedChoicesRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			present, err := tableHasColumn(tx, "session_turn_selections", "harness_kind")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.Exec("ALTER TABLE session_turn_selections ADD COLUMN harness_kind TEXT"); err != nil {
+					return err
+				}
+			}
+			present, err = tableHasColumn(tx, "session_turn_selections", "model_identity")
+			if err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.Exec("ALTER TABLE session_turn_selections ADD COLUMN model_identity TEXT"); err != nil {
+					return err
+				}
+			}
+			_, err = tx.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, harnessScopedChoicesRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: the replacement index changes no data or reader contract.
+	if version < startupStepsMetadataIndexRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`DROP INDEX startup_steps_session_sequence;
+CREATE INDEX startup_steps_session_sequence
+                ON startup_steps(session_id, sequence, group_id, phase);
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, startupStepsMetadataIndexRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older builds ignore the additive session_keep_s3 and ec2_keep_s3_bucket_setup tables; the floor stays at 201.
+	if version < sessionKeepS3Revision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS session_keep_s3 (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    bucket TEXT NOT NULL,
+    prefix TEXT NOT NULL,
+    region TEXT NOT NULL,
+    account TEXT NOT NULL,
+    aws_profile TEXT,
+    is_default_bucket INTEGER NOT NULL DEFAULT 0,
+    manifest_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ec2_keep_s3_bucket_setup (bucket_key TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL);
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, sessionKeepS3Revision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older builds ignore descendant interrupt intent records.
+	if version < descendantInterruptsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS descendant_interrupts (
+    child_id TEXT NOT NULL REFERENCES subagent_sessions(child_session_id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL,
+    command_id TEXT NOT NULL,
+    PRIMARY KEY(child_id, turn_id, command_id)
+) STRICT;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, descendantInterruptsRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

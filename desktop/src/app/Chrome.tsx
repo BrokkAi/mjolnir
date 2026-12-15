@@ -7,10 +7,10 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { AwayButton, goAfk } from './Away';
-import { bridge, connectionName, isMac, MOD } from './bridge';
-import { lastActivityMs, projectOf, rank } from './model';
+import { bridge, connectionName, MOD } from './bridge';
+import { effectiveAttention, lastActivityMs, projectOf, rank, visibleDecisionCounts } from './model';
 import { useConnections } from './Runtimes';
-import { useDesktop } from './store';
+import { openPriority, useDesktop } from './store';
 import { AttentionGlyph, IconButton } from './ui';
 
 interface Shortcut {
@@ -32,6 +32,7 @@ interface Shortcut {
 /** Every key the shell answers. The key handler, the button and palette hints and the help dialog all read this list. */
 export const SHORTCUTS: Shortcut[] = [
   { command: 'palette', key: 'k', mod: true, label: () => t('Search sessions and commands') },
+  { command: 'priority', key: 'p', mod: true, label: () => t('Open priority') },
   { command: 'toggle-sidebar', key: 'b', mod: true, label: () => t('Toggle sidebar') },
   { command: 'toggle-panel', key: 'd', mod: true, label: () => t('Toggle changes, review and agents') },
   { command: 'toggle-split', key: '\\', mod: true, label: () => t('Toggle split view') },
@@ -105,7 +106,7 @@ export function TitleBar() {
   const ThemeIcon = THEME_ICON[theme];
   return (
     // macOS draws its window buttons over the left edge of a hidden title bar.
-    <div className={`drag-region flex h-10 shrink-0 items-center gap-1 border-b border-line bg-surface pr-2 ${isMac && bridge ? 'pl-20' : 'pl-2'}`}>
+    <div className="drag-region titlebar-insets flex h-10 shrink-0 items-center gap-1 border-b border-line bg-surface">
       <IconButton title={tf('Toggle sidebar (%s)', shortcutKeys('toggle-sidebar'))} active={sidebarOpen} onClick={() => set({ sidebarOpen: !sidebarOpen })}><PanelLeft size={15} /></IconButton>
       <span className="px-1 font-semibold tracking-wide">Mjolnir</span> {/* l10n-ignore: the product name */}
       <button
@@ -119,7 +120,7 @@ export function TitleBar() {
       <UpdateButton />
       <AwayButton shortcut={shortcutKeys('go-afk')} />
       <span className="relative">
-        <IconButton title={t('Priority')} active={route === 'priority'} onClick={() => navigate({ name: 'priority' })}><Bell size={15} /></IconButton>
+        <IconButton title={tf('Priority (%s)', shortcutKeys('priority'))} active={route === 'priority'} onClick={() => openPriority()}><Bell size={15} /></IconButton>
         {attention > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-4 text-white">{attention}</span>}
       </span>
       <IconButton title={t('Targets')} active={route === 'targets'} onClick={() => navigate({ name: 'targets' })}><Server size={15} /></IconButton>
@@ -152,7 +153,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const set = useDesktop(state => state.set);
   const all = Object.values(rows);
   const totalSessions = meta?.total_sessions ?? all.length;
-  const you = all.filter(row => rank(row.attention) <= 2).length;
+  const you = useAttentionCount();
   const working = all.filter(row => row.verdict.working).length;
   const active = connections?.connections.find(item => item.id === connections.activeId);
   const live = status === 'live';
@@ -166,9 +167,20 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
           {live ? (meta?.server_version ? 'mj ' + meta.server_version.split('+')[0] : t('connected')) : status === 'upgrading' ? t('upgrading…') : t('reconnecting…')}
         </span>
       </button>
-      <button type="button" onClick={() => set({ groupBy: 'attention', sidebarOpen: true })} className="hover:text-fg">
-        <span className={you ? 'font-semibold text-warn' : ''}>{tn(you, '%d needs you', '%d need you', you)}</span> · {tn(working, '%d working', '%d working', working)} · {tn(totalSessions, '%d session', '%d sessions', totalSessions)}
-      </button>
+      <span className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => openPriority()}
+          title={tf('Priority (%s)', shortcutKeys('priority'))}
+          className={you ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}
+        >
+          {tn(you, '%d needs you', '%d need you', you)}
+        </button>
+        <span aria-hidden>·</span>
+        <button type="button" onClick={() => set({ groupBy: 'attention', sidebarOpen: true })} className="hover:text-fg">
+          {tn(working, '%d working', '%d working', working)} · {tn(totalSessions, '%d session', '%d sessions', totalSessions)}
+        </button>
+      </span>
       <button type="button" onClick={() => set({ phoneOpen: true })} title={t('Show the QR code and address that open these sessions on a phone')} className="flex items-center gap-1 hover:text-fg">
         <Smartphone size={11} aria-hidden /> {t('Open on phone')}
       </button>
@@ -207,6 +219,7 @@ interface Command {
 
 export function CommandPalette({ onConnections }: { onConnections: () => void }) {
   const rows = useSessionStore(state => state.sessionsById);
+  const decisionCards = useSessionStore(state => state.decisionCards);
   const { set, open } = useDesktop.getState();
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -216,6 +229,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
     { enabled: Boolean(trimmed), limit: 50 },
   );
   const close = () => set({ paletteOpen: false });
+  const decisionCounts = useMemo(() => visibleDecisionCounts(decisionCards, rows), [decisionCards, rows]);
   const commands = useMemo<Command[]>(() => {
     const navigate = (route: Route) => useUiStore.getState().navigate(route);
     const emit = (name: string) => window.dispatchEvent(new CustomEvent('mj-command', { detail: name }));
@@ -234,7 +248,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       { id: 'inbox', label: t('Group sessions by attention (inbox)'), run: () => set({ groupBy: 'attention' }) },
       { id: 'project', label: t('Group sessions by project'), run: () => set({ groupBy: 'project' }) },
       { id: 'target', label: t('Group sessions by target'), run: () => set({ groupBy: 'target' }) },
-      { id: 'priority', label: t('Open priority'), run: () => navigate({ name: 'priority' }) },
+      { id: 'priority', label: t('Open priority'), hint: shortcutKeys('priority'), run: () => openPriority() },
       { id: 'targets', label: t('Open targets'), run: () => navigate({ name: 'targets' }) },
       // Settings offers the way back to the screen these were chosen from.
       { id: 'add-machine', label: t('Add machine…'), run: () => useUiStore.getState().addMachine(useUiStore.getState().route) },
@@ -263,11 +277,11 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
     });
     const nonLiveMatches = trimmed ? search.rows.filter(row => !rows[row.id]) : [];
     const jump: Command[] = [...liveMatches, ...nonLiveMatches]
-      .sort((a, b) => rank(a.attention) - rank(b.attention) || lastActivityMs(b) - lastActivityMs(a))
+      .sort((a, b) => rank(effectiveAttention(a, decisionCounts)) - rank(effectiveAttention(b, decisionCounts)) || lastActivityMs(b) - lastActivityMs(a))
       .map(row => ({ id: 's:' + row.id, label: row.title || row.id, hint: projectOf(row) + ' · ' + row.target_id, row, run: () => open(row.id) }));
     const filteredActions = actions.filter(command => !needle || (command.label + ' ' + (command.hint ?? '')).toLowerCase().includes(needle));
     return [...jump, ...filteredActions];
-  }, [trimmed, rows, search.rows, open, set, onConnections]);
+  }, [trimmed, rows, search.rows, decisionCounts, open, set, onConnections]);
   const active = useMemo(() => {
     if (commands.length === 0) return -1;
     if (selectedId) {

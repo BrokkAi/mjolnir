@@ -173,18 +173,17 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 	}
 	picker := defaultProjectPicker()
 	d.mode = ModeNew{&NewWizard{
-		subagents:         &delegation,
-		workspaceID:       workspaceID,
-		step:              WizardStepProfile,
-		profile:           profile,
-		expandedProviders: expandedProviders,
-		bundle:            bundle,
-		target:            target,
-		mounts:            newMountWizard(nil),
-		projectPicker:     &picker,
-		newBundleSource:   chat.NewPathInput(),
-		projectDirectory:  chat.NewPathInput(),
-		form:              chat.NewDialog[WizardControl](),
+		subagents:        &delegation,
+		workspaceID:      workspaceID,
+		step:             WizardStepProfile,
+		profilePicker:    profilePicker{profile: profile, expandedProviders: expandedProviders},
+		bundle:           bundle,
+		target:           target,
+		mounts:           newMountWizard(nil),
+		projectPicker:    &picker,
+		newBundleSource:  chat.NewPathInput(),
+		projectDirectory: chat.NewPathInput(),
+		form:             chat.NewDialog[WizardControl](),
 	}}
 	d.mountHistoryRefreshPending = true
 	return d.skipInitialProfile()
@@ -260,7 +259,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 		title:       session.ListedTitle(),
 		workspaceID: workspaceID,
 		step:        WizardStepProfile,
-		profile:     profile,
+		picker:      profilePicker{profile: profileChoiceProfile(compatible[profile].ID)},
 		target:      target,
 		mounts:      mountWizardWithMounts(nil, slices.Clone(session.AdditionalMounts)),
 		form:        chat.NewDialog[WizardControl](),
@@ -299,6 +298,10 @@ func (d *DashboardState) beginArchiveRestore(wikiID string, title string, profil
 	// The same lists the wizard indexes into: resumeWizardProfiles for an
 	// archive source, and every configured target.
 	profile := 0
+	var archiveProfiles []string
+	for id := range d.offeredProfiles() {
+		archiveProfiles = append(archiveProfiles, id)
+	}
 	if profileID != nil {
 		position := 0
 		for id := range d.offeredProfiles() {
@@ -326,7 +329,7 @@ func (d *DashboardState) beginArchiveRestore(wikiID string, title string, profil
 		title:       title,
 		workspaceID: workspaceID,
 		step:        WizardStepProfile,
-		profile:     profile,
+		picker:      profilePicker{profile: profileChoiceProfile(archiveProfiles[profile])},
 		target:      target,
 		mounts:      mountWizardWithMounts(nil, nil),
 		form:        chat.NewDialog[WizardControl](),
@@ -348,15 +351,19 @@ func (d *DashboardState) beginMove() DashboardAction {
 
 // beginMoveOf opens the Move wizard for session.
 func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction {
+	return d.beginMoveOfWithChoice(session, nil)
+}
+
+func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retained *ProfileChoice) DashboardAction {
 	d.wantAvailabilityCheck()
-	isSubagent := d.state.Get().Subagents.ContainsKey(session.ID)
-	lockedTarget := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), session.TargetTemplateID)
-	compatible := d.compatibleProfiles(session.ID)
+	lockedID, isSubagent := d.fixedMoveTargetID(session.ID)
+	lockedTarget := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), lockedID)
+	compatible := d.moveProfiles(session.ID)
 	noTarget := len(d.offeredTargetIndices()) == 0
 	if isSubagent {
 		noTarget = lockedTarget < 0
 	}
-	if len(compatible) == 0 || noTarget {
+	if (len(compatible) == 0 && retained == nil) || noTarget {
 		notice, ok := d.missingProfilesNotice()
 		if !ok {
 			notice = l10n.T("Move needs a profile and a target template.")
@@ -364,9 +371,15 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 		d.notices.Set(notice)
 		return DashboardActionNone{}
 	}
-	profile := max(slices.IndexFunc(compatible, func(candidate CompatibleProfile) bool {
-		return candidate.ID == session.LastProfile
-	}), 0)
+	var choice ProfileChoice
+	if retained != nil {
+		choice = *retained
+	} else {
+		profile := max(slices.IndexFunc(compatible, func(candidate CompatibleProfile) bool { return candidate.ID == session.LastProfile }), 0)
+		choice = profileChoiceProfile(compatible[profile].ID)
+	}
+	picker := profilePicker{moveSessionID: session.ID, profile: choice}
+	picker.observeMoveAccount(d)
 	var target int
 	if isSubagent {
 		target = lockedTarget
@@ -390,7 +403,7 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 		workspaceID:        workspaceID,
 		moving:             true,
 		step:               WizardStepProfile,
-		profile:            profile,
+		picker:             picker,
 		target:             target,
 		mounts:             mountWizardWithMounts(nil, slices.Clone(session.AdditionalMounts)),
 		resourceAllocation: session.ResourceAllocation,
@@ -401,6 +414,26 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 	}}
 	d.mountHistoryRefreshPending = true
 	return d.skipInitialProfile()
+}
+
+// ReopenMoveAfterProviderChange offers a fresh choice only for the same live source
+// and only while no other dialog owns the dashboard.
+func (d *DashboardState) ReopenMoveAfterProviderChange(source core.SessionRecord, choice ProfileChoice) bool {
+	if _, ok := d.mode.(ModeDashboard); !ok {
+		return false
+	}
+	current := d.SessionRecord(source.ID)
+	if current == nil || !current.State.IsActive() || current.LastProfile != source.LastProfile || current.TargetTemplateID != source.TargetTemplateID || current.HarnessKind != source.HarnessKind {
+		return false
+	}
+	choice.Invalid = true
+	d.beginMoveOfWithChoice(*current, &choice)
+	if mode, ok := d.mode.(ModeResume); ok && mode.moving && mode.sessionID == source.ID {
+		d.quotaProviders.requestRefresh()
+		d.notices.Set(l10n.F("Selected profile %s is no longer available. Choose a profile again.", choice.ID))
+		return true
+	}
+	return false
 }
 
 // BeginMoveRecovery opens the Move wizard for a retained failure while the
@@ -429,7 +462,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		return
 	}
 	targetID := *operation.Selection.TargetTemplateID
-	profile := slices.IndexFunc(d.compatibleProfiles(session.ID), func(candidate CompatibleProfile) bool {
+	profile := slices.IndexFunc(d.moveProfiles(session.ID), func(candidate CompatibleProfile) bool {
 		return candidate.ID == profileID
 	})
 	if profile < 0 {
@@ -470,7 +503,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		workspaceID:        workspaceID,
 		moving:             true,
 		step:               WizardStepProfile,
-		profile:            profile,
+		picker:             profilePicker{moveSessionID: session.ID, profile: profileChoiceProfile(profileID)},
 		target:             target,
 		mounts:             mountWizardWithMounts(nil, slices.Clone(mounts)),
 		resourceAllocation: allocation,
@@ -490,12 +523,14 @@ func (d *DashboardState) skipInitialProfile() DashboardAction {
 		mode.SetProfile(d, 0)
 		return d.advanceNewWizard(mode.NewWizard)
 	case ModeResume:
-		if mode.ProfileCount(d) != 1 {
+		if mode.ProfileCount(d) != 1 || (mode.moving && !mode.ProfileAdvanceEnabled(d)) {
 			return DashboardActionNone{}
 		}
 		d.mode = ModeDashboard{}
 		mode.SetProfileStepSkipped(true)
-		mode.profile = 0
+		if !mode.moving {
+			mode.SetProfile(d, 0)
+		}
 		return d.advanceResumeWizard(mode.ResumeWizard)
 	default:
 	}
@@ -556,6 +591,6 @@ func wizardClonedChoice(choice *core.SubagentChoice) *core.SubagentChoice {
 	if choice == nil {
 		return nil
 	}
-	copied := *choice
+	copied := choice.Clone()
 	return &copied
 }

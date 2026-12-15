@@ -45,7 +45,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 14
+const ToolSummaryVersion uint8 = 15
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -552,13 +552,14 @@ func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 // stored call. This lets parser fixes repair existing transcripts while
 // current summaries remain cheap to load.
 //
-// Retention drops a finished call's raw input and output, so a summary made
-// from them is kept: rebuilt from what remains, it could only get worse.
+// Retention keeps the title but drops a finished call's raw input and output,
+// so only title-derived summaries can be rebuilt after retention.
 func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *acp.ToolCall) core.ToolCallPresentation {
 	if stored == nil {
 		return ToolCallPresentation(call)
 	}
-	keep := stored.SummaryVersion >= ToolSummaryVersion || stored.DetailTrimmed
+	keep := stored.SummaryVersion >= ToolSummaryVersion ||
+		(stored.DetailTrimmed && stored.SourceKind != core.ToolSummarySourceKindTitle)
 	switch stored.SourceKind {
 	case core.ToolSummarySourceKindRawInput:
 		keep = keep || call.RawInput == nil
@@ -572,7 +573,7 @@ func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *a
 	// A stale summary is rebuilt; what retention recorded about the call's
 	// output is kept.
 	rebuilt := ToolCallPresentation(call)
-	if stored.OutputLineCount != nil {
+	if stored.DetailTrimmed || stored.OutputLineCount != nil {
 		rebuilt.Source = core.PackedText{}
 	}
 	presentation := *stored
@@ -927,7 +928,8 @@ func presentationFromTitle(title string, toolKind acp.ToolKind) core.ToolCallPre
 // own MCP servers (`mj-agents`, `mj-review`, `mj-memory`; Codex registers
 // them as `mj_agents` and so on): `mj_<tool>`. Harnesses title such a call
 // `mcp__<server>__<tool>`, `mcp:<server>/<tool>`, `mcp.<server>.<tool>`,
-// `<server>.<tool>`, `<server>_<tool>` with a hyphen server name (OpenCode
+// `<server>.<tool>`, Codex ACP's `<server>: <tool>`,
+// `<server>_<tool>` with a hyphen server name (OpenCode
 // titles `mj-agents_spawn_worker`), or Antigravity's `Run mcp_<server>_<tool>` /
 // `mcp_<server>_<tool>`, dsh-acp's spaced `mcp  <server>  <tool words>`
 // (followed by any argument), sometimes followed by a bracketed status

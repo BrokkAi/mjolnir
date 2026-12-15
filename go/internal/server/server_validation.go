@@ -240,7 +240,14 @@ func validateMoveSelection(selection *core.MoveSelection, snapshot *ViewerSnapsh
 			return err
 		}
 	}
-	session, err := requireSessionRecord(snapshot, selection.SessionID)
+	return validateMoveSession(selection.SessionID, snapshot)
+}
+
+func validateMoveSession(sessionID string, snapshot *ViewerSnapshot) error {
+	if err := validatePublicID(sessionID); err != nil {
+		return err
+	}
+	session, err := requireSessionRecord(snapshot, sessionID)
 	if err != nil {
 		return err
 	}

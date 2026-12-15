@@ -126,7 +126,7 @@ func (args *nativeImportArgs) bind(cmd *cobra.Command) {
 	meta.flag(&args.allowDirtyLocal, "allow_dirty_local", "Proceed after acknowledging dirty detected Git roots", withLong("allow-dirty"), visibleAlias("allow-dirty-local"))
 	meta.flag(&args.allowOmittedNonGit, "allow_omitted_non_git", "Proceed after acknowledging edited non-Git or scratch directories will be omitted")
 	meta.option("reviewers", "Reviewer model and optional effort; final colon suffix is effort only for known efforts (minimal, low, medium, high, xhigh, max); trailing colon escapes it. Repeat up to three times", appendString(&args.reviewers),
-		withLong("reviewer"), withValueName("MODEL[:EFFORT]"), multiple())
+		withLong("reviewer"), withValueName("[HARNESS:]MODEL[:EFFORT]"), multiple())
 	meta.option("review", "Whether the imported session is reviewed before push (`push`) or not (`off`). Omitted follows `[review]`: review runs when reviewers are configured", storeOptional(&args.review), withValueName("off|push"))
 	args.workspace.bind(cmd)
 	meta.group("import-session-selection", true, false, "session", "latest")

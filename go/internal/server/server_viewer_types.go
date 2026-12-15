@@ -225,7 +225,25 @@ type ViewerSnapshot struct {
 // the JSON (serde `from = "Vec<ViewerSession>", into = "Vec<ViewerSession>"`),
 // shared rows in process. The rows are keyed by id.
 type ViewerSessions struct {
-	Rows core.SnapshotMap[string, ViewerSession]
+	Rows        core.SnapshotMap[string, ViewerSession]
+	indexedRows core.SnapshotMap[string, ViewerSession]
+	feedRows    core.SnapshotMap[string, struct{}]
+}
+
+// IndexBrowserFeed updates candidate membership for these exact rows.
+func (s *ViewerSessions) IndexBrowserFeed() {
+	candidate := func(row *ViewerSession) bool {
+		return row != nil && isDirectlyIncludedInBrowserFeed(row, nil, nil)
+	}
+	sameMembership := func(a, b *ViewerSession) bool { return candidate(a) == candidate(b) }
+	for id, row := range s.indexedRows.Changes(s.Rows, sameMembership) {
+		if candidate(row) {
+			s.feedRows.Insert(id, struct{}{})
+		} else {
+			s.feedRows.Remove(id)
+		}
+	}
+	s.indexedRows = s.Rows
 }
 
 // Get is the session with this id.
@@ -414,10 +432,12 @@ func ViewerSnapshotFromConfigRecords(
 		source := project.ProjectSource(config)
 		var subagentParentID, subagentTaskName *string
 		subagentOrchestrator := false
+		reviewerLaunch := false
 		if subagent := state.Subagents.GetShared(session.ID); subagent != nil {
 			parent, task := subagent.ParentSessionID, subagent.TaskName
 			subagentParentID, subagentTaskName = &parent, &task
 			subagentOrchestrator = subagent.Orchestrator
+			reviewerLaunch = subagent.Kind == core.SubagentKindReviewer
 		}
 		var subagentSessionIDs, reviewerSessionIDs []string
 		if own := children.GetShared(session.ID); own != nil {
@@ -494,6 +514,7 @@ func ViewerSnapshotFromConfigRecords(
 			resourceAllocation = &allocation
 		}
 		row := ViewerSession{
+			MoveExcludedHarnesses:     core.MoveProfileEligibility(session, checkout, config, reviewerLaunch).ExcludedHarnesses(),
 			Attention:                 core.SessionAttentionUnknown,
 			NotificationsIgnored:      session.NotificationsIgnored,
 			OracleChoice:              cloneSubagentChoice(session.OracleChoice),
@@ -816,11 +837,13 @@ type ViewerSession struct {
 	// reviewers. The rest are workers, so a client lists each kind from this
 	// one field.
 	ReviewerSessionIDs []string `json:"reviewer_session_ids,omitempty" serde:"default"`
-	HarnessKind        string   `json:"harness_kind"`
-	ProfileID          string   `json:"profile_id"`
-	BundleID           string   `json:"bundle_id"`
-	TargetID           string   `json:"target_id"`
-	State              string   `json:"state"`
+	// MoveExcludedHarnesses are harness IDs that cannot carry this session.
+	MoveExcludedHarnesses []string `json:"move_excluded_harnesses,omitempty" serde:"default"`
+	HarnessKind           string   `json:"harness_kind"`
+	ProfileID             string   `json:"profile_id"`
+	BundleID              string   `json:"bundle_id"`
+	TargetID              string   `json:"target_id"`
+	State                 string   `json:"state"`
 	// Active is `SessionState::is_active`: the one definition of an open
 	// session, which the terminal also uses for its reviewer count.
 	Active    bool   `json:"active" serde:"default"`
@@ -1442,7 +1465,7 @@ func cloneSubagentChoice(choice *core.SubagentChoice) *core.SubagentChoice {
 	if choice == nil {
 		return nil
 	}
-	copied := *choice
+	copied := choice.Clone()
 	return &copied
 }
 

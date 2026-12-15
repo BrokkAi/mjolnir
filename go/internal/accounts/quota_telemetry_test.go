@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -28,16 +29,16 @@ func TestCellCostObservationMatchesUnknownEffortAndAggregatesNoneEffort(t *testi
 		{schedulerText("high"), 6.0, 3},
 		{schedulerText("low"), 10.0, 5},
 	} {
-		snapshot.CellCosts[store.NewCellCostKey("orchestrator", "grok-4.7", c.effort)] = store.CellCostObservation{
+		snapshot.CellCosts[store.NewHarnessCellCostKey("orchestrator", core.HarnessKindGrok, "grok-4.7", c.effort)] = store.CellCostObservation{
 			TotalAPIUsd: c.totalAPIUsd,
 			SampleCount: c.sampleCount,
 		}
 	}
-	got := snapshot.CellCostObservation(" Supervisor ", " x-ai/grok-4.7 ", schedulerText(" HIGH "))
+	got := snapshot.CellCostObservation(" Supervisor ", core.HarnessKindGrok, " x-ai/grok-4.7 ", schedulerText(" HIGH "))
 	if want := (store.CellCostObservation{TotalAPIUsd: 8.0, SampleCount: 4}); got == nil || *got != want {
 		t.Fatalf("supervisor high = %+v", got)
 	}
-	got = snapshot.CellCostObservation("orchestrator", "grok-4.7", nil)
+	got = snapshot.CellCostObservation("orchestrator", core.HarnessKindGrok, "grok-4.7", nil)
 	if want := (store.CellCostObservation{TotalAPIUsd: 18.0, SampleCount: 9}); got == nil || *got != want {
 		t.Fatalf("orchestrator any effort = %+v", got)
 	}
@@ -1387,7 +1388,7 @@ func TestReserveReportsKeepTransientLastGoodAndAPIEmptyWindows(t *testing.T) {
 
 // Hard-won: ac0842d: a reviewer configured by display name or identity
 // resolved for planning but not for the draw's membership lookup.
-func TestReviewerAliasMembershipMatchesIdentityAndLaunchValues(t *testing.T) {
+func TestReviewerAliasMembershipUsesRequestedLegRatherThanCandidateAliases(t *testing.T) {
 	now := int64(1_700_000_000)
 	reset := now + 5*86_400
 	config := reserveTestConfig(t)
@@ -1424,14 +1425,17 @@ func TestReviewerAliasMembershipMatchesIdentityAndLaunchValues(t *testing.T) {
 		t.Fatal("agy pool")
 	}
 	both := NewProtectedGroupKey(claudePool, agyPool)
-	if membership, ok := plan.ReviewerLegMembership["Claude Opus 5.5"]; !ok || !membership.Equal(RoleReserveProtected(both)) {
+	if membership, ok := plan.ReviewerLegMembership[ReviewerLegKey{Model: "Claude Opus 5.5"}]; !ok || !membership.Equal(RoleReserveProtected(both)) {
 		t.Fatalf("leg = %+v (%v)", membership, ok)
 	}
 	snapshot := QuotaTelemetrySnapshot{WeeklyReserves: &plan}
-	for _, model := range []string{"opus", "claude-opus-5-5", "Claude Opus 5.5"} {
-		if got := snapshot.ResolveCallerMembership("reviewer", []string{model}, nil); !got.Equal(RoleReserveProtected(both)) {
-			t.Fatalf("%s = %+v", model, got)
+	for _, model := range []string{"opus", "claude-opus-5-5"} {
+		if got := snapshot.ResolveCallerMembership("reviewer", &core.SubagentChoice{Model: model}, nil); !got.Equal(RoleReserveFlexible) {
+			t.Fatalf("unrequested alias %s = %+v", model, got)
 		}
+	}
+	if got := snapshot.ResolveCallerMembership("reviewer", &core.SubagentChoice{Model: "Claude Opus 5.5"}, nil); !got.Equal(RoleReserveProtected(both)) {
+		t.Fatalf("requested leg = %+v", got)
 	}
 }
 
@@ -1741,5 +1745,249 @@ func TestAnUndatedWeeklyWindowStillEnforcesTheReserveAfterPendingBurn(t *testing
 	reservation.Commit(nil)
 	if counters := telemetry.Snapshot().PaidSpillCounters; counters.UnsafeSubFallback != 1 {
 		t.Fatalf("the incoming burn exceeds the unreserved surplus: %+v", counters)
+	}
+}
+
+func TestCellCostObservationNeverFallsBackAcrossHarnesses(t *testing.T) {
+	high := schedulerText("high")
+	snapshot := QuotaTelemetrySnapshot{CellCosts: map[store.CellCostKey]store.CellCostObservation{
+		store.NewHarnessCellCostKey("reviewer", core.HarnessKindClaude, "claude-opus-5-5", high):      {TotalAPIUsd: 1, SampleCount: 1},
+		store.NewHarnessCellCostKey("reviewer", core.HarnessKindAntigravity, "claude-opus-5-5", high): {TotalAPIUsd: 2, SampleCount: 1},
+	}}
+	for _, tc := range []struct {
+		harness core.HarnessKind
+		want    float64
+	}{{core.HarnessKindClaude, 1}, {core.HarnessKindAntigravity, 2}} {
+		got := snapshot.CellCostObservation("reviewer", tc.harness, "claude-opus-5-5", high)
+		if got == nil || got.TotalAPIUsd != tc.want || got.SampleCount != 1 {
+			t.Fatalf("%s observation = %+v", tc.harness, got)
+		}
+	}
+	if got := snapshot.CellCostObservation("reviewer", core.HarnessKindDsh, "claude-opus-5-5", high); got != nil {
+		t.Fatalf("cross-harness fallback = %+v", got)
+	}
+}
+
+func TestDurablePlacementMatchesPendingReservationAndCellCosts(t *testing.T) {
+	const now int64 = 1_700_000_000
+	const reset int64 = now + 7*86_400
+
+	claude := core.HarnessKindClaude
+	high := schedulerText("high")
+	subtle := schedulerText("subtle")
+
+	telemetryStore := NewQuotaTelemetryStore()
+	telemetryStore.ReplaceCellCosts(map[store.CellCostKey]store.CellCostObservation{
+		// Learned empirical cost under the resolved Claude identity, large
+		// enough to exhaust a 20% weekly window's headroom while a miss falls
+		// back to the subtle category mean and stays in tier 0.
+		store.NewHarnessCellCostKey("subtle", core.HarnessKindClaude, "claude-opus-5-5", high): {
+			TotalAPIUsd: 100_000.0,
+			SampleCount: 100,
+		},
+		// Decoy Antigravity cost to confirm harness isolation.
+		store.NewHarnessCellCostKey("subtle", core.HarnessKindAntigravity, "claude-opus-5-5", high): {
+			TotalAPIUsd: 1.0,
+			SampleCount: 100,
+		},
+	})
+
+	ranking := PowerRankingSnapshotBaseline()
+	straightforward := schedulerText("straightforward")
+	candidate := func() *ScheduledCandidate {
+		return scheduledSub(
+			"claude-1",
+			core.HarnessKindClaude,
+			"claude-opus-5-5",
+			high,
+			schedulerU32(200),
+			[]wiretypes.QuotaWindow{weekWindow(20, reset)},
+			nil,
+			false,
+		)
+	}
+	score := func() scoredPool[*ScheduledCandidate] {
+		t.Helper()
+		snap := telemetryStore.Snapshot()
+		scores := prepareScoredPools([]*ScheduledCandidate{candidate()}, &SchedulingContext{
+			Placement:    PlacementChild,
+			Category:     straightforward,
+			Telemetry:    &snap,
+			PowerRanking: ranking,
+			NowSeconds:   now,
+		})
+		return schedulerScore(t, scores, "claude-1")
+	}
+
+	baselineScore := score()
+	if baselineScore.tier != 0 || baselineScore.bindingFailure != nil {
+		t.Fatalf("baseline without placement should be safe tier 0: %+v", baselineScore)
+	}
+
+	// Draw and commit a pending reservation (carries resolved identity "claude-opus-5-5").
+	drawCandidates := []*ScheduledCandidate{candidate()}
+	reservation, err := DrawAndReserve(telemetryStore, &drawCandidates, PlacementChild, subtle, nil, ranking, now)
+	if err != nil || reservation == nil {
+		t.Fatalf("DrawAndReserve: %v %v", reservation, err)
+	}
+	reservation.Commit(schedulerText("sess-claude-opus"))
+	pendingScore := score()
+	if pendingScore.tier != 4 || pendingScore.bindingFailure == nil {
+		t.Fatalf("expected empirical subtle placement burn to exhaust headroom (tier 4): %+v", pendingScore)
+	}
+
+	// Replace the pending reservation with a durable SQLite row that carries
+	// the identity snapshotted when Claude Code selected "opus".
+	telemetryStore.ApplyStoreRefresh(map[WindowKey]WindowTelemetry{}, []store.RecentPlacementRow{{
+		SessionID:             "sess-claude-opus",
+		ProfileID:             "claude-1",
+		Category:              "subtle",
+		Harness:               &claude,
+		Model:                 schedulerText("claude-opus-5-5"),
+		Effort:                high,
+		CreatedAtEpochSeconds: now,
+	}}, now-3600)
+
+	placements := telemetryStore.Snapshot().RecentPlacements["claude-1"]
+	if len(placements) != 1 || placements[0].Model == nil || *placements[0].Model != "claude-opus-5-5" {
+		t.Fatalf("durable placements = %+v, want single canonical claude-opus-5-5", placements)
+	}
+	durableScore := score()
+	if durableScore.tier != pendingScore.tier || durableScore.bindingFailure == nil || durableScore.bindingFailure.marginPct != pendingScore.bindingFailure.marginPct {
+		t.Fatalf("score shifted when pending reservation became durable: pending=(tier=%d failure=%+v) durable=(tier=%d failure=%+v)",
+			pendingScore.tier, pendingScore.bindingFailure, durableScore.tier, durableScore.bindingFailure)
+	}
+
+}
+
+func TestSameCategoryPendingAndStoredIdentityHaveTheSameMargins(t *testing.T) {
+	const now int64 = 1_700_000_000
+	path := filepath.Join(t.TempDir(), "placement.sqlite")
+	record := store.TestSession("stored-identity", "project")
+	record.HarnessKind = core.HarnessKindClaude
+	record.LastProfile = "claude-1"
+	if err := store.SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	parent := store.TestSession("parent", "project")
+	if err := store.SaveSessionTo(path, &parent); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenConnection(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`UPDATE sessions SET state='stopped', last_profile='claude-1' WHERE session_id='stored-identity'`,
+		`UPDATE session_contexts SET created_at='2023-11-14T22:13:20Z', profile_id='claude-1' WHERE session_id='stored-identity'`,
+		`INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name,category) VALUES ('stored-identity','parent','task','subtle')`,
+		`INSERT INTO session_turn_selections(session_id,command_id,model,model_identity,effort,profile,harness_kind,category) VALUES ('stored-identity','turn','opus','claude-opus-5-5','high','claude-1','claude','subtle')`,
+		`INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,turn_start_position,body) VALUES ('stored-identity','turn',1,0,'{"command_id":"turn","completed_ordinal":1,"completed_at_ms":1700000000000,"outcome":{"kind":"completed","stop_reason":"EndTurn"},"usage":{"scope":"turn","total_tokens":1,"input_tokens":1,"output_tokens":0,"provider_details":{"cost":{"usd_ticks":10000000000,"usd":"1.0000000000","is_partial":false}}}}')`,
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.LoadRecentPlacementsSinceFrom(path, now-3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cells, err := store.LoadCellCostObservationsFrom(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := store.NewHarnessCellCostKey("subtle", core.HarnessKindClaude, "claude-opus-5-5", schedulerText("high"))
+	if cells[key].SampleCount != 1 {
+		t.Fatalf("SQLite cells = %+v", cells)
+	}
+	catalogs := core.ModelCatalogs{"claude-1": {{Value: "opus", Name: "Opus 5.6"}}}
+	if got := core.ModelID(catalogs["claude-1"], "opus"); got != "claude-opus-5-6" {
+		t.Fatalf("catalog = %s", got)
+	}
+	ranking := PowerRankingSnapshotBaseline()
+	candidates := func() []*ScheduledCandidate {
+		return []*ScheduledCandidate{
+			scheduledSub("claude-1", core.HarnessKindClaude, "claude-opus-5-5", schedulerText("high"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(1, now+7*86400)}, nil, false),
+			scheduledSub("codex-1", core.HarnessKindCodex, "gpt-6.2-sol", schedulerText("medium"), schedulerU32(200), []wiretypes.QuotaWindow{weekWindow(1, now+7*86400)}, nil, false),
+		}
+	}
+	choices := candidates()
+	firstBenchmark := schedulerValue(t, benchmarkTaskUsd(schedulerLookup(t, ranking, choices[0])))
+	secondBenchmark := schedulerValue(t, benchmarkTaskUsd(schedulerLookup(t, ranking, choices[1])))
+	if firstBenchmark == secondBenchmark {
+		t.Fatalf("candidate benchmarks are equal: %v", firstBenchmark)
+	}
+	for _, empirical := range []bool{false, true} {
+		t.Run(fmt.Sprint(empirical), func(t *testing.T) {
+			telemetry := NewQuotaTelemetryStore()
+			if empirical {
+				telemetry.ReplaceCellCosts(cells)
+			}
+			draw := candidates()[:1]
+			reservation, err := DrawAndReserve(telemetry, &draw, PlacementChild, schedulerText("subtle"), nil, ranking, now)
+			if err != nil || reservation == nil {
+				t.Fatalf("reservation: %v %v", reservation, err)
+			}
+			reservation.Commit(schedulerText("stored-identity"))
+			score := func() []scoredPool[*ScheduledCandidate] {
+				snapshot := telemetry.Snapshot()
+				return prepareScoredPools(candidates(), &SchedulingContext{Placement: PlacementChild, Category: schedulerText("subtle"), Telemetry: &snapshot, PowerRanking: ranking, NowSeconds: now})
+			}
+			pending := score()
+			if schedulerScore(t, pending, "claude-1").bindingFailure == nil {
+				t.Fatal("test did not exercise a binding margin")
+			}
+			telemetry.ApplyStoreRefresh(map[WindowKey]WindowTelemetry{}, rows, now-3600)
+			durable := score()
+			for _, id := range []string{"claude-1", "codex-1"} {
+				a, b := schedulerScore(t, pending, id), schedulerScore(t, durable, id)
+				if a.tier != b.tier || a.weight != b.weight || !reflect.DeepEqual(a.bindingFailure, b.bindingFailure) || !reflect.DeepEqual(a.estimatedCostUsd, b.estimatedCostUsd) {
+					t.Fatalf("%s pending=%+v durable=%+v", id, a, b)
+				}
+			}
+		})
+	}
+}
+
+func TestDrawAndReserveForSessionReviewerLegAndPinnedPrecedence(t *testing.T) {
+	now := int64(1_700_000_000)
+	pool := PoolIdentity{AccountKey: "acct:codex"}
+	group := NewProtectedGroupKey(pool)
+	h := core.HarnessKindCodex
+	protected := core.SubagentChoice{Harness: &h, Model: "gpt-6.1-terra"}
+	flexible := core.SubagentChoice{Model: "gpt-6.1-terra"}
+	for _, tc := range []struct {
+		name         string
+		choice       *core.SubagentChoice
+		pinned       RoleReserveMembership
+		hasPinned    bool
+		expectUnsafe uint64
+	}{
+		{"protected leg", &protected, RoleReserveProtected(group), false, 0},
+		{"pinned overrides protected leg", &protected, RoleReserveFlexible, true, 1},
+		{"pinned overrides flexible leg", &flexible, RoleReserveProtected(group), true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			telemetry := NewQuotaTelemetryStore()
+			plan := reservePlanForSharedPool([]string{"codex"}, pool, 100)
+			plan.ReviewerLegMembership = map[ReviewerLegKey]RoleReserveMembership{NewReviewerLegKey(&protected): RoleReserveProtected(group), NewReviewerLegKey(&flexible): RoleReserveFlexible}
+			if tc.hasPinned {
+				plan.PinnedSessionMembership = map[string]RoleReserveMembership{"child": tc.pinned}
+			}
+			installReservePlan(telemetry, plan)
+			reset := now + 86400
+			candidates := []*ScheduledCandidate{drawCandidate("codex", h, protected.Model, CandidateQuota{Kind: CandidateQuotaSubscription, MonthlyPriceUsd: schedulerU32(100), Windows: []wiretypes.QuotaWindow{subscriptionWeek(30, &reset)}, RefreshedAtEpochSeconds: uint64(now)})}
+			reservation, err := DrawAndReserveForSession(telemetry, &candidates, PlacementChild, schedulerText("reviewer"), nil, PowerRankingSnapshotBaseline(), now, "child", tc.choice)
+			if err != nil || reservation == nil {
+				t.Fatalf("reservation=%v err=%v", reservation, err)
+			}
+			reservation.Commit(nil)
+			if got := telemetry.Snapshot().PaidSpillCounters.UnsafeSubFallback; got != tc.expectUnsafe {
+				t.Fatalf("unsafe=%v want %v", got, tc.expectUnsafe)
+			}
+		})
 	}
 }

@@ -72,7 +72,7 @@ func TestQuotaRecoveryReadsFullOwnerReportsWithoutRequestingAnotherProbe(t *test
 		snapshot := core.DeepClone(*held)
 		reports.Unlock()
 		publications.SendReplace(snapshot)
-		result, err := prepare(t.Context(), state, "one", &blocked)
+		result, err := prepare(t.Context(), state, "one", &blocked, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -92,7 +92,7 @@ func TestQuotaRecoveryReadsFullOwnerReportsWithoutRequestingAnotherProbe(t *test
 	snapshot := core.DeepClone(*held)
 	reports.Unlock()
 	publications.SendReplace(snapshot)
-	result, err := prepare(t.Context(), state, "one", &blocked)
+	result, err := prepare(t.Context(), state, "one", &blocked, false)
 	if err != nil {
 		t.Fatal(err)
 	}

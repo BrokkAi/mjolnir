@@ -479,6 +479,7 @@ type CoalescedUpdateSender struct {
 	GuardianStage1     *async.OnceLock[GuardianStage1]
 	GuardianStats      *async.OnceLock[GuardianStatsRecorder]
 	SyncRepositories   *async.OnceLock[SyncRepositoryProvider]
+	KeepS3Sync         *async.OnceLock[KeepS3SyncProvider]
 	// PendingObservations holds a continuation check's newest raw cache
 	// input until publication.
 	PendingObservations *pendingObservations
@@ -788,7 +789,7 @@ func CoalescedUpdateChannel() (CoalescedUpdateSender, *SessionManagerUpdates) {
 	wake, wakes := async.NewMpsc[struct{}](updateWakeCapacity)
 	modelPolicies, _ := async.NewWatch(map[string]SessionModelPolicy{})
 	cpu, _ := async.NewWatch(SessionCpuTable{})
-	return CoalescedUpdateSender{
+	sender := CoalescedUpdateSender{
 		SessionGate:         core.NewRecoveryGate(),
 		CredentialWakes:     NewCredentialWakes(),
 		HarnessFailure:      &async.OnceLock[HarnessFailureHandler]{},
@@ -796,6 +797,7 @@ func CoalescedUpdateChannel() (CoalescedUpdateSender, *SessionManagerUpdates) {
 		GuardianStage1:      &async.OnceLock[GuardianStage1]{},
 		GuardianStats:       &async.OnceLock[GuardianStatsRecorder]{},
 		SyncRepositories:    &async.OnceLock[SyncRepositoryProvider]{},
+		KeepS3Sync:          &async.OnceLock[KeepS3SyncProvider]{},
 		PendingObservations: &pendingObservations{items: map[string]core.SharedSnapshot[core.RelayOperationalState]{}},
 		LastRawOptions:      &lastRawOptions{},
 		ModelPolicies:       modelPolicies,
@@ -803,7 +805,8 @@ func CoalescedUpdateChannel() (CoalescedUpdateSender, *SessionManagerUpdates) {
 		producers:           &producerRegistry{tokens: map[string]*producerIdentity{}},
 		Mailbox:             mailbox,
 		Wake:                wake,
-	}, &SessionManagerUpdates{
+	}
+	return sender, &SessionManagerUpdates{
 		Mailbox: mailbox,
 		Wake:    wakes,
 	}

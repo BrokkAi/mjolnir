@@ -138,6 +138,7 @@ type WindowTelemetry struct {
 
 type RecentPlacement struct {
 	Category              string
+	Harness               *core.HarnessKind
 	Model                 *string
 	Effort                *string
 	CreatedAtEpochSeconds int64
@@ -269,7 +270,7 @@ func (s *QuotaTelemetrySnapshot) weeklyReservePlan() *CrossRoleReservePlan {
 // configured model for split reviewer legs). Never derived from the
 // candidates that survived this draw: a cooled peer must not make a
 // flexible role look protected or a protected reviewer look flexible.
-func (s *QuotaTelemetrySnapshot) ResolveCallerMembership(category string, candidateModels []string, sessionID *string) RoleReserveMembership {
+func (s *QuotaTelemetrySnapshot) ResolveCallerMembership(category string, reviewerChoice *core.SubagentChoice, sessionID *string) RoleReserveMembership {
 	plan := s.weeklyReservePlan()
 	if sessionID != nil {
 		if membership, ok := plan.PinnedSessionMembership[*sessionID]; ok {
@@ -281,26 +282,21 @@ func (s *QuotaTelemetrySnapshot) ResolveCallerMembership(category string, candid
 		canonical = category
 	}
 	if canonical == "reviewer" {
-		legs := slices.Sorted(maps.Keys(plan.ReviewerLegMembership))
-		lookup := func(model string) (RoleReserveMembership, bool) {
-			if membership, ok := plan.ReviewerLegMembership[model]; ok {
-				return membership, true
-			}
-			wanted := core.NormalizeModel(model)
-			for _, leg := range legs {
-				if core.NormalizeModel(leg) == wanted {
-					return plan.ReviewerLegMembership[leg], true
-				}
-			}
-			return RoleReserveMembership{}, false
-		}
-		for _, model := range candidateModels {
-			if membership, ok := lookup(model); ok {
+		if reviewerChoice == nil {
+			if membership, ok := plan.RoleMembership["reviewer"]; ok {
 				return membership
 			}
+			return RoleReserveFlexible
 		}
-		if membership, ok := plan.RoleMembership["reviewer"]; ok {
+		requested := NewReviewerLegKey(reviewerChoice)
+		if membership, ok := plan.ReviewerLegMembership[requested]; ok {
 			return membership
+		}
+		wanted := core.NormalizeModel(requested.Model)
+		for _, leg := range slices.SortedFunc(maps.Keys(plan.ReviewerLegMembership), ReviewerLegKey.Compare) {
+			if leg.Harness == requested.Harness && leg.Effort == requested.Effort && leg.HasEffort == requested.HasEffort && core.NormalizeModel(leg.Model) == wanted {
+				return plan.ReviewerLegMembership[leg]
+			}
 		}
 		return RoleReserveFlexible
 	}
@@ -343,15 +339,16 @@ func (s *QuotaTelemetrySnapshot) CategoryStatsFor(category string) CategoryBurnS
 	return DefaultCategoryBurnStats(category)
 }
 
-// CellCostObservation sums the observed cells of a category and model. With
-// an effort it adds the cell with that effort to the cell with no recorded
-// effort; without one it adds every effort's cell.
-func (s *QuotaTelemetrySnapshot) CellCostObservation(category, model string, effort *string) *store.CellCostObservation {
+// CellCostObservation sums the observed cells of a category, harness, and
+// model. With an effort it adds the cell with that effort to the cell with no
+// recorded effort; without one it adds every effort's cell. It never falls
+// back to another harness's samples.
+func (s *QuotaTelemetrySnapshot) CellCostObservation(category string, harness core.HarnessKind, model string, effort *string) *store.CellCostObservation {
 	canonical, ok := store.CanonicalObservedCategory(category)
 	if !ok {
 		canonical = category
 	}
-	key := store.NewCellCostKey(canonical, core.UsagePricingNormalizeModel(strings.TrimSpace(model)), nil)
+	key := store.NewHarnessCellCostKey(canonical, harness, core.UsagePricingNormalizeModel(strings.TrimSpace(model)), nil)
 	var total store.CellCostObservation
 	add := func(observation store.CellCostObservation) {
 		total.TotalAPIUsd += observation.TotalAPIUsd
@@ -361,7 +358,7 @@ func (s *QuotaTelemetrySnapshot) CellCostObservation(category, model string, eff
 		if observation, ok := s.CellCosts[key]; ok {
 			add(observation)
 		}
-		key = store.NewCellCostKey(key.Category, key.Model, normalized)
+		key = store.NewHarnessCellCostKey(key.Category, key.Harness, key.Model, normalized)
 		if observation, ok := s.CellCosts[key]; ok {
 			add(observation)
 		}
@@ -369,7 +366,7 @@ func (s *QuotaTelemetrySnapshot) CellCostObservation(category, model string, eff
 		// Rust's BTreeMap range: every effort of the cell, in key order.
 		var cells []store.CellCostKey
 		for cell := range s.CellCosts {
-			if cell.Category == key.Category && cell.Model == key.Model {
+			if cell.Category == key.Category && cell.Harness == key.Harness && cell.Model == key.Model {
 				cells = append(cells, cell)
 			}
 		}
@@ -1354,7 +1351,7 @@ func reserveRoles(config *core.Config) []ReserveRoleInput {
 					effort = &trimmed
 				}
 			}
-			resolved = append(resolved, ReserveRoleChoice{Model: model, Effort: effort})
+			resolved = append(resolved, ReserveRoleChoice{Harness: core.CloneHarness(choice.Harness), Model: model, Effort: effort})
 		}
 		if len(resolved) > 0 {
 			roles = append(roles, ReserveRoleInput{Role: role, Choices: resolved})
@@ -1476,6 +1473,9 @@ func empiricalBudgetInputs(resolution *PhysicalPoolResolution, histories map[str
 		pricedUsd, pricedTurns, unpricedTurns := 0.0, 0.0, 0.0
 		for _, bucket := range demandBuckets {
 			if bucket.ProfileID == nil || !slices.Contains(pool.MemberProfiles, *bucket.ProfileID) {
+				continue
+			}
+			if bucket.Harness != nil && *bucket.Harness != pool.Harness {
 				continue
 			}
 			if pool.Identity.HasModelScope && (bucket.Model == nil || !core.ModelMatchesScope(*bucket.Model, pool.Identity.ModelScope)) {
@@ -1800,27 +1800,34 @@ func (s *QuotaTelemetryStore) ProjectionsMatching(stamps map[string]ProjectionSt
 // Go methods cannot take type parameters. A nil reservation means no
 // candidate survived.
 func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64) (*PlacementReservation, error) {
-	return drawAndReserveInner(s, candidates, placement, category, rankingAnchor, powerRanking, nowSeconds, nil)
+	return drawAndReserveInner(s, candidates, placement, category, rankingAnchor, powerRanking, nowSeconds, nil, nil)
+}
+
+// DrawAndReserveForReviewer reserves against the requested reviewer leg's
+// membership, even when cooling removed other candidates for that leg.
+func DrawAndReserveForReviewer[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, reviewerChoice *core.SubagentChoice) (*PlacementReservation, error) {
+	return drawAndReserveInner(s, candidates, placement, category, rankingAnchor, powerRanking, nowSeconds, nil, reviewerChoice)
 }
 
 // DrawAndReserveForSession draws and reserves for a known session, so a
 // pinned session's own synthetic reserve group applies to its quota Move.
-func DrawAndReserveForSession[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID string) (*PlacementReservation, error) {
-	return drawAndReserveInner(s, candidates, placement, category, rankingAnchor, powerRanking, nowSeconds, &sessionID)
+func DrawAndReserveForSession[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID string, reviewerChoice *core.SubagentChoice) (*PlacementReservation, error) {
+	return drawAndReserveInner(s, candidates, placement, category, rankingAnchor, powerRanking, nowSeconds, &sessionID, reviewerChoice)
 }
 
-func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID *string) (*PlacementReservation, error) {
+func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID *string, reviewerChoice *core.SubagentChoice) (*PlacementReservation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snapshot := s.inner.buildSnapshot()
 	ctx := SchedulingContext{
-		Placement:     placement,
-		Category:      category,
-		RankingAnchor: rankingAnchor,
-		Telemetry:     &snapshot,
-		PowerRanking:  powerRanking,
-		NowSeconds:    nowSeconds,
-		SessionID:     sessionID,
+		Placement:      placement,
+		Category:       category,
+		RankingAnchor:  rankingAnchor,
+		Telemetry:      &snapshot,
+		PowerRanking:   powerRanking,
+		NowSeconds:     nowSeconds,
+		ReviewerChoice: reviewerChoice,
+		SessionID:      sessionID,
 	}
 	decision, err := DrawScheduledCandidatesWithDecision(candidates, &ctx)
 	if err != nil {
@@ -1873,6 +1880,7 @@ func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candid
 		profileID: first.ProfileID,
 		placement: RecentPlacement{
 			Category:              catKey,
+			Harness:               core.CloneHarness(&first.Harness),
 			Model:                 cloneOptionalString(&first.Model),
 			Effort:                cloneOptionalString(first.Effort),
 			CreatedAtEpochSeconds: nowSeconds,
@@ -2321,7 +2329,12 @@ func (s *QuotaTelemetryStore) ApplyStoreRefresh(allWindows map[WindowKey]WindowT
 
 // publishStoreRefresh replaces the ratio ledgers only when ratioLedgers is
 // non-nil (Rust's Some).
-func (s *QuotaTelemetryStore) publishStoreRefresh(allWindows map[WindowKey]WindowTelemetry, rows []store.RecentPlacementRow, placementsSince int64, ratioLedgers map[[2]string]ratioLedger) {
+func (s *QuotaTelemetryStore) publishStoreRefresh(
+	allWindows map[WindowKey]WindowTelemetry,
+	rows []store.RecentPlacementRow,
+	placementsSince int64,
+	ratioLedgers map[[2]string]ratioLedger,
+) {
 	seen := map[committedPlacementKey]int64{}
 	durablePlacements := map[string][]RecentPlacement{}
 	for _, row := range rows {
@@ -2329,10 +2342,12 @@ func (s *QuotaTelemetryStore) publishStoreRefresh(allWindows map[WindowKey]Windo
 		if timestamp, ok := seen[key]; !ok || row.CreatedAtEpochSeconds > timestamp {
 			seen[key] = row.CreatedAtEpochSeconds
 		}
+		model := cloneOptionalString(row.Model)
 		durablePlacements[row.ProfileID] = append(durablePlacements[row.ProfileID], RecentPlacement{
 			Category:              row.Category,
-			Model:                 row.Model,
-			Effort:                row.Effort,
+			Harness:               core.CloneHarness(row.Harness),
+			Model:                 model,
+			Effort:                cloneOptionalString(row.Effort),
 			CreatedAtEpochSeconds: row.CreatedAtEpochSeconds,
 		})
 	}
@@ -2489,13 +2504,17 @@ func (s *QuotaTelemetryStore) LogCellCostEstimates(powerRanking *PowerRankingSna
 		if observation.SampleCount == 0 {
 			continue
 		}
-		// Stored cells have no harness. Find a benchmark through the normal
-		// lookup, including its fallback to untagged rows.
 		var bench *float64
-		for _, harness := range core.HarnessKindAll {
-			if lookup := powerRanking.Lookup(key.Model, key.EffortOption(), harness); lookup != nil {
-				if bench = benchmarkTaskUsd(lookup); bench != nil {
-					break
+		if key.Harness != "" {
+			if lookup := powerRanking.Lookup(key.Model, key.EffortOption(), key.Harness); lookup != nil {
+				bench = benchmarkTaskUsd(lookup)
+			}
+		} else {
+			for _, harness := range core.HarnessKindAll {
+				if lookup := powerRanking.Lookup(key.Model, key.EffortOption(), harness); lookup != nil {
+					if bench = benchmarkTaskUsd(lookup); bench != nil {
+						break
+					}
 				}
 			}
 		}
@@ -2518,6 +2537,7 @@ func (s *QuotaTelemetryStore) LogCellCostEstimates(powerRanking *PowerRankingSna
 			priorUsd := cellPriorUsd(cell.bench, priorScale, defaultUsd)
 			slog.Debug("local empirical cell cost",
 				"category", category,
+				"harness", cell.key.Harness,
 				"model", cell.key.Model,
 				"effort", telemetryDebugOption(cell.key.EffortOption()),
 				"n", cell.observation.SampleCount,

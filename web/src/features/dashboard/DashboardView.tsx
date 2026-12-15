@@ -10,6 +10,7 @@ import { selectedWorkspaceId } from '../../stores/selectors';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { t, tf, tn } from '../../l10n';
+import { LaunchFailureAlerts } from '../../components/LaunchFailureAlerts';
 import { SessionCard } from './SessionCard';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
@@ -61,14 +62,12 @@ function workspaceChain(
 export default function DashboardView({ workspaceId, subagentParentId, childKind }: DashboardViewProps) {
   const workspacesValue = useSessionStore(state => state.meta?.workspaces);
   const noticesValue = useSessionStore(state => state.meta?.notices);
-  const failuresValue = useSessionStore(state => state.meta?.launch_failures);
   const page = useViewerSessionsPage(subagentParentId ? { scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent' } : null, { enabled: Boolean(subagentParentId) });
   const children = useMemo(() => Object.fromEntries(page.rows.map(row => [row.id, row])), [page.rows]);
   const rows = useSessionStore(state => state.sessionsById);
   const navigate = useUiStore(state => state.navigate);
   const setSelectedWorkspaceId = useUiStore(state => state.setSelectedWorkspaceId);
   const [dismissedNotices, setDismissedNotices] = useState<ReadonlySet<number>>(() => new Set());
-  const [dismissedFailures, setDismissedFailures] = useState<ReadonlySet<string>>(() => new Set());
 
   const parent = useSessionStore(state => subagentParentId ? selectSessionRow(state, subagentParentId) : undefined);
   const reviewer = childKind === 'reviewer';
@@ -111,9 +110,6 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
   const parentPending = Boolean(subagentParentId && !parent && (detailLoading || (!detailError)));
   const parentFailed = Boolean(subagentParentId && !parent && !detailLoading && detailError);
   const notices = (noticesValue ?? []).filter(notice => !dismissedNotices.has(notice.id));
-  const launchFailures = (failuresValue ?? []).filter(
-    failure => !dismissedFailures.has(failure.id),
-  );
 
   // Subscribed to the chain's rows only: each entry is the held row, or the id where none is held.
   const chainEntries = useSessionStore(useShallow(state => subagentParentId
@@ -264,49 +260,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         </section>
       )}
 
-      {launchFailures.length > 0 && (
-        <section aria-label={t('Launch failures')} className="flex min-w-0 flex-col gap-2">
-          {launchFailures.map(failure => (
-            <div
-              key={failure.id}
-              role="alert"
-              className="flex min-w-0 items-start gap-2 rounded-xl border border-danger/50 bg-danger/10 p-3"
-            >
-              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
-              <div className="min-w-0 flex-1">
-                <p className="break-words text-[13px] font-semibold text-fg">
-                  {t('A session could not be started')}
-                </p>
-                <p className="mt-0.5 break-words text-[13px] text-fg">
-                  {failure.error ||
-                    t('Check the project and target, then retry. Details are in the daemon logs.')}
-                </p>
-              </div>
-              {failure.session_id && rows[failure.session_id] && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    navigate({ name: 'conversation', sessionId: failure.session_id! })
-                  }
-                  className="min-h-11 shrink-0 rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-fg"
-                >
-                  {t('Open')}
-                </button>
-              )}
-              <button
-                type="button"
-                aria-label={t('Dismiss launch failure')}
-                onClick={() =>
-                  setDismissedFailures(current => new Set([...current, failure.id]))
-                }
-                className="inline-flex size-11 shrink-0 items-center justify-center rounded text-muted hover:text-fg"
-              >
-                <X className="size-4" aria-hidden />
-              </button>
-            </div>
-          ))}
-        </section>
-      )}
+      <LaunchFailureAlerts rows={rows} />
 
       {parentFailed ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/50 bg-danger/10 p-3 text-sm text-danger">

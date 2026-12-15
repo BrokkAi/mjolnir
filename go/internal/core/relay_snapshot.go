@@ -1393,6 +1393,9 @@ func (s *RelayOperationalState) SafeToMove(harness HarnessKind, purpose MovePurp
 	if purpose == MovePurposeManual {
 		return s.SafeToReplace(harness)
 	}
+	if s.HarnessPreparationFailed() || (s.Steering != nil && s.Steering.HoldsQueue()) {
+		return false
+	}
 	facts := s.Facts()
 	return SafeToMove(&facts, harness, purpose)
 }
@@ -2101,6 +2104,8 @@ type RelaySnapshot struct {
 	TurnCompletion *TurnCompletion    `json:"turn_completion,omitempty"`
 	Continuation   ContinuationState  `json:"continuation"`
 	Steering       *SteeringOperation `json:"steering,omitempty"`
+	// Mail arriving during an operator interrupt waits for the next turn.
+	OperatorInterruptID string `json:"operator_interrupt_id,omitempty"`
 	// Receiver of each accepted legacy Cancel, retained until that command
 	// settles.
 	CancelSteerReceivers map[string]string      `json:"cancel_steer_receivers,omitempty"`

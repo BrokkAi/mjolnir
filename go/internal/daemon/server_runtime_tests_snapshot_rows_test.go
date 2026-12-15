@@ -109,6 +109,34 @@ func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T)
 	}
 }
 
+func TestMoveEligibilityRefreshesWhenCheckoutOwnerChanges(t *testing.T) {
+	controllerArg := controllerWithProfilesS2("codex")
+	controllerArg.Config.Bundles["project"] = core.ProjectBundle{Repositories: []core.ProjectRepository{{}, {}}}
+	first, second, child := phoneSession("first", 0), phoneSession("second", 0), phoneSession("child", 0)
+	path := "/checkout"
+	first.ProjectDirectory = &path
+	insertSessionFixture(&controllerArg, first, nil)
+	insertSessionFixture(&controllerArg, second, nil)
+	insertSessionFixture(&controllerArg, child, &first.ID)
+	runtimeArg := wiretypes.RuntimeProjection{Records: controllerArg.State.Sessions}
+	var publisher viewerPublication
+	before := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	if slices.Contains(before.Sessions.Rows.GetShared(child.ID).MoveExcludedHarnesses, core.HarnessKindMuse.ID()) {
+		t.Fatal("attached checkout unexpectedly excludes Muse")
+	}
+	controllerArg.State.EnvironmentOwners.Insert(child.ID, second.ID)
+	after := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	if !slices.Contains(after.Sessions.Rows.GetShared(child.ID).MoveExcludedHarnesses, core.HarnessKindMuse.ID()) {
+		t.Fatal("owner rebind did not refresh the child's Move eligibility")
+	}
+	second.ProjectDirectory = &path
+	controllerArg.State.Sessions.Insert(second.ID, second)
+	afterOwnerEdit := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	if slices.Contains(afterOwnerEdit.Sessions.Rows.GetShared(child.ID).MoveExcludedHarnesses, core.HarnessKindMuse.ID()) {
+		t.Fatal("owner checkout edit did not refresh the child's Move eligibility")
+	}
+}
+
 // requireSameViewerSessions is `assert_eq!` on two `ViewerSessions`.
 func requireSameViewerSessions(t *testing.T, want server.ViewerSessions, got server.ViewerSessions, label string) {
 	t.Helper()

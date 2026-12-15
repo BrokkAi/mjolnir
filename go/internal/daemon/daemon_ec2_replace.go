@@ -23,6 +23,7 @@ import (
 const ec2ReplacementUnreachableDebounce = 30 * time.Second
 
 type ec2ReplacementServiceConfig struct {
+	keepS3CleanupFunc                                        func(context.Context, string, *core.RecoveryGate, core.CommandExecutor) (bool, error)
 	recordsRoot, configPath                                  string
 	debounce                                                 time.Duration
 	imdsExecutorFactory                                      func(context.Context) core.CommandExecutor
@@ -116,6 +117,13 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 			}
 		}()
 	}
+	if r != nil && r.keepS3CleanupWake != nil {
+		if s.cfg.keepS3CleanupFunc == nil {
+			s.cfg.keepS3CleanupFunc = controller.PurgeRetiredSessionKeepS3
+		}
+		s.wg.Add(1)
+		go func() { defer s.wg.Done(); s.runKeepS3Cleanup() }()
+	}
 	return s
 }
 func (s *ec2ReplacementService) stop() {
@@ -127,8 +135,28 @@ func (s *ec2ReplacementService) stop() {
 }
 func (s *ec2ReplacementService) notifyTargetUnreachable(n string) { s.wakes.unreachable(n) }
 func (s *ec2ReplacementService) notifyTargetReconnected(n string) { s.wakes.reconnected(n) }
-func (s *ec2ReplacementService) notifySpotHint(n string)          { s.wakes.wake(n, true) }
-func (s *ec2ReplacementService) emitNotice(m string)              { s.cfg.notify(m) }
+func (s *ec2ReplacementService) notifySpotHint(n string) {
+	s.mu.Lock()
+	operations := make([]string, 0, len(s.imdsWatchers))
+	for key := range s.imdsWatchers {
+		if key.target == n {
+			operations = append(operations, key.operation)
+		}
+	}
+	s.mu.Unlock()
+	if len(operations) == 0 {
+		cfg := WithConfigOf(s.state, func(c *core.Config) core.Config { return *c })
+		for operation, target := range ec2ConfiguredOperations(cfg, s.cfg.recordsRoot) {
+			if target == n {
+				operations = append(operations, operation)
+			}
+		}
+	}
+	for _, operation := range operations {
+		s.wakeImdsReplacement(n, operation)
+	}
+}
+func (s *ec2ReplacementService) emitNotice(m string) { s.cfg.notify(m) }
 func (s *ec2ReplacementService) claimEIPDeps() ec2ClaimEIPDeps {
 	return ec2ClaimEIPDeps{recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
 }
@@ -286,6 +314,7 @@ func (s *ec2ReplacementService) logError(ctx context.Context, n string, err erro
 	}
 }
 func (s *ec2ReplacementService) startStartupRecovery() {
+	s.state.wakeKeepS3Cleanup()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -394,7 +423,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			return ctx.Err()
 		}
 		name, configuredHere := configured[rec.Operation]
-		if configuredHere && rec.State == controller.Ec2RecordStateActive && rec.Spot && rec.AutoReplace && !rec.DestroyRequested && !rec.InstanceTerminated && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") {
+		if configuredHere && ec2ImdsTargetConfig(cfg, name, filepath.Join(s.cfg.recordsRoot, rec.Operation, "id_ed25519")) && ec2ImdsRecordEligible(&rec) {
 			if _, replacing := replacingOldOps[rec.Operation]; !replacing {
 				s.ensureImdsWatcher(name, rec.Operation)
 			}
@@ -464,7 +493,7 @@ func (r *RuntimeState) NotifySessionUnreachable(id string) {
 		target := r.ec2ReplacementSessionTarget(id)
 		if target.name != "" {
 			if target.operation != "" && s.isInterruptionNoticed(target.operation) {
-				s.wakes.wake(target.name, true)
+				s.wakeImdsReplacement(target.name, target.operation)
 			} else {
 				s.notifyTargetUnreachable(target.name)
 			}

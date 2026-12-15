@@ -25,7 +25,7 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
 	}
-	for _, tc := range []string{"ready", "assessment-reconnect", "waiting-reconnect", "permission-reenabled", "failure", "identity", "input", "handoff", "owner-stopped", "complete"} {
+	for _, tc := range []string{"ready", "assessment-reconnect", "waiting-reconnect", "permission-reenabled", "recovery-off-child", "failure", "identity", "input", "handoff", "owner-stopped", "complete"} {
 		t.Run(tc, func(t *testing.T) {
 			home := t.TempDir()
 			profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
@@ -36,6 +36,12 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 			session.HarnessKind = core.HarnessKindClaude
 			records := core.NewStateState()
 			records.Sessions.Insert("one", session)
+			if tc == "recovery-off-child" {
+				relation := runtimeTestSubagent("one", "parent")
+				relation.Kind = core.SubagentKindOracle
+				relation.ProfileID = "claude"
+				records.Subagents.Insert("one", core.SubagentMetadataFrom(&relation))
+			}
 			state := testRuntimeStateWith(t, controller.Controller{Config: config, State: records})
 			identityFor := func(c *core.Config) string {
 				p := c.Profiles["claude"]
@@ -64,10 +70,13 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 				if permitted.Load() {
 					return claimAllowed
 				}
+				if tc == "recovery-off-child" {
+					return claimAnswerOnly
+				}
 				return claimBlocked
 			}
-			environment.quota = func(ctx context.Context, id string, view client.ManagedSessionView) (plan, error) {
-				p, err := prepare(ctx, state, id, &view)
+			environment.quota = func(ctx context.Context, id string, view client.ManagedSessionView, answerOnly bool) (plan, error) {
+				p, err := prepare(ctx, state, id, &view, answerOnly)
 				_, pending := p.(planPending)
 				prepared <- err == nil && pending
 				return p, err
@@ -164,6 +173,32 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 				continuationReceive(t, &updates)
 				noRequest()
 				noPrepared()
+				continuationFinish(t, remote, cancel, task)
+				return
+			}
+			if tc == "recovery-off-child" {
+				permitted.Store(false)
+				req, ok := continuationRequest(t, remote, 750*time.Millisecond)
+				if !ok {
+					t.Fatal("recovery-off fallback waited for a publication or failure backoff")
+				}
+				if nextPrepared() {
+					t.Fatal("answer-only preparation remained pending")
+				}
+				submit := continuationSubmit(t, req, "recovery-off fallback")
+				command, ok := submit.Command.(core.RelayCommandSetQuotaRecovery)
+				if !ok || command.Recovery == nil {
+					t.Fatalf("command = %#v", submit.Command)
+				}
+				kind := core.SubagentKindOracle
+				recovery := command.Recovery
+				if recovery.ResetAtMs != nil || recovery.RetryAtMs != nil ||
+					!strings.Contains(recovery.Notice, " Automatic quota recovery is off.") ||
+					!strings.HasSuffix(recovery.Notice, childQuotaFallbackAdvice(&kind)) {
+					t.Fatalf("recovery = %#v", recovery)
+				}
+				submit.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "end isolated recovery-off probe"}})
+				continuationReceive(t, &updates)
 				continuationFinish(t, remote, cancel, task)
 				return
 			}
