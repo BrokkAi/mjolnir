@@ -181,6 +181,7 @@ it('dismisses a card on its completion while leaving a concurrent failure visibl
   const dispatch = vi.fn().mockResolvedValue({ accepted: true });
   useUiStore.setState({ route: { name: 'priority' }, priorityTab: 'activity' });
   useSessionStore.setState({ auth: 'signed_in', meta: metadata(), sessionsById: { s: row }, decisionCards: [], dispatchAction: dispatch });
+  const stop = installActivitySinceViewed();
   const view = render(<NotificationsView />);
   try {
     const completion = view.container.querySelector('[data-priority-entry="completion:s:1"]')!;
@@ -191,8 +192,37 @@ it('dismisses a card on its completion while leaving a concurrent failure visibl
     await waitFor(() => expect(view.container.querySelector('[data-priority-entry="completion:s:1"]')).toBeNull());
     expect(screen.getByText('Worker failed')).toBeInTheDocument();
     expect(screen.getByText('Failed')).toBeInTheDocument();
+    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(['failure:s:1:failed:observed:0']);
   } finally {
     view.unmount();
+    stop();
+    useSessionStore.setState({ dispatchAction: previousDispatch });
+  }
+});
+
+
+it('keeps discarded events out of the shared queue when a newer card is dismissed', async () => {
+  const launches = Array.from({ length: 1000 }, (_, index) => ({
+    id: String(index).padStart(4, '0'), workspace_id: 'w', created_at_ms: 2,
+  }));
+  const row = liveRow('s', {
+    attention: 'important', notification_card: { badge: 'important', since_ms: 3, holder: null, form: null,
+      dismissal: { read_through: 1 },
+      entries: [{ completed_ordinal: 1, completed_at_ms: 3, kind: 'important', message: 'none' }] },
+  });
+  const previousDispatch = useSessionStore.getState().dispatchAction;
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata({ launch_failures: launches }),
+    sessionsById: { s: row }, decisionCards: [], dispatchAction: vi.fn().mockResolvedValue({ accepted: true }) });
+  const stop = installActivitySinceViewed();
+  try {
+    expect(getPriorityActivityEntries()).toHaveLength(1000);
+    expect(getPriorityActivityEntries().some(entry => entry.id === 'launch-failure:0000')).toBe(false);
+    await act(async () => useSessionStore.getState().dismissNotification(row));
+    expect(getPriorityActivityEntries()).toHaveLength(999);
+    expect(getPriorityActivityEntries().some(entry => entry.id === 'launch-failure:0000')).toBe(false);
+    expect(getPriorityActivityEntries().some(entry => entry.id === 'completion:s:1')).toBe(false);
+  } finally {
+    stop();
     useSessionStore.setState({ dispatchAction: previousDispatch });
   }
 });
