@@ -2231,12 +2231,20 @@ func TestEc2KeepS3CleanAdditionAvoidsPruneListings(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := f.fake.callCount()
+	f.fake.mu.Lock()
+	headBefore := f.fake.calls["HEAD "]
+	getBefore := f.fake.calls["GET "]
+	f.fake.mu.Unlock()
 	f.relay.data["b"] = []byte("b")
 	if err := f.sync(t); err != nil {
 		t.Fatal(err)
 	}
-	if delta := f.fake.callCount() - calls; delta != 1 {
-		t.Fatalf("clean addition made %d S3 calls, want only one PUT", delta)
+	f.fake.mu.Lock()
+	headAfter := f.fake.calls["HEAD "]
+	getAfter := f.fake.calls["GET "]
+	f.fake.mu.Unlock()
+	if delta := f.fake.callCount() - calls; delta != 2 || headAfter-headBefore != 1 || getAfter != getBefore {
+		t.Fatalf("clean addition made %d S3 calls (HEAD=%d, GET=%d), want one HEAD and one PUT with zero listings", delta, headAfter-headBefore, getAfter-getBefore)
 	}
 	saved, err := store.LoadSessionKeepS3(f.session.ID)
 	if err != nil || saved == nil || saved.Manifest.PrunePending {

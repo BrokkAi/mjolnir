@@ -24,7 +24,7 @@ To complete the user's request cleanly, this plan also tracks wiring `.mj/keep` 
 - [x] (2026-12-14 19:59Z) Milestone 4: Controller S3 sync/restore/delete orchestration (`controller/ec2_keep_s3.go`), `sessionruntime` provider hook (running after `ReleaseSync` under `ProjectMemorySyncGuard`), Resume pull-before-push gate, Suspend/Destroy/Move cleanup, and Spot IMDS watcher flush for all active Spot Podman hosts.
 - [x] (2026-12-14 19:59Z) Milestone 5: End-to-end fake-S3 integration tests covering push, multipart upload, deletion, concurrent mutation handling, Spot interruption flush, Resume pull-before-push onto fresh targets, Suspend/Destroy/Move cleanup, and Spot-loss preservation.
 - [x] (2026-12-14 18:47Z) Milestone 6: Wired `.mj/keep`, live-delta checkpoints, `--auto-replace`, and EC2 S3 keep into user docs (EN + 15 `es`/`fr`/`pt-br` mirrors), embedded agent assets (`session-state.md`, `SKILL.md`, `references/configuration.md`), and `AGENTS.md`.
-- [ ] Milestone 7: Polish fixes, full validation (`go-dev test`, `-race`, `gofmt`, Linux/Darwin/Windows `go-dev vet`, `sumcheck`, `golangci-lint`, `l10ncheck`, `go/scripts/build.sh`, docs checks), code review, and push to `origin/master`.
+- [x] (2026-12-15 02:02Z) Milestone 7: Polish fixes, full validation (`go-dev test`, `-race`, `gofmt`, Linux/Darwin/Windows `go-dev vet`, `sumcheck`, `golangci-lint`, `l10ncheck`, `go/scripts/build.sh`, docs checks), code review, and push to `origin/master`.
 
 ## Surprises & Discoveries
 
@@ -101,7 +101,12 @@ To complete the user's request cleanly, this plan also tracks wiring `.mj/keep` 
 
 ## Outcomes & Retrospective
 
-Pending implementation. Will be updated after Milestone 7 validation and review complete.
+Completed all seven milestones with zero new `go.mod` dependencies and zero new Go packages:
+- Pure-Go SigV4 S3 client/presigner (`go/internal/core/s3_sigv4.go`) with China endpoint (`cn-*`) and required `Content-MD5` support across bucket configuration and delete APIs.
+- EC2 `.mj/keep` S3 policy (`go/internal/core/ec2_keep_s3.go`), zero-I/O Settings UI (`keep_s3` 3-state choice + `keep_bucket`), `mj ec2 create --keep-s3/--keep-bucket`, Relay Protocol 120 (`keep_s3_scan` with `RootID` + `keep_s3_upload`), and store schema rev 203 (`session_keep_s3` + `ec2_keep_s3_bucket_setup`, floor 201).
+- Content-addressed blobs (`<prefix>blobs/<sha256>`), unified `pruneKeepS3Destination`, explicit `Retired` snapshots purged by a single drain-cancellable, `ProjectMemorySyncSlot.StartTurn()`-preemptible daemon background worker (`daemon_keep_s3_cleanup.go`), pull-before-push Resume gate (`hel worker restore-keep-s3 --spec -` with home-relative SSH path resolution and allowlisted credential-safe diagnostics), and IMDSv2 Spot watchers covering Podman and Nitro runtimes across machine-hosted target names.
+- Wired `.mj/keep` and EC2 S3 keep prominently into English docs, 15 localized `es`/`fr`/`pt-br` pages, embedded agent assets, and `AGENTS.md`.
+- Deferred follow-ups tracked in GitHub issues `#2149` (shared cross-OS case-insensitive keep path collisions) and `#2150` (adaptive slow-link batch sizing). Note: `docs/node_modules` was not installed in this clone, so `cd docs && npm run build` could not run locally (`node docs/scripts/sync-podman.mjs` verified cleanly).
 
 ## Context and Orientation
 
