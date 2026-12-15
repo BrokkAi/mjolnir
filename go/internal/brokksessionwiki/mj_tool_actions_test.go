@@ -57,6 +57,31 @@ func actionCount(t *testing.T, conn store.Queryer, sessionID string) int {
 	return count
 }
 
+func TestNativeActionIndexesRedactedCommandAndFailure(t *testing.T) {
+	t.Setenv(core.SessionIndexEnv, t.TempDir())
+	conn, err := Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	key := filepath.Join(t.TempDir(), "session.jsonl")
+	id := "call"
+	args := summaryJSON(t, `{"cmd":["tool","--password","first second","--verbose"]}`)
+	session := &Session{ID: "native", Tool: "codex", Path: key, Messages: []Message{
+		NewToolCallMessage(nil, ToolCall{ID: &id, Name: "shell", Args: args}),
+		NewToolResultMessage(nil, ToolResult{CallID: &id, Text: "failed TOKEN=private\ntrace", IsError: true}),
+	}}
+	FoldToolParts(session)
+	indexActionTestSession(t, conn, session, key, ToolOutputModeSummary)
+	var preview, snippet string
+	if err := conn.QueryRow("SELECT preview,error_snippet FROM mj_tool_actions WHERE session_id=?1", session.ID).Scan(&preview, &snippet); err != nil {
+		t.Fatal(err)
+	}
+	if preview != "tool --password [redacted:secret] --verbose" || snippet != "failed TOKEN=[redacted:secret]" {
+		t.Fatalf("indexed preview %q, snippet %q", preview, snippet)
+	}
+}
+
 func TestMjToolActionsSurviveStandaloneArchiveAndCacheRebuild(t *testing.T) {
 	t.Setenv(core.SessionIndexEnv, t.TempDir())
 	conn, err := Open()

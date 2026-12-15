@@ -549,6 +549,11 @@ mj new --workspace eval --bundle product --target builder \
   them with repeatable `--session` or `--parent` (the parent includes retained
   descendants). Filter with `--project`, `--tool`, `--command`, `--search`,
   `--failed`, `--exit-code`, `--min-duration-ms`, `--since`, and `--until`.
+  `--command` matches literal text anywhere in the retained command or target
+  preview, ignoring case. Previews keep up to 256 characters for Mjolnir
+  sessions and 120 for native imports. Longer scripts can have arguments
+  beyond that range. Use `mj history action <action-id> --input` to inspect
+  the original call while its details are available.
   `--summary` prints counts and per-tool totals; otherwise results are bounded
   and can be paged with `--cursor`. `mj history action <action-id>` drills into
   one result. Use `--input` and `--output` to request retained details and

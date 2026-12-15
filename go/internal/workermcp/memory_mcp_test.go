@@ -299,3 +299,24 @@ func TestV3HistoryToolsForwardArguments(t *testing.T) {
 		t.Fatalf("%+v", action)
 	}
 }
+
+func TestHistoryReadDefaultSliceAndLegacyPaging(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		arguments jsonvalue.Object
+		wantSlice bool
+	}{
+		{"default", jsonvalue.Object{{Key: "session_id", Value: "s"}}, true},
+		{"offset", jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "offset", Value: 3}}, true},
+		{"legacy start zero", jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "start", Value: 0}}, false},
+		{"legacy limit", jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "limit", Value: 5}}, false},
+		{"legacy tail", jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "tail", Value: true}}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			read := forwardedQuery(t, test.arguments, "read_session").(core.HistoryQueryReadSession)
+			if (read.SliceBegin != nil) != test.wantSlice || (read.SliceBegin != nil && *read.SliceBegin != 0) {
+				t.Fatalf("query %#v", read)
+			}
+		})
+	}
+}

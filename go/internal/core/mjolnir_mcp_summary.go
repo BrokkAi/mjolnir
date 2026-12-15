@@ -25,6 +25,23 @@ func IsProtectedMjolnirMCPServer(server string) bool {
 	return false
 }
 
+// ProtectedMjolnirMCPInput identifies a protected server from parsed raw input.
+// An absent or invalid tool name retains the server with an unknown tool.
+func ProtectedMjolnirMCPInput(input any) (MjolnirMCPTool, bool) {
+	serverValue, _ := mjolnirJSONMember(input, "server")
+	server, ok := serverValue.(string)
+	if !ok || !IsProtectedMjolnirMCPServer(server) {
+		return MjolnirMCPTool{}, false
+	}
+	server = strings.ReplaceAll(strings.TrimPrefix(server, "mcp__"), "_", "-")
+	nameValue, _ := mjolnirJSONMember(input, "tool")
+	name, _ := nameValue.(string)
+	if tool, ok := ParseMjolnirMCPTool(server + "." + name); ok {
+		return tool, true
+	}
+	return MjolnirMCPTool{Server: server, Tool: "unknown"}, true
+}
+
 // IsProtectedMjolnirMCPToolName recognizes protected servers independently of
 // whether the tool is known to this build's allowlist.
 func IsProtectedMjolnirMCPToolName(name string) bool {

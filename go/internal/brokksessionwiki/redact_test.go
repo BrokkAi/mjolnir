@@ -81,15 +81,11 @@ func TestRedactsMoreProviderTokens(t *testing.T) {
 		"AIzaSyA1234567890abcdefghijklmnopqrstuvw",
 		// split so GitHub push protection doesn't flag this fake test token
 		"sk_" + "live_0123456789abcdefghijklmnop",
-		"github_pat_11ABCDE0000abcdefghij_0123456789abcdefghijklmnopqrstuvwxyzABCD",
+		"github_pat_" + strings.Repeat("a", 48),
 	} {
-		s := "k=" + raw + " z"
-		out := Redact(s)
-		if strings.Contains(out, raw) {
-			t.Fatalf("redacted: %s", out)
-		}
-		if !strings.Contains(out, "[redacted:") || !strings.Contains(out, "k=") || !strings.Contains(out, "z") {
-			t.Fatal(out)
+		// The token alone must trigger redaction without an assignment or header.
+		if out := Redact(raw); strings.Contains(out, raw) || !strings.HasPrefix(out, "[redacted:") {
+			t.Fatalf("provider token escaped redaction: %s", out)
 		}
 	}
 }

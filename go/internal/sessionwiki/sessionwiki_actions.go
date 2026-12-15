@@ -648,13 +648,14 @@ func historyActionFromTool(source, owner, session, child, stable string, created
 	_ = json.Unmarshal(call.RawInput, &raw)
 	server, _ := raw["server"].(string)
 	tool, _ := raw["tool"].(string)
+	protectedTool, protectedInput := core.ProtectedMjolnirMCPInput(raw)
 	switch {
 	case core.IsProtectedMjolnirMCPToolName(call.Title):
 		a.tool = historyProtectedToolName(call.Title)
 	case call.Name != nil && core.IsProtectedMjolnirMCPToolName(*call.Name):
 		a.tool = historyProtectedToolName(*call.Name)
-	case core.IsProtectedMjolnirMCPServer(server):
-		a.tool = server + "." + tool
+	case protectedInput:
+		a.tool = protectedTool.Server + "." + protectedTool.Tool
 	case call.Name != nil && *call.Name != "":
 		a.tool = *call.Name
 	case server != "" && tool != "":
@@ -667,7 +668,7 @@ func historyActionFromTool(source, owner, session, child, stable string, created
 	if call.Kind != nil {
 		a.toolKind = string(*call.Kind)
 	}
-	protected := core.IsProtectedMjolnirMCPToolName(a.tool) || core.IsProtectedMjolnirMCPServer(server)
+	protected := core.IsProtectedMjolnirMCPToolName(a.tool) || protectedInput
 	if body.Presentation != nil {
 		p := body.Presentation
 		a.durationMs = p.DurationMs
@@ -1121,17 +1122,11 @@ func isProtectedAction(toolName string, call *acp.ToolCall) (core.MjolnirMCPTool
 		if call.Name != nil {
 			check(*call.Name)
 		}
-		var raw map[string]json.RawMessage
-		if json.Unmarshal(call.RawInput, &raw) == nil {
-			var server, name string
-			_ = json.Unmarshal(raw["server"], &server)
-			_ = json.Unmarshal(raw["tool"], &name)
-			if core.IsProtectedMjolnirMCPServer(server) {
+		if raw, err := jsonvalue.Parse(call.RawInput); err == nil {
+			if tool, ok := core.ProtectedMjolnirMCPInput(raw); ok {
 				protected = true
-				server = strings.ReplaceAll(strings.TrimPrefix(server, "mcp__"), "_", "-")
-				if parsed, ok := core.ParseMjolnirMCPTool(server + "." + name); ok {
-					found = parsed
-					known = true
+				if !known {
+					found, known = tool, true
 				}
 			}
 		}

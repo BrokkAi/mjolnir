@@ -111,6 +111,7 @@ type HistoryQueryReadSession struct {
 	SliceEnd        *int64  `json:"slice_end,omitempty" serde:"default"`
 	Aggregate       bool    `json:"aggregate,omitempty" serde:"default"`
 	limitExplicit   bool
+	legacyPaging    bool
 }
 
 type HistoryQueryQueryActions struct {
@@ -243,6 +244,11 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 			var members map[string]json.RawMessage
 			err = json.Unmarshal(outer.Arguments, &members)
 			_, v.limitExplicit = members["limit"]
+			for _, key := range []string{"start", "tail", "before", "limit"} {
+				if _, present := members[key]; present {
+					v.legacyPaging = true
+				}
+			}
 		}
 		return HistoryQueryReadSession(v), err
 	}
@@ -500,6 +506,18 @@ func (q HistoryQueryQueryActions) Validate() error {
 		return errors.New("limit must be 1–100")
 	}
 	return historyValidateBounds(q.Since, q.Until)
+}
+
+// DefaultHistoryReadSlice selects slice paging for modern read requests that
+// omit bounds, while preserving explicit legacy paging arguments.
+func DefaultHistoryReadSlice(query HistoryQuery) HistoryQuery {
+	read, ok := query.(HistoryQueryReadSession)
+	if !ok || read.SliceBegin != nil || read.SliceEnd != nil || read.legacyPaging {
+		return query
+	}
+	begin := int64(0)
+	read.SliceBegin = &begin
+	return read
 }
 
 func (q HistoryQueryReadSession) Validate() error {

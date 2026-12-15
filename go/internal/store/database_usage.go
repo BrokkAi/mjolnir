@@ -581,10 +581,6 @@ func attribute(usage *core.TokenUsage, selected core.UsageSelection, groups *usa
 	return nil
 }
 
-func attributedTurnCostTicks(usage *core.TokenUsage, selected core.UsageSelection) (*uint64, error) {
-	return attributedTurnCostTicksWithModel(usage, selected, nil, "turn cost overflow")
-}
-
 func attributedTurnCostTicksWithModel(usage *core.TokenUsage, selected core.UsageSelection, resolveModel func(*string) *string, overflowMsg string) (*uint64, error) {
 	var attributed usageGroups
 	if err := attribute(usage, selected, &attributed); err != nil {

@@ -127,3 +127,28 @@ func TestHistorySearchBodyLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryReadModernAndLegacyPaging(t *testing.T) {
+	backend := &FakeBackend{}
+	app, _ := apiApp(t, backend, nil)
+	for _, test := range []struct {
+		body      string
+		wantSlice bool
+	}{
+		{`{"session_id":"s"}`, true},
+		{`{"session_id":"s","offset":3}`, true},
+		{`{"session_id":"s","start":0}`, false},
+		{`{"session_id":"s","before":4}`, false},
+		{`{"session_id":"s","limit":5}`, false},
+	} {
+		response := postJSON(app, "/api/v1/history/read", jsonAPIHeaders, test.body)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", test.body, response.Code, response.Body.String())
+		}
+		queries := backend.historyQueries.All()
+		read := queries[len(queries)-1].(core.HistoryQueryReadSession)
+		if (read.SliceBegin != nil) != test.wantSlice || (read.SliceBegin != nil && *read.SliceBegin != 0) {
+			t.Fatalf("%s: %#v", test.body, read)
+		}
+	}
+}

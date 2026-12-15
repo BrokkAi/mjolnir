@@ -182,8 +182,6 @@ func TestHistoryReadContinuationFlags(t *testing.T) {
 		response historyReadResponse
 		want     string
 	}{
-		{"page boundary with filtered indexes", historyReadResponse{Messages: []historyMessage{{I: 4}, {I: 9}}, Next: map[string]int64{"start": 12, "offset": 0}}, "--begin 2 --role assistant --max-chars 100 --max-message-chars 25"},
-		{"page partial message", historyReadResponse{Messages: []historyMessage{{I: 4}, {I: 9}}, Next: map[string]int64{"start": 9, "offset": 17}}, "--begin 1 --offset 17 --role assistant --max-chars 100 --max-message-chars 25"},
 		{"slice continuation", historyReadResponse{Next: map[string]int64{"slice_begin": 3, "slice_end": 8, "offset": 12}}, "--begin 3 --end 8 --offset 12 --role assistant --max-chars 100 --max-message-chars 25"},
 		{"earlier slice", historyReadResponse{Earlier: map[string]int64{"slice_begin": 0, "slice_end": 3}}, "--begin 0 --end 3 --role assistant --max-chars 100 --max-message-chars 25"},
 	} {
@@ -210,5 +208,17 @@ func TestHistorySearchFTSEnvelopeRendersHits(t *testing.T) {
 	output := captureStdout(t, func() error { return historyExecute(context.Background(), api, historyCommandSearch{query: "needle"}) })
 	if !strings.Contains(output, "needle found") || !strings.Contains(output, "Found session") {
 		t.Fatalf("output: %s", output)
+	}
+}
+
+func TestHistoryReadDefaultsToSlice(t *testing.T) {
+	query := (historyCommandRead{sessionID: "s"}).request()
+	if query.SliceBegin == nil || *query.SliceBegin != 0 || query.SliceEnd != nil {
+		t.Fatalf("default query %#v", query)
+	}
+	end := int64(-1)
+	query = (historyCommandRead{sessionID: "s", end: &end}).request()
+	if query.SliceBegin != nil || query.SliceEnd == nil || *query.SliceEnd != -1 {
+		t.Fatalf("end-only query %#v", query)
 	}
 }

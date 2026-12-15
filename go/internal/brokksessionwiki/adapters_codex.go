@@ -1525,14 +1525,9 @@ func codexUnwrapOutputValueDetails(output any) codexOutputDetails {
 	return codexOutputDetails{}
 }
 
-// codexUnwrapOutput unwraps Codex's JSON-encoded command result while
+// codexUnwrapOutputDetails unwraps Codex's JSON-encoded command result while
 // preserving ordinary text. Both current top-level exit_code and the older
 // metadata.exit_code shape are used to mark failed calls.
-func codexUnwrapOutput(text string) (string, bool) {
-	details := codexUnwrapOutputDetails(text)
-	return details.text, details.isError
-}
-
 func codexUnwrapOutputDetails(text string) codexOutputDetails {
 	parsed, ok := jsParse(text)
 	object, isObject := parsed.(jsonvalue.Object)

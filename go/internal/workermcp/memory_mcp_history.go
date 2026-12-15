@@ -77,6 +77,7 @@ func (c *historyClient) call(params any) (any, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	query = core.DefaultHistoryReadSlice(query)
 	if err := query.Validate(); err != nil {
 		return nil, false, err
 	}
@@ -341,7 +342,7 @@ func historyToolDefinitions() []any {
 			{Key: "include_subagents", Value: jsonvalue.Object{{Key: "type", Value: "boolean"}}},
 			{Key: "project", Value: str("Project path.")},
 			{Key: "tool", Value: str("Tool name filter.")},
-			{Key: "command", Value: str("Command filter.")},
+			{Key: "command", Value: str("Case-insensitive literal text anywhere in the retained command or target preview (up to 256 characters, sometimes shorter).")},
 			{Key: "search", Value: str("Search action metadata.")},
 			{Key: "failed_only", Value: jsonvalue.Object{{Key: "type", Value: "boolean"}}},
 			{Key: "exit_code", Value: integer()},

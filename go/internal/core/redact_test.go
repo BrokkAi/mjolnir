@@ -2,7 +2,12 @@
 
 package core
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+)
 
 func TestRedactionRemovesTokenRunsAndKeepsOrdinaryText(t *testing.T) {
 	got := RedactDiagnosticSecrets("Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl, key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX")
@@ -68,5 +73,52 @@ func TestRedactQuotedCredentialValues(t *testing.T) {
 		if got != "[redacted:secret]" {
 			t.Errorf("parsed value %q => %q", value, got)
 		}
+	}
+}
+
+func TestRedactEmbeddedCredentialArrays(t *testing.T) {
+	input := `prefix {"password": ["first secret", ["second\/secret", "$ENV"], {"message":"ordinary", "token":"other secret"}], "message": "keep"} suffix`
+	want := `prefix {"password": ["[redacted:secret]",["[redacted:secret]","$ENV"],{"message":"ordinary","token":"[redacted:secret]"}], "message": "keep"} suffix`
+	if got := RedactSecrets(input); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	pure := `{"token":["abc(def)","abc\"def"]}`
+	if got, want := RedactSecrets(pure), `{"token":["[redacted:secret]","[redacted:secret]"]}`; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestRedactCommandArgs(t *testing.T) {
+	input := []string{"tool", "--password", "secret with spaces", "--token=abc def", "API_KEY=abc def", "-u", "user:pass with spaces", "--user=user:pass word", "--token", "$ENV", "ordinary"}
+	original := append([]string(nil), input...)
+	want := []string{"tool", "--password", "[redacted:secret]", "--token=[redacted:secret]", "API_KEY=[redacted:secret]", "-u", "user:[redacted:credential]", "--user=user:[redacted:credential]", "--token", "$ENV", "ordinary"}
+	if got := RedactCommandArgs(input); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+	if !reflect.DeepEqual(input, original) {
+		t.Fatalf("input mutated: %#v", input)
+	}
+}
+
+func TestRedactCommandArraysInJSON(t *testing.T) {
+	args := []any{"tool", "--password", "first second"}
+	want := []any{"tool", "--password", "[redacted:secret]"}
+	for _, key := range []string{"cmd", "command", "argv"} {
+		got := RedactJSONValue(map[string]any{key: args}).(map[string]any)[key]
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("map %s: %#v", key, got)
+		}
+		object := RedactJSONValue(jsonvalue.Object{{Key: key, Value: args}}).(jsonvalue.Object)
+		if !reflect.DeepEqual(object[0].Value, want) {
+			t.Errorf("object %s: %#v", key, object[0].Value)
+		}
+		input := `stdout {"` + key + `":["tool","--password","first second"]}`
+		expected := `stdout {"` + key + `":["tool","--password","[redacted:secret]"]}`
+		if got := RedactSecrets(input); got != expected {
+			t.Errorf("text %s: %q", key, got)
+		}
+	}
+	if !reflect.DeepEqual(args, []any{"tool", "--password", "first second"}) {
+		t.Fatalf("input mutated: %#v", args)
 	}
 }

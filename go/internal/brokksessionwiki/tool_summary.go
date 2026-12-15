@@ -245,19 +245,26 @@ func RenderSummary(summary *ToolSummary) string {
 	if !*summary.IsError {
 		return fmt.Sprintf("%s ⇒ ok · %s", head, count)
 	}
-	first := ""
-	switch {
-	case summary.ErrorSnippet != nil:
-		first = core.RedactSecrets(*summary.ErrorSnippet)
-	case summary.Output != nil:
-		if snippet, ok := transcript.ToolErrorSnippet(*summary.Output); ok {
-			first = snippet
-		}
-	}
+	first := summary.failureSnippet()
 	if first == "" {
 		return fmt.Sprintf("%s ⇒ error · %s", head, count)
 	}
 	return fmt.Sprintf("%s ⇒ error · %s — %s", head, count, first)
+}
+
+// Native imports retain the output, while compacted calls carry just the snippet.
+func (summary *ToolSummary) failureSnippet() string {
+	if summary.IsError == nil || !*summary.IsError {
+		return ""
+	}
+	if summary.ErrorSnippet != nil {
+		return core.RedactSecrets(*summary.ErrorSnippet)
+	}
+	if summary.Output != nil {
+		snippet, _ := transcript.ToolErrorSnippet(*summary.Output)
+		return snippet
+	}
+	return ""
 }
 
 // renderArgFallback preserves searchable prose in compact transcript summaries.
@@ -322,10 +329,11 @@ func primaryArg(name string, args any) string {
 	for _, key := range keys {
 		if value, ok := object.Get(key); ok {
 			sep := ", "
-			if shell && (key == "command" || key == "cmd") {
+			command := key == "command" || key == "cmd"
+			if shell && command {
 				sep = " "
 			}
-			if text, ok := valueTextWithSep(value, sep); ok {
+			if text, ok := valueTextWithSep(value, sep, command); ok {
 				return oneLine(core.RedactSecrets(text), primaryArgMax)
 			}
 		}
@@ -344,10 +352,10 @@ func toolNameAsciiLower(text string) string {
 }
 
 func valueText(value any) (string, bool) {
-	return valueTextWithSep(value, ", ")
+	return valueTextWithSep(value, ", ", false)
 }
 
-func valueTextWithSep(value any, separator string) (string, bool) {
+func valueTextWithSep(value any, separator string, command bool) (string, bool) {
 	if text, ok := value.(string); ok {
 		if strings.TrimSpace(text) == "" {
 			return "", false
@@ -365,6 +373,9 @@ func valueTextWithSep(value any, separator string) (string, bool) {
 			return "", false
 		}
 		parts[i] = text
+	}
+	if command {
+		parts = core.RedactCommandArgs(parts)
 	}
 	joined := strings.Join(parts, separator)
 	if strings.TrimSpace(joined) == "" {

@@ -325,6 +325,17 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 		if !ok {
 			return
 		}
+		// Keep the protected server identity when it was supplied only in rawInput.
+		input, _ := object.Get("rawInput")
+		title, _ := object.Get("title")
+		name, _ := object.Get("name")
+		titleText, _ := title.(string)
+		nameText, _ := name.(string)
+		if !core.IsProtectedMjolnirMCPToolName(titleText) && !core.IsProtectedMjolnirMCPToolName(nameText) {
+			if protected, ok := core.ProtectedMjolnirMCPInput(input); ok {
+				object.Set("name", protected.Server+"."+protected.Tool)
+			}
+		}
 		// serde_json's Map::remove under preserve_order is swap_remove.
 		for _, field := range []string{"rawInput", "rawOutput", "_meta"} {
 			object.SwapDelete(field)
@@ -714,21 +725,7 @@ func protectedMjolnirToolForCall(call *acp.ToolCall, rawInput any) (core.Mjolnir
 		tool, _, _ := core.ParseMjolnirMCPToolTitle(candidate)
 		return tool, true
 	}
-	if object, ok := rawInput.(jsonvalue.Object); ok {
-		server, hasServer := object.Get("server")
-		toolName, _ := object.Get("tool")
-		serverText, serverOK := server.(string)
-		toolText, _ := toolName.(string)
-		if hasServer && serverOK && core.IsProtectedMjolnirMCPServer(serverText) {
-			serverText = strings.ReplaceAll(strings.TrimPrefix(serverText, "mcp__"), "_", "-")
-			tool, _ := core.ParseMjolnirMCPTool(serverText + "." + toolText)
-			if tool.Server == "" {
-				tool = core.MjolnirMCPTool{Server: serverText, Tool: toolText}
-			}
-			return tool, true
-		}
-	}
-	return core.MjolnirMCPTool{}, false
+	return core.ProtectedMjolnirMCPInput(rawInput)
 }
 
 // ToolCommandPreview keeps one redacted line of command or target
@@ -760,7 +757,8 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 			case toolSummarySourceShell:
 				preview = source.script
 			case toolSummarySourceArgv:
-				preview = strings.Join(append([]string{source.executable}, source.arguments...), " ")
+				argv := append([]string{source.executable}, source.arguments...)
+				preview = strings.Join(core.RedactCommandArgs(argv), " ")
 			}
 			break
 		}

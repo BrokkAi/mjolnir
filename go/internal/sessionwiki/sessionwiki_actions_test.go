@@ -663,3 +663,29 @@ func TestHistoryActionValueRedactsAndWithholdsProtectedDetails(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactedRawServerIdentityWithholdsActionDetail(t *testing.T) {
+	f := newActionDetailFixture(t)
+	raw := json.RawMessage(`{"toolCallId":"one","title":"web_fetch","status":"failed","rawInput":{"server":"mcp__mj_util","tool":"web_fetch","url":"PRIVATE INPUT"},"content":[{"type":"content","content":{"type":"text","text":"PRIVATE ERROR"}}]}`)
+	original := core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(raw)}
+	var compact core.TranscriptBody = original
+	if !transcript.CompactToolCallForRetention(&compact) {
+		t.Fatal("compaction changed nothing")
+	}
+	a, err := historyActionFromTool("managed_subagent", f.root, "child", "", "tool:one", 1, compact.(core.TranscriptBodyTool))
+	if err != nil || a.errorSnippet != nil {
+		t.Fatalf("compacted action = %+v, %v", a, err)
+	}
+	historyExec(t, f.wiki, `UPDATE mj_tool_actions SET tool_name=?1, preview='', error_snippet=NULL WHERE session_id='owned' AND stable_id='tool:one'`, a.tool)
+	result, err := f.run(t, historyActionID{Kind: "m", Session: f.root, ID: "tool:one"}, core.HistoryQueryQueryActions{IncludeInput: true, IncludeOutput: true}, detailLoader(original))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := jsonvalue.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "PRIVATE") || !strings.Contains(string(encoded), "protected_mjolnir_mcp") {
+		t.Fatalf("detail leaked: %s", encoded)
+	}
+}

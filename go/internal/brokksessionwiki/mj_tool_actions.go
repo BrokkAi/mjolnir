@@ -86,13 +86,13 @@ func syncMjToolActions(tx store.Queryer, session *Session, key string, mtime, si
 		if toolName == "" {
 			toolName = summary.Name
 		}
-		preview := oneLine(core.SanitizeTerminalText(core.RedactSecrets(summary.CommandPreview)), 256)
-		if core.IsProtectedMjolnirMCPToolName(toolName) {
-			preview = ""
-		}
+		var preview string
 		var snippet any
-		if summary.ErrorSnippet != nil && !core.IsProtectedMjolnirMCPToolName(toolName) {
-			snippet = core.SanitizeTerminalText(core.RedactSecrets(*summary.ErrorSnippet))
+		if !core.IsProtectedMjolnirMCPToolName(toolName) {
+			preview = oneLine(core.SanitizeTerminalText(core.RedactSecrets(summary.CommandPreview)), 256)
+			if first := summary.failureSnippet(); first != "" {
+				snippet = core.SanitizeTerminalText(first)
+			}
 		}
 		if _, err := insert.Exec(
 			session.ID, int64(session.KeptMessages+index), summary.StableID, toolName, summary.ToolKind, preview,

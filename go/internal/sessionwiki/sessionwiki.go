@@ -756,15 +756,19 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	// rows in the retained context. A missing detail (a legacy trimmed
 	// row) is normal and indexes title-only.
 	var mjTool core.MjolnirMCPTool
-	isMj := false
 	isProtected := false
-	if title != nil {
-		if parsedTool, _, ok := core.ParseMjolnirMCPToolTitle(*title); ok && core.IsProtectedMjolnirMCPServer(parsedTool.Server) {
-			mjTool, isProtected = parsedTool, true
-			isMj = parsedTool.Server == core.SubagentMCPServer || parsedTool.Server == core.ReviewMCPServer
+	for _, candidate := range []any{member("title"), member("name")} {
+		if text, ok := candidate.(string); ok && core.IsProtectedMjolnirMCPToolName(text) {
+			isProtected = true
+			mjTool, _, _ = core.ParseMjolnirMCPToolTitle(text)
+			break
 		}
 	}
 	rawInput := member("rawInput")
+	if !isProtected {
+		mjTool, isProtected = core.ProtectedMjolnirMCPInput(rawInput)
+	}
+	isMj := isProtected && (mjTool.Server == core.SubagentMCPServer || mjTool.Server == core.ReviewMCPServer)
 	// Only a tool whose summary shows input fields needs its spill: a
 	// handback, ask_oracle or propose_decision line shows none.
 	needsDetail := isMj && presentation != nil && presentation.DetailTrimmed && rawInput == nil &&
@@ -783,6 +787,13 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	hasActionName := false
 	if isProtected {
 		actionToolName = mjTool.Server + "." + mjTool.Tool
+		if mjTool.Server == "" {
+			if protectedTitle, ok := member("title").(string); ok && core.IsProtectedMjolnirMCPToolName(protectedTitle) {
+				actionToolName = historyProtectedToolName(protectedTitle)
+			} else if protectedName, ok := member("name").(string); ok {
+				actionToolName = historyProtectedToolName(protectedName)
+			}
+		}
 	} else if acpName, ok := member("name").(string); ok {
 		if acpName = transcript.OneLine(core.SanitizeTerminalText(acpName), 120); acpName != "" {
 			actionToolName = acpName

@@ -1581,6 +1581,8 @@ The history routes are authenticated and accept the same query fields as the
 are decoded strictly: unknown fields, malformed values, and caller-supplied
 session context are rejected. HTTP history queries always execute with no
 caller session (`callerSessionID = nil`), so they do not inherit an agent's
-`self` identity. Action queries limit the returned details and withhold raw
+`self` identity. The `command` filter matches a case-insensitive substring of
+the retained command or target preview (up to 256 characters for Mjolnir
+sessions and 120 for native imports). Action queries limit the returned details and withhold raw
 payloads for protected Mjolnir MCP tools. Other credential masking is
 best effort. See [What history can reveal](/sessions/#what-history-can-reveal).

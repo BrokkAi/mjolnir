@@ -269,6 +269,10 @@ func (c historyCommandSearch) request() core.HistoryQuerySearchHistory {
 
 func (c historyCommandRead) request() core.HistoryQueryReadSession {
 	query := core.HistoryQueryReadSession{SessionID: c.sessionID, Role: c.role, SliceBegin: c.begin, SliceEnd: c.end, Aggregate: c.aggregate || c.summary, Limit: core.PageDefault(), MaxChars: core.TextDefault(), MaxMessageChars: c.maxMessageChars}
+	if query.SliceBegin == nil && query.SliceEnd == nil {
+		begin := int64(0)
+		query.SliceBegin = &begin
+	}
 	if c.offset != nil {
 		query.Offset = *c.offset
 	}
@@ -557,25 +561,17 @@ func historyReadLines(response *historyReadResponse, command historyCommandRead)
 func historyCursorLines(response *historyReadResponse, command historyCommandRead) []string {
 	var lines []string
 	if len(response.Next) > 0 {
-		lines = append(lines, l10n.F("Next: %s", historyCursorText(response.Next, response, command)))
+		lines = append(lines, l10n.F("Next: %s", historyCursorText(response.Next, command)))
 	}
 	if len(response.Earlier) > 0 {
-		lines = append(lines, l10n.F("Earlier: %s", historyCursorText(response.Earlier, response, command)))
+		lines = append(lines, l10n.F("Earlier: %s", historyCursorText(response.Earlier, command)))
 	}
 	return lines
 }
 
-func historyCursorText(cursor map[string]int64, response *historyReadResponse, command historyCommandRead) string {
+func historyCursorText(cursor map[string]int64, command historyCommandRead) string {
 	parts := []string{}
 	if begin, ok := cursor["slice_begin"]; ok {
-		parts = append(parts, fmt.Sprintf("--begin %d", begin))
-	} else if _, ok := cursor["start"]; ok {
-		// The first unsliced page starts at zero. Its cursor uses global
-		// message indexes; slice bounds instead count role-matching messages.
-		begin := len(response.Messages)
-		if cursor["offset"] > 0 {
-			begin--
-		}
 		parts = append(parts, fmt.Sprintf("--begin %d", begin))
 	}
 	if end, ok := cursor["slice_end"]; ok {

@@ -180,11 +180,15 @@ func TestKimiAdoptionFreezesRealToolDurationNotPlaceholderDuration(t *testing.T)
 }
 
 func TestCommandPreviewRedactsStructuredCredentials(t *testing.T) {
-	for _, command := range []string{"AWS_SECRET_ACCESS_KEY=supersecret", "Authorization: Bearer opaque123456", "Basic dXNlcjpwYXNz", "https://user:pass@host/path", "--token supersecret", "curl -u user:pass"} {
+	for _, command := range []any{
+		"AWS_SECRET_ACCESS_KEY=supersecret", "Authorization: Bearer opaque123456", "Basic dXNlcjpwYXNz",
+		"https://user:pass@host/path", "--token supersecret", "curl -u user:pass",
+		[]string{"tool", "--password", "first second"},
+	} {
 		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, map[string]any{"toolCallId": "shell", "title": "bash", "kind": "execute", "status": "completed", "rawInput": map[string]any{"cmd": command}}))})
 		CompactToolCallForRetention(&body)
 		p := body.(core.TranscriptBodyTool).Presentation
-		if p == nil || p.CommandPreview == nil || !strings.Contains(*p.CommandPreview, "[redacted:") {
+		if p == nil || p.CommandPreview == nil || !strings.Contains(*p.CommandPreview, "[redacted:") || strings.Contains(*p.CommandPreview, "second") {
 			t.Errorf("%q: %#v", command, p)
 		}
 	}
@@ -204,5 +208,28 @@ func TestActionPreviewRejectsGenericInputAndRedactsBeforeClipping(t *testing.T) 
 	}
 	if got, ok := ToolErrorSnippet(`{"message":"` + strings.Repeat("x", 108) + ` ` + secret + `"}`); !ok || strings.Contains(got, "sk-abcdef") {
 		t.Fatalf("snippet = %q, %v", got, ok)
+	}
+}
+
+func TestCompactionPreservesStrongerProtectedIdentity(t *testing.T) {
+	for _, test := range []struct {
+		title string
+		name  string
+		want  string
+	}{
+		{"web_fetch", "web_fetch", "mj-util.unknown"},
+		{"web_fetch", "mj-util.web_fetch", "mj-util.web_fetch"},
+		{"mj-util.web_fetch", "web_fetch", "web_fetch"},
+	} {
+		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, map[string]any{
+			"toolCallId": "x", "title": test.title, "name": test.name, "status": "failed", "rawInput": map[string]any{"server": "mcp__mj_util"},
+		}))})
+		if !CompactToolCallForRetention(&body) {
+			t.Fatal("compaction changed nothing")
+		}
+		call, err := body.(core.TranscriptBodyTool).Call.Decode()
+		if err != nil || call.Name == nil || *call.Name != test.want {
+			t.Fatalf("%s %s: call=%+v err=%v", test.title, test.name, call, err)
+		}
 	}
 }

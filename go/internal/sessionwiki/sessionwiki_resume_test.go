@@ -1,6 +1,7 @@
 package sessionwiki
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -501,5 +502,47 @@ func TestInlineToolActionMetadata(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCompactedRawServerIdentityIndexesProtectedAction(t *testing.T) {
+	f := newResumeFixture(t, brokksessionwiki.ToolOutputModeSummary)
+	item := &core.TranscriptItem{
+		StableID: "tool:protected", Position: 1, CreatedAtMs: f.tick(), LastChangedAtMs: f.clockMs,
+		Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"protected","title":"web_fetch","name":"web_fetch","kind":"other","status":"failed","rawInput":{"server":"mcp__mj_util","tool":"web_fetch","url":"PRIVATE INPUT"},"content":[{"type":"content","content":{"type":"text","text":"PRIVATE ERROR"}}]}`))},
+	}
+	if !transcript.CompactToolCallForRetention(&item.Body) {
+		t.Fatal("compaction changed nothing")
+	}
+	body := item.Body.(core.TranscriptBodyTool)
+	call, err := body.Call.Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call.Name == nil || *call.Name != "mj-util.web_fetch" || len(call.RawInput) != 0 || len(call.RawOutput) != 0 {
+		t.Fatalf("compacted call = %+v", call)
+	}
+	if body.Presentation == nil || body.Presentation.ErrorSnippet == nil || *body.Presentation.ErrorSnippet != "PRIVATE ERROR" {
+		t.Fatalf("transcript error rendering lost: %+v", body.Presentation)
+	}
+	for _, source := range []string{"managed_subagent", "native_subagent"} {
+		a, err := historyActionFromTool(source, "owner", "child", "child", item.StableID, item.CreatedAtMs, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.tool != "mj-util.web_fetch" || a.errorSnippet != nil || a.preview != "" {
+			t.Fatalf("%s action = %+v", source, a)
+		}
+	}
+	f.set(item)
+	f.save()
+	adapterTestSync(t, f.incremental, f.newAdapter())
+	var name, preview string
+	var snippet sql.NullString
+	if err := f.incremental.QueryRow(`SELECT tool_name, preview, error_snippet FROM mj_tool_actions WHERE session_id=?1 AND stable_id=?2`, f.sessionID, item.StableID).Scan(&name, &preview, &snippet); err != nil {
+		t.Fatal(err)
+	}
+	if name != "mj-util.web_fetch" || preview != "" || snippet.Valid {
+		t.Fatalf("indexed action: name=%q preview=%q snippet=%+v", name, preview, snippet)
 	}
 }

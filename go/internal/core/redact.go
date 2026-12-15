@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ import (
 func RedactSecrets(s string) string {
 	lower := strings.ToLower(s)
 	suspicious := false
-	for _, marker := range []string{"eyj", "private key", "sk-", "akia", "gh", "xox", "aiza", "_live_", "=", "://", "--", "-u ", "bearer", "basic", ":"} {
+	for _, marker := range []string{"eyj", "private key", "sk-", "akia", "gh", "github_pat_", "xox", "aiza", "_live_", "=", ":", "--", "-u", "bearer", "basic"} {
 		if strings.Contains(lower, marker) {
 			suspicious = true
 			break
@@ -32,7 +33,7 @@ func RedactSecrets(s string) string {
 var structuredAuth = regexp.MustCompile(`(?i)(authorization\s*:\s*)?\b(bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})`)
 var structuredURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/"'@:]+:[^\s/"'@]+@`)
 var structuredAssignment = regexp.MustCompile(`(?i)(^|[^a-z0-9_!=<>-])((?:--)?[a-z_][a-z0-9_-]*)=("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s;&|]+)`)
-var structuredJSONPair = regexp.MustCompile(`("(?:\\.|[^"\\])*")\s*:\s*("(?:\\.|[^"\\])*")`)
+var structuredJSONKey = regexp.MustCompile(`("(?:\\.|[^"\\])*")\s*:`)
 var variableReference = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z0-9_]*|\{[a-zA-Z_][a-zA-Z0-9_]*\})$`)
 var structuredFlag = regexp.MustCompile(`(?i)(^|\s)(--(?:token|api-key|apikey|password|passwd|secret|access-token|auth-token)|--user|-u)\s+("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s;&|]+)`)
 
@@ -115,18 +116,7 @@ func redactStructuredSecrets(s string) string {
 		}
 		return match[:colon+1] + "[redacted:credential]@"
 	})
-	s = structuredJSONPair.ReplaceAllStringFunc(s, func(match string) string {
-		parts := structuredJSONPair.FindStringSubmatchIndex(match)
-		var key, value string
-		if json.Unmarshal([]byte(match[parts[2]:parts[3]]), &key) != nil || !credentialKey(key) {
-			return match
-		}
-		valueStart := parts[4]
-		if json.Unmarshal([]byte(match[valueStart:parts[5]]), &value) != nil || !literalSecret(strings.TrimSpace(value), true) {
-			return match
-		}
-		return match[:valueStart] + `"[redacted:secret]"`
-	})
+	s = redactEmbeddedJSON(s)
 	s = structuredAssignment.ReplaceAllStringFunc(s, func(match string) string {
 		parts := structuredAssignment.FindStringSubmatch(match)
 		if !credentialKey(parts[2]) || strings.HasPrefix(parts[3], "=") {
@@ -158,6 +148,86 @@ func redactStructuredSecrets(s string) string {
 	return s
 }
 
+// redactEmbeddedJSON decodes credential values without changing surrounding text.
+func redactEmbeddedJSON(s string) string {
+	matches := structuredJSONKey.FindAllStringSubmatchIndex(s, -1)
+	var out strings.Builder
+	written, consumed := 0, 0
+	for _, match := range matches {
+		if match[0] < consumed {
+			continue
+		}
+		var key string
+		if json.Unmarshal([]byte(s[match[2]:match[3]]), &key) != nil || (!credentialKey(key) && !commandKey(key)) {
+			continue
+		}
+		if commandKey(key) && !strings.HasPrefix(strings.TrimLeft(s[match[1]:], " \t\r\n"), "[") {
+			continue
+		}
+		decoder := json.NewDecoder(strings.NewReader(s[match[1]:]))
+		var raw json.RawMessage
+		if decoder.Decode(&raw) != nil {
+			continue
+		}
+		end := match[1] + int(decoder.InputOffset())
+		consumed = end
+		value, err := jsonvalue.Parse(raw)
+		if err != nil {
+			continue
+		}
+		redacted := redactJSONMember(key, value)
+		if reflect.DeepEqual(value, redacted) {
+			continue
+		}
+		replacement, err := jsonvalue.Marshal(redacted)
+		if err != nil {
+			continue
+		}
+		start := end - len(raw)
+		out.WriteString(s[written:start])
+		out.Write(replacement)
+		written = end
+	}
+	if written == 0 {
+		return s
+	}
+	out.WriteString(s[written:])
+	return out.String()
+}
+
+// RedactCommandArgs returns a redacted copy, treating each argument as a
+// complete value even when it contains spaces.
+func RedactCommandArgs(argv []string) []string {
+	result := make([]string, len(argv))
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		if key, value, ok := strings.Cut(arg, "="); ok && (credentialKey(key) || strings.EqualFold(key, "--user")) {
+			result[i] = key + "=" + redactCommandValue(value, strings.EqualFold(key, "--user"))
+			continue
+		}
+		result[i] = RedactSecrets(arg)
+		userFlag := strings.EqualFold(arg, "-u") || strings.EqualFold(arg, "--user")
+		if (credentialKey(arg) && strings.HasPrefix(arg, "--") || userFlag) && i+1 < len(argv) {
+			i++
+			result[i] = redactCommandValue(argv[i], userFlag)
+		}
+	}
+	return result
+}
+
+func redactCommandValue(value string, userFlag bool) string {
+	left, inner, right := splitSecretQuote(value)
+	if userFlag {
+		user, pass, ok := strings.Cut(inner, ":")
+		if !ok || strings.HasPrefix(user, "$") || !literalSecret(pass, true) {
+			return RedactSecrets(value)
+		}
+		return left + user + ":[redacted:credential]" + right
+	}
+	redacted := redactCredentialValue(inner).(string)
+	return left + redacted + right
+}
+
 func redactCredentialValue(value any) any {
 	switch value := value.(type) {
 	case string:
@@ -177,6 +247,38 @@ func redactCredentialValue(value any) any {
 	}
 }
 
+func commandKey(key string) bool {
+	switch strings.ToLower(key) {
+	case "command", "cmd", "argv":
+		return true
+	}
+	return false
+}
+
+func redactJSONMember(key string, value any) any {
+	if credentialKey(key) {
+		return redactCredentialValue(value)
+	}
+	if commandKey(key) {
+		if elements, ok := value.([]any); ok {
+			argv := make([]string, len(elements))
+			for i, element := range elements {
+				var stringOK bool
+				argv[i], stringOK = element.(string)
+				if !stringOK {
+					return RedactJSONValue(value)
+				}
+			}
+			redacted := make([]any, len(elements))
+			for i, arg := range RedactCommandArgs(argv) {
+				redacted[i] = arg
+			}
+			return redacted
+		}
+	}
+	return RedactJSONValue(value)
+}
+
 // RedactJSONValue redacts every string and object key while preserving the
 // JSON value's types and container shape.
 func RedactJSONValue(value any) any {
@@ -192,23 +294,13 @@ func RedactJSONValue(value any) any {
 	case jsonvalue.Object:
 		redacted := make(jsonvalue.Object, len(value))
 		for i, member := range value {
-			var element any
-			if credentialKey(member.Key) {
-				element = redactCredentialValue(member.Value)
-			} else {
-				element = RedactJSONValue(member.Value)
-			}
-			redacted[i] = jsonvalue.Member{Key: RedactSecrets(member.Key), Value: element}
+			redacted[i] = jsonvalue.Member{Key: RedactSecrets(member.Key), Value: redactJSONMember(member.Key, member.Value)}
 		}
 		return redacted
 	case map[string]any:
 		redacted := make(map[string]any, len(value))
 		for key, element := range value {
-			if credentialKey(key) {
-				redacted[RedactSecrets(key)] = redactCredentialValue(element)
-			} else {
-				redacted[RedactSecrets(key)] = RedactJSONValue(element)
-			}
+			redacted[RedactSecrets(key)] = redactJSONMember(key, element)
 		}
 		return redacted
 	}
