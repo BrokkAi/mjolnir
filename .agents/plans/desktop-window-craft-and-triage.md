@@ -14,6 +14,8 @@ After completing this plan, desktop users will get two cohesive upgrades deliver
 
 ## Progress
 
+- [x] Reproduced the second tray review findings in Electron. With reload held, the outgoing page sent a settings change to the newly selected daemon. One Mute action also retried repeatedly during an upgrade. Every daemon request now captures its page identity before waiting for input or daemon discovery. Native notification actions report a refusal so the user can check the latest alert before trying again. A hidden window keeps the latest notification delivery error until it regains focus.
+
 - [x] The first tray review identified three missing error paths. A failed disk save now leaves the selected daemon active and finishes loading it. Native notification failures reach the desktop error display. An AFK request that fails after unlock reports the failure unless the result is obsolete. Validation passed all 68 desktop and 545 web tests.
 
 - [x] At the twenty-first review check-in the owner split terminal wake recovery out of both milestones. Keep dashboard reconnection on wake and the daemon readiness probe. Track stalled terminals, interrupted upgrade refusals and input delivery in [#2155](https://github.com/BrokkAi/mjolnir/issues/2155) alongside [#2146](https://github.com/BrokkAi/mjolnir/issues/2146).

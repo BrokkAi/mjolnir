@@ -32,12 +32,15 @@ export async function performAction(event: NotificationAction, context: Attentio
   const row = state.sessionsById[intent.sessionId];
   if (!row) return stale();
   const headers = { 'x-mj-desktop-action': context.epoch };
+  // The notification was validated against this snapshot. A handoff can
+  // change it before the replacement daemon is ready, so never replay it.
+  const options = { headers, retryOnUpgrade: false };
   try {
     if (intent.kind === 'mute') {
       const disposition = muteDisposition(row.notifications_ignored === true, attentionSessions([row]).length > 0);
       if (disposition === 'done') return;
       if (disposition === 'stale') return stale();
-      await state.dispatchAction({ action: 'set-session-notifications-ignored', session_id: row.id, ignored: true }, { headers });
+      await state.dispatchAction({ action: 'set-session-notifications-ignored', session_id: row.id, ignored: true }, options);
       return;
     }
     if (intent.kind === 'dismiss-session') {
@@ -47,7 +50,7 @@ export async function performAction(event: NotificationAction, context: Attentio
         target ? { target, card: Boolean(row.notification_card) } : null,
         intent.dismissal,
       ) || !target) return stale();
-      await state.dispatchAction({ action: 'dismiss-notification', session_id: row.id, target }, { headers });
+      await state.dispatchAction({ action: 'dismiss-notification', session_id: row.id, target }, options);
       return;
     }
     const cursor = state.decisionCardsCursor;
@@ -64,7 +67,7 @@ export async function performAction(event: NotificationAction, context: Attentio
     const error = await submitDecision(card,
       intent.kind === 'accept' ? { kind: 'option', option_id: intent.optionId } :
         intent.kind === 'reply' ? { kind: 'note', note: intent.text } : { kind: 'dismiss' },
-      action => state.dispatchAction(action, { headers }));
+      action => state.dispatchAction(action, options));
     if (error) throw new Error(error);
   } catch (error) {
     bridge?.notificationActionError(event.context, tf(

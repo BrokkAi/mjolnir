@@ -29,3 +29,20 @@ test('presence needs a document epoch and lock requests need both live guards', 
   assert.equal(unlocked(), false);
   assert.equal(actionScope(contexts, epoch, true)(), false);
 });
+
+test('document admission cannot become valid after activation or a new navigation', async () => {
+  const { documentScope } = await import('../electron/attentionContext.ts');
+  const contexts = new AttentionContexts();
+  let active = false;
+  const beforeLoad = documentScope(contexts, active);
+  active = true;
+  assert.equal(beforeLoad(), false);
+  const first = documentScope(contexts, active);
+  assert.equal(first(), true);
+  active = false;
+  contexts.invalidate();
+  assert.equal(first(), false);
+  active = true;
+  assert.equal(first(), false);
+  assert.equal(documentScope(contexts, active)(), true);
+});

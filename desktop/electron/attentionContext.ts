@@ -28,3 +28,9 @@ export class AttentionContexts {
 export function actionScope(contexts: AttentionContexts, epoch: string | null, required: boolean, lockCurrent?: () => boolean): () => boolean {
   return () => (epoch === null ? !required : contexts.current(epoch)) && (lockCurrent?.() ?? true);
 }
+
+/** Capture the document at admission, before a connection or request body can wait. */
+export function documentScope(contexts: AttentionContexts, active: boolean, additional?: () => boolean): () => boolean {
+  const epoch = active ? contexts.capture() : null;
+  return () => epoch !== null && contexts.current(epoch) && (additional?.() ?? true);
+}

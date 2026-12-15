@@ -240,6 +240,21 @@ describe('apiFetch', () => {
     expect(await answer).toMatchObject({ status: 401 });
   });
 
+  it('reports an upgrade refusal without replaying snapshot-scoped actions', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(
+      JSON.stringify({ error: 'Mjolnir is completing an upgrade' }),
+      { status: 503, headers: { 'x-mj-upgrade': 'pending', 'content-type': 'application/json' } },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+    const action = { action: 'set-session-notifications-ignored', session_id: 's1', ignored: true } as const;
+
+    await expect(dispatchAction(action, {
+      headers: { 'x-mj-desktop-action': 'epoch' }, retryOnUpgrade: false,
+    })).rejects.toMatchObject({ status: 503, message: 'Mjolnir is completing an upgrade' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/actions');
+  });
+
   it('waits out an upgrade 503 and sends the identical request body again', async () => {
     const upgrade = vi.fn();
     configureApi({ onUpgrade: upgrade });

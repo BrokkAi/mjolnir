@@ -18,7 +18,7 @@ import { DesktopPrefsStore } from './prefs.ts';
 import { WindowStateStore, resolveInitialBounds, clampZoomLevel, windowAppearanceFor, ZOOM_STEP } from './windowState.ts';
 import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
 import { CrashRecoveryTracker } from './crashRecovery.ts';
-import { actionScope, AttentionContexts, type AttentionContext, type SystemAttention } from './attentionContext.ts';
+import { actionScope, documentScope, AttentionContexts, type AttentionContext, type SystemAttention } from './attentionContext.ts';
 import { PendingOpen } from './pendingOpen.ts';
 import { TrayController, type TrayTarget } from './tray.ts';
 import { GlobalShortcutManager, type ShortcutStatus } from './shortcuts.ts';
@@ -217,20 +217,21 @@ async function serveRenderer(pathname: string): Promise<Response> {
 function handleProtocol(request: Request): Promise<Response> {
   const url = new URL(request.url);
   if (url.host !== 'app') return Promise.resolve(new Response('Not found', { status: 404 }));
-  if (isDaemonPath(url.pathname)) {
+  // The viewer probes the daemon's root during upgrade handoff with HEAD.
+  const daemonRequest = isDaemonPath(url.pathname) || (url.pathname === '/' && request.method === 'HEAD');
+  if (daemonRequest) {
     const lockId = request.headers.get('x-mj-desktop-lock');
     const lock = screenLock;
     const epoch = request.headers.get('x-mj-desktop-action');
     const presence = request.method === 'PUT' && url.pathname === '/api/v1/operator/away';
-    if (epoch === null && lockId === null && !presence) return forward(request, connections, daemonFetch);
+    const kind = presence || lockId !== null ? 'presence' : epoch !== null ? 'notification' : 'ordinary';
     const lockCurrent = lockId === null ? undefined : () =>
       lock !== null && screenLock === lock && lock.id === lockId && lock.current() && desktopPrefs.get().afkOnLock;
-    return forward(request, connections, daemonFetch, { current: actionScope(attentionContexts, epoch, presence, lockCurrent) });
-  }
-  // The shared client asks the daemon's root whether an upgrade handoff has
-  // ended. A page load of `/` wants the app; that probe wants the daemon.
-  if (url.pathname === '/' && request.method === 'HEAD') {
-    return forward(request, connections, daemonFetch);
+    const additional = actionScope(attentionContexts, epoch, presence, lockCurrent);
+    return forward(request, connections, daemonFetch, {
+      current: documentScope(attentionContexts, documentActive, additional),
+      kind,
+    });
   }
   return serveRenderer(url.pathname);
 }
@@ -521,6 +522,12 @@ function createWindow(): void {
     }
   };
   created.once('ready-to-show', () => { if (windowState.get().maximized) created.maximize(); created.show(); });
+  created.on('focus', () => {
+    if (pendingNotificationFailure === null) return;
+    const message = pendingNotificationFailure;
+    pendingNotificationFailure = null;
+    reportSystemError(message);
+  });
   created.on('move', recordBounds);
   created.on('resize', recordBounds);
   created.on('maximize', () => windowState.update({ maximized: true }));
@@ -797,8 +804,12 @@ function setupSystemIntegration(): void {
   applyDesktopPrefs();
 }
 
+let pendingNotificationFailure: string | null = null;
+
 function reportNotificationFailure(error: unknown): void {
-  reportSystemError(tf('Could not show desktop notification: %s', String(error)));
+  const message = tf('Could not show desktop notification: %s', String(error));
+  if (window && !window.isDestroyed() && window.isVisible() && window.isFocused()) reportSystemError(message);
+  else pendingNotificationFailure = message;
 }
 
 function registerAttentionIpc(): void {

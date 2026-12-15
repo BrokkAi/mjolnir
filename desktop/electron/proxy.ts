@@ -80,13 +80,16 @@ export function isDaemonPath(pathname: string): boolean {
 
 interface ForwardScope {
   current(): boolean;
+  /** Ordinary requests keep local recovery; presence and notification actions do not replay uncertain writes. */
+  kind: 'ordinary' | 'notification' | 'presence';
 }
 
 export async function forward(request: Request, connections: Connections, fetchImpl: Fetch, scope?: ForwardScope): Promise<Response> {
   const url = new URL(request.url);
+  if (scope && !scope.current()) return failure(409, t('The selected daemon changed.'));
   // A lost response must not replay a presence toggle after a newer one.
   if (!scope && request.method === 'PUT' && url.pathname === '/api/v1/operator/away') {
-    scope = { current: connections.selectionScope() };
+    scope = { current: connections.selectionScope(), kind: 'presence' };
   }
   const headers = new Headers(request.headers);
   for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);
@@ -100,6 +103,7 @@ export async function forward(request: Request, connections: Connections, fetchI
     if (scope && !scope.current()) return failure(409, t('The selected daemon changed.'));
     const target = connections.target();
     used = target;
+    const usedLocal = connections.activeIsLocal;
     if (!target) return null;
     const outgoing = new Headers(headers);
     if (target.cookie) outgoing.set('cookie', target.cookie);
@@ -110,7 +114,11 @@ export async function forward(request: Request, connections: Connections, fetchI
       signal: request.signal,
       redirect: 'manual',
     });
-    await connections.noteCookies(target.origin, response);
+    if (scope?.kind === 'notification' && usedLocal && response.status === 401) {
+      await response.arrayBuffer().catch(() => undefined);
+      return failure(409, t('This notification is no longer current.'));
+    }
+    if (!scope || scope.current()) await connections.noteCookies(target.origin, response);
     return response;
   };
   /**
@@ -137,7 +145,7 @@ export async function forward(request: Request, connections: Connections, fetchI
     if (request.signal.aborted) throw error;
     // The daemon may already have applied a scoped mutation. Only an explicit
     // refusal (above) authorizes replay, even when setting a boolean.
-    if ((scope && request.method !== 'GET' && request.method !== 'HEAD') || !connections.activeIsLocal) {
+    if ((scope && scope.kind !== 'ordinary' && request.method !== 'GET' && request.method !== 'HEAD') || !connections.activeIsLocal) {
       return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
     }
     // Nothing answered at the local address: the daemon stopped, or restarted

@@ -6642,6 +6642,7 @@
     },
     "This notification is no longer current.": {
       "in": [
+        "desktop/electron/proxy.ts",
         "desktop/src/app/systemAttention.ts"
       ]
     },

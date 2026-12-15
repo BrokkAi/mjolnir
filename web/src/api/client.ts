@@ -7,7 +7,8 @@ import { resolveSessionInterned, type ViewerSessionsQuery, type ViewerSessionsRe
 // - `503` with `x-mj-upgrade: pending` is the daemon explicitly refusing
 //   admission during an upgrade handoff. The request was not accepted, so the
 //   exact same request (same body, same command IDs) is sent again once the
-//   daemon answers `/` normally. Any other failure is reported, never retried.
+//   daemon answers `/` normally, unless the caller opts out for an action
+//   tied to a snapshot. Any other failure is reported, never retried.
 // - Error bodies are `{ error, code? }`; `ApiError` keeps both.
 
 import type {
@@ -117,6 +118,8 @@ export interface ApiRequest {
   signal?: AbortSignal;
   /** Cancels only attempts not yet accepted, including upgrade waits. */
   retrySignal?: AbortSignal;
+  /** Report an upgrade refusal instead of replaying an action after handoff. */
+  retryOnUpgrade?: boolean;
 }
 
 const UPGRADE_POLL_MS = 250;
@@ -203,7 +206,7 @@ async function send<T>(path: string, request: ApiRequest, read: (response: Respo
     // A request its owner cancelled while the body drained decides nothing,
     // and one whose sign-in has ended speaks for no one: neither raises the
     // upgrade banner or signs the viewer out.
-    if (response.status === 503 && response.headers.get('x-mj-upgrade') === 'pending') {
+    if (request.retryOnUpgrade !== false && response.status === 503 && response.headers.get('x-mj-upgrade') === 'pending') {
       if (request.retrySignal) {
         // This response explicitly refused admission; its body cannot block cancellation.
         void response.body?.cancel().catch(() => {});
@@ -454,7 +457,7 @@ export const getNotificationMessage = (
 /* Actions                                                                    */
 /* -------------------------------------------------------------------------- */
 
-export type ActionOptions = Pick<ApiRequest, 'headers' | 'signal'>;
+export type ActionOptions = Pick<ApiRequest, 'headers' | 'signal' | 'retryOnUpgrade'>;
 
 export async function putOperatorAway(away: boolean, options?: ActionOptions): Promise<void> {
   const current = currentApiSignIn();
@@ -478,7 +481,7 @@ export async function putOperatorAway(away: boolean, options?: ActionOptions): P
  * `set-container-settings` may answer a `ContainerUpgradePreview` instead.
  */
 export function dispatchAction(action: ControllerAction, options?: ActionOptions): Promise<ActionResult> {
-  return send('/api/v1/actions', { method: 'POST', json: action, headers: options?.headers, signal: options?.signal }, async (response): Promise<ActionResult> => {
+  return send('/api/v1/actions', { method: 'POST', json: action, headers: options?.headers, signal: options?.signal, retryOnUpgrade: options?.retryOnUpgrade }, async (response): Promise<ActionResult> => {
     if (!response.ok) throw await failure(response);
     if (response.status === 202 || response.status === 204) {
       await drain(response);
