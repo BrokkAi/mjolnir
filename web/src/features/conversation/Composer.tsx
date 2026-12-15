@@ -547,6 +547,12 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    // A held send shortcut can outlive this composer and reach the next one.
+    if (event.key === 'Enter' && event.repeat && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (event.key === 'Tab' && (event.ctrlKey || event.metaKey)) return;
     if (matches.length > 0) {
       if (event.key === 'ArrowDown') {
@@ -952,6 +958,12 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
             {onSendAndNext && <button
               type="button"
               onClick={() => void submit(true)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && event.repeat && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }
+              }}
               aria-label={t('Send & Next')}
               title={t('Send & Next')}
               disabled={sendDisabled && !submitting}

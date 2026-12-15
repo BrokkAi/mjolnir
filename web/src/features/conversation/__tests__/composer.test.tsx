@@ -132,6 +132,39 @@ describe('Composer', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it('does not send a waiting draft or accept a command when held Enter reaches another composer', async () => {
+    const fetchMock = installRoutes();
+    const next = vi.fn();
+    render(<Composer session={session({ available_commands: [{ name: 'help', description: 'Help', source: 'agent' }] })} onSendAndNext={next} />);
+    const message = screen.getByLabelText('Message');
+    fireEvent.change(message, { target: { value: 'Waiting draft' } });
+    for (const modifiers of [{ ctrlKey: true, shiftKey: true }, { metaKey: true, shiftKey: true }, {}]) {
+      const event = createEvent.keyDown(message, { key: 'Enter', repeat: true, ...modifiers });
+      fireEvent(message, event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+    expect(message).toHaveValue('Waiting draft');
+    expect(actionBodies(fetchMock.calls)).toHaveLength(0);
+    expect(next).not.toHaveBeenCalled();
+
+    fireEvent.change(message, { target: { value: '/' } });
+    const repeatedCompletion = createEvent.keyDown(message, { key: 'Enter', repeat: true });
+    fireEvent(message, repeatedCompletion);
+    expect(repeatedCompletion.defaultPrevented).toBe(true);
+    expect(message).toHaveValue('/');
+    const newline = createEvent.keyDown(message, { key: 'Enter', shiftKey: true, repeat: true });
+    fireEvent(message, newline);
+    expect(newline.defaultPrevented).toBe(false);
+    const composing = createEvent.keyDown(message, { key: 'Enter', ctrlKey: true, shiftKey: true, repeat: true, isComposing: true });
+    fireEvent(message, composing);
+    expect(composing.defaultPrevented).toBe(false);
+
+    const button = screen.getByRole('button', { name: 'Send & Next' });
+    const repeatButton = createEvent.keyDown(button, { key: 'Enter', repeat: true });
+    fireEvent(button, repeatButton);
+    expect(repeatButton.defaultPrevented).toBe(true);
+  });
+
   it('keeps a newly attached file when Send & Next is in flight', async () => {
     let finish!: (response: Response) => void;
     installRoutes({

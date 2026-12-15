@@ -16,6 +16,7 @@ A person supervising several sessions can switch back to a recent session, work 
 - [x] (2026-12-15 04:11Z) Rechecked search during page updates and on initial focus. Two independent Electron runs passed with an isolated daemon.
 - [x] (2026-12-15 04:14Z) Checked native disclosure controls and dialogs with an isolated daemon.
 - [x] (2026-12-15 04:20Z) Separated Find at the owner's request and opened [#2157](https://github.com/BrokkAi/mjolnir/issues/2157) for the remaining search work.
+- [x] (2026-12-15 04:24Z) Confirmed the keyboard controls without Find in Electron. Handled held Enter, protected local attachments when cycling and shared the Activity destination logic with Send & Next.
 
 ## Surprises & Discoveries
 
@@ -31,9 +32,11 @@ On 2026-12-15 the owner chose to ship navigation separately from Cmd/Ctrl+F. The
 
 Use the same newest-first ordering as Priority for Send & Next. Advance only on acceptance, skipping the sending session. An existing split target should get keyboard focus and retain its draft. Leave ordinary web and desktop Send behavior in place.
 
+One press of Enter can reach more than one composer as a held key repeats. Ignore repetitions that would submit a prompt or accept a command. The shared `priorityDestination` helper routes suspended sessions to Resume and stopped sessions with history to their stored conversations. When a pane has local file attachments, Ctrl+Tab can still focus the other pane. Keep temporarily blocked replacements in the visit order.
+
 ## Outcomes & Retrospective
 
-All 511 web and 38 desktop tests passed. Localization checks, both typechecks and builds, the Go server compile check and Go lint passed. Electron checks with an isolated simulated service covered held Ctrl+Tab in both directions, moving focus to a pane as it loads, draft retention, dragging the divider and resizing with keys. Send & Next stayed in the current conversation when the queue was empty.
+The web and desktop test suites, localization checks, both typechecks and builds, the Go server compile check and Go lint passed. Electron checks with an isolated simulated service covered held Ctrl+Tab in both directions, moving focus to a pane as it loads, draft retention, dragging the divider and resizing with keys. Send & Next stayed in the current conversation when the queue was empty.
 
 ## Context and Orientation
 

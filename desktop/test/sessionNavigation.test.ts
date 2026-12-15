@@ -37,3 +37,27 @@ test('an empty or single-session history does not switch', () => {
   recent.clear();
   assert.equal(recent.next(null, false, () => true), null);
 });
+
+test('attachment protection skips replacements in either direction without removing history', () => {
+  for (const reverse of [false, true]) {
+    const recent = new RecentSessions();
+    for (const id of ['a', 'b', 'c', 'd']) recent.visit(id);
+    const visible = (id: string) => id === 'b' || id === 'd';
+    assert.equal(recent.next('d', reverse, () => true, visible), 'b');
+    assert.equal(recent.next('b', !reverse, () => true, visible), 'd');
+    // Removing the attachments makes the skipped session available again,
+    // without ending the held-Ctrl cycle or changing its order.
+    assert.equal(recent.next('d', reverse, () => true), reverse ? 'a' : 'c');
+  }
+});
+
+test('a blocked switch keeps the focused session as cursor until it is safe', () => {
+  const recent = new RecentSessions();
+  for (const id of ['a', 'b', 'c']) recent.visit(id);
+  assert.equal(recent.next('c', false, () => true, () => false), null);
+  assert.equal(recent.next('c', false, () => true), 'b');
+  assert.equal(recent.next('b', false, () => true, () => false), null);
+  assert.equal(recent.next('b', false, () => true), 'a');
+  recent.finish('a');
+  assert.equal(recent.next('a', false, () => true), 'c');
+});

@@ -2889,13 +2889,9 @@
         "desktop/src/app/Runtimes.tsx"
       ]
     },
-    "Finish or remove attachments before opening Priority.": {
-      "in": [
-        "desktop/src/app/Conversation.tsx"
-      ]
-    },
     "Finish or remove attachments before switching sessions.": {
       "in": [
+        "desktop/src/app/Conversation.tsx",
         "desktop/src/app/sessionNavigation.ts"
       ]
     },

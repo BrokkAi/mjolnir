@@ -380,3 +380,11 @@ export function openRouteFor(row: SessionRow): 'conversation' | 'resume' {
   if (!row.capabilities.open && row.lifecycle !== 'live') return 'resume';
   return 'conversation';
 }
+
+/** The Activity card and desktop Send & Next open the same destination. */
+export function priorityDestination(row: SessionRow) {
+  if (openRouteFor(row) === 'resume' && row.workspace_id) {
+    return { name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' } as const;
+  }
+  return { name: 'conversation', sessionId: row.id, from: 'priority' } as const;
+}

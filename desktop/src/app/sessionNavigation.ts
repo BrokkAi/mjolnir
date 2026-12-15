@@ -69,15 +69,20 @@ export function focusOtherPane(): void {
 /** Call for each Ctrl+Tab, then finishRecentSessionCycle on Ctrl release. */
 export function cycleRecentSession(reverse: boolean): void {
   const current = currentSession();
-  const id = recent.next(current, reverse, available);
-  if (!id) return;
   const route = useUiStore.getState().route;
   const desktop = useDesktop.getState();
-  if (route.name === 'conversation' && id !== route.sessionId && id !== desktop.splitId && hasAttachments(desktop.focused)) {
+  const protectedPane = route.name === 'conversation' && hasAttachments(desktop.focused);
+  let blocked = false;
+  const id = recent.next(current, reverse, available, candidate => {
+    const safe = !protectedPane || (route.name === 'conversation' && (candidate === route.sessionId || candidate === desktop.splitId));
+    if (!safe) blocked = true;
+    return safe;
+  });
+  if (!id && blocked) {
     useUiStore.getState().pushToast('info', t('Finish or remove attachments before switching sessions.'));
     return;
   }
-  activateSession(id);
+  if (id) activateSession(id);
 }
 
 export function finishRecentSessionCycle(): void {

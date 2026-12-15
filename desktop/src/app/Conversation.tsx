@@ -8,7 +8,7 @@ import { TranscriptFeed } from '@/features/conversation/TranscriptFeed';
 import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion } from '@/features/conversation/conversationData';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
-import { inboxItems, priorityEntries, visibleDecisionCards } from '@/features/notifications/notificationsLogic';
+import { inboxItems, priorityDestination, priorityEntries, visibleDecisionCards } from '@/features/notifications/notificationsLogic';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
@@ -131,19 +131,23 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     const rows = Object.values(state.sessionsById);
     const entries = priorityEntries(inboxItems(rows), visibleDecisionCards(state.decisionCards, new Map(rows.map(row => [row.id, row]))));
     for (const entry of entries) {
-      if (entry.kind === 'decision') {
-        if (entry.card.session_id === sessionId) continue;
-        const otherPane = pane === 'main' ? 'split' : 'main';
-        if (hasAttachments(otherPane)) {
-          useUiStore.getState().pushToast('info', t('Finish or remove attachments before opening Priority.'));
-          return;
-        }
-        openPriority({ tab: 'decisions', decisionId: entry.card.decision_id });
+      const id = entry.kind === 'decision' ? entry.card.session_id : entry.item.row.id;
+      if (id === sessionId) continue;
+      const destination = entry.kind === 'notification'
+        ? priorityDestination(entry.item.row)
+        : { name: 'decision' as const, decisionId: entry.card.decision_id };
+      if (destination.name === 'conversation') {
+        if (state.missingSessions[id]) continue;
+        activateSession(id);
         return;
       }
-      const { row } = entry.item;
-      if (row.id === sessionId || !row.capabilities.open || state.missingSessions[row.id]) continue;
-      activateSession(row.id);
+      // Opening Resume or Decisions replaces both panes.
+      if (hasAttachments(pane === 'main' ? 'split' : 'main')) {
+        useUiStore.getState().pushToast('info', t('Finish or remove attachments before switching sessions.'));
+        return;
+      }
+      if (destination.name === 'decision') openPriority({ tab: 'decisions', decisionId: destination.decisionId });
+      else useUiStore.getState().navigate(destination);
       return;
     }
     useUiStore.getState().pushToast('info', t('No other sessions need you.'));

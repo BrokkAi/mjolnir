@@ -14,15 +14,23 @@ export class RecentSessions {
     this.cycling = false;
   }
 
-  next(current: string | null, reverse: boolean, valid: (id: string) => boolean): string | null {
+  next(current: string | null, reverse: boolean, valid: (id: string) => boolean, eligible: (id: string) => boolean = () => true): string | null {
     if (current && valid(current)) this.visit(current);
     this.recent = this.recent.filter(valid);
     const count = this.recent.length;
     const index = current ? this.recent.indexOf(current) : -1;
     if (!count || (count === 1 && index >= 0)) return null;
-    this.cycling = true;
-    if (index < 0) return this.recent[0];
-    return this.recent[(index + (reverse ? -1 : 1) + count) % count];
+    const direction = reverse ? -1 : 1;
+    const candidates = index < 0 ? count : count - 1;
+    for (let step = 1; step <= candidates; step++) {
+      const at = index < 0 ? (step - 1) : (index + direction * step + count) % count;
+      const id = this.recent[at];
+      if (eligible(id)) {
+        this.cycling = true;
+        return id;
+      }
+    }
+    return null;
   }
 
   finish(current: string | null): void {
