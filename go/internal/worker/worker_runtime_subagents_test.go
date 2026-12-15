@@ -63,12 +63,6 @@ func configureClaudeSubagentMCP(root string, sessionID string, home string, role
 	return configureClaudeSubagentMCPWithGithub(root, sessionID, home, role, oracle, orchestratorsEnabled, subtleSubagents, reviewTools, false)
 }
 
-// configureKimiSubagentMCP is the launch without GitHub subscription (Rust's
-// test-only configure_kimi_subagent_mcp).
-func configureKimiSubagentMCP(root string, sessionID string, home string, role *core.SubagentMcpRole, reviewTools bool) error {
-	return configureKimiSubagentMCPWithGithub(root, sessionID, home, role, reviewTools, false)
-}
-
 // ensureServing opens the endpoint and serves its socket (Rust's test-only
 // SharedSubagents::ensure_serving).
 func (s *sharedSubagents) ensureServing(runtime *core.Runtime, root string, relay *RelayCell, _ core.HarnessKind, subagentKind *core.SubagentKind, handbackTool bool, preparation *async.WatchCell[preparationSnapshot]) (*SubagentEndpoint, error) {
@@ -298,39 +292,33 @@ func TestConfigureCodexUtilMcpIndependentRegistration(t *testing.T) {
 	}
 }
 
-func TestConfigureKimiUtilMcpIndependentRegistration(t *testing.T) {
+func TestKimiPrivateProfileRemovesLegacyOwnedServers(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "profile")
 	subagentsMust(t, os.Mkdir(home, 0o777))
-	for _, role := range []*core.SubagentMcpRole{new(core.SubagentMcpRoleParent), nil} {
-		subagentsMust(t, configureKimiSubagentMCP(root, "session", home, role, true))
-		config := subagentsJSONFile(t, filepath.Join(home, "mcp.json"))
-		if subagentsGet(config, "mcpServers", "mj-util", "transport") != "stdio" ||
-			subagentsGet(config, "mcpServers", "mj-util", "runtime_id") != "local" {
-			t.Fatalf("config = %v", config)
+	body := `{"setting":true,"mcpServers":{"mj-memory":{},"mj-util":{},"mj-claude":{},"mj-agents":{},"mj-review":{},"person":{"command":"keep"}}}`
+	subagentsWrite(t, filepath.Join(home, "mcp.json"), body)
+	subagentsMust(t, configureExtraMCPProfile(root, "session", home, core.HarnessKindKimi, nil))
+	config := subagentsJSONFile(t, filepath.Join(home, "mcp.json"))
+	for _, name := range core.ReservedMcpServerNames {
+		if subagentsGet(config, "mcpServers", name) != nil {
+			t.Fatalf("legacy server %s remains: %v", name, config)
 		}
-		if (subagentsGet(config, "mcpServers", "mj-agents") != nil) != (role != nil) {
-			t.Fatalf("config = %v", config)
-		}
-		if (subagentsGet(config, "mcpServers", "mj-review") != nil) != (role != nil) {
-			t.Fatalf("config = %v", config)
-		}
+	}
+	if subagentsGet(config, "mcpServers", "person", "command") != "keep" || config["setting"] != true {
+		t.Fatalf("user configuration changed: %v", config)
+	}
+	outside := t.TempDir()
+	subagentsWrite(t, filepath.Join(outside, "mcp.json"), body)
+	subagentsMust(t, configureExtraMCPProfile(root, "session", outside, core.HarnessKindKimi, nil))
+	if got, err := os.ReadFile(filepath.Join(outside, "mcp.json")); err != nil || string(got) != body {
+		t.Fatalf("user profile changed: %s, %v", got, err)
 	}
 }
 
 func TestSubscribeProfilesRemoveLegacyRegistrationAndPassGate(t *testing.T) {
+	home := t.TempDir()
 	root := t.TempDir()
-	home := filepath.Join(root, "profile")
-	subagentsMust(t, os.Mkdir(home, 0o777))
-	subagentsMust(t, os.WriteFile(filepath.Join(home, "mcp.json"), []byte(`{"mcpServers":{"mj-claude":{"command":"old"}}}`), 0o666))
-	subagentsMust(t, configureKimiSubagentMCPWithGithub(root, "session", home, nil, false, true))
-	kimi := subagentsJSONFile(t, filepath.Join(home, "mcp.json"))
-	if subagentsGet(kimi, "mcpServers", "mj-claude") != nil {
-		t.Fatalf("the legacy server stayed: %v", kimi)
-	}
-	if !slices.Contains(subagentsStrings(subagentsGet(kimi, "mcpServers", "mj-util", "args")), "--github-subscribe") {
-		t.Fatalf("kimi = %v", kimi)
-	}
 	config := map[string]any{"mcp_servers": map[string]any{"mj-claude": map[string]any{"command": "old"}}}
 	if _, err := configureCodexMCPServers(config, filepath.Join(home, "config.toml"), root, nil,
 		core.ExecutionPolicyConfiguredApprovals, true, false, true, true); err != nil {
@@ -496,59 +484,6 @@ console.log("OpenCode durable mailbox bridge passed");
 	}
 	if got := strings.TrimSpace(string(output.Stdout)); got != "OpenCode durable mailbox bridge passed" {
 		t.Fatalf("stdout = %q", got)
-	}
-}
-
-func TestAKimiReviewerRegistersHandbackInItsPrivateRuntimeProfile(t *testing.T) {
-	root := t.TempDir()
-	home := filepath.Join(root, "profile")
-	subagentsMust(t, os.Mkdir(home, 0o777))
-	subagentsWrite(t, filepath.Join(home, "mcp.json"), `{"mcpServers":{"existing":{"command":"keep"}}}`)
-	subagentsMust(t, configureKimiSubagentMCP(root, "reviewer", home, new(core.SubagentMcpRoleChild), false))
-	config := subagentsJSONFile(t, filepath.Join(home, "mcp.json"))
-	if subagentsGet(config, "mcpServers", "existing", "command") != "keep" {
-		t.Fatalf("config = %v", config)
-	}
-	if subagentsGet(config, "mcpServers", "mj-review") != nil {
-		t.Fatalf("config = %v", config)
-	}
-	server := subagentsGet(config, "mcpServers", "mj-agents")
-	if subagentsGet(server, "runtime_id") != "local" || subagentsGet(server, "transport") != "stdio" {
-		t.Fatalf("server = %v", server)
-	}
-	if subagentsGet(server, "command") != expectedTestWorker(root) {
-		t.Fatalf("server = %v", server)
-	}
-	expected := []string{"worker", "subagent-mcp", "--socket", filepath.Join(root, SubagentSocket), "--harness", "kimi", "--role", "child"}
-	if got := subagentsStrings(subagentsGet(server, "args")); !slices.Equal(got, expected) {
-		t.Fatalf("args = %q", got)
-	}
-	outside := t.TempDir()
-	if err := configureKimiSubagentMCP(root, "reviewer", outside, new(core.SubagentMcpRoleChild), false); err == nil {
-		t.Fatal("a home outside the staged profile must be refused")
-	}
-}
-
-func TestAKimiPrimaryWithReviewRegistersAndRetiresTheReviewServer(t *testing.T) {
-	root := t.TempDir()
-	home := filepath.Join(root, "profile")
-	subagentsMust(t, os.Mkdir(home, 0o777))
-	role := core.SubagentMcpRoleMessageOnly
-	subagentsMust(t, configureKimiSubagentMCP(root, "primary", home, &role, true))
-	config := subagentsJSONFile(t, filepath.Join(home, "mcp.json"))
-	server := subagentsGet(config, "mcpServers", "mj-review")
-	if subagentsGet(server, "runtime_id") != "local" || subagentsGet(server, "transport") != "stdio" {
-		t.Fatalf("server = %v", server)
-	}
-	expected := []string{"worker", "subagent-mcp", "--socket", filepath.Join(root, SubagentSocket), "--harness", "kimi", "--review-server"}
-	if got := subagentsStrings(subagentsGet(server, "args")); !slices.Equal(got, expected) {
-		t.Fatalf("args = %q", got)
-	}
-	// A later launch without review removes the registration again.
-	subagentsMust(t, configureKimiSubagentMCP(root, "primary", home, &role, false))
-	config = subagentsJSONFile(t, filepath.Join(home, "mcp.json"))
-	if subagentsGet(config, "mcpServers", "mj-review") != nil || subagentsGet(config, "mcpServers", "mj-agents") == nil {
-		t.Fatalf("config = %v", config)
 	}
 }
 

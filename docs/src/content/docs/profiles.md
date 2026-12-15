@@ -1024,8 +1024,9 @@ Mjolnir then adds its own files to the staged home:
   merged into `config.toml`;
 - for a Codex profile with a custom provider, the generated `models.json` and
   the `config.toml` line that points at it;
-- for Kimi Code on a target other than this machine, the `mj-memory` history
-  MCP server in `mcp.json`;
+- for Kimi Code under configured approvals, one `permission.rules` entry in
+  `config.toml` for each tool Mjolnir registers over ACP. The worker updates
+  these grants when Kimi starts or restarts and removes obsolete grants;
 - for Muse, the permission profile in its settings;
 - for OpenCode under an unconstrained policy, the `"permission": "allow"`
   setting in `opencode.json`;

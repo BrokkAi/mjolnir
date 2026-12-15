@@ -11,7 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func TestWindowsMailboxAndKimiRegistrationsUseRootWorker(t *testing.T) {
+func TestWindowsMailboxAndClaudeRegistrationsUseRootWorker(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "worker's space")
 	home := filepath.Join(root, "profile")
 	if err := os.MkdirAll(home, 0o700); err != nil {
@@ -68,24 +68,6 @@ func TestWindowsMailboxAndKimiRegistrationsUseRootWorker(t *testing.T) {
 		server, ok := claudeServers[name].(map[string]any)
 		if !ok || server["command"] != filepath.Join(root, "hel.exe") {
 			t.Fatalf("Claude server %s = %v", name, claudeServers[name])
-		}
-	}
-	if err := configureKimiSubagentMCPWithGithub(root, "session", home, &role, true, false); err != nil {
-		t.Fatal(err)
-	}
-	body, err = os.ReadFile(filepath.Join(home, "mcp.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var kimi map[string]any
-	if err := json.Unmarshal(body, &kimi); err != nil {
-		t.Fatal(err)
-	}
-	servers := kimi["mcpServers"].(map[string]any)
-	for _, name := range []string{core.UtilMCPServer, core.SubagentMCPServer, core.ReviewMCPServer} {
-		server, ok := servers[name].(map[string]any)
-		if !ok || server["command"] != filepath.Join(root, "hel.exe") {
-			t.Fatalf("server %s = %v", name, servers[name])
 		}
 	}
 }

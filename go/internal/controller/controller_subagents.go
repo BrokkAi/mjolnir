@@ -469,6 +469,7 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		&category,
 		ownsEnvironment,
 		&maximum,
+		request.ReplacesOracle,
 	); err != nil {
 		// The registration write counted the live children itself; its
 		// refusal names exactly those, not what this older view remembers.

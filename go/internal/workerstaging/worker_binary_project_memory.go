@@ -89,13 +89,6 @@ func ProjectMemoryReplicaSlug(projectKey, sessionID string) string {
 	return fmt.Sprintf("hel-%s-%s", projectKey[:16], sessionID)
 }
 
-func ProjectMemoryMCPDelivery(harness core.HarnessKind, target *core.TargetsTargetLocator) core.ProjectMemoryMcpDelivery {
-	if harness == core.HarnessKindKimi && target.Kind != core.TargetsTargetLocatorLocalBare {
-		return core.ProjectMemoryMcpDeliveryHarnessProfile
-	}
-	return core.ProjectMemoryMcpDeliveryAcp
-}
-
 func CanonicalMemoryRoot(projectKey string) string {
 	return pathJoin(core.CurrentDataLayout().ProjectsDir(), projectKey, "memory")
 }
