@@ -179,7 +179,7 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 	if _, err := PushAction(ctx, control, sessionID, action); err != nil {
 		return nil, StartRefusal(err.Error())
 	}
-	if err := link.AskSaved(ctx, OperationRequestFinishOverride{}); err != nil {
+	if err := link.AskSaved(ctx, OperationRequestFinishOverride{OverrideCount: len(overrides)}); err != nil {
 		return nil, err
 	}
 	for _, root := range sortedRoots(findings.Trees) {

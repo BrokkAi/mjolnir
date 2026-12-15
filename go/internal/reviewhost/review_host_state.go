@@ -435,7 +435,7 @@ func (s *HostState) Persist(sessionID string, completion PersistenceCompletion) 
 // PersistAcknowledged queues a save of the composed row whose acknowledgement
 // the receiver reports, for an operation that must not go on before the row
 // is durable.
-func (s *HostState) PersistAcknowledged(operation string, sessionID string) (*async.OneshotReceiver[error], error) {
+func (s *HostState) PersistAcknowledged(operation string, sessionID string, update *core.ReviewRunOverrideUpdate) (*async.OneshotReceiver[error], error) {
 	state, err := s.Compose(sessionID)
 	if err != nil {
 		return nil, err
@@ -444,7 +444,7 @@ func (s *HostState) PersistAcknowledged(operation string, sessionID string) (*as
 	if s.Persistence == nil {
 		return nil, errPersistenceStopped
 	}
-	if err := s.Persistence.Send(PersistenceRequestSaveAcknowledged{
+	if err := s.Persistence.Send(PersistenceRequestSaveAcknowledged{Override: update,
 		Operation: operation,
 		SessionID: sessionID,
 		State:     &state,

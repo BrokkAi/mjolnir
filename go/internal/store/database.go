@@ -51,7 +51,8 @@ const startupStepsMetadataIndexRevision int64 = harnessScopedChoicesRevision + 1
 const sessionKeepS3Revision int64 = startupStepsMetadataIndexRevision + 1
 const descendantInterruptsRevision int64 = sessionKeepS3Revision + 1
 const workCompleteRevision int64 = descendantInterruptsRevision + 1
-const schemaVersion int64 = workCompleteRevision
+const reviewRunsRevision int64 = workCompleteRevision + 1
+const schemaVersion int64 = reviewRunsRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

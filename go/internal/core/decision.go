@@ -112,6 +112,7 @@ type DecisionCard struct {
 	Kind           DecisionCardKind        `json:"kind,omitempty"`
 	ReviewRoot     string                  `json:"review_root,omitempty"`
 	ReviewRound    uint32                  `json:"review_round,omitempty"`
+	ReviewID       string                  `json:"review_id,omitempty"`
 	DecisionID     string                  `json:"decision_id"`
 	SessionID      string                  `json:"session_id"`
 	Status         DecisionCardStatus      `json:"status"`

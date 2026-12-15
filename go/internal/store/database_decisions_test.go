@@ -1183,7 +1183,11 @@ func TestProposeReviewCheckinDecisionReplayAndReplacement(t *testing.T) {
 	}
 	defer conn.Close()
 	in := ProposeDecisionInput{SessionID: "lead", RequestID: "first", Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "ship", Label: "Ship"}}}}
-	first, err := proposeDecisionWithGate(conn, in, "/repo", 3, nil, true)
+	var state core.TurnReviewState
+	for _, id := range []string{"first", "second", "third"} {
+		state.RecordFindingsRound([]string{"/repo"}, id)
+	}
+	first, err := proposeDecisionWithGate(conn, in, "/repo", 3, &state, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1192,15 +1196,15 @@ func TestProposeReviewCheckinDecisionReplayAndReplacement(t *testing.T) {
 	}
 	second := in
 	second.RequestID = "second"
-	if _, err = proposeDecisionWithGate(conn, second, "/repo", 3, nil, true); err != nil {
+	if _, err = proposeDecisionWithGate(conn, second, "/repo", 3, &state, true); err != nil {
 		t.Fatal(err)
 	}
 	replay, err := proposeDecisionWithGate(conn, in, "/other", 6, nil, true)
-	if err != nil || replay.Card.Status != core.DecisionCardStatusWithdrawn || replay.Card.ReviewRoot != "/repo" {
+	if err != nil || replay.Card.Status != core.DecisionCardStatusWithdrawn || replay.Card.ReviewRoot != "/repo" || replay.Card.ReviewID != "third" {
 		t.Fatalf("replay: %#v, %v", replay, err)
 	}
 	card, err := readDecision(conn, "lead", "dec_second")
-	if err != nil || card.Status != core.DecisionCardStatusOpen {
+	if err != nil || card.Status != core.DecisionCardStatusOpen || card.ReviewID != "third" {
 		t.Fatalf("replacement: %#v, %v", card, err)
 	}
 }

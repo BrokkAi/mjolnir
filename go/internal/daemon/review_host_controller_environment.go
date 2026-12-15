@@ -370,8 +370,8 @@ func (c *ControllerEnvironment) LoadState(sessionID string) (core.TurnReviewStat
 }
 
 // Rust: `ReviewEnvironment::save_state`.
-func (c *ControllerEnvironment) SaveState(sessionID string, state *core.TurnReviewState) error {
-	return alternateError(store.SaveTurnReviewState(sessionID, state))
+func (c *ControllerEnvironment) SaveState(sessionID string, state *core.TurnReviewState, update *core.ReviewRunOverrideUpdate) error {
+	return alternateError(store.SaveTurnReviewStateWithOverride(sessionID, state, update))
 }
 
 // Rust: `ReviewEnvironment::save_reviewer_outcome`.
@@ -430,13 +430,13 @@ func validateReviewProfile(sessionID string, session *core.SessionRecord, profil
 	return nil
 }
 
-func (c *ControllerEnvironment) DeliverVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (map[string]core.ReviewChainState, error) {
+func (c *ControllerEnvironment) DeliverVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, runs []core.ReviewRunRecord) (map[string]core.ReviewChainState, error) {
 	supportsCard := true
 	r, hasRuntime := c.runtimeField.Get()
 	if hasRuntime && r != nil {
 		supportsCard = r.sessionSupportsReviewCheckinCard(sessionID)
 	}
-	changed, chains, err := store.DeliverReviewVerdict(sessionID, reviewID, state, resolution, events, supportsCard)
+	changed, chains, err := store.DeliverReviewVerdict(sessionID, reviewID, state, resolution, events, supportsCard, runs)
 	if err == nil && changed && hasRuntime && r != nil {
 		r.publishRevision()
 	}

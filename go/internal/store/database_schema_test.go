@@ -5753,3 +5753,26 @@ func TestPreparedSpawnHarnessJSON(t *testing.T) {
 		t.Fatalf("restored spawn = %+v, want %+v", restored, spawn)
 	}
 }
+
+func TestReviewRunsForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	conn := schemaTestWriter(t, path)
+	defer conn.Close()
+	schemaTestExec(t, conn, `DROP TABLE review_runs;
+ ALTER TABLE decision_cards DROP COLUMN review_id;
+ DELETE FROM schema_migrations WHERE version>=?1`, reviewRunsRevision)
+	schemaTestExec(t, conn, fmt.Sprintf("PRAGMA user_version=%d", reviewRunsRevision-1))
+	schemaTestExec(t, conn, `CREATE TRIGGER fail_run BEFORE INSERT ON schema_migrations BEGIN SELECT RAISE(ABORT,'injected'); END;`)
+	if err := migrateSchema(conn, nil); err == nil {
+		t.Fatal("migration succeeded")
+	}
+	if ok, err := tableHasColumn(conn, "decision_cards", "review_id"); err != nil || ok {
+		t.Fatalf("column survived rollback: %v", err)
+	}
+	schemaTestExec(t, conn, "DROP TRIGGER fail_run")
+	schemaTestMust(t, migrateSchema(conn, nil))
+	schemaTestExpectState(t, schemaTestState(t, conn), schemaVersion, minimumCompatibleVersion)
+	if schemaTestInt(t, conn, `SELECT count(*) FROM sqlite_master WHERE name='review_runs_finished_at_ms'`) != 1 {
+		t.Fatal("missing history index")
+	}
+}

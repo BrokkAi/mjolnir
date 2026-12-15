@@ -824,7 +824,7 @@ func (s *HostState) Step(sessionID string, epoch uint64, step ReviewStep) {
 			if failed, isFailed := step.Result.Value.(core.ReviewVerdictFailed); isFailed {
 				slot.Driver.RequestFailed(failed.Reason)
 			}
-			logPushReviewCompleted(sessionID, key.ReviewID, slot, step.Result.Value, step.State.ReviewChains, step.Chains, step.LoggedRounds)
+			logPushReviewCompleted(sessionID, key.ReviewID, slot, step.State.ReviewChains, step.Chains, step.Runs)
 			slot.Driver.Complete()
 		}
 		s.CloseReviewerChild(key)
@@ -1060,12 +1060,11 @@ func reviewVerdictLabel(verdict core.ReviewVerdict) string {
 	}
 }
 
-func logPushReviewCompleted(sessionID, reviewID string, slot *ReviewSlot, verdict core.ReviewVerdict, chains, deliveredChains map[string]core.ReviewChainState, loggedRounds map[string]int) {
+func logPushReviewCompleted(sessionID, reviewID string, slot *ReviewSlot, chains, deliveredChains map[string]core.ReviewChainState, runs []core.ReviewRunRecord) {
 	snap := slot.Driver.Snapshot()
-	stacked := stackedByRoot(snap.Deltas)
-	for _, delta := range snap.Deltas {
-		chain := chains[delta.Root]
-		slog.Info("push review completed", "session_id", sessionID, "review_id", reviewID, "root", delta.Root, "chain_round", loggedRounds[delta.Root], "checkin_armed", chain.IsArmed() || deliveredChains[delta.Root].CheckinTarget != nil, "base_commit", optionalString(delta.BaseCommit), "previous_head", snap.Seed.PreviousHeads[delta.Root], "head_commit", optionalString(delta.HeadCommit), "stacked", stacked[delta.Root], "changed_files", len(delta.Files), "changed_lines", delta.ChangedLines, "verdict", reviewVerdictLabel(verdict), "complete", verdict.IsComplete())
+	for _, run := range runs {
+		chain := chains[run.Root]
+		slog.Info("push review completed", "session_id", sessionID, "review_id", reviewID, "root", run.Root, "chain_round", run.ChainRound, "checkin_armed", chain.IsArmed() || deliveredChains[run.Root].CheckinTarget != nil, "base_commit", optionalString(run.BaseCommit), "previous_head", run.PreviousHead, "head_commit", optionalString(run.HeadCommit), "stacked", run.Stacked, "changed_files", run.ChangedFiles, "changed_lines", run.ChangedLines, "verdict", run.Verdict, "complete", run.Complete)
 	}
 	for i, role := range snap.Roles {
 		profile, model, effort := "", "", ""

@@ -259,8 +259,13 @@ func storedOpenReviews(state *core.TurnReviewState) (string, error) {
 // SaveTurnReviewState records review state and atomically queues newly
 // settled findings while other reviewers are pending.
 func SaveTurnReviewState(sessionID string, state *core.TurnReviewState) error {
+	return SaveTurnReviewStateWithOverride(sessionID, state, nil)
+}
+
+// SaveTurnReviewStateWithOverride records retirement and its audit entry together.
+func SaveTurnReviewStateWithOverride(sessionID string, state *core.TurnReviewState, update *core.ReviewRunOverrideUpdate) error {
 	_, err := submitDatabaseWrite("save_turn_review_state", func(*Connection) (struct{}, error) {
-		return struct{}{}, saveTurnReviewStateIn(DatabasePath(), sessionID, state)
+		return struct{}{}, saveTurnReviewStateInWith(DatabasePath(), sessionID, state, nil, nil, update)
 	})
 	return err
 }
@@ -287,16 +292,16 @@ func CloseTurnReviewState(sessionID, reviewID string, state *core.TurnReviewStat
 }
 
 func saveTurnReviewStateIn(path, sessionID string, state *core.TurnReviewState) error {
-	return saveTurnReviewStateInWith(path, sessionID, state, nil, nil)
+	return saveTurnReviewStateInWith(path, sessionID, state, nil, nil, nil)
 }
 
 // saveReviewerOutcomeIn is SaveReviewerOutcome at an explicit store path.
 func saveReviewerOutcomeIn(path, sessionID string, state *core.TurnReviewState, reports []AcceptedReport) error {
-	return saveTurnReviewStateInWith(path, sessionID, state, nil, reports)
+	return saveTurnReviewStateInWith(path, sessionID, state, nil, reports, nil)
 }
 
 func closeTurnReviewStateIn(path, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution) error {
-	return saveTurnReviewStateInWith(path, sessionID, state, &reviewClose{reviewID: reviewID, resolution: resolution}, nil)
+	return saveTurnReviewStateInWith(path, sessionID, state, &reviewClose{reviewID: reviewID, resolution: resolution}, nil, nil)
 }
 
 // reviewClose is the review a save closes and how it ended.
@@ -305,7 +310,7 @@ type reviewClose struct {
 	resolution core.FinishedReviewResolution
 }
 
-func saveTurnReviewStateInWith(path, sessionID string, state *core.TurnReviewState, close *reviewClose, reports []AcceptedReport) error {
+func saveTurnReviewStateInWith(path, sessionID string, state *core.TurnReviewState, close *reviewClose, reports []AcceptedReport, update *core.ReviewRunOverrideUpdate) error {
 	connection, err := open(path)
 	if err != nil {
 		return err
@@ -316,7 +321,7 @@ func saveTurnReviewStateInWith(path, sessionID string, state *core.TurnReviewSta
 		return err
 	}
 	defer transaction.Rollback()
-	queued, err := saveTurnReviewStateTransaction(transaction, sessionID, state, close, reports)
+	queued, err := saveTurnReviewStateTransaction(transaction, sessionID, state, close, reports, update)
 	if err != nil {
 		return err
 	}
@@ -330,7 +335,16 @@ func saveTurnReviewStateInWith(path, sessionID string, state *core.TurnReviewSta
 }
 
 // saveTurnReviewStateTransaction includes review reports and partial outbox events.
-func saveTurnReviewStateTransaction(conn *Transaction, sessionID string, state *core.TurnReviewState, close *reviewClose, reports []AcceptedReport) (bool, error) {
+func saveTurnReviewStateTransaction(conn *Transaction, sessionID string, state *core.TurnReviewState, close *reviewClose, reports []AcceptedReport, update *core.ReviewRunOverrideUpdate) (bool, error) {
+	if update != nil {
+		now := core.EpochMillis()
+		for _, root := range update.Roots {
+			if _, err := conn.Exec(`UPDATE review_runs SET override_count=?,overridden_at_ms=?
+ WHERE parent_session_id=? AND review_id=? AND root=? AND overridden_at_ms IS NULL`, update.OverrideCount, now, sessionID, update.ReviewID, root); err != nil {
+				return false, err
+			}
+		}
+	}
 	previous, err := previousActiveGroups(conn, sessionID)
 	if err != nil {
 		return false, err
@@ -378,7 +392,7 @@ func saveTurnReviewStateTransaction(conn *Transaction, sessionID string, state *
 }
 
 func closeTurnReviewStateWith(tx *Transaction, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution) (bool, error) {
-	return saveTurnReviewStateTransaction(tx, sessionID, state, &reviewClose{reviewID: reviewID, resolution: resolution}, nil)
+	return saveTurnReviewStateTransaction(tx, sessionID, state, &reviewClose{reviewID: reviewID, resolution: resolution}, nil, nil)
 }
 
 func previousActiveGroups(conn Queryer, sessionID string) ([]core.ActiveReviewGroup, error) {

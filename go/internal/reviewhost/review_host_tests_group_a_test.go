@@ -220,9 +220,9 @@ func (e *gaStackRecordingEnvironment) stacks() []string {
 }
 
 // SaveState implements ReviewEnvironment.
-func (e *gaStackRecordingEnvironment) SaveState(session string, state *core.TurnReviewState) error {
+func (e *gaStackRecordingEnvironment) SaveState(session string, state *core.TurnReviewState, update *core.ReviewRunOverrideUpdate) error {
 	e.recordStack()
-	return e.fakeEnvironment.SaveState(session, state)
+	return e.fakeEnvironment.SaveState(session, state, update)
 }
 
 // SaveReviewerOutcome implements ReviewEnvironment.

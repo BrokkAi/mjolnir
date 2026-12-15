@@ -80,9 +80,9 @@ type reviewDeliveryResult struct {
 	chains  map[string]core.ReviewChainState
 }
 
-func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, supportsCheckinCard bool) (bool, map[string]core.ReviewChainState, error) {
+func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, supportsCheckinCard bool, runs []core.ReviewRunRecord) (bool, map[string]core.ReviewChainState, error) {
 	result, err := submitDatabaseWrite("deliver review verdict", func(conn *Connection) (reviewDeliveryResult, error) {
-		return deliverReviewVerdictWith(conn, sessionID, reviewID, state, resolution, events, supportsCheckinCard)
+		return deliverReviewVerdictWith(conn, sessionID, reviewID, state, resolution, events, supportsCheckinCard, runs)
 	})
 	if err == nil {
 		NotifyMailboxTargetChanged(sessionID)
@@ -93,7 +93,7 @@ func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewStat
 	return result.changed, result.chains, err
 }
 
-func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, supportsCheckinCard bool) (reviewDeliveryResult, error) {
+func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, supportsCheckinCard bool, runs []core.ReviewRunRecord) (reviewDeliveryResult, error) {
 	var result reviewDeliveryResult
 	tx, err := conn.BeginWith(TransactionImmediate)
 	if err != nil {
@@ -177,6 +177,19 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 			return result, err
 		}
 	}
+	finished := core.EpochMillis()
+	for _, run := range runs {
+		chain := updated.ReviewChains[run.Root]
+		armed := chain.IsArmed() || result.chains[run.Root].CheckinTarget != nil
+		if _, err := tx.Exec(`INSERT INTO review_runs(parent_session_id,review_id,root,chain_round,base_commit,head_commit,
+ previous_head,current_tree,stacked,changed_files,changed_lines,verdict,complete,checkin_armed,finished_at_ms)
+ VALUES (?,?,?,?,?,?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),?,?,?,?,?,?)
+ ON CONFLICT(parent_session_id,review_id,root) DO NOTHING`, sessionID, reviewID, run.Root, run.ChainRound,
+			run.BaseCommit, run.HeadCommit, run.PreviousHead, run.CurrentTree, run.Stacked, run.ChangedFiles, run.ChangedLines,
+			run.Verdict, run.Complete, armed, finished); err != nil {
+			return result, err
+		}
+	}
 	if _, err := closeTurnReviewStateWith(tx, sessionID, reviewID, &updated, resolution); err != nil {
 		return result, err
 	}
@@ -208,7 +221,7 @@ func commitSupervisorCheckinWith(conn *Connection, sessionID string, state *core
 	if len(cleared) == 0 {
 		return nil, nil
 	}
-	if _, err := saveTurnReviewStateTransaction(tx, sessionID, &updated, nil, nil); err != nil {
+	if _, err := saveTurnReviewStateTransaction(tx, sessionID, &updated, nil, nil, nil); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

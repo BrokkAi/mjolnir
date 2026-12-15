@@ -1357,6 +1357,12 @@ func TestPushOverrideRetriesAfterReviewedRefWasRecordedButStateSaveFailed(t *tes
 		}
 		finishOverrideWorkerActionsWithFailure(t, manager, "false positive", false, failure)
 		result := awaitPush(t, request)
+		environment.mu.Lock()
+		updates := slices.Clone(environment.overrides)
+		environment.mu.Unlock()
+		if len(updates) != attempt || (attempt == 1 && (updates[0].ReviewID != "review-1" || updates[0].OverrideCount != 1 || !slices.Equal(updates[0].Roots, []string{"/workspace/app"}))) {
+			t.Fatalf("override history on attempt %d: %+v", attempt, updates)
+		}
 		if attempt == 0 {
 			if refusal := groupCRefused(t, result); !strings.Contains(refusal, "database busy") {
 				t.Fatalf("the first attempt fails with the save error, got %q", refusal)

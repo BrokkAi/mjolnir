@@ -60,7 +60,7 @@ func (e DecisionConflictError) Error() string { return "decision response confli
 func readDecision(q Queryer, session, id string) (core.DecisionCard, error) {
 	var c core.DecisionCard
 	var opts, ev, qa string
-	err := q.QueryRow(`SELECT decision_id,session_id,status,created_at_ms,resolved_at_ms,response_kind,chosen_option_id,response_note,headline,recommendation,summary,options_json,evidence_json,context_qa_json,kind,COALESCE(review_root,''),COALESCE(review_round,0) FROM decision_cards WHERE session_id=?1 AND decision_id=?2`, session, id).Scan(&c.DecisionID, &c.SessionID, &c.Status, &c.CreatedAtMs, &c.ResolvedAtMs, &c.ResponseKind, &c.ChosenOptionID, &c.ResponseNote, &c.Headline, &c.Recommendation, &c.Summary, &opts, &ev, &qa, &c.Kind, &c.ReviewRoot, &c.ReviewRound)
+	err := q.QueryRow(`SELECT decision_id,session_id,status,created_at_ms,resolved_at_ms,response_kind,chosen_option_id,response_note,headline,recommendation,summary,options_json,evidence_json,context_qa_json,kind,COALESCE(review_root,''),COALESCE(review_round,0),COALESCE(review_id,'') FROM decision_cards WHERE session_id=?1 AND decision_id=?2`, session, id).Scan(&c.DecisionID, &c.SessionID, &c.Status, &c.CreatedAtMs, &c.ResolvedAtMs, &c.ResponseKind, &c.ChosenOptionID, &c.ResponseNote, &c.Headline, &c.Recommendation, &c.Summary, &opts, &ev, &qa, &c.Kind, &c.ReviewRoot, &c.ReviewRound, &c.ReviewID)
 	if err != nil {
 		return c, err
 	}
@@ -185,6 +185,11 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 				out.Card.Kind = core.DecisionCardKindReviewCheckin
 				out.Card.ReviewRoot = root
 				out.Card.ReviewRound = round
+				if state != nil {
+					if id := state.ReviewChains[root].LastCountedReviewID; id != nil {
+						out.Card.ReviewID = *id
+					}
+				}
 			}
 			opts, err := encode(p.Options)
 			if err != nil {
@@ -214,7 +219,7 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 			if checkin {
 				reviewRoot, reviewRound = root, round
 			}
-			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period,kind,review_root,review_round) VALUES (?1,?2,'open',?3,?11,?4,?5,?6,?7,?8,?9,?10,?14,?12,?13)`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod, seq, reviewRoot, reviewRound, out.Card.Kind)
+			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period,kind,review_root,review_round,review_id) VALUES (?1,?2,'open',?3,?11,?4,?5,?6,?7,?8,?9,?10,?14,?12,?13,NULLIF(?15,''))`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod, seq, reviewRoot, reviewRound, out.Card.Kind, out.Card.ReviewID)
 			if err != nil {
 				return out, err
 			}

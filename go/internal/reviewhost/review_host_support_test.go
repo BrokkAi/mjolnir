@@ -461,6 +461,7 @@ type fakeChild struct {
 // mu guards the plain fields; the counters and flags Rust keeps in atomics
 // are atomics here too. No call holds mu across a gate or another call.
 type fakeEnvironment struct {
+	overrides []core.ReviewRunOverrideUpdate
 	ReviewEnvironmentDefaults
 	mu                         sync.Mutex
 	cards                      map[string]core.DecisionCard
@@ -716,7 +717,7 @@ func (e *fakeEnvironment) ProposeReviewCheckinDecision(in store.ProposeDecisionI
 		return store.ProposeDecisionOutcome{Card: card}, nil
 	}
 	if state != nil {
-		if err := e.SaveState(in.SessionID, state); err != nil {
+		if err := e.SaveState(in.SessionID, state, nil); err != nil {
 			return store.ProposeDecisionOutcome{}, err
 		}
 	}
@@ -741,7 +742,7 @@ func (e *fakeEnvironment) WithdrawReviewCheckinDecision(sessionID, decisionID st
 	}
 	if card.Status == core.DecisionCardStatusOpen {
 		if state != nil {
-			if err := e.SaveState(sessionID, state); err != nil {
+			if err := e.SaveState(sessionID, state, nil); err != nil {
 				return store.WithdrawDecisionOutcome{}, err
 			}
 		}
@@ -754,7 +755,7 @@ func (e *fakeEnvironment) WithdrawReviewCheckinDecision(sessionID, decisionID st
 }
 func (e *fakeEnvironment) RespondReviewCheckinDecision(in store.RespondDecisionInput, state *core.TurnReviewState) (store.RespondDecisionOutcome, error) {
 	if state != nil {
-		if err := e.SaveState(in.SessionID, state); err != nil {
+		if err := e.SaveState(in.SessionID, state, nil); err != nil {
 			return store.RespondDecisionOutcome{}, err
 		}
 	}
@@ -773,12 +774,12 @@ func (e *fakeEnvironment) CommitSupervisorCheckin(session string, state *core.Tu
 	if len(roots) == 0 {
 		return nil, nil
 	}
-	if err := e.SaveState(session, &updated); err != nil {
+	if err := e.SaveState(session, &updated, nil); err != nil {
 		return nil, err
 	}
 	return roots, nil
 }
-func (e *fakeEnvironment) DeliverVerdict(session, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (map[string]core.ReviewChainState, error) {
+func (e *fakeEnvironment) DeliverVerdict(session, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, runs []core.ReviewRunRecord) (map[string]core.ReviewChainState, error) {
 	updated := cloneTurnReviewState(*state)
 	chains := make(map[string]core.ReviewChainState)
 	for i, event := range events {
@@ -1069,7 +1070,7 @@ func waitUntilPersistenceCatchesUp(t *testing.T, host TurnReviewHost, environmen
 var laneMarkers atomic.Int64
 
 // SaveState implements ReviewEnvironment.
-func (e *fakeEnvironment) SaveState(session string, state *core.TurnReviewState) error {
+func (e *fakeEnvironment) SaveState(session string, state *core.TurnReviewState, update *core.ReviewRunOverrideUpdate) error {
 	e.mu.Lock()
 	e.owner = &session
 	gate := e.saveGate
@@ -1128,6 +1129,9 @@ func (e *fakeEnvironment) SaveState(session string, state *core.TurnReviewState)
 			}
 		}
 	}
+	if update != nil {
+		e.overrides = append(e.overrides, *update)
+	}
 	e.state = next
 	e.writes = append(e.writes, cloneTurnReviewState(next))
 	return nil
@@ -1138,7 +1142,7 @@ func (e *fakeEnvironment) SaveReviewerOutcome(session string, state *core.TurnRe
 	e.mu.Lock()
 	e.savedReports = append(e.savedReports, reports...)
 	e.mu.Unlock()
-	return e.SaveState(session, state)
+	return e.SaveState(session, state, nil)
 }
 
 // CloseReview implements ReviewEnvironment with the trait's default.
