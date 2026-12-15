@@ -666,7 +666,6 @@ func (a *runtimeCaptureInputs) same(b *runtimeCaptureInputs) bool {
 }
 
 func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
-	nowMs := core.EpochMillis()
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
 	reviews := r.reviewHost.Views()
@@ -777,6 +776,9 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		held := *launch
 		full.Metadata.RecentLaunch = &held
 	}
+	// Sample the clock after capturing all worker snapshots so no same-host
+	// TaskSettledAtMs in this capture can appear newer than nowMs.
+	nowMs := core.EpochMillis()
 	expiredIdle := map[string]struct{}{}
 	for id, state := range history.attentionSource.DashboardIdle.All() {
 		if state.TurnImminentUntilMs != nil && *state.TurnImminentUntilMs <= nowMs {

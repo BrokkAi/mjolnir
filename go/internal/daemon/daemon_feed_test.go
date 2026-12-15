@@ -2413,3 +2413,57 @@ func TestTurnImminentDeadlineReprojectsWithoutWorkerUpdate(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptureRuntimeReadsClockAfterLockAndWorkerCapture(t *testing.T) {
+	isolateTestStore(t)
+	state := testRuntimeState(t)
+	record := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	insertTestSession(state, record)
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.installRelaySessions(map[string]struct{}{record.ID: {}})
+		return struct{}{}
+	})
+
+	// Hold the feed lock while captureRuntime starts waiting on it, then settle
+	// a background task in a later millisecond before releasing the lock. The
+	// captured settle timestamp must not look like a future timestamp to nowMs.
+	state.feed.Lock()
+	type result struct {
+		pub wiretypes.RuntimeProjection
+		err error
+	}
+	done := make(chan result, 1)
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		pub, err := state.runtimePublication()
+		done <- result{pub: pub, err: err}
+	}()
+	<-started
+	time.Sleep(25 * time.Millisecond)
+
+	view := readyStartupView()
+	live := view.Snapshot.Operational.Mut()
+	live.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
+	settled := core.EpochMillis()
+	live.TaskSettledAtMs = &settled
+	if err := state.publishSession(t.Context(), record.ID, view); err != nil {
+		state.feed.Unlock()
+		t.Fatal(err)
+	}
+	state.feed.Unlock()
+
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	verdict := got.pub.Verdicts.GetShared(record.ID)
+	if verdict == nil || verdict.Idle || verdict.SubtreeIdle {
+		t.Fatalf("captured fresh settle as idle: %+v", verdict)
+	}
+	wantDeadline := settled + core.ImminentTurnWindowMs + 1
+	dash := got.pub.DashboardIdle.GetShared(record.ID)
+	if dash == nil || dash.TurnImminentUntilMs == nil || *dash.TurnImminentUntilMs != wantDeadline {
+		t.Fatalf("DashboardIdle = %+v, want TurnImminentUntilMs=%d", dash, wantDeadline)
+	}
+}
