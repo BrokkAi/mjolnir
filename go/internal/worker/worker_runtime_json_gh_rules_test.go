@@ -87,18 +87,14 @@ func TestOpencodeNativeOverlayPreservesJsoncAndLegacyDefaults(t *testing.T) {
 		resources = append(resources, rule[0])
 		actions = append(actions, rule[1])
 	}
-	// The `gh` allows come last, after every rule this document supplies, so
-	// an earlier blanket deny cannot shadow them; the denials follow them and
-	// cover only their own tools.
+	// Managed denials follow the person's rules and cover only their own tools.
 	if !slices.Equal(resources, []string{
-		"gh *", "*", "rm *", ".env", "gh", "gh *", "*", "*", "*", "*", "*", "*", "*", "*",
+		"gh *", "*", "rm *", ".env", "*", "*", "*", "*", "*", "*", "*", "*",
 		"*", "*", "*", "*", "*",
 	}) {
 		t.Fatalf("resources = %q", resources)
 	}
-	if !slices.Equal(actions[len(actions)-15:], []string{
-		"shell",
-		"shell",
+	if !slices.Equal(actions[len(actions)-13:], []string{
 		"worktree_create",
 		"worktree_remove",
 		"session_move",
@@ -124,13 +120,10 @@ func TestOpencodeNativeOverlayPreservesJsoncAndLegacyDefaults(t *testing.T) {
 }
 
 // TestOpencodeRulesApplyInEveryApprovalModeAndStayIdempotent: both approval
-// modes keep the denials, and a guardian launch also keeps the `gh` allows,
-// in one suffix that never grows on a repeat launch.
+// modes keep the denials in one suffix that never grows on a repeat launch.
 func TestOpencodeRulesApplyInEveryApprovalModeAndStayIdempotent(t *testing.T) {
-	// The table names the document OpenCode accepts the approval in; the
-	// writer must supply that same one.
-	if core.HarnessKindOpenCode.GhApproval() != (core.GhApprovalSessionConfigDocument{Value: opencodeContent}) {
-		t.Fatal("OpenCode takes its approval in OPENCODE_CONFIG_CONTENT")
+	if core.HarnessKindOpenCode.GhApproval() != (core.GhApprovalAcpRequest{}) {
+		t.Fatal("OpenCode takes gh approval over ACP")
 	}
 	for _, policy := range []core.ExecutionPolicy{core.ExecutionPolicyUnconstrained, core.ExecutionPolicyConfiguredApprovals} {
 		for _, nativeSubagent := range []bool{false, true} {
@@ -143,8 +136,6 @@ func TestOpencodeRulesApplyInEveryApprovalModeAndStayIdempotent(t *testing.T) {
 			var expected [][]string
 			if policy == core.ExecutionPolicyConfiguredApprovals {
 				expected = append(expected,
-					[]string{"shell", "allow"},
-					[]string{"shell", "allow"},
 					[]string{"worktree_create", "deny"},
 					[]string{"worktree_remove", "deny"},
 					[]string{"session_move", "deny"},
@@ -177,16 +168,14 @@ func TestOpencodeRulesApplyInEveryApprovalModeAndStayIdempotent(t *testing.T) {
 	}
 }
 
-// TestOpencodeGhApprovalFollowsAProfilesOwnLaterRules: a profile may supply
-// its own `OPENCODE_CONFIG_CONTENT` with a blanket ask. OpenCode takes the
-// last matching rule, so the managed allows must follow it; the profile's
-// own rule and text stay.
-func TestOpencodeGhApprovalFollowsAProfilesOwnLaterRules(t *testing.T) {
+// A profile's own rules and text survive the managed denials.
+func TestOpencodeRulesPreserveProfileRules(t *testing.T) {
 	original := `{
   // keep the person's rule order
   "permissions": [
     {"action":"bash","resource":"*","effect":"ask"},
     {"action":"read","resource":".env","effect":"ask"},
+    {"action":"shell","resource":"gh *","effect":"deny"},
   ],
   "providers": {"z":{}, "a":{}},
 }`
@@ -201,8 +190,7 @@ func TestOpencodeGhApprovalFollowsAProfilesOwnLaterRules(t *testing.T) {
 	expected := [][]string{
 		{"*", "ask"},
 		{".env", "ask"},
-		{"gh", "allow"},
-		{"gh *", "allow"},
+		{"gh *", "deny"},
 	}
 	for range 13 {
 		expected = append(expected, []string{"*", "deny"})
@@ -620,7 +608,10 @@ func TestLiveOpencodeGuardianHookAsksOnlyBeyondTheWorkspaceAndKeepsDenies(t *tes
 	scripts := map[string][]jsonGhRulesScriptCall{
 		"BUILD": {
 			{"shell", map[string]any{"command": "touch by-shell.txt"}},
+			{"shell", map[string]any{"command": "touch allowed-by-rule.txt"}},
 			{"write", map[string]any{"path": "notes.txt", "content": "notes"}},
+			{"write", map[string]any{"path": "ask-by-rule.txt", "content": "asked"}},
+			{"write", map[string]any{"path": "AGENTS.md", "content": "allowed"}},
 			{"write", map[string]any{"path": ".git/hooks/post-checkout", "content": "#!/bin/sh"}},
 			{"write", map[string]any{"path": "escape", "content": "out"}},
 			{"write", map[string]any{"path": ".GIT/config", "content": "x"}},
@@ -639,9 +630,13 @@ func TestLiveOpencodeGuardianHookAsksOnlyBeyondTheWorkspaceAndKeepsDenies(t *tes
 	offered := &jsonGhRulesOffered{}
 	go scriptedProvider(listener, scripts, offered)
 	environment := map[string]string{opencodeContent: jsonGhRulesProviderDocument(port, map[string]any{
-		// The person's own deny, which must outlast Mjolnir's rules.
-		"permissions": []any{map[string]any{"action": "shell", "resource": "rm *", "effect": "deny"}},
-		"plugins":     []any{person},
+		"permissions": []any{
+			map[string]any{"action": "shell", "resource": "rm *", "effect": "deny"},
+			map[string]any{"action": "shell", "resource": "touch allowed-by-rule.txt", "effect": "allow"},
+			map[string]any{"action": "edit", "resource": "*ask-by-rule.txt", "effect": "ask"},
+			map[string]any{"action": "edit", "resource": "*AGENTS.md", "effect": "allow"},
+		},
+		"plugins": []any{person},
 	})}
 	if err := configureOpencodeRules(core.ExecutionPolicyConfiguredApprovals, openCodeDenials{nativeSubagent: false}, environment); err != nil {
 		t.Fatal(err)
@@ -667,17 +662,23 @@ func TestLiveOpencodeGuardianHookAsksOnlyBeyondTheWorkspaceAndKeepsDenies(t *tes
 		}
 		asked = append(asked, text)
 	}
-	// The shell command, the edit to git's hooks, the write through the
-	// dangling link and the edit to `.GIT` asked; the workspace edit and the
-	// read did not; the person's deny refused `rm` unasked.
-	if !slices.Equal(asked, []string{"touch by-shell.txt", ".git/hooks/post-checkout", "escape", ".GIT/config"}) {
-		t.Fatalf("%q: %v", asked, session.asked)
+	// The unlisted shell command, explicitly asked edit, protected edits and
+	// write through the dangling link ask. The explicitly allowed shell and
+	// protected edit, free workspace edit and read do not; rm is denied.
+	if !slices.Equal(asked, []string{"touch by-shell.txt", "ask-by-rule.txt", ".git/hooks/post-checkout", "escape", ".GIT/config"}) {
+		t.Errorf("asked = %q: %v", asked, session.asked)
 	}
 	if _, err := os.Stat(filepath.Join(work, "by-shell.txt")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(work, "notes.txt")); err != nil {
 		t.Fatal("the denied rm did not run")
+	}
+	if _, err := os.Stat(filepath.Join(work, "AGENTS.md")); err != nil {
+		t.Fatal("the explicitly allowed protected edit did not run:", err)
+	}
+	if _, err := os.Stat(filepath.Join(work, "allowed-by-rule.txt")); err != nil {
+		t.Fatal("the explicitly allowed shell command did not run:", err)
 	}
 
 	// Plan mode's own edit deny stands.
@@ -688,7 +689,7 @@ func TestLiveOpencodeGuardianHookAsksOnlyBeyondTheWorkspaceAndKeepsDenies(t *tes
 	if _, err := os.Stat(filepath.Join(work, "by-plan.txt")); err == nil {
 		t.Fatal("Plan mode must not write")
 	}
-	if len(session.asked) != 4 {
+	if len(session.asked) != len(asked) {
 		t.Fatalf("%v", session.asked)
 	}
 	session.stop()
@@ -740,5 +741,53 @@ func TestLiveOpencodeGuardianHookAsksOnlyBeyondTheWorkspaceAndKeepsDenies(t *tes
 	}
 	if slices.ContainsFunc(tools, func(tool string) bool { return tool == "shell" || tool == "write" || tool == "edit" }) {
 		t.Fatalf("%q", tools)
+	}
+}
+
+func TestLiveOpencodeGuardianCustomAgentKeepsAlwaysApproval(t *testing.T) {
+	if os.Getenv("MJ_OPENCODE_TEST_BINARY") == "" {
+		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming OpenCode 2.2.7")
+	}
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(work, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go scriptedProvider(listener, map[string][]jsonGhRulesScriptCall{
+		"SAVED": {{"shell", map[string]any{"command": "printf x >> saved-approval.txt"}}},
+	}, &jsonGhRulesOffered{})
+	environment := map[string]string{opencodeContent: jsonGhRulesProviderDocument(listener.Addr().(*net.TCPAddr).Port, map[string]any{
+		"default_agent": "custom",
+		"agents": map[string]any{"custom": map[string]any{
+			"description": "local test agent", "mode": "primary", "permissions": []any{},
+		}},
+	})}
+	if err := configureOpencodeRules(core.ExecutionPolicyConfiguredApprovals, openCodeDenials{}, environment); err != nil {
+		t.Fatal(err)
+	}
+	if err := configureOpencodeGuardian(root, []string{work}, environment); err != nil {
+		t.Fatal(err)
+	}
+	session := startLiveOpenCode(t, root, work, environment[opencodeContent])
+	session.call("initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}, "always")
+	opened := session.call("session/new", map[string]any{"cwd": work, "mcpServers": []any{}}, "always")
+	for turn := range 2 {
+		finished := session.call("session/prompt", map[string]any{"sessionId": opened["sessionId"],
+			"prompt": []any{map[string]any{"type": "text", "text": "SAVED"}}}, "always")
+		if finished["stopReason"] != "end_turn" {
+			t.Fatalf("turn %d: %v", turn+1, finished)
+		}
+		if len(session.asked) != 1 {
+			t.Fatalf("turn %d: expected one permission request in total, got %v", turn+1, session.asked)
+		}
+	}
+	contents, err := os.ReadFile(filepath.Join(work, "saved-approval.txt"))
+	if err != nil || string(contents) != "xx" {
+		t.Fatalf("both commands must run: contents %q, error %v", contents, err)
 	}
 }

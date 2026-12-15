@@ -21,6 +21,18 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
+func InterruptedSuspendSessionIDs(c *controller.Controller) []string {
+	return interruptedSuspendSessionIDs(c.State.Sessions.Values())
+}
+
+func InterruptedDestroySessionIDs(c *controller.Controller) []string {
+	return interruptedDestroySessionIDs(c.State.Sessions.Values())
+}
+
+func UnownedInterruptedLifecycles(c *controller.Controller, owned map[string]struct{}) []struct{ V0, V1 string } {
+	return unownedInterruptedLifecycles(c.State.Sessions.Values(), owned)
+}
+
 func TestRecoverableErrorSessionStaysOutOfLiveTargetPollers(t *testing.T) {
 	isolateTestStore(t)
 	running := podmanController(core.SessionStateRunning)
@@ -103,6 +115,64 @@ func TestStartupFinishesOnlyDestroysThatFailed(t *testing.T) {
 	running := podmanController(core.SessionStateRunning)
 	if ids := InterruptedDestroySessionIDs(&running); len(ids) != 0 {
 		t.Fatalf("a running session is not destroyed: %v", ids)
+	}
+}
+
+func TestStartupRecoveryUsesFrozenActiveMembership(t *testing.T) {
+	state := core.NewStateState()
+	target := core.TargetLocatorLocalPodman{ContainerID: "container"}
+	for _, entry := range []struct {
+		id    string
+		state core.SessionState
+		host  bool
+	}{
+		{"a-provisioning", core.SessionStateProvisioning, false},
+		{"b-move-owned", core.SessionStateProvisioning, false},
+		{"c-closing", core.SessionStateClosing, true},
+		{"d-closing-orphan", core.SessionStateClosing, false},
+		{"e-destroying", core.SessionStateDestroying, true},
+		{"f-destroying-orphan", core.SessionStateDestroying, false},
+		{"g-failed-destroy", core.SessionStateError, true},
+		{"h-failed-close", core.SessionStateError, true},
+		{"i-cleanup", core.SessionStateStartupCleanup, true},
+		{"j-stopped", core.SessionStateStopped, true},
+		{"k-tombstone", core.SessionStateDestroyedWithDataLoss, false},
+		{"l-parked", core.SessionStateParked, true},
+		{"m-lost", core.SessionStateLost, false},
+		{"n-running", core.SessionStateRunning, true},
+		{"o-disconnected", core.SessionStateDisconnected, true},
+		{"p-checkpointing", core.SessionStateCheckpointing, true},
+	} {
+		record := runtimeTestSession(entry.id, "workspace", entry.state)
+		if entry.host {
+			record.Target = target
+		}
+		switch entry.id {
+		case "g-failed-destroy":
+			record.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+		case "h-failed-close":
+			record.SetLastFailure(core.SessionFailureClose, "close failed")
+		}
+		state.Sessions.Insert(entry.id, record)
+	}
+	loaded := controller.Controller{Config: core.DefaultConfig(), State: state}
+	owner := newRuntimeStateOwner(loaded, func(string, string) {})
+	owned := map[string]struct{}{"b-move-owned": {}}
+	sessions := owner.activeRecords()
+	if got, want := interruptedSuspendSessionIDs(sessions), InterruptedSuspendSessionIDs(&loaded); !slices.Equal(got, want) || !slices.Equal(got, []string{"c-closing", "e-destroying"}) {
+		t.Fatalf("interrupted closes = %v, full scan = %v", got, want)
+	}
+	if got, want := interruptedDestroySessionIDs(sessions), InterruptedDestroySessionIDs(&loaded); !slices.Equal(got, want) || !slices.Equal(got, []string{"g-failed-destroy"}) {
+		t.Fatalf("interrupted destroys = %v, full scan = %v", got, want)
+	}
+	if got, want := unownedInterruptedLifecycles(sessions, owned), UnownedInterruptedLifecycles(&loaded, owned); !reflect.DeepEqual(got, want) || len(got) != 3 || got[0].V0 != "a-provisioning" || got[1].V0 != "d-closing-orphan" || got[2].V0 != "f-destroying-orphan" {
+		t.Fatalf("unowned = %v, full scan = %v", got, want)
+	}
+	// Later runtime transitions cannot change the snapshot used for recovery.
+	owner.controllerField.State.Sessions.GetMut("c-closing").State = core.SessionStateStopped
+	owner.indexes.active.Remove("c-closing")
+	if got := interruptedSuspendSessionIDs(sessions); !slices.Equal(got, []string{"c-closing", "e-destroying"}) {
+		t.Fatalf("startup snapshot changed after runtime update: %v", got)
 	}
 }
 

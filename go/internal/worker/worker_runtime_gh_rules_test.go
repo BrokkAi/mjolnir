@@ -122,28 +122,21 @@ func TestNonGuardianLaunchesLeaveTheJSONConfigurationAlone(t *testing.T) {
 }
 
 // TestOpencodeRulesReachTheDocumentMjolnirSuppliesLast: a YOLO OpenCode
-// launch keeps the denials it needs in the document Mjolnir supplies last,
-// and carries no `gh` allow; a guardian launch carries both. Nothing is read
-// from or written to a staged home.
+// launch keeps the denials it needs in the document Mjolnir supplies last.
+// Neither launch adds a `gh` allow or writes to the staged home.
 func TestOpencodeRulesReachTheDocumentMjolnirSuppliesLast(t *testing.T) {
 	root, home := ghRulesStagedProfile(t)
-	for _, check := range []struct {
-		policy   core.ExecutionPolicy
-		approved bool
-	}{
-		{core.ExecutionPolicyUnconstrained, false},
-		{core.ExecutionPolicyConfiguredApprovals, true},
-	} {
+	for _, policy := range []core.ExecutionPolicy{core.ExecutionPolicyUnconstrained, core.ExecutionPolicyConfiguredApprovals} {
 		environment := map[string]string{}
-		if err := ghRulesConfigure(root, ghRulesSession, home, core.HarnessKindOpenCode, check.policy, environment); err != nil {
+		if err := ghRulesConfigure(root, ghRulesSession, home, core.HarnessKindOpenCode, policy, environment); err != nil {
 			t.Fatal(err)
 		}
 		content := environment["OPENCODE_CONFIG_CONTENT"]
-		if strings.Contains(content, `"gh"`) != check.approved {
-			t.Fatalf("%v: %s", check.policy, content)
+		if strings.Contains(content, `"gh"`) {
+			t.Fatalf("%v: %s", policy, content)
 		}
 		if !strings.Contains(content, `"execute"`) {
-			t.Fatalf("%v: %s", check.policy, content)
+			t.Fatalf("%v: %s", policy, content)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(home, "opencode.json")); err == nil {

@@ -190,14 +190,14 @@ func TestListingSessionsWorksWhileTheTokenizerMigratesButSearchingAsksToRetry(t 
 	snapshot := topLevelSnapshot{}
 	cache := mjimport.NewNativeScanCache()
 	visibility := newQueryVisibility(&snapshot, cache)
-	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, true, false, visibility)
+	rows, err := queryRowsFrom(connection, "", 10, sessionMembership(nil), true, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 {
 		t.Errorf("listed %d rows, want 1", len(rows))
 	}
-	_, err = queryRowsFrom(connection, "listed", 10, map[string]struct{}{}, true, false, visibility)
+	_, err = queryRowsFrom(connection, "listed", 10, sessionMembership(nil), true, false, visibility)
 	if err == nil {
 		t.Fatal("searching while the tokenizer migrates must fail")
 	}
@@ -1017,6 +1017,46 @@ func textSearchIndex(t testing.TB, sessions []textSearchSession) *store.Connecti
 	return connection
 }
 
+func TestWikiMembershipKeepsStoppedAndLostSessionsInCapturedSnapshot(t *testing.T) {
+	TagsTestingLock(t)
+	defer skipWhileQueryDependenciesUnported(t)
+	connection := textSearchIndex(t, []textSearchSession{
+		{"stopped", [][2]string{{"user", "quokka stopped"}}},
+		{"lost", [][2]string{{"user", "quokka lost"}}},
+		{"archived", [][2]string{{"user", "quokka archived"}}},
+	})
+	var records core.SnapshotMap[string, core.SessionRecord]
+	records.Insert("stopped", core.SessionRecord{ID: "stopped", State: core.SessionStateStopped})
+	records.Insert("lost", core.SessionRecord{ID: "lost", State: core.SessionStateLost})
+	known := records.ContainsKey
+	records.Remove("stopped")
+	if !known("stopped") || !known("lost") || known("archived") {
+		t.Fatal("membership did not retain the captured session snapshot")
+	}
+	for _, entry := range []struct {
+		id     string
+		status client.WikiSessionStatus
+	}{
+		{"stopped", client.WikiSessionStatusMine},
+		{"lost", client.WikiSessionStatusMine},
+		{"archived", client.WikiSessionStatusArchived},
+	} {
+		info, err := wikiSessionFrom(connection, entry.id, known, &topLevelSnapshot{}, mjimport.NewNativeScanCache())
+		if err != nil || info == nil || info.Status != entry.status {
+			t.Fatalf("session %s: info = %+v, error = %v", entry.id, info, err)
+		}
+		row := wikiRow(brokksessionwiki.SessionRow{Tool: mjolnirTool, Path: "/checkpoints/" + entry.id}, nil, known)
+		if (row.HelSessionID != nil) != (entry.status == client.WikiSessionStatusMine) {
+			t.Fatalf("row %s: session id = %v", entry.id, row.HelSessionID)
+		}
+	}
+	matches, err := textMatchesIn(connection, "quokka", known, false, &topLevelSnapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTextMatches(t, matches, textSearchMatches("lost", client.SessionTextMatchKindUser, "stopped", client.SessionTextMatchKindUser))
+}
+
 func textSearchLive(ids ...string) map[string]struct{} {
 	live := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
@@ -1058,7 +1098,7 @@ func TestGoldenSessionsFilterSearch(t *testing.T) {
 		{"phrase-only-in-tool", [][2]string{{"tool", "USD before credits"}}},
 	})
 	initialLive := textSearchLive("said-by-user", "said-by-agent", "only-in-tool", "both")
-	found, err := textMatchesIn(connection, "zebra", initialLive, false, &topLevelSnapshot{})
+	found, err := textMatchesIn(connection, "zebra", sessionMembership(initialLive), false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1107,7 +1147,7 @@ func TestGoldenSessionsFilterSearch(t *testing.T) {
 		"\"\"",
 		"\" \"",
 	} {
-		found, err := textMatchesIn(connection, query, live, false, &topLevelSnapshot{})
+		found, err := textMatchesIn(connection, query, sessionMembership(live), false, &topLevelSnapshot{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1173,7 +1213,7 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 	})
 	live := textSearchLive("assistant-only", "user-said")
 
-	all, err := textMatchesIn(connection, "quokka", live, false, &topLevelSnapshot{})
+	all, err := textMatchesIn(connection, "quokka", sessionMembership(live), false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1181,7 +1221,7 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 		"assistant-only", client.SessionTextMatchKindAgent,
 		"user-said", client.SessionTextMatchKindUser,
 	))
-	onlyUser, err := textMatchesIn(connection, "quokka", live, true, &topLevelSnapshot{})
+	onlyUser, err := textMatchesIn(connection, "quokka", sessionMembership(live), true, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1196,24 +1236,24 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	rows, err := queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, false, visibility)
+	rows, err := queryRowsFrom(connection, "quokka", 10, sessionMembership(nil), false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, true, visibility)
+	rows, err = queryRowsFrom(connection, "quokka", 10, sessionMembership(nil), false, true, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "user-said")
 	// Both fixture sessions are titled "an indexed session", which no
 	// message says: a title match alone lists them, but not with the filter.
-	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, false, visibility)
+	rows, err = queryRowsFrom(connection, "indexed", 10, sessionMembership(nil), false, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
-	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, true, visibility)
+	rows, err = queryRowsFrom(connection, "indexed", 10, sessionMembership(nil), false, true, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1270,20 +1310,20 @@ func TestShortTokensMatchWithExplicitPrefixes(t *testing.T) {
 		{"b", [][2]string{{"assistant", "zoo"}}},
 		{"c", [][2]string{{"tool", "zoo"}}},
 	})
-	got, err := textMatchesIn(connection, "zo*", textSearchLive("a", "b", "c"), false, &topLevelSnapshot{})
+	got, err := textMatchesIn(connection, "zo*", sessionMembership(textSearchLive("a", "b", "c")), false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertTextMatches(t, got, textSearchMatches("a", client.SessionTextMatchKindUser, "b", client.SessionTextMatchKindAgent))
 	for _, query := range []string{"P2", "v2"} {
-		got, err := textMatchesIn(connection, query, textSearchLive("a"), false, &topLevelSnapshot{})
+		got, err := textMatchesIn(connection, query, sessionMembership(textSearchLive("a")), false, &topLevelSnapshot{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		assertTextMatches(t, got, textSearchMatches("a", client.SessionTextMatchKindUser))
 	}
 	// Punctuation is handled by the native tokenizer.
-	got, err = textMatchesIn(connection, "%z", textSearchLive("a"), false, &topLevelSnapshot{})
+	got, err = textMatchesIn(connection, "%z", sessionMembership(textSearchLive("a")), false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}

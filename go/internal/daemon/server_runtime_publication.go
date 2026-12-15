@@ -376,6 +376,7 @@ func (v *viewerPublication) snapshotAt(controllerArg *controller.Controller, wor
 		// A row the snapshot holds is shared with it; one it does not is gone.
 		v.rows.Rows.CopyEntry(snapshot.Sessions.Rows, id, true)
 	}
+	v.rows.IndexBrowserFeed()
 	snapshot.Sessions = v.rows
 	if v.capabilitiesDirty || configChanged {
 		v.capabilities = core.NewSharedSnapshot(core.DaemonCapabilitiesView(v.runtime.Metadata.ProfileCapabilities.Get(), &controllerArg.Config).ForConfig())
