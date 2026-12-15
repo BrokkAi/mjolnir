@@ -743,3 +743,51 @@ func TestLiveOpencodeGuardianHookAsksOnlyBeyondTheWorkspaceAndKeepsDenies(t *tes
 		t.Fatalf("%q", tools)
 	}
 }
+
+func TestLiveOpencodeGuardianCustomAgentKeepsAlwaysApproval(t *testing.T) {
+	if os.Getenv("MJ_OPENCODE_TEST_BINARY") == "" {
+		t.Skip("requires MJ_OPENCODE_TEST_BINARY naming OpenCode 2.2.7")
+	}
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(work, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go scriptedProvider(listener, map[string][]jsonGhRulesScriptCall{
+		"SAVED": {{"shell", map[string]any{"command": "printf x >> saved-approval.txt"}}},
+	}, &jsonGhRulesOffered{})
+	environment := map[string]string{opencodeContent: jsonGhRulesProviderDocument(listener.Addr().(*net.TCPAddr).Port, map[string]any{
+		"default_agent": "custom",
+		"agents": map[string]any{"custom": map[string]any{
+			"description": "local test agent", "mode": "primary", "permissions": []any{},
+		}},
+	})}
+	if err := configureOpencodeRules(core.ExecutionPolicyConfiguredApprovals, openCodeDenials{}, environment); err != nil {
+		t.Fatal(err)
+	}
+	if err := configureOpencodeGuardian(root, []string{work}, environment); err != nil {
+		t.Fatal(err)
+	}
+	session := startLiveOpenCode(t, root, work, environment[opencodeContent])
+	session.call("initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}, "always")
+	opened := session.call("session/new", map[string]any{"cwd": work, "mcpServers": []any{}}, "always")
+	for turn := range 2 {
+		finished := session.call("session/prompt", map[string]any{"sessionId": opened["sessionId"],
+			"prompt": []any{map[string]any{"type": "text", "text": "SAVED"}}}, "always")
+		if finished["stopReason"] != "end_turn" {
+			t.Fatalf("turn %d: %v", turn+1, finished)
+		}
+		if len(session.asked) != 1 {
+			t.Fatalf("turn %d: expected one permission request in total, got %v", turn+1, session.asked)
+		}
+	}
+	contents, err := os.ReadFile(filepath.Join(work, "saved-approval.txt"))
+	if err != nil || string(contents) != "xx" {
+		t.Fatalf("both commands must run: contents %q, error %v", contents, err)
+	}
+}

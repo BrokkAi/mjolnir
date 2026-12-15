@@ -1,8 +1,7 @@
 // Mjolnir's guardian hook for OpenCode 2.x.
 //
-// OpenCode 2.2.7 installs the built-in agents, runs plugin transforms,
-// then appends global and per-agent configuration. Change the defaults
-// here so OpenCode itself settles explicit rules and saved approvals.
+// Change OpenCode 2.2.7's initial defaults so OpenCode itself settles
+// explicit rules and saved approvals.
 //
 // "reviewer": the guardian's own reviewer may only read. Anything else, or
 // anything that would ask, is denied, which OpenCode reports to the model as
@@ -72,34 +71,37 @@ function matches(value, pattern) {
 // Unmatched resources ask by default. The event only carries the aggregate
 // decision, so consult the expanded rules for each path before granting a
 // workspace edit. An explicit ask must still ask.
-async function applyDefaults(event, agent, session, builtins) {
+async function applyDefaults(event, agent, session, transformed) {
   if (event.effect === "deny" || UNREVIEWED.has(event.action)) return;
   if (event.resources.length === 0) {
     event.effect = "ask";
     return;
   }
+  if (event.effect === "allow" && event.agent) {
+    // Do not trust the permissive default before the agent transform runs.
+    if (!transformed.has(event.agent)) event.effect = "ask";
+    return;
+  }
   if (event.effect === "ask" && event.action !== "edit") return;
-  if (event.effect === "allow" && builtins.has(event.agent)) return;
 
   const current = await session.get({ sessionID: event.sessionID });
   const agentID = event.agent ?? current.agent;
   const info = agentID ? (await agent.get({ agentID })).data : (await agent.list()).data[0];
-  if (!info) {
+  if (!info || !transformed.has(info.id)) {
     event.effect = "ask";
     return;
   }
-  // Config-defined agents are created after the transform. Their first
-  // rule is OpenCode's own blanket allow, followed by configured rules.
-  const configured = builtins.has(info.id) ? info.permissions : info.permissions.slice(1);
-  const rules = [...configured, ...(current.permissions ?? [])];
+  if (event.effect === "allow") return;
+
+  // OpenCode saves edit approvals for "*", so these already returned
+  // above. A manually narrowed saved rule is invisible here. Keep an
+  // aggregate ask when a protected path lacks a visible grant.
+  const rules = [...info.permissions, ...(current.permissions ?? [])];
   let usedDefault = false;
   for (const resource of event.resources) {
     const rule = rules.findLast((r) => matches(event.action, r.action) && matches(resource, r.resource));
     if (rule?.effect === "allow") continue;
-    if (rule || event.action !== "edit" || !workspaceEdit(resource)) {
-      event.effect = "ask";
-      return;
-    }
+    if (rule || !workspaceEdit(resource)) return;
     usedDefault = true;
   }
   if (usedDefault) event.effect = "allow";
@@ -114,30 +116,44 @@ export default {
       });
       return () => registration.dispose();
     }
-    const builtins = new Set();
-    const defaults = await agent.transform((editor) => {
-      builtins.clear();
+    // Narrow Explore's shell and web grants and Plan's plan-directory
+    // exception before OpenCode appends any user rules.
+    const defaults = await agent.transform(editor => {
       for (const item of editor.list()) {
-        builtins.add(item.id);
-        editor.update(item.id, (entry) => {
-          const rules = entry.permissions;
-          const first = rules[0];
-          if (first?.action === "*" && first.resource === "*" && first.effect === "allow") {
-            rules.splice(0, 1, ...Array.from(UNREVIEWED, action => ({ action, resource: "*", effect: "allow" })));
-          }
-          // Explore allows shell and web tools after a deny-all. Plan
-          // permits edits in its plans directory. Keep their denies.
-          if (item.id === "explore" || item.id === "plan") {
-            for (const rule of rules) {
-              if (rule.effect === "allow" && !UNREVIEWED.has(rule.action)) rule.effect = "ask";
-            }
+        if (item.id !== "explore" && item.id !== "plan") continue;
+        editor.update(item.id, entry => {
+          for (const rule of entry.permissions) {
+            if (rule.action !== "*" && rule.effect === "allow" && !UNREVIEWED.has(rule.action)) rule.effect = "ask";
           }
         });
       }
     });
-    const hook = await permission.hook("evaluate", event => applyDefaults(event, agent, session, builtins));
+
+    // OpenCode registers its configuration transform after plugin setup.
+    // Register once at the first prompt so this transform also sees agents
+    // created by configuration, including on reload. Replace only their
+    // initial default. Native evaluation includes saved project approvals.
+    const transformed = new Set();
+    let registration;
+    const prompt = await session.hook("prompt", async () => {
+      await (registration ??= agent.transform(editor => {
+        transformed.clear();
+        for (const item of editor.list()) {
+          editor.update(item.id, entry => {
+            const first = entry.permissions[0];
+            if (first?.action === "*" && first.resource === "*" && first.effect === "allow") {
+              entry.permissions.splice(0, 1, ...Array.from(UNREVIEWED, action => ({ action, resource: "*", effect: "allow" })));
+            }
+            transformed.add(item.id);
+          });
+        }
+      }));
+    });
+    const hook = await permission.hook("evaluate", event => applyDefaults(event, agent, session, transformed));
     return async () => {
       await hook.dispose();
+      await prompt.dispose();
+      if (registration) await (await registration).dispose();
       await defaults.dispose();
     };
   },

@@ -232,7 +232,7 @@ const guardianReviewerPlugin = "opencode-guardian-reviewer"
 //
 // OpenCode 2.2.7's default agent allows every tool (`{"action": "*",
 // "resource": "*", "effect": "allow"}` in `packages/schema/src/agent.ts`),
-// so the plugin replaces that default before OpenCode applies configured
+// so the plugin replaces that first rule without changing later configured
 // rules. At permission.evaluate an explicit allow and the built-in allow
 // would otherwise be indistinguishable.
 // `roots` is the session's working directory followed by its attached

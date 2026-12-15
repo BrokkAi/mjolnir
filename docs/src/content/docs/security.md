@@ -120,7 +120,9 @@ OpenCode allows every tool by default. Mjolnir's plugin changes that default
 so the guardian reviews commands and MCP calls. OpenCode's explicit permission
 rules take precedence. An `allow` rule skips review for matching actions,
 including when a project supplies the rule. A blanket allow skips review
-for every action it covers.
+for every action it covers. If you manually narrow a saved approval to one
+protected file, OpenCode can still ask about a patch that edits that file
+and other files together. The plugin sees one decision for the whole patch.
 
 By default, reads, searches, planning tools, OpenCode's own sub-agents and
 ordinary edits inside the workspace run without review. Sub-agents' own calls
