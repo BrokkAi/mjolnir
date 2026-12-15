@@ -2787,11 +2787,19 @@ func TestRemovedHostObservationRetiresParkedEnvironment(t *testing.T) {
 	}
 	configure("[machines.renamed]\nkind = \"ssh\"\nhost = \"removed.example.test\"\n")
 	state, _ := resumeStoreRuntimeWithManager(t)
+	followActiveTestStore(t, state)
 	if got := state.removedHostObservations(); len(got) != 0 {
 		t.Fatalf("renamed host queued for retirement: %v", got)
 	}
 	configure("")
 	resumeMust(t, state.ReloadController(t.Context()))
+	move := retainedStartupTestMove(&owner)
+	resumeMust(t, store.SaveMoveOperation(&move))
+	if got := state.removedHostObservations(); len(got) != 1 || got[0].id != borrower.ID {
+		t.Fatalf("expected only borrower while owner Move is pending, got %v", got)
+	}
+	// No change to the session revision is needed to resume observation.
+	resumeMust(t, store.DeleteMoveOperation(owner.ID))
 	tasks := async.NewJoinSet[string]()
 	enqueueRemovedHosts(state, tasks, removedHostRefreshes{})
 	for result, ok := tasks.JoinNext(t.Context()); ok; result, ok = tasks.JoinNext(t.Context()) {

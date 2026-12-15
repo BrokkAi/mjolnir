@@ -15,6 +15,7 @@ After this change, removing a remote host from `config.toml` causes the daemon's
 - [x] (2026-12-15 17:52Z) Completed two-oracle review and incorporated all three accepted safeguards (atomic failure-dismissal receipt, startup `discardLostSession` guard against host-name reuse, and explicit `includeParked` scoping) per owner decision.
 - [x] (2026-12-15 18:05Z) Synchronized master, claimed #2097, and implemented the scoped store transition, removed-host watcher, lost-session retention and idle checks.
 - [x] (2026-12-15 18:05Z) Added store and daemon regressions. Focused tests, logfmt tests and module-wide lint passed.
+- [x] (2026-12-15 18:09Z) Cross-platform vet and targeted race tests passed. Review identified repeated work while a parked session waits for Move recovery. Added a committed Move check at selection and verified that deleting the Move alone resumes observation.
 
 ## Surprises & Discoveries
 
@@ -87,7 +88,7 @@ Call `suppressParkedHostLossWith` before commit to set the existing suppression 
 
 ### 2. Host observation and startup cleanup
 
-In `go/internal/daemon/daemon_snapshot.go`, include parked records in `removedHostObservations`. After admission, attachment inspection and locked configuration recheck, use the removed-host store entry point. Log retirement once instead of pushing a notice for a parked child. Physical loss remains separate.
+In `go/internal/daemon/daemon_snapshot.go`, include parked records in `removedHostObservations`. Skip parked sessions with unresolved Moves in the committed snapshot on each refresh to avoid repeated write attempts. After admission, attachment inspection and locked configuration recheck, use the removed-host store entry point. Log retirement once instead of pushing a notice for a parked child. Physical loss remains separate.
 
 In `go/internal/daemon/daemon_resume.go`, apply `shouldKeepLostSession` before attachment inspection, clone probing and automatic teardown. Preserve any removed placement and any retired child with a target and suppression flag. Spot fencing clears the target. Explicit destroy uses a separate lifecycle kind.
 

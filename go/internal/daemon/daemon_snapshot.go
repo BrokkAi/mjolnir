@@ -69,6 +69,13 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 			if !controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &ctrl.Config) {
 				continue
 			}
+			// An unresolved Move can wait indefinitely for manual recovery.
+			// The store rechecks Moves that start after this snapshot.
+			if committed := owner.committed(); session.State == core.SessionStateParked && committed != nil {
+				if move := committed.Moves.GetShared(session.ID); move != nil && !move.IsResolved() {
+					continue
+				}
+			}
 			observed = append(observed, removedHostObservation{id: session.ID, updatedAt: session.UpdatedAt})
 		}
 		return observed
