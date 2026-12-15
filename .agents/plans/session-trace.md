@@ -16,13 +16,15 @@ A person investigating one Mjolnir session can run `mj trace --session ID` on th
 
 The event stream in go/internal/store/database_events.go skips old activity changes. A materialized transcript item in go/internal/core/transcript.go represents the current content of one logical entry, even when it took many updates to produce it. Some large items have only a summary in SQLite and a pointer to a separate file.
 
+The log handler in go/internal/logfmt/logging.go writes error values verbatim. A session field can come after a line break in an error. Group all physical lines of a record before looking for its session fields.
+
 ## Decision Log
 
 On 2026-12-15 Codex chose the local instance and a full session ID to match existing CLI selection. Read the selected session directly from an existing read-only database and release the snapshot before writing output. This preserves retained activity and lets a slow output consumer run without holding up database maintenance. Read local logs only. Contacting remote workers would make inspection depend on their availability. Sort by recorded time in UTC with deterministic ties and keep the original identifiers because database event numbers and transcript positions count different things.
 
 ## Outcomes & Retrospective
 
-The CLI now joins the sources in one pass over the selected records. The fixture in go/internal/cli/trace_test.go checks both output formats with two sessions, time ties and an unrelated ID with a common prefix. The store test resolves a large saved body from a captured file location. The build and focused vet checks passed.
+The CLI now joins the sources in one pass over the selected records. The fixture in go/internal/cli/trace_test.go checks both output formats with two sessions, time ties and an unrelated ID with a common prefix. The store test resolves a large saved body from a captured file location. The build, CLI tests and focused vet checks passed. A live read returned 22 events, 128 transcript items and 36 log records in both formats with no ordering or attribution errors. With an empty data directory the command left it empty and started no daemon.
 
 ## Context and Orientation
 

@@ -3,7 +3,6 @@ package cli
 import (
 	"bufio"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -32,7 +31,7 @@ func traceLogs(dataDir, sessionID string) ([]traceLog, error) {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("read log directory %s: %w", dir, err)
+			return err
 		}
 		for _, entry := range entries {
 			name := entry.Name()
@@ -53,7 +52,7 @@ func traceLogs(dataDir, sessionID string) ([]traceLog, error) {
 				continue
 			}
 			if err != nil {
-				return fmt.Errorf("inspect log %s: %w", filepath.Join(dir, name), err)
+				return err
 			}
 			if !info.Mode().IsRegular() {
 				continue
@@ -84,16 +83,20 @@ func traceReadLog(path, name, sessionID string, worker bool, logs *[]traceLog) e
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("open log %s: %w", path, err)
+		return err
 	}
-	defer file.Close() //nolint:errcheck // read-only file
+	defer func() { _ = file.Close() }()
 	reader := bufio.NewReader(file)
-	last := -1
-	var continuation strings.Builder
+	var current *traceLog
+	var body strings.Builder
 	flush := func() {
-		if last >= 0 && continuation.Len() > 0 {
-			(*logs)[last].Text += continuation.String()
-			continuation.Reset()
+		if current != nil {
+			current.Text = body.String()
+			if worker || traceHasSessionField(current.Text, sessionID) {
+				*logs = append(*logs, *current)
+			}
+			current = nil
+			body.Reset()
 		}
 	}
 	for line := 1; ; line++ {
@@ -104,19 +107,14 @@ func traceReadLog(path, name, sessionID string, worker bool, logs *[]traceLog) e
 			at, parseErr := time.Parse(time.RFC3339Nano, stamp)
 			if found && parseErr == nil {
 				flush()
-				last = -1
-				if worker || traceHasSessionField(rest, sessionID) {
-					*logs = append(*logs, traceLog{Time: at, File: name, Line: line, Text: strings.TrimLeft(rest, " ")})
-					last = len(*logs) - 1
-				}
+				current = &traceLog{Time: at, File: name, Line: line}
+				body.WriteString(strings.TrimLeft(rest, " "))
+			} else if current != nil {
+				body.WriteByte('\n')
+				body.WriteString(text)
 			} else if worker {
-				if last < 0 {
-					*logs = append(*logs, traceLog{File: name, Line: line, Text: text})
-					last = len(*logs) - 1
-				} else {
-					continuation.WriteByte('\n')
-					continuation.WriteString(text)
-				}
+				current = &traceLog{File: name, Line: line}
+				body.WriteString(text)
 			}
 		}
 		if readErr != nil {
@@ -124,17 +122,28 @@ func traceReadLog(path, name, sessionID string, worker bool, logs *[]traceLog) e
 			if errors.Is(readErr, io.EOF) {
 				return nil
 			}
-			return fmt.Errorf("read log %s: %w", path, readErr)
+			return readErr
 		}
 	}
 }
 
-// Only examine tokens outside quoted strings, including escaped quotes.
+// Quoted log values escape newlines, so each physical line can be scanned
+// independently even when an error's display text has an unbalanced quote.
 func traceHasSessionField(text, sessionID string) bool {
 	if !strings.Contains(text, sessionID) {
 		return false
 	}
 	quoted := core.RustDebugString(sessionID)
+	for _, line := range strings.Split(text, "\n") {
+		if traceLineHasSessionField(line, sessionID, quoted) {
+			return true
+		}
+	}
+	return false
+}
+
+// Only examine tokens outside quoted strings, including escaped quotes.
+func traceLineHasSessionField(text, sessionID, quoted string) bool {
 	for i := 0; i < len(text); {
 		for i < len(text) && text[i] == ' ' {
 			i++

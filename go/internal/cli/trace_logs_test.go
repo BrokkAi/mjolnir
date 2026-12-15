@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -41,6 +42,8 @@ func TestTraceLogsSessionFieldsAndWorkerContinuation(t *testing.T) {
 	writeRecord("other", slog.String("session_id", "abcd"))
 	writeRecord("parent", slog.String("parent_session_id", "abc"))
 	writeRecord("child", slog.String("child_session_id", "abc"))
+	writeRecord("error first", slog.Any("error", errors.New("unbalanced \" error\nsecond line")), slog.String("session_id", "abc"))
+	writeRecord("session first", slog.String("session_id", "abc"), slog.Any("error", errors.New("first line\nsecond line")))
 	if err := os.WriteFile(filepath.Join(layout.LogsDir(), "mj-daemon-20261214T120000.000Z-1.1.log"), body.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -53,18 +56,24 @@ func TestTraceLogsSessionFieldsAndWorkerContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(logs) != 5 {
-		t.Fatalf("got %d records, want 5: %+v", len(logs), logs)
+	if len(logs) != 7 {
+		t.Fatalf("got %d records, want 7: %+v", len(logs), logs)
 	}
 	for i, want := range []string{"match", "parent", "child"} {
 		if !strings.Contains(logs[i].Text, want) || logs[i].Line != []int{1, 4, 5}[i] {
 			t.Errorf("record %d: %+v", i, logs[i])
 		}
 	}
-	if !logs[3].Time.IsZero() || logs[3].Line != 1 || logs[3].Text != "startup error\nstartup detail" {
-		t.Errorf("startup block: %+v", logs[3])
+	if logs[3].Line != 6 || !strings.Contains(logs[3].Text, "unbalanced \" error\nsecond line session_id=\"abc\"") {
+		t.Errorf("error first: %+v", logs[3])
 	}
-	if logs[4].File != "workers/abc/worker.log" || logs[4].Line != 3 || !strings.HasSuffix(logs[4].Text, long+"\npanic detail") {
+	if logs[4].Line != 8 || !strings.Contains(logs[4].Text, "first line\nsecond line") {
+		t.Errorf("session first: %+v", logs[4])
+	}
+	if !logs[5].Time.IsZero() || logs[5].Line != 1 || logs[5].Text != "startup error\nstartup detail" {
+		t.Errorf("startup block: %+v", logs[5])
+	}
+	if logs[6].File != "workers/abc/worker.log" || logs[6].Line != 3 || !strings.HasSuffix(logs[6].Text, long+"\npanic detail") {
 		t.Error("worker record lost its long line, path, or continuation")
 	}
 }
