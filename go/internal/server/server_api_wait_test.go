@@ -352,11 +352,16 @@ func TestWaitPreservesIdleForBlockersOverRawGlideIdle(t *testing.T) {
 	session.Verdict.ReviewWorking = false
 
 	// Raw GLiDE ActivityState reports Idle, yet IdleFor sees the live monitor:
-	// wait must keep both is_idle and subtree_idle false rather than treating
-	// the disagreement as a stale viewer projection.
+	// an untargeted wait must stay pending, and wait responses must keep both
+	// is_idle and subtree_idle false rather than treating the disagreement as a
+	// stale viewer projection.
+	session.Capabilities.Prompt = true
 	observation := buildObservation(&snapshot, &session, &live, nil, nil)
 	if !observation.Activity.IsIdle() {
 		t.Fatalf("precondition: raw activity = %+v, want Idle", observation.Activity)
+	}
+	if decision := sessionruntime.ResolveWait(&observation, &sessionruntime.WaitRequest{}); decision != nil {
+		t.Fatalf("untargeted wait settled while live monitor blocked IdleFor: %+v", decision)
 	}
 	response, err := finishWait(
 		context.Background(),
@@ -380,6 +385,9 @@ func TestWaitPreservesIdleForBlockersOverRawGlideIdle(t *testing.T) {
 	live.Snapshot.Operational.Mut().BackgroundCommands = nil
 	live.Snapshot.Operational.Mut().ActiveAgentTerminals = []core.ActiveAgentTerminal{{TerminalID: "term-1", StartedAtMs: 1_000}}
 	termObs := buildObservation(&snapshot, &session, &live, nil, nil)
+	if decision := sessionruntime.ResolveWait(&termObs, &sessionruntime.WaitRequest{}); decision != nil {
+		t.Fatalf("untargeted wait settled while agent terminal blocked IdleFor: %+v", decision)
+	}
 	termResp, err := finishWait(
 		context.Background(),
 		&FakeBackend{},
@@ -400,6 +408,9 @@ func TestWaitPreservesIdleForBlockersOverRawGlideIdle(t *testing.T) {
 	// viewer snapshot still lags (Verdict.Idle == false), staleOwnWork kicks in.
 	live.Snapshot.Operational.Mut().ActiveAgentTerminals = nil
 	idleObs := buildObservation(&snapshot, &session, &live, nil, nil)
+	if decision := sessionruntime.ResolveWait(&idleObs, &sessionruntime.WaitRequest{}); decision == nil {
+		t.Fatal("untargeted wait did not settle after IdleFor blocker cleared")
+	}
 	idleResp, err := finishWait(
 		context.Background(),
 		&FakeBackend{},
@@ -414,6 +425,26 @@ func TestWaitPreservesIdleForBlockersOverRawGlideIdle(t *testing.T) {
 	}
 	if !idleResp.Session.IsIdle || !idleResp.Session.SubtreeIdle {
 		t.Fatalf("genuinely idle live worker with lagging verdict reported is_idle=%v subtree_idle=%v, want true/true", idleResp.Session.IsIdle, idleResp.Session.SubtreeIdle)
+	}
+
+	// Refreshing a lagging own verdict must preserve daemon-owned descendant
+	// idle blockers (such as a disconnected child or a child with a user shell)
+	// even when WorkingDescendants is 0.
+	session.Verdict.DescendantsIdleBlocked = true
+	blockedResp, err := finishWait(
+		context.Background(),
+		&FakeBackend{},
+		session.ID,
+		&session,
+		idleObs,
+		sessionruntime.SimpleWaitDecision(sessionruntime.WaitOutcomeFinished, nil),
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !blockedResp.Session.IsIdle || blockedResp.Session.SubtreeIdle {
+		t.Fatalf("lagging own verdict with blocked descendant reported is_idle=%v subtree_idle=%v, want true/false", blockedResp.Session.IsIdle, blockedResp.Session.SubtreeIdle)
 	}
 }
 

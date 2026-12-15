@@ -359,6 +359,29 @@ func TestWorkCompleteOlderParentCancellationDoesNotSuppressChildCompletion(t *te
 			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.EpisodeID != "" || m[0].Row.CompletedOrdinal != 11 {
 				t.Fatalf("new interruption did not disqualify: %+v", m)
 			}
+			rows["s"] = m[0].Row
+
+			// A new interrupted parent turn at ordinal 12 first observed while a
+			// descendant is still busy must arm at the pre-episode baseline (11),
+			// so settling at ordinal 12 still disqualifies the interrupted turn.
+			var busyInterruptedTail wiretypes.SessionTail
+			busyInterruptedTail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{
+				CompletedOrdinal: 12,
+				CompletedAtMs:    206,
+				Outcome:          core.TurnOutcomeKindInterrupted{},
+			}
+			p.Transcripts.Insert("s", busyInterruptedTail)
+			p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+			m, _ = workCompleteTransitions(&p, rows, 207)
+			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateArmed || m[0].Row.CompletedOrdinal != 11 {
+				t.Fatalf("arm while interrupted should keep pre-episode baseline 11: %+v", m)
+			}
+			rows["s"] = m[0].Row
+			p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+			m, _ = workCompleteTransitions(&p, rows, 208)
+			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.EpisodeID != "" || m[0].Row.CompletedOrdinal != 12 {
+				t.Fatalf("interrupted turn observed while busy opened work complete: %+v", m)
+			}
 		})
 	}
 }
@@ -427,5 +450,30 @@ func TestWorkCompleteSubtreeFalseIdleAttribution(t *testing.T) {
 	resumed, _ := diag[0].fields["resumed_session_ids"].([]string)
 	if len(resumed) != 1 || resumed[0] != "child" {
 		t.Fatalf("resumed_session_ids = %v, want [child]", diag[0].fields["resumed_session_ids"])
+	}
+
+	// A user prompt on the parent must NOT mask an independent unexplained child resumption.
+	p, rows = setup()
+	p.DashboardIdle.Insert("parent", wiretypes.DashboardIdleSnapshot{
+		OwnState:         core.DashboardIdleBusy,
+		SubtreeState:     core.DashboardIdleBusy,
+		OwnAgentBusy:     true,
+		SubtreeAgentBusy: true,
+	})
+	p.Sessions.Insert("parent", operationalView("parent", core.RelayOperationalState{
+		PersonInputThrough: 11,
+		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: "user-prompt-parent"},
+	}))
+	p.Sessions.Insert("child", operationalView("child", core.RelayOperationalState{
+		PersonInputThrough: 5,
+		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: "continue-auto-2"},
+	}))
+	_, diag = workCompleteTransitions(&p, rows, 203)
+	if len(diag) != 1 {
+		t.Fatalf("parent prompt masked unexplained child resumption: %+v", diag)
+	}
+	resumed, _ = diag[0].fields["resumed_session_ids"].([]string)
+	if len(resumed) != 1 || resumed[0] != "child" {
+		t.Fatalf("mixed resumption resumed_session_ids = %v, want [child]", diag[0].fields["resumed_session_ids"])
 	}
 }

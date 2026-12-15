@@ -836,6 +836,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		case descendantUnknown:
 			subtree = core.DashboardIdleUnknown
 		}
+		verdict.DescendantsIdleBlocked = descendantBusy || descendantUnknown || own[id].held
 		verdict.SubtreeIdle = subtree == core.DashboardIdleIdle
 		dashboards.Insert(id, wiretypes.DashboardIdleSnapshot{OwnState: ownDashboard.State, SubtreeState: subtree, OwnAgentBusy: ownDashboard.AgentBusy, SubtreeAgentBusy: ownDashboard.AgentBusy || descendantAgentBusy || verdict.ReviewWorking || own[id].held, Blockers: ownDashboard.Blockers, TurnImminentUntilMs: ownDashboard.TurnImminentUntilMs})
 		verdict.Working = verdict.Working || verdict.WorkingDescendants > 0

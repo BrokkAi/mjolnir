@@ -232,25 +232,21 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 				continue
 			}
 			if exists && (row.State == store.WorkCompleteStateOpen || (row.State == store.WorkCompleteStateDismissed && row.EpisodeID != "")) {
-				explained := resumptionExplainedBySession(p, id, row.CompletedOrdinal, true)
-				var unexplained []string
-				if !explained {
-					if kids == nil {
-						kids = verdictsChildren(p)
-					}
-					busy := subtreeBusyMembers(p, kids, id, dash)
-					for _, memberID := range busy {
-						baselineOrdinal := row.CompletedOrdinal
-						if memberID != id {
-							baselineOrdinal = sessionCompletedOrdinal(p, memberID)
-						}
-						if !resumptionExplainedBySession(p, memberID, baselineOrdinal, memberID == id) {
-							unexplained = append(unexplained, memberID)
-						}
-					}
-					explained = len(busy) > 0 && len(unexplained) == 0
+				if kids == nil {
+					kids = verdictsChildren(p)
 				}
-				if !explained {
+				busy := subtreeBusyMembers(p, kids, id, dash)
+				var unexplained []string
+				for _, memberID := range busy {
+					baselineOrdinal := row.CompletedOrdinal
+					if memberID != id {
+						baselineOrdinal = sessionCompletedOrdinal(p, memberID)
+					}
+					if !resumptionExplainedBySession(p, memberID, baselineOrdinal, memberID == id) {
+						unexplained = append(unexplained, memberID)
+					}
+				}
+				if len(unexplained) > 0 {
 					fields := map[string]any{"session_id": id, "episode_id": row.EpisodeID, "previous_state": row.State, "idle_since_ms": row.IdleSinceMs, "resumed_at_ms": now, "idle_duration_ms": now - row.IdleSinceMs, "blockers": dash.Blockers, "harness": record.HarnessKind, "assessment_action": nil, "assessment_status": nil, "working_descendants": 0, "review_working": false, "resumed_session_ids": unexplained, "cause": "unnoticed_activity"}
 					if verdict := p.Verdicts.GetShared(id); verdict != nil {
 						fields["working_descendants"] = verdict.WorkingDescendants
@@ -263,10 +259,14 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 					diagnostics = append(diagnostics, falseIdleDiagnostic{id, fields})
 				}
 			}
-			if exists && row.CompletedOrdinal > ordinal {
-				ordinal, completedAt = row.CompletedOrdinal, row.CompletedAtMs
+			// Preserve the pre-episode baseline ordinal while arming so a new
+			// interrupted/rejected parent turn first observed while a descendant
+			// is still finishing stays disqualified when the subtree settles.
+			armOrdinal, armCompletedAt := ordinal, completedAt
+			if exists {
+				armOrdinal, armCompletedAt = row.CompletedOrdinal, row.CompletedAtMs
 			}
-			row = store.WorkCompleteRow{SessionID: id, State: store.WorkCompleteStateArmed, CompletedOrdinal: ordinal, CompletedAtMs: completedAt, ArmedAtMs: now, UpdatedAtMs: now}
+			row = store.WorkCompleteRow{SessionID: id, State: store.WorkCompleteStateArmed, CompletedOrdinal: armOrdinal, CompletedAtMs: armCompletedAt, ArmedAtMs: now, UpdatedAtMs: now}
 			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
 		case core.DashboardIdleIdle:
 			if !exists {

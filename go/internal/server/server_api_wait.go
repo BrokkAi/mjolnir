@@ -278,8 +278,11 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 				return WaitResponse{}, err
 			}
 			observation = buildObservation(&snapshot, viewerSession, live, durable, startStatus)
+			now := core.EpochMillis()
+			if end := turnImminentEnd(&observation, now); end != nil && (reportDeadline == nil || end.Before(*reportDeadline)) {
+				reportDeadline = end
+			}
 			if childReport != nil {
-				now := core.EpochMillis()
 				observation.WorkLiveness = childLiveness
 				observation.ApplySubagentReport(childReport.HasHandback, &childReport.Report, now)
 				// A child can briefly lose its actor while a park
@@ -431,6 +434,21 @@ func reminderGraceEnd(observation *sessionruntime.WaitObservation, report *core.
 	return &end
 }
 
+// turnImminentEnd is when a live worker's TurnImminent window expires.
+// Nothing is republished at that wall-clock instant, so an untargeted wait
+// wakes itself once the deadline passes.
+func turnImminentEnd(observation *sessionruntime.WaitObservation, nowMs int64) *time.Time {
+	if observation.TurnImminentUntilMs == nil {
+		return nil
+	}
+	remaining := core.SaturatingSubInt64(*observation.TurnImminentUntilMs, nowMs)
+	if remaining <= 0 {
+		return nil
+	}
+	end := time.Now().Add(time.Duration(remaining) * time.Millisecond)
+	return &end
+}
+
 // holdGiveUpEnd is when a held child's wait on its own processes ends.
 // Nothing is republished at that moment, so the wait wakes itself, one
 // millisecond past it.
@@ -568,8 +586,10 @@ func buildObservation(
 		if live.Connected {
 			operational := worker.Operational.Get()
 			observation.Activity = operational.ActivityState()
-			dash := operational.DashboardIdle(core.HarnessKind(session.HarnessKind), core.EpochMillis()).State
-			observation.DashboardIdle = &dash
+			dash := operational.DashboardIdle(core.HarnessKind(session.HarnessKind), core.EpochMillis())
+			state := dash.State
+			observation.DashboardIdle = &state
+			observation.TurnImminentUntilMs = dash.TurnImminentUntilMs
 		} else {
 			observation.Activity = core.WhileDisconnected(worker.Materialized.Execution, worker.Materialized.GetLastActivityAtMs())
 			dash := core.DashboardIdleUnknown
@@ -642,7 +662,10 @@ func finishWait(
 	staleOwnWork := !viewerSession.Verdict.Idle && session.IsIdle
 	session.SubtreeIdle = session.IsIdle && viewerSession.Verdict.SubtreeIdle
 	if staleOwnWork {
-		session.SubtreeIdle = session.IsIdle && viewerSession.Verdict.WorkingDescendants == 0 && !viewerSession.Verdict.ReviewWorking
+		session.SubtreeIdle = session.IsIdle &&
+			!viewerSession.Verdict.DescendantsIdleBlocked &&
+			viewerSession.Verdict.WorkingDescendants == 0 &&
+			!viewerSession.Verdict.ReviewWorking
 	}
 	session.BackgroundWork = cloneOption(observation.BackgroundWork)
 	session.LastTurnOutcome = cloneOption(observation.LastTurnOutcome)

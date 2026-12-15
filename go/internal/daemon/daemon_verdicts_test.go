@@ -1255,7 +1255,49 @@ func TestSubtreeIdleIgnoresRetiredChild(t *testing.T) {
 	capture.Records.GetMut("child").State = core.SessionStateStopped
 	verdInsertSubagentLink(&capture, "parent", "child")
 	projectActivity(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
-	if verdict := verdictOf(t, &capture, "parent"); !verdict.Idle || !verdict.SubtreeIdle {
+	if verdict := verdictOf(t, &capture, "parent"); !verdict.Idle || !verdict.SubtreeIdle || verdict.DescendantsIdleBlocked {
 		t.Fatalf("parent verdict = %+v", verdict)
+	}
+}
+
+func TestDescendantsIdleBlockedTracksNonWorkingDescendantBlockers(t *testing.T) {
+	var capture wiretypes.RuntimeProjection
+	capture.Metadata.Config = core.NewSharedSnapshot(runtimeTestConfig())
+	for _, id := range []string{"parent", "child"} {
+		verdInsertRunningSession(&capture, id)
+		capture.Sessions.GetMut(id).Connected = true
+		verdSetBusy(t, &capture, id, false)
+	}
+	verdInsertSubagentLink(&capture, "parent", "child")
+
+	// Disconnected active child blocks subtree idle without WorkingDescendants.
+	capture.Sessions.GetMut("child").Connected = false
+	projectActivity(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
+	v := verdictOf(t, &capture, "parent")
+	if !v.Idle || v.SubtreeIdle || v.WorkingDescendants != 0 || !v.DescendantsIdleBlocked {
+		t.Fatalf("disconnected child parent verdict = %+v, want Idle=true SubtreeIdle=false WorkingDescendants=0 DescendantsIdleBlocked=true", v)
+	}
+
+	// Connected child with an open user shell blocks subtree idle too.
+	before := capture
+	capture.Sessions.GetMut("child").Connected = true
+	editOperational(t, &capture, "child", func(live *core.RelayOperationalState) {
+		live.ActiveUserShells = []core.ActiveUserShell{{Command: "bash"}}
+	})
+	projectActivity(&capture, &before, nil, nil)
+	v = verdictOf(t, &capture, "parent")
+	if !v.Idle || v.SubtreeIdle || !v.DescendantsIdleBlocked {
+		t.Fatalf("user-shell child parent verdict = %+v, want Idle=true SubtreeIdle=false DescendantsIdleBlocked=true", v)
+	}
+
+	// Clearing the child blocker clears DescendantsIdleBlocked and restores SubtreeIdle.
+	before = capture
+	editOperational(t, &capture, "child", func(live *core.RelayOperationalState) {
+		live.ActiveUserShells = nil
+	})
+	projectActivity(&capture, &before, nil, nil)
+	v = verdictOf(t, &capture, "parent")
+	if !v.Idle || !v.SubtreeIdle || v.DescendantsIdleBlocked {
+		t.Fatalf("settled child parent verdict = %+v, want Idle=true SubtreeIdle=true DescendantsIdleBlocked=false", v)
 	}
 }

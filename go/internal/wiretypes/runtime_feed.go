@@ -164,8 +164,13 @@ type SessionVerdict struct {
 	MoveRetry         bool                        `json:"move_retry"`
 	Idle              bool                        `json:"idle"`
 	SubtreeIdle       bool                        `json:"subtree_idle"`
-	WorkComplete      *core.WorkCompleteNotice    `json:"work_complete,omitempty"`
-	Working           bool                        `json:"working"`
+	// DescendantsIdleBlocked is daemon-internal state recording whether any
+	// live descendant or subagent background hold prevents SubtreeIdle, even
+	// when WorkingDescendants is 0 (for example a disconnected descendant or
+	// one holding a user shell). Used when wait refreshes a lagging own verdict.
+	DescendantsIdleBlocked bool                     `json:"-"`
+	WorkComplete           *core.WorkCompleteNotice `json:"work_complete,omitempty"`
+	Working                bool                     `json:"working"`
 	// ReviewWorking defaults to false and is omitted when false.
 	ReviewWorking     bool         `json:"review_working,omitempty"`
 	ActiveWork        bool         `json:"active_work"`
