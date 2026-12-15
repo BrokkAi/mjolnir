@@ -11,6 +11,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	transcripttext "github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -56,8 +57,13 @@ func writeTrace(out io.Writer, dataDir, sessionID string, asJSON bool) error {
 	for i := range db.Events {
 		add(time.UnixMilli(db.Events[i].RecordedAtMs), "event", &db.Events[i])
 	}
+	checkpointIDs := make(map[string]struct{})
 	for i := range db.Transcript {
-		add(time.UnixMilli(db.Transcript[i].CreatedAtMs), "transcript", &db.Transcript[i])
+		entry := &db.Transcript[i]
+		add(time.UnixMilli(entry.CreatedAtMs), "transcript", entry)
+		if entry.Detail == nil && core.TranscriptBodyHasTrimmedDetail(entry.Body) {
+			checkpointIDs[entry.StableID] = struct{}{}
+		}
 	}
 	for i := range db.Notices {
 		add(time.UnixMilli(db.Notices[i].CreatedAtMs), "notice", &db.Notices[i])
@@ -70,6 +76,7 @@ func writeTrace(out io.Writer, dataDir, sessionID string, asJSON bool) error {
 	}
 	slices.SortStableFunc(records, func(a, b traceRecord) int { return a.Time.Compare(b.Time) })
 
+	checkpointItems, checkpointErr := sessionruntime.LoadCheckpointToolDetails(core.DataLayoutAt(dataDir).SessionsDir(), sessionID, checkpointIDs)
 	enc := json.NewEncoder(out)
 	for _, record := range records {
 		// Resolve one external body at a time, from the frame named by the
@@ -83,8 +90,17 @@ func writeTrace(out io.Writer, dataDir, sessionID string, asJSON bool) error {
 				} else {
 					item.Body = body
 				}
-			} else if core.TranscriptBodyHasTrimmedDetail(item.Body) {
-				record.DetailError = l10n.T("Full tool details are unavailable.")
+			} else if _, legacy := checkpointIDs[item.StableID]; legacy {
+				candidate, found := checkpointItems[item.StableID]
+				if found && candidate.Position == item.Position &&
+					candidate.CreatedAtMs == item.CreatedAtMs && candidate.LastChangedAtMs == item.LastChangedAtMs &&
+					core.TranscriptItemRole(candidate.Body) == core.TranscriptItemRole(item.Body) {
+					item.Body = candidate.Body
+				} else if checkpointErr != nil {
+					record.DetailError = checkpointErr.Error()
+				} else {
+					record.DetailError = l10n.T("Full tool details are unavailable.")
+				}
 			}
 			record.Data = &item
 		}

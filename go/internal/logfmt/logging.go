@@ -358,7 +358,7 @@ func (h *stderrLogHandler) Handle(_ context.Context, record slog.Record) error {
 	}
 	if record.Message != "" {
 		pad()
-		b.WriteString(record.Message)
+		b.WriteString(FormatMessage(record.Message))
 	}
 	targetTaken := false
 	field := func(attr slog.Attr) {
@@ -385,9 +385,16 @@ func (h *stderrLogHandler) Handle(_ context.Context, record slog.Record) error {
 	return nil
 }
 
-// writeLogField writes one field as tracing's DefaultVisitor does:
-// `key=value`, a string in Rust's Debug quoting, an error or other value in
-// its display form. Groups flatten to `group.key`.
+// FormatMessage quotes text that could be mistaken for fields or another line.
+func FormatMessage(message string) string {
+	if strings.ContainsAny(message, "=\"\r\n") {
+		return core.RustDebugString(message)
+	}
+	return message
+}
+
+// writeLogField writes `key=value`, quoting strings and display values that
+// need delimiters. Groups flatten to `group.key`.
 func writeLogField(b *strings.Builder, pad func(), prefix string, attr slog.Attr) {
 	value := attr.Value.Resolve()
 	if value.Kind() == slog.KindGroup {
@@ -407,7 +414,7 @@ func writeLogField(b *strings.Builder, pad func(), prefix string, attr slog.Attr
 	b.WriteString(prefix + attr.Key + "=" + formatLogValue(value))
 }
 
-// formatLogValue is a field's value as tracing's fmt layer prints it.
+// formatLogValue renders a field value, quoting free-form display text when needed.
 func formatLogValue(value slog.Value) string {
 	switch value.Kind() {
 	case slog.KindString:
@@ -430,16 +437,21 @@ func formatLogValue(value slog.Value) string {
 		return value.Time().UTC().Format(time.RFC3339Nano)
 	case slog.KindAny, slog.KindGroup, slog.KindLogValuer:
 	}
+	var text string
 	switch any := value.Any().(type) {
 	case error:
-		return any.Error()
+		text = any.Error()
 	case fmt.Stringer:
-		return any.String()
+		text = any.String()
 	case nil:
 		return "None"
 	default:
-		return fmt.Sprintf("%+v", any)
+		text = fmt.Sprintf("%+v", any)
 	}
+	if strings.ContainsAny(text, " \t\r\n\"\\") {
+		return core.RustDebugString(text)
+	}
+	return text
 }
 
 func (h *stderrLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {

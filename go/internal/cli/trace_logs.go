@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -127,41 +128,33 @@ func traceReadLog(path, name, sessionID string, worker bool, logs *[]traceLog) e
 	}
 }
 
+var traceLogToken = regexp.MustCompile(`(?:[^ "=]+=)?"(?:\\.|[^"\\])*"(?: |$)|[^ ]+`)
+
 // Quoted log values escape newlines, so each physical line can be scanned
 // independently even when an error's display text has an unbalanced quote.
 func traceHasSessionField(text, sessionID string) bool {
 	if !strings.Contains(text, sessionID) {
 		return false
 	}
-	quoted := core.RustDebugString(sessionID)
+	values := make(map[string]string)
 	for _, line := range strings.Split(text, "\n") {
-		if traceLineHasSessionField(line, sessionID, quoted) {
-			return true
-		}
-	}
-	return false
-}
-
-// Only examine tokens outside quoted strings, including escaped quotes.
-func traceLineHasSessionField(text, sessionID, quoted string) bool {
-	for i := 0; i < len(text); {
-		for i < len(text) && text[i] == ' ' {
-			i++
-		}
-		start := i
-		inQuote := false
-		for i < len(text) && (inQuote || text[i] != ' ') {
-			if inQuote && text[i] == '\\' && i+1 < len(text) {
-				i += 2
+		for _, token := range traceLogToken.FindAllString(line, -1) {
+			key, value, found := strings.Cut(strings.TrimSuffix(token, " "), "=")
+			if !found || (key != "session_id" && !strings.HasSuffix(key, "_session_id")) {
 				continue
 			}
-			if text[i] == '"' {
-				inQuote = !inQuote
+			if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+				value = value[1 : len(value)-1]
 			}
-			i++
+			if previous, ok := values[key]; ok && previous != value {
+				values[key] = ""
+			} else if !ok {
+				values[key] = value
+			}
 		}
-		key, value, found := strings.Cut(text[start:i], "=")
-		if found && (key == "session_id" || strings.HasSuffix(key, "_session_id")) && (value == sessionID || value == quoted) {
+	}
+	for _, value := range values {
+		if value == sessionID {
 			return true
 		}
 	}

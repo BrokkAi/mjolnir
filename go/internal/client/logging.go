@@ -221,7 +221,7 @@ func PanicLog(reason string) {
 			core.DiagnosticStderr("Mjolnir could not open panic log: %s", err)
 			return
 		}
-		if _, err := file.Write([]byte(core.FormatChronoRFC3339(time.Now()) + " " + reason + "\n")); err != nil {
+		if _, err := file.Write([]byte(core.FormatChronoRFC3339(time.Now()) + " " + logfmt.FormatMessage(reason) + "\n")); err != nil {
 			core.DiagnosticStderr("Mjolnir could not write panic log: %s", err)
 		}
 		if err := file.Close(); err != nil {

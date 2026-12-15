@@ -11,16 +11,21 @@ A person investigating one Mjolnir session can run `mj trace --session ID` on th
 - [x] (2026-12-15 02:03Z) Checked the existing commands and identified the retained inputs.
 - [x] (2026-12-15 02:08Z) Added the store reader, local log reader and command.
 - [x] (2026-12-15 02:09Z) Checked the mixed timeline fixture, documented limits and built both binaries.
+- [x] (2026-12-15 02:18Z) Quoted ambiguous fields and added batch recovery of legacy details from local checkpoints.
 
 ## Surprises & Discoveries
 
 The event stream in go/internal/store/database_events.go skips old activity changes. A materialized transcript item in go/internal/core/transcript.go represents the current content of one logical entry, even when it took many updates to produce it. Some large items have only a summary in SQLite and a pointer to a separate file.
 
-The log handler in go/internal/logfmt/logging.go writes error values verbatim. A session field can come after a line break in an error. Group all physical lines of a record before looking for its session fields.
+The original log handler in go/internal/logfmt/logging.go wrote error values verbatim. A session field can come after a line break in an error. Group all physical lines of a record before looking for its session fields.
 
 ## Decision Log
 
 On 2026-12-15 Codex chose the local instance and a full session ID to match existing CLI selection. Read the selected session directly from an existing read-only database and release the snapshot before writing output. This preserves retained activity and lets a slow output consumer run without holding up database maintenance. Read local logs only. Contacting remote workers would make inspection depend on their availability. Sort by recorded time in UTC with deterministic ties and keep the original identifiers because database event numbers and transcript positions count different things.
+
+On 2026-12-15 Codex chose to reuse the verified archive reader in go/internal/sessionruntime/tool_detail.go for older transcript rows that predate spill files. A checkpoint is a saved copy of the session. Its verification reads the whole archive, so collect the needed IDs and look them up in one visit. Require the same revision before attaching a saved body. Keep explicit read errors for damaged spill files.
+
+On 2026-12-15 Codex chose to quote ambiguous display values and messages in the shared writer. This protects session attribution in new records. Old error text can exactly reproduce the bytes of an attribute. Disregard conflicting values for a key and document the ambiguity of older logs.
 
 ## Outcomes & Retrospective
 
@@ -65,4 +70,4 @@ A useful check for a populated session is to count the record kinds without disp
 
 Use the existing SQLite store, core transcript types, diagnostic paths and Go standard library. The CLI entry point is trace(sessionID string, asJSON bool) error. store.LoadSessionTrace(path, sessionID string) returns a SessionTrace and an error. No schema, server endpoint or new module is required.
 
-Revision of 2026-12-15 records implementation and validation. Untimed worker startup errors now sort before timestamped records so launch failures remain visible without inventing a time.
+Revision of 2026-12-15 records implementation and validation. Untimed worker startup errors now sort before timestamped records so launch failures remain visible without inventing a time. The second revision records why the writer now protects field boundaries and how a trace can recover older saved bodies.
