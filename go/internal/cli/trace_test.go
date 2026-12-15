@@ -1,0 +1,67 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func TestWriteTraceInterleavesSessionHistoryAndLogs(t *testing.T) {
+	dir := t.TempDir()
+	layout := core.DataLayoutAt(dir)
+	for _, id := range []string{"session-1", "session-2"} {
+		session := store.CheckpointTestSession(id)
+		check(t, store.SaveSessionTo(layout.Database(), &session))
+		projection := store.MaterializedSession(id)
+		projection.Transcript = projection.Transcript[:2]
+		for _, item := range projection.Transcript {
+			item.CreatedAtMs = 1000
+			item.LastChangedAtMs = 1000
+		}
+		if id == "session-2" {
+			projection.Transcript[0].Body = core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"private transcript"}`)}}
+		}
+		check(t, store.SaveMaterializedSessionTo(layout.Database(), &projection))
+	}
+
+	db, err := store.OpenConnection(layout.Database())
+	check(t, err)
+	_, err = db.Exec("DELETE FROM api_events")
+	check(t, err)
+	for i, entry := range []struct{ id, message string }{
+		{"session-1", "first event"}, {"session-2", "private event"}, {"session-1", "second event"},
+	} {
+		body, err := core.MarshalApiEventData(core.ApiEventDataSessionFault{Reason: core.OutcomeReasonStartupFailed, Message: entry.message})
+		check(t, err)
+		_, err = db.Exec("INSERT INTO api_events(seq, session_id, recorded_at_ms, body) VALUES (?, ?, ?, ?)", i+1, entry.id, 4000, string(body))
+		check(t, err)
+	}
+	_, err = db.Exec(`INSERT INTO session_notices(command_id, session_id, text, created_at_ms) VALUES
+		('notice-1', 'session-1', 'notice text', 2000), ('notice-2', 'session-2', 'private notice', 2000)`)
+	check(t, err)
+	check(t, db.Close())
+
+	check(t, os.MkdirAll(layout.LogsDir(), 0o755))
+	logName := "mj-daemon-19700101T000000.000Z-42.log"
+	logLine := `1970-01-01T00:00:03.000000Z  INFO mj_daemon: selected session_id="session-1"`
+	logs := `1970-01-01T00:00:02.000000Z  INFO mj_daemon: private log session_id="session-2"` + "\n" + logLine + "\n" +
+		`1970-01-01T00:00:03.500000Z  INFO mj_daemon: private prefix session_id="session-1-other"` + "\n"
+	check(t, os.WriteFile(filepath.Join(layout.LogsDir(), logName), []byte(logs), 0o600))
+
+	for _, format := range []struct {
+		name string
+		json bool
+	}{
+		{"trace-text", false},
+		{"trace-json", true},
+	} {
+		var output bytes.Buffer
+		check(t, writeTrace(&output, dir, "session-1", format.json))
+		core.AssertGolden(t, "testdata", format.name, output.String())
+	}
+}

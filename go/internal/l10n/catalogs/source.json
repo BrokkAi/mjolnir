@@ -8638,6 +8638,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Full tool details are unavailable.": {
+      "in": [
+        "internal/cli/trace.go"
+      ]
+    },
     "GPU %d (configured)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -9330,6 +9335,11 @@
     "Inside the container": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Inspect a session's diagnostic trace": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Inspect and report the migration without changing either host": {
@@ -22135,6 +22145,7 @@
     "no session %s": {
       "in": [
         "internal/cli/api_commands.go",
+        "internal/cli/trace.go",
         "internal/daemon/daemon_session_terminal.go",
         "internal/server/server_api_sessions.go"
       ]

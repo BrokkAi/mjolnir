@@ -28,6 +28,7 @@ Commandes :
   message            Envoyer un message et rendre la main : depuis votre shell, un prompt ; dans une session, un message à une autre session ou à l'un de vos sous-agents
   wait               Attendre la fin d'un tour et afficher comment il s'est terminé
   transcript         Parcourir la transcription d'une session page par page
+  trace              Inspecter la trace de diagnostic d’une session
   usage              Lire l'utilisation de tokens enregistrée et sa couverture
   events             Suivre les événements durables des sessions en JSON délimité par lignes
   put-file           Envoyer de façon atomique un fichier dans l'espace de travail d'une session inactive
