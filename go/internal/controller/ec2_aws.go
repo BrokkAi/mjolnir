@@ -1,121 +1,103 @@
-// Port of mj-cli/src/ec2.rs: the AWS CLI boundary of `mj ec2` (the failures
-// the CLI reports, the classification of a refused launch, and the calls)
-// and the JSON values its requests and answers are made of.
-
 package controller
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os/exec"
 	"strings"
 	"sync/atomic"
+	"time"
 
-	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // ec2Manager is the value of the `mj:managed-by` tag on every resource
 // `mj ec2` owns.
 const ec2Manager = "mj-ec2"
 
-// Ec2Object is `json!({...})`: the members in the order written, as
-// serde_json holds them (it is built with preserve_order).
-func Ec2Object(pairs ...any) jsonvalue.Object {
-	if len(pairs)%2 != 0 {
-		panic("Ec2Object takes key and value pairs")
-	}
-	object := make(jsonvalue.Object, 0, len(pairs)/2)
-	for index := 0; index < len(pairs); index += 2 {
-		object = append(object, jsonvalue.Member{Key: pairs[index].(string), Value: pairs[index+1]})
-	}
-	return object
-}
-
-// ValueMember is `value[key]`: the member, or null when value is not an
-// object or has no such member.
-func ValueMember(value any, key string) any {
-	if object, ok := value.(jsonvalue.Object); ok {
-		member, _ := object.Get(key)
-		return member
-	}
-	return nil
-}
-
-// ValueElement is `value[index]`: the element, or null when value is not an
-// array or is shorter.
-func ValueElement(value any, index int) any {
-	if array, ok := value.([]any); ok && index < len(array) {
-		return array[index]
-	}
-	return nil
-}
-
-// ValueString is Value::as_str.
-func ValueString(value any) (string, bool) {
-	text, ok := value.(string)
-	return text, ok
-}
-
-// ValueArray is Value::as_array.
-func ValueArray(value any) ([]any, bool) {
-	array, ok := value.([]any)
-	return array, ok
-}
-
-// ValueIs is `value == "text"`.
-func ValueIs(value any, text string) bool {
-	found, ok := value.(string)
-	return ok && found == text
-}
-
-// ValueUnsigned is Value::as_u64.
-func ValueUnsigned(value any) (uint64, bool) {
-	switch number := value.(type) {
-	case int64:
-		if number >= 0 {
-			return uint64(number), true
+// awsServiceResponse accepts only a response owned by the outer service
+// operation, not an error returned while obtaining its credentials.
+func awsServiceResponse(err error, service string) (string, *smithyhttp.ResponseError) {
+	var operation *smithy.OperationError
+	for err != nil {
+		if op, ok := err.(*smithy.OperationError); ok {
+			if operation != nil || op.ServiceID != service {
+				return "", nil
+			}
+			operation = op
+		} else if operation != nil {
+			if service == s3.ServiceID {
+				if response, ok := err.(interface {
+					s3.ResponseError
+					HTTPResponse() *smithyhttp.Response
+				}); ok {
+					var httpResponse *smithyhttp.ResponseError
+					if errors.As(response, &httpResponse) {
+						return operation.OperationName, httpResponse
+					}
+					return "", nil
+				}
+			} else if response, ok := err.(*awshttp.ResponseError); ok {
+				return operation.OperationName, response.ResponseError
+			}
+			if _, ok := err.(smithy.APIError); ok {
+				return "", nil
+			}
 		}
-	case uint64:
-		return number, true
+		err = errors.Unwrap(err)
 	}
-	return 0, false
+	return "", nil
 }
 
-// RequiredString is `value.as_str().context(message)?`.
-func RequiredString(value any, message string) (string, error) {
-	text, ok := ValueString(value)
-	if !ok {
-		return "", errors.New(message)
+// awsServiceFailure classifies only API errors carried by the service response.
+func awsServiceFailure(err error, service string) (string, smithy.APIError) {
+	operation, response := awsServiceResponse(err, service)
+	if response == nil {
+		return "", nil
 	}
-	return text, nil
-}
-
-// RequiredArray is `value.as_array().context(message)?`.
-func RequiredArray(value any, message string) ([]any, error) {
-	array, ok := ValueArray(value)
-	if !ok {
-		return nil, errors.New(message)
+	for cause := response.Err; cause != nil; cause = errors.Unwrap(cause) {
+		if _, nested := cause.(*smithy.OperationError); nested {
+			return "", nil
+		}
+		if api, ok := cause.(smithy.APIError); ok {
+			return operation, api
+		}
 	}
-	return array, nil
+	return "", nil
 }
 
-// Ec2AwsFailure is an AWS CLI call that exited with an error.
-type Ec2AwsFailure struct {
-	service   string
-	Operation string
-	// code is the service's error code, when the CLI's service-error format
-	// named one.
-	code    *string
-	message string
+func ec2Refusal(err error) (string, smithy.APIError) {
+	return awsServiceFailure(err, ec2.ServiceID)
 }
 
-func (f *Ec2AwsFailure) Error() string {
-	return fmt.Sprintf("aws %s %s: %s", f.service, f.Operation, f.message)
+func awsOperationCode(err error, service, operation, code string) bool {
+	found, api := awsServiceFailure(err, service)
+	return found == operation && api != nil && api.ErrorCode() == code
+}
+
+func awsPermissionDenied(api smithy.APIError) bool {
+	if api == nil {
+		return false
+	}
+	switch api.ErrorCode() {
+	case "AccessDenied", "AccessDeniedException", "UnauthorizedOperation":
+		return true
+	}
+	return false
 }
 
 // Ec2PlacementUnavailable is a placement that cannot work, found before
@@ -136,14 +118,11 @@ const (
 // Ec2DefinitiveLaunchRejection is whether the error is EC2's refusal of the
 // launch request itself, so no instance can have started.
 func Ec2DefinitiveLaunchRejection(err error) bool {
-	var failure *Ec2AwsFailure
-	if !errors.As(err, &failure) {
+	operation, failure := ec2Refusal(err)
+	if operation != "RunInstances" {
 		return false
 	}
-	if failure.service != "ec2" || failure.Operation != "run-instances" || failure.code == nil {
-		return false
-	}
-	switch *failure.code {
+	switch failure.ErrorCode() {
 	case "UnauthorizedOperation", "AuthFailure", "AccessDenied", "AccessDeniedException",
 		"InvalidParameterValue", "InvalidParameterCombination", "MissingParameter",
 		"InvalidAMIID.NotFound", "InvalidSubnetID.NotFound", "InvalidGroup.NotFound",
@@ -154,11 +133,11 @@ func Ec2DefinitiveLaunchRejection(err error) bool {
 }
 
 func ec2DefinitiveAddressAllocationRejection(err error) bool {
-	var failure *Ec2AwsFailure
-	if !errors.As(err, &failure) || failure.service != "ec2" || failure.Operation != "allocate-address" || failure.code == nil {
+	operation, failure := ec2Refusal(err)
+	if operation != "AllocateAddress" {
 		return false
 	}
-	switch *failure.code {
+	switch failure.ErrorCode() {
 	case "AddressLimitExceeded", "UnauthorizedOperation", "AuthFailure", "AccessDenied", "AccessDeniedException", "ExpiredToken", "ExpiredTokenException", "InvalidParameterValue", "InvalidParameterCombination", "MissingParameter", "OptInRequired", "InvalidTag.Malformed", "TagLimitExceeded":
 		return true
 	}
@@ -172,15 +151,12 @@ func Ec2RefusalOf(err error, spot bool) (Ec2Refusal, bool) {
 	if errors.As(err, &placement) {
 		return Ec2RefusalPlacement, true
 	}
-	var failure *Ec2AwsFailure
-	if !errors.As(err, &failure) {
+	operation, failure := ec2Refusal(err)
+	if failure == nil {
 		return 0, false
 	}
-	if failure.service != "ec2" || failure.code == nil {
-		return 0, false
-	}
-	launching := failure.Operation == "run-instances"
-	switch *failure.code {
+	launching := operation == "RunInstances"
+	switch failure.ErrorCode() {
 	case "OptInRequired":
 		return Ec2RefusalRegion, true
 	case "VcpuLimitExceeded", "InstanceLimitExceeded":
@@ -204,7 +180,7 @@ func Ec2RefusalOf(err error, spot bool) (Ec2Refusal, bool) {
 		}
 	case "Unsupported", "InvalidParameterValue":
 		if launching {
-			message := strings.ToLower(failure.message)
+			message := strings.ToLower(failure.ErrorMessage())
 			if strings.Contains(message, "instance type") &&
 				(strings.Contains(message, "availability zone") || strings.Contains(message, "region")) {
 				return Ec2RefusalPlacement, true
@@ -214,107 +190,178 @@ func Ec2RefusalOf(err error, spot bool) (Ec2Refusal, bool) {
 	return 0, false
 }
 
-// Ec2Cloud is the AWS CLI, for one region and credential profile.
+// Ec2Cloud scopes clients to one region, profile and operation context.
+// Executor runs local provisioning tools and SSH.
 type Ec2Cloud struct {
-	Region     *string
-	AwsProfile *string
-	Executor   core.CommandExecutor
+	Region, AwsProfile *string
+	Executor           core.CommandExecutor
+	ctx                context.Context
+	loadConfig         func(context.Context, *string, string) (aws.Config, error)
+	shared             *atomic.Pointer[ec2Clients]
 }
 
-// NewEc2Cloud builds an AWS CLI client using the supplied executor.
+type ec2Clients struct {
+	ec2 *ec2.Client
+	sts *sts.Client
+	iam *iam.Client
+	ssm *ssm.Client
+}
+
 func NewEc2Cloud(region, profile *string, executor core.CommandExecutor) *Ec2Cloud {
 	if executor == nil {
 		executor = core.ProcessExecutor{}
 	}
-	return &Ec2Cloud{Region: region, AwsProfile: profile, Executor: executor}
+	return &Ec2Cloud{
+		Region: region, AwsProfile: profile, Executor: executor, ctx: context.Background(),
+		loadConfig: targets.LoadAWSConfig, shared: new(atomic.Pointer[ec2Clients]),
+	}
 }
 
-// call runs one AWS CLI operation with request as its input and returns its
-// JSON answer.
-func (c *Ec2Cloud) Call(service string, operation []string, request any) (any, error) {
-	body, err := jsonvalue.Marshal(request)
+// Initialize with the caller's context. A cancelled load must neither
+// block another operation nor poison its credentials.
+func (c *Ec2Cloud) clients(ctx context.Context) (*ec2Clients, error) {
+	if clients := c.shared.Load(); clients != nil {
+		return clients, nil
+	}
+	cfg, err := c.loadConfig(ctx, c.AwsProfile, aws.ToString(c.Region))
 	if err != nil {
 		return nil, err
 	}
-	arguments := []string{"--no-cli-pager", "--output", "json", "--cli-binary-format", "base64"}
-	if c.Region != nil {
-		arguments = append(arguments, "--region", *c.Region)
-	}
-	if c.AwsProfile != nil {
-		arguments = append(arguments, "--profile", *c.AwsProfile)
-	}
-	arguments = append(arguments, service)
-	arguments = append(arguments, operation...)
-	arguments = append(arguments, "--cli-input-json", string(body))
-	command := core.NewCommandSpec("aws", arguments)
-	if service == "ec2" && len(operation) == 1 && operation[0] == "allocate-address" {
-		command.Env["AWS_MAX_ATTEMPTS"] = "1"
-	}
-	output, err := c.Executor.Execute(&command)
+	clients := &ec2Clients{ec2: ec2.NewFromConfig(cfg), sts: sts.NewFromConfig(cfg), iam: iam.NewFromConfig(cfg), ssm: ssm.NewFromConfig(cfg)}
+	c.shared.CompareAndSwap(nil, clients)
+	return c.shared.Load(), nil
+}
+
+func (c *Ec2Cloud) Account(ctx context.Context) (string, error) {
+	clients, err := c.clients(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("aws %s %s: %w", service, strings.Join(operation, " "), err)
+		return "", err
 	}
-	if output.Status != 0 {
-		stderr := core.LossyUTF8(output.Stderr)
-		message := core.LossyUTF8(output.Stdout) + stderr
-		// The AWS CLI's service-error format is stable; an unrecognized
-		// response (including a lost acknowledgement) never permits retry.
-		var code *string
-		if _, rest, found := strings.Cut(stderr, "An error occurred ("); found {
-			if name, _, found := strings.Cut(rest, ") when calling "); found {
-				code = &name
-			}
-		}
-		return nil, &Ec2AwsFailure{
-			service:   service,
-			Operation: strings.Join(operation, " "),
-			code:      code,
-			message:   fmt.Sprintf("exit status: %d: %s", output.Status, strings.TrimSpace(message)),
-		}
-	}
-	if Ec2AllASCIIWhitespace(output.Stdout) {
-		return nil, nil
-	}
-	answer, err := jsonvalue.Parse(output.Stdout)
+	out, err := clients.sts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
-		return nil, l10n.Errorf("decode AWS CLI JSON response: %w", err)
+		return "", err
 	}
-	return answer, nil
-}
-
-// Ec2AllASCIIWhitespace is Rust's `bytes.iter().all(u8::is_ascii_whitespace)`.
-func Ec2AllASCIIWhitespace(bytes []byte) bool {
-	for _, b := range bytes {
-		if b != ' ' && b != '\t' && b != '\n' && b != '\x0c' && b != '\r' {
-			return false
-		}
+	if aws.ToString(out.Account) == "" {
+		return "", errors.New("AWS returned no account")
 	}
-	return true
+	return *out.Account, nil
 }
 
-func (c *Ec2Cloud) Ec2(operation string, request any) (any, error) {
-	return c.Call("ec2", []string{operation}, request)
-}
-
-// instances is every instance mj manages in the region.
-func (c *Ec2Cloud) Instances() ([]any, error) {
-	response, err := c.Ec2("describe-instances", Ec2Object("Filters", Ec2ManagedFilters(nil)))
+func (c *Ec2Cloud) AvailabilityZones() ([]string, error) {
+	clients, err := c.clients(c.ctx)
 	if err != nil {
 		return nil, err
 	}
-	reservations, err := RequiredArray(ValueMember(response, "Reservations"), "AWS returned no Reservations")
+	out, err := clients.ec2.DescribeAvailabilityZones(c.ctx, &ec2.DescribeAvailabilityZonesInput{Filters: []types.Filter{
+		{Name: aws.String("zone-type"), Values: []string{"availability-zone"}},
+		{Name: aws.String("state"), Values: []string{"available"}},
+	}})
 	if err != nil {
 		return nil, err
 	}
-	var instances []any
-	for _, reservation := range reservations {
-		listed, err := RequiredArray(ValueMember(reservation, "Instances"), "AWS returned no Instances")
+	var zones []string
+	for _, z := range out.AvailabilityZones {
+		if aws.ToString(z.ZoneName) == "" {
+			return nil, errors.New("AWS returned no zone name")
+		}
+		zones = append(zones, *z.ZoneName)
+	}
+	return zones, nil
+}
+
+func (c *Ec2Cloud) Instances() ([]types.Instance, error) {
+	return c.DescribeInstances(&ec2.DescribeInstancesInput{Filters: Ec2ManagedFilters(nil)})
+}
+
+func (c *Ec2Cloud) DescribeInstances(input *ec2.DescribeInstancesInput) ([]types.Instance, error) {
+	clients, err := c.clients(c.ctx)
+	if err != nil {
+		return nil, err
+	}
+	pages := ec2.NewDescribeInstancesPaginator(clients.ec2, input)
+	var instances []types.Instance
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(c.ctx)
 		if err != nil {
 			return nil, err
 		}
-		instances = append(instances, listed...)
+		if page.Reservations == nil {
+			return nil, errors.New("AWS returned no reservation set")
+		}
+		for _, r := range page.Reservations {
+			if r.Instances == nil {
+				return nil, errors.New("AWS returned no instance set in reservation")
+			}
+			instances = append(instances, r.Instances...)
+		}
 	}
 	return instances, nil
+}
+
+func (c *Ec2Cloud) SpotRequests(input *ec2.DescribeSpotInstanceRequestsInput) ([]types.SpotInstanceRequest, error) {
+	clients, err := c.clients(c.ctx)
+	if err != nil {
+		return nil, err
+	}
+	pages := ec2.NewDescribeSpotInstanceRequestsPaginator(clients.ec2, input)
+	var requests []types.SpotInstanceRequest
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(c.ctx)
+		if err != nil {
+			return nil, err
+		}
+		if page.SpotInstanceRequests == nil {
+			return nil, errors.New("AWS returned no spot instance request set")
+		}
+		requests = append(requests, page.SpotInstanceRequests...)
+	}
+	return requests, nil
+}
+
+func (c *Ec2Cloud) SecurityGroups(input *ec2.DescribeSecurityGroupsInput) ([]types.SecurityGroup, error) {
+	clients, err := c.clients(c.ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ec2SecurityGroups(c.ctx, clients.ec2, input)
+}
+
+func ec2SecurityGroups(ctx context.Context, client ec2.DescribeSecurityGroupsAPIClient, input *ec2.DescribeSecurityGroupsInput) ([]types.SecurityGroup, error) {
+	pages := ec2.NewDescribeSecurityGroupsPaginator(client, input)
+	var groups []types.SecurityGroup
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if page.SecurityGroups == nil {
+			return nil, errors.New("AWS returned no security group set")
+		}
+		groups = append(groups, page.SecurityGroups...)
+	}
+	return groups, nil
+}
+
+// Match the EC2 CLI running and terminated waiters (40 polls, 15 seconds apart).
+const ec2PollInterval = 15 * time.Second
+const ec2WaitDuration = 40 * ec2PollInterval
+
+func (c *Ec2Cloud) WaitRunning(ids []string) error {
+	clients, err := c.clients(c.ctx)
+	if err != nil {
+		return err
+	}
+	w := ec2.NewInstanceRunningWaiter(clients.ec2, func(o *ec2.InstanceRunningWaiterOptions) { o.MaxDelay = ec2PollInterval })
+	return w.Wait(c.ctx, &ec2.DescribeInstancesInput{InstanceIds: ids}, ec2WaitDuration)
+}
+
+func (c *Ec2Cloud) WaitTerminated(ids []string) error {
+	clients, err := c.clients(c.ctx)
+	if err != nil {
+		return err
+	}
+	w := ec2.NewInstanceTerminatedWaiter(clients.ec2, func(o *ec2.InstanceTerminatedWaiterOptions) { o.MaxDelay = ec2PollInterval })
+	return w.Wait(c.ctx, &ec2.DescribeInstancesInput{InstanceIds: ids}, ec2WaitDuration)
 }
 
 // Ec2Checked runs a command and requires it to succeed.
@@ -330,64 +377,42 @@ func Ec2Checked(command *exec.Cmd, input []byte) (core.ProcessOutput, error) {
 	return output, nil
 }
 
-// Ec2Tag is the value of the tag key on an instance or resource.
-func Ec2Tag(value any, key string) (string, bool) {
-	tags, ok := ValueArray(ValueMember(value, "Tags"))
-	if !ok {
-		return "", false
-	}
-	for _, tag := range tags {
-		if ValueIs(ValueMember(tag, "Key"), key) {
-			return ValueString(ValueMember(tag, "Value"))
+func Ec2Tag(tags []types.Tag, key string) (string, bool) {
+	for _, t := range tags {
+		if aws.ToString(t.Key) == key && t.Value != nil {
+			return *t.Value, true
 		}
 	}
 	return "", false
 }
 
-// Ec2ManagedFilters selects the resources mj owns, of one operation when
-// given.
-func Ec2ManagedFilters(operation *string) []any {
-	filters := []any{Ec2Object("Name", "tag:mj:managed-by", "Values", []any{ec2Manager})}
+func Ec2ManagedFilters(operation *string) []types.Filter {
+	filters := []types.Filter{{Name: aws.String("tag:mj:managed-by"), Values: []string{ec2Manager}}}
 	if operation != nil {
-		filters = append(filters, Ec2Object("Name", "tag:mj:operation", "Values", []any{*operation}))
+		filters = append(filters, types.Filter{Name: aws.String("tag:mj:operation"), Values: []string{*operation}})
 	}
 	return filters
 }
 
-// Ec2Tags is the tag specification that makes a resource of the record's
-// operation findable.
-func Ec2Tags(record *Ec2Record, resource string) any {
-	return Ec2Object("ResourceType", resource, "Tags", []any{
-		Ec2Object("Key", "mj:managed-by", "Value", ec2Manager),
-		Ec2Object("Key", "mj:operation", "Value", record.Operation),
-		Ec2Object("Key", "mj:target", "Value", record.Target),
-		Ec2Object("Key", "Name", "Value", record.Target),
-	})
+func Ec2Tags(record *Ec2Record, resource types.ResourceType) types.TagSpecification {
+	return types.TagSpecification{ResourceType: resource, Tags: []types.Tag{
+		{Key: aws.String("mj:managed-by"), Value: aws.String(ec2Manager)},
+		{Key: aws.String("mj:operation"), Value: &record.Operation},
+		{Key: aws.String("mj:target"), Value: &record.Target},
+		{Key: aws.String("Name"), Value: &record.Target},
+	}}
 }
 
-// Ec2AwsErrorCode is whether err is an AWS failure with exactly this code.
 func Ec2AwsErrorCode(err error, code string) bool {
-	var failure *Ec2AwsFailure
-	return errors.As(err, &failure) && failure.code != nil && *failure.code == code
+	_, api := ec2Refusal(err)
+	return api != nil && api.ErrorCode() == code
 }
 
-// Ec2AwsPermissionDenied is whether err is AWS refusing the caller's
-// permissions.
-func Ec2AwsPermissionDenied(err error) bool {
-	var failure *Ec2AwsFailure
-	if !errors.As(err, &failure) || failure.code == nil {
-		return false
-	}
-	switch *failure.code {
-	case "AccessDenied", "AccessDeniedException", "UnauthorizedOperation":
-		return true
-	}
-	return false
-}
-
-// withContext keeps a caller's executor while making real subprocesses cancellable.
+// Keep one set of clients and credentials across the account check and
+// subsequent requests. Only the operation context and subprocesses change.
 func (c *Ec2Cloud) withContext(ctx context.Context) *Ec2Cloud {
 	copy := *c
+	copy.ctx = ctx
 	switch executor := c.Executor.(type) {
 	case core.ProcessExecutor:
 		copy.Executor = core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx)

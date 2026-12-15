@@ -246,7 +246,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 	aws := newFakeExecutor(
 		respond(output(`{"Account":"123456789012"}`)),
 		respond(failed("Unable to locate credentials")),
-		respondErr(errors.New("aws executable is unavailable")),
+		respondErr(errors.New("helper unavailable")),
 	)
 	config.Profiles["bedrock"] = claude
 	for range 3 {
@@ -256,15 +256,19 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 			}
 		}
 	}
-	for _, command := range aws.seen() {
-		if command.Program != "aws" {
-			t.Fatalf("%q", command.Program)
+	for i, command := range aws.seen() {
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !slices.Equal(command.Args, []string{"sts", "get-caller-identity", "--output", "json"}) {
-			t.Fatalf("%q", command.Args)
+		if command.Program != executable || !slices.Equal(command.Args, []string{targets.AWSHelperArg}) || !command.SensitiveOutput {
+			t.Fatalf("unexpected helper command: %+v", command)
 		}
 		if !mapsEqual(command.Env, claude.Environment.Resolved()) {
 			t.Fatalf("%v != %v", command.Env, claude.Environment.Resolved())
+		}
+		if string(aws.inputs[i]) != `{"identity":true}` {
+			t.Fatalf("request: %s", aws.inputs[i])
 		}
 	}
 	// A disabled Bedrock switch still uses Claude's native login.

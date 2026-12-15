@@ -726,13 +726,6 @@ func (r *RuntimeState) MoveSession(ctx context.Context, request core.MoveSession
 func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveOperation, closeOperations map[string]struct{}, retiredSessions map[string]struct{}) (moveRecoveryOwners, error) {
 	owned := map[string]struct{}{}
 	closes := map[string]struct{}{}
-	// At daemon startup (before live Move admission opens), no direct
-	// transfer from a previous daemon process is still running, including
-	// for any Move that crashed mid-Transferring. Passing an empty active
-	// set prunes every dead pre-crash user immediately so live-safe
-	// background reconciliation revokes their EC2 ingress rules while
-	// preserving any new Moves admitted after startup.
-	controller.SpawnEC2GrantReconcileBackground(map[string]struct{}{})
 	// Schedule non-admitted background revocation for any ephemeral Move
 	// credentials left on non-active moves without blocking startup on SSH.
 	for index := range operations {

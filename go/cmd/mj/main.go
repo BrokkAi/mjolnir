@@ -7,9 +7,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/cli"
 	"github.com/BrokkAi/mjolnir/go/internal/daemon"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == targets.AWSHelperArg {
+		os.Exit(targets.RunAWSHelper(os.Stdin, os.Stdout, os.Stderr))
+	}
 	// Only the real process follows the environment's language, so a test
 	// reads English on any machine.
 	// A coding agent runs mj inside its session (MJ_SESSION_ID is set), and

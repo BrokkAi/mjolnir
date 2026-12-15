@@ -324,12 +324,11 @@ func ec2ClaimEIPRelease(ctx context.Context, r *RuntimeState, row core.Ec2HostRe
 			return core.Ec2ReplacementPhaseCancelled, "", nil
 		}
 		cloud := d.cloudFactory(ctx, row.Region, row.AwsProfile)
-		identity, err := cloud.Call("sts", []string{"get-caller-identity"}, controller.Ec2Object())
+		account, err := cloud.Account(ctx)
 		if ec2ClaimEIPCancelled(ctx, err) {
 			return "", "", err
 		}
 		if err == nil {
-			account, _ := controller.ValueString(controller.ValueMember(identity, "Account"))
 			if account != row.Account || account == "" {
 				err = fmt.Errorf("AWS account mismatch: got %s, expected %s", account, row.Account)
 				return core.Ec2ReplacementPhasePaused, l10n.F("Automatic replacement of %s paused in %s with profile %s: %s", row.TargetName, row.Region, ec2ClaimEIPProfile(row.AwsProfile), err.Error()), nil

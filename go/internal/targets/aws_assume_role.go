@@ -23,7 +23,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -41,7 +40,7 @@ type AwsCredentialCache struct {
 
 // cacheKey is what makes two requests the same credentials: the session (it
 // is the role session name), the role and policies, and the environment the
-// AWS CLI runs in, because that selects the host identity that assumes the
+// credential helper runs in, because that selects the host identity that assumes the
 // role (the AWS profile, but also `AWS_CONFIG_FILE`, `HOME` and the like).
 // An unscoped export has no session and no role, so every session with the
 // same environment shares it. No String method: the environment is not for
@@ -259,11 +258,10 @@ func (s *AwsCredentialCache) CredentialsFor(sessionID string, source *core.AwsCr
 func mintScoped(sessionID string, source *core.AwsCredentialSource, role *core.AwsRoleConfig, executor core.CommandExecutor) (core.AwsCredentials, error) {
 	hostProfile := selectedProfile(source)
 	name := SessionName(sessionID)
-	command := AssumeRoleCommand(role, hostProfile, name, source.Environment)
 	// Only the call to AWS (and reading its answer) is the role's to
 	// explain: its advice, including the unscoped fallback, does not apply
 	// to a failure of the controller's own signing key.
-	issued, err := mint(&command, hostProfile, executor)
+	issued, err := mint(role, name, hostProfile, source.Environment, executor)
 	if err == nil {
 		// Recorded beside the secret on the worker, so what Mjolnir issued
 		// for this session's role is recognisable later.
@@ -272,6 +270,9 @@ func mintScoped(sessionID string, source *core.AwsCredentialSource, role *core.A
 			sourceIdentity = &name
 		}
 		issued, err = issued.IssuedFor(role.RoleARN, name, role.SessionPolicyFingerprint(), sourceIdentity)
+	}
+	if safeErr := safeAWSHelperError(err); safeErr != nil {
+		return core.AwsCredentials{}, safeErr
 	}
 	if err != nil {
 		return core.AwsCredentials{}, fmt.Errorf("Could not assume AWS role %s for this session. The controller's AWS login (profile %s) must be allowed to assume it: give that login sts:AssumeRole on the role, and name it in the role's trust policy: %w",
@@ -495,100 +496,26 @@ func SessionName(sessionID string) string {
 	return "mj-" + sessionID
 }
 
-// AssumeRoleCommand is `aws sts assume-role` for one session, run with the
-// host's own login.
-func AssumeRoleCommand(role *core.AwsRoleConfig, hostProfile string, sessionName string, environment map[string]string) core.CommandSpec {
-	args := []string{
-		"sts", "assume-role",
-		"--role-arn", role.RoleARN,
-		"--role-session-name", sessionName,
+func mint(role *core.AwsRoleConfig, name, hostProfile string, environment map[string]string, executor core.CommandExecutor) (core.AwsCredentials, error) {
+	output, err := runAWSHelper(awsHelperRequest{Profile: &hostProfile, Role: role, SessionName: name}, environment, executor)
+	if safeErr := safeAWSHelperError(err); safeErr != nil {
+		return core.AwsCredentials{}, safeErr
 	}
-	if policy, ok := role.EffectiveSessionPolicy(); ok {
-		args = append(args, "--policy", policy)
-	}
-	if len(role.SessionPolicyARNs) > 0 {
-		args = append(args, "--policy-arns")
-		for _, arn := range role.SessionPolicyARNs {
-			args = append(args, "arn="+arn)
-		}
-	}
-	if role.DurationSeconds != nil {
-		args = append(args, "--duration-seconds", strconv.FormatUint(uint64(*role.DurationSeconds), 10))
-	}
-	if role.SourceIdentity {
-		args = append(args, "--source-identity", sessionName)
-	}
-	args = append(args, "--output", "json", "--profile", hostProfile)
-	command := core.NewCommandSpec("aws", args).WithPurpose("assume the profile's AWS role for a session")
-	// The output holds the new secret keys, and a failing credential helper
-	// can print secrets to either stream.
-	command.SensitiveOutput = true
-	command.Env = maps.Clone(environment)
-	if command.Env == nil {
-		command.Env = map[string]string{}
-	}
-	command.Env["AWS_CLI_AUTO_PROMPT"] = "off"
-	return command
-}
-
-func mint(command *core.CommandSpec, hostProfile string, executor core.CommandExecutor) (core.AwsCredentials, error) {
-	output, err := executor.Execute(command)
 	if err != nil {
-		return core.AwsCredentials{}, fmt.Errorf("the AWS CLI could not run; install AWS CLI v2 on the controller host: %w", err)
+		return core.AwsCredentials{}, errors.New("could not run AWS credential helper")
 	}
 	if output.Status != 0 {
-		return core.AwsCredentials{}, errors.New(assumeRoleFailure(output.Stderr, output.Status))
+		message := strings.TrimSpace(string(output.Stderr))
+		code, ok := strings.CutPrefix(message, "AWS refused request: ")
+		if ok && code != "" && strings.Trim(code, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.") == "" {
+			return core.AwsCredentials{}, fmt.Errorf("AWS refused AssumeRole: %s", code)
+		}
+		return core.AwsCredentials{}, errors.New("AWS role assumption failed (details withheld)")
 	}
 	return core.AwsCredentialsFromAssumeRole(hostProfile, output.Stdout)
 }
 
-// assumeRoleFailure is what to tell the person about a failed call. The
-// command's output is sensitive (a custom credential helper can print
-// secrets to either stream), so only identifier-shaped fields are taken from
-// the AWS CLI's error line,
-// `An error occurred (<Code>) when calling the <Operation> operation: ...`:
-// the error code and the operation, each checked against `[A-Za-z0-9.]+`.
-// The free-text message is dropped. A client-side range check prints no
-// operation, only `An error occurred (ParamValidation): ...`.
-func assumeRoleFailure(stderr []byte, status int) string {
-	identifier := func(text string) bool {
-		if text == "" {
-			return false
-		}
-		for i := 0; i < len(text); i++ {
-			b := text[i]
-			if !('a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || b == '.') {
-				return false
-			}
-		}
-		return true
-	}
-	for _, line := range libLines(lossyText(stderr)) {
-		line = strings.TrimSpace(line)
-		line = strings.TrimPrefix(line, "aws: [ERROR]: ")
-		after, ok := strings.CutPrefix(line, "An error occurred (")
-		if !ok {
-			continue
-		}
-		code, rest, ok := strings.Cut(after, ")")
-		if !ok || !identifier(code) {
-			continue
-		}
-		operation, hasOperation := "", false
-		if calling, ok := strings.CutPrefix(strings.TrimLeftFunc(rest, unicode.IsSpace), "when calling the "); ok {
-			if named, _, ok := strings.Cut(calling, " operation"); ok && identifier(named) {
-				operation, hasOperation = named, true
-			}
-		}
-		if hasOperation && operation != "AssumeRole" {
-			return fmt.Sprintf("AWS refused AssumeRole: %s (operation %s)", code, operation)
-		}
-		return "AWS refused AssumeRole: " + code
-	}
-	return fmt.Sprintf("the AWS CLI exited with status %d (its output is not shown)", status)
-}
-
-// Probe is one real `AssumeRole`, for `mj doctor`: the same command a
+// Probe is one real `AssumeRole`, for `mj doctor`: the same request a
 // session's mint runs, bypassing the cache. The role session name (and
 // `SourceIdentity`, when the profile sets it) has the shape of a real
 // session's, `mj-` and 32 random lowercase hex digits, because a trust
@@ -604,8 +531,7 @@ func Probe(source *core.AwsCredentialSource, executor core.CommandExecutor) (cor
 	if err != nil {
 		return core.AwsCredentials{}, err
 	}
-	command := AssumeRoleCommand(role, hostProfile, SessionName(sessionID), source.Environment)
-	return mint(&command, hostProfile, executor)
+	return mint(role, SessionName(sessionID), hostProfile, source.Environment, executor)
 }
 
 // Obtain is the unscoped export for a profile without a role, the scoped

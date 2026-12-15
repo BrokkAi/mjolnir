@@ -2266,7 +2266,7 @@ func backoff(base time.Duration, failures uint32, limit time.Duration) time.Dura
 }
 
 // startAwsMint: the mint is owned by the task that awaits it: the returned
-// guard, cancelled with that task, terminates the AWS CLI's process group
+// guard, cancelled with that task, terminates the AWS helper's process group
 // through the shared executor's cancellation, and only then does the cache
 // entry's lock (held across the subprocess) come free. A superseded task's
 // stuck helper therefore cannot keep its replacement waiting.

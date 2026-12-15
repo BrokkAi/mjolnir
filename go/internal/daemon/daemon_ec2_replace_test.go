@@ -364,6 +364,7 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode string) {
 	}
 	r := testRuntimeStateLoadingTheStore(t)
 	fake := &ec2FiveEIPExecutor{oldOp: oldOp, allocated: 5, peak: 5, transientConfirm: claimMode != ""}
+	ec2ReplacementAWSFixture(t, fake)
 	limitResult, err := fake.Execute(&core.CommandSpec{Args: []string{"allocate-address"}})
 	if err != nil || limitResult.Status == 0 || !strings.Contains(string(limitResult.Stderr), "AddressLimitExceeded") {
 		t.Fatalf("EIP ceiling not enforced: %+v %v", limitResult, err)
@@ -564,6 +565,7 @@ func TestEc2ReplacementServiceStopsRetryAfterHealthyVerdict(t *testing.T) {
 	}
 	r := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: core.NewStateState()})
 	fake := &ec2RetryVerdictExecutor{}
+	ec2ReplacementAWSFixture(t, fake)
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: 20 * time.Millisecond, retryMaxBackoff: 20 * time.Millisecond, executorFactory: func(context.Context) core.CommandExecutor { return fake }, isAttached: func(context.Context, string) (bool, error) { return false, nil }})
 	defer s.stop()
 	s.notifySpotHint("spot")

@@ -95,25 +95,10 @@ func ec2RegionsAndZones(args *ec2CommandCreate) ([]ec2Location, error) {
 }
 
 // ec2AvailableZones is the ordinary zones of the region that can be used.
-func ec2AvailableZones(cloud *ec2Cloud) ([]string, error) {
-	response, err := cloud.ec2("describe-availability-zones", ec2Object("Filters", []any{
-		ec2Object("Name", "zone-type", "Values", []any{"availability-zone"}),
-		ec2Object("Name", "state", "Values", []any{"available"}),
-	}))
+func ec2AvailableZones(cloud *controller.Ec2Cloud) ([]string, error) {
+	zones, err := cloud.AvailabilityZones()
 	if err != nil {
 		return nil, err
-	}
-	listed, err := requiredArray(valueMember(response, "AvailabilityZones"), "AWS returned no AvailabilityZones")
-	if err != nil {
-		return nil, err
-	}
-	zones := make([]string, 0, len(listed))
-	for _, zone := range listed {
-		name, err := requiredString(valueMember(zone, "ZoneName"), "availability zone has no name")
-		if err != nil {
-			return nil, err
-		}
-		zones = append(zones, name)
 	}
 	slices.Sort(zones)
 	zones = slices.Compact(zones)
@@ -228,13 +213,13 @@ func ec2CreateContext(ctx context.Context, args ec2CommandCreate, root string) e
 		region := location.region
 		cloud := newEc2Cloud(ec2AwsArgs{region: &region, awsProfile: args.awsProfile})
 		zones, err := func() ([]string, error) {
-			instances, err := cloud.instances()
+			instances, err := cloud.Instances()
 			if err != nil {
 				return nil, err
 			}
 			for _, instance := range instances {
-				if found, ok := ec2Tag(instance, "mj:target"); ok && found == target &&
-					!valueIs(valueMember(valueMember(instance, "State"), "Name"), "terminated") {
+				if found, ok := ec2Tag(instance.Tags, "mj:target"); ok && found == target &&
+					!ec2InstanceTerminated(instance) {
 					return nil, l10n.Errorf("managed EC2 host %s already exists in %s", core.RustDebugString(target), region)
 				}
 			}
@@ -402,7 +387,7 @@ func ec2AttemptsValue(attempts []ec2Attempt) (any, error) {
 	return jsonvalue.Parse(encoded)
 }
 
-func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2Placement, cloud *ec2Cloud, record *ec2Record, root string, lock **core.FileLock, lookups *controller.Ec2ProvisionLookups) (jsonvalue.Object, error) {
+func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2Placement, cloud *controller.Ec2Cloud, record *ec2Record, root string, lock **core.FileLock, lookups *controller.Ec2ProvisionLookups) (jsonvalue.Object, error) {
 	spec := record.LaunchSpec
 	if spec == nil {
 		spec = &controller.Ec2LaunchSpec{Runtime: controller.Ec2Runtime(args.runtime), CPUs: *args.cpus, MemoryGiB: *args.memoryGiB, DiskGiB: *args.diskGiB, DiskMbps: args.diskMbps, DiskIops: args.diskIops, ZFSCache: args.zfsCache, Subnet: args.subnet, SSHCIDR: args.sshCIDR, SpotMaxPrice: args.spotMaxPrice}
@@ -413,7 +398,7 @@ func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2
 	if args.keepS3 {
 		keepS3 = &args.keepS3
 	}
-	provisioned, err := controller.Ec2ProvisionPlacementLocked(ctx, root, cloud.cloud(), core.ProcessExecutor{}, controller.Ec2ProvisionPlacementOptions{OperationID: record.Operation, TargetName: record.Target, Region: record.Region, AwsProfile: record.AwsProfile, Zone: placement.zone, InstanceType: placement.instanceType, LaunchSpec: spec, AutoReplace: args.autoReplace, Spot: args.spot, MbxRemote: args.mbxRemote, MbxRemoteRegion: args.mbxRemoteRegion, MbxRemoteEnabled: &remoteEnabled, KeepS3: keepS3, KeepBucket: args.keepBucket, Lookups: lookups, Progress: func(message string) { fmt.Fprintln(os.Stderr, message) }})
+	provisioned, err := controller.Ec2ProvisionPlacementLocked(ctx, root, cloud, core.ProcessExecutor{}, controller.Ec2ProvisionPlacementOptions{OperationID: record.Operation, TargetName: record.Target, Region: record.Region, AwsProfile: record.AwsProfile, Zone: placement.zone, InstanceType: placement.instanceType, LaunchSpec: spec, AutoReplace: args.autoReplace, Spot: args.spot, MbxRemote: args.mbxRemote, MbxRemoteRegion: args.mbxRemoteRegion, MbxRemoteEnabled: &remoteEnabled, KeepS3: keepS3, KeepBucket: args.keepBucket, Lookups: lookups, Progress: func(message string) { fmt.Fprintln(os.Stderr, message) }})
 	if provisioned.Operation != "" {
 		*record = provisioned
 	}

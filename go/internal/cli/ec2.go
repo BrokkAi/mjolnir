@@ -32,7 +32,7 @@ type ec2AwsArgs struct {
 	// region is the AWS region. Omitted uses the saved host's region or the
 	// AWS default.
 	region *string
-	// awsProfile is the AWS CLI credential profile (independent of an mj
+	// awsProfile is the AWS credential profile (independent of an mj
 	// harness profile).
 	awsProfile *string
 }
@@ -41,7 +41,7 @@ type ec2AwsArgs struct {
 func (args *ec2AwsArgs) bind(meta *clapCommand) {
 	meta.flatten("AwsArgs", func() {
 		meta.option("region", "AWS region. Omitted uses the saved host's region or the AWS default", storeOptional(&args.region))
-		meta.option("aws_profile", "AWS CLI credential profile (independent of an mj harness profile)", storeOptional(&args.awsProfile))
+		meta.option("aws_profile", "AWS credential profile (independent of an mj harness profile)", storeOptional(&args.awsProfile))
 	})
 }
 
@@ -88,7 +88,7 @@ type ec2CommandCreate struct {
 	// commas. Omitted infers regions from --zone. Tries regions, then types,
 	// then zones.
 	region []string
-	// awsProfile is the AWS CLI credential profile (independent of an mj
+	// awsProfile is the AWS credential profile (independent of an mj
 	// harness profile).
 	awsProfile *string
 	// name is the machine and target name. Omitted generates a unique name.
@@ -181,7 +181,7 @@ func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 		multiple(), valueDelimiter(","), requiredUnlessPresent("region"))
 	createClap.option("region", "Regions in preference order; repeat or separate with commas. Omitted infers regions from --zone. Tries regions, then types, then zones", appendString(&create.region),
 		multiple(), valueDelimiter(","))
-	createClap.option("aws_profile", "AWS CLI credential profile (independent of an mj harness profile)", storeOptional(&create.awsProfile))
+	createClap.option("aws_profile", "AWS credential profile (independent of an mj harness profile)", storeOptional(&create.awsProfile))
 	createClap.option("name", "Machine and target name. Omitted generates a unique name", storeOptional(&create.name))
 	createClap.option("subnet", "Public subnet in the selected zone. Omitted uses its default subnet", storeOptional(&create.subnet))
 	createClap.option("ssh_cidr", "Allowed SSH source CIDR. Omitted discovers this controller's public IPv4", storeOptional(&create.sshCIDR))
