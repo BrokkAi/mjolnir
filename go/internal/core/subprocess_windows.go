@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -494,17 +493,7 @@ func SpawnDetachedWorkerWindows(command *exec.Cmd, logPath string, acceptEnclosi
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return 0, false, err
 	}
-	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_EXCL|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err == nil {
-		if _, writeErr := log.WriteString(DiagnosticLogHeader); writeErr != nil {
-			slog.Warn("failed to write worker launch log header", "error", writeErr)
-		}
-	} else {
-		if !errors.Is(err, os.ErrExist) {
-			slog.Warn("failed to create worker launch log header", "error", err)
-		}
-		log, err = os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	}
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, false, err
 	}

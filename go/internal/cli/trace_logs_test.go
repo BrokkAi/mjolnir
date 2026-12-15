@@ -25,7 +25,7 @@ func TestTraceLogsSessionFieldsAndWorkerContinuation(t *testing.T) {
 	}
 	var body bytes.Buffer
 	body.WriteString(core.DiagnosticLogHeader)
-	handler, err := logfmt.NewTracingHandler("info", &body)
+	handler, err := logfmt.NewControllerHandler("info", &body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestTraceLogsSessionFieldsAndWorkerContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 	long := strings.Repeat("x", 100_000)
-	worker := core.DiagnosticLogHeader + "startup error\nstartup detail\n2026-12-14T12:00:01.000000Z ERROR mj_worker: " + long + "\npanic detail\n"
+	worker := "startup error\nstartup detail\n2026-12-14T12:00:01.000000Z ERROR mj_worker: " + long + "\npanic detail\n"
 	if err := os.WriteFile(filepath.Join(layout.WorkerRoot("abc"), "worker.log"), []byte(worker), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -55,18 +55,18 @@ func TestTraceLogsSessionFieldsAndWorkerContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(logs) != 6 {
-		t.Fatalf("got %d records, want 6: %+v", len(logs), logs)
+	if len(logs) != 7 {
+		t.Fatalf("got %d records, want 7: %+v", len(logs), logs)
 	}
 	for i, want := range []string{"match", "parent", "child"} {
 		if !strings.Contains(logs[i].Text, want) || logs[i].Line != []int{2, 5, 6}[i] {
 			t.Errorf("record %d: %+v", i, logs[i])
 		}
 	}
-	if !logs[3].Time.IsZero() || logs[3].Line != 2 || logs[3].Text != "startup error\nstartup detail" {
+	if !logs[3].Time.IsZero() || logs[3].Line != 1 || logs[3].Text != "startup error" || logs[4].Text != "startup detail" {
 		t.Errorf("startup block: %+v", logs[3])
 	}
-	if logs[4].File != "workers/abc/worker.log" || logs[4].Line != 4 || !strings.HasSuffix(logs[4].Text, long) || !logs[5].Time.IsZero() || logs[5].Line != 5 || logs[5].Text != "panic detail" {
+	if logs[5].File != "workers/abc/worker.log" || logs[5].Line != 3 || !logs[5].Time.IsZero() || !strings.HasSuffix(logs[5].Text, long) || logs[6].Line != 4 || logs[6].Text != "panic detail" {
 		t.Error("worker record lost its long line, path, or separate raw output")
 	}
 }
@@ -79,7 +79,7 @@ func TestTraceLogsErrorFieldsDoNotImpersonateSessions(t *testing.T) {
 	}
 	var body bytes.Buffer
 	body.WriteString(core.DiagnosticLogHeader)
-	handler, err := logfmt.NewTracingHandler("info", &body)
+	handler, err := logfmt.NewControllerHandler("info", &body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,11 @@ func TestTraceLogsErrorFieldsDoNotImpersonateSessions(t *testing.T) {
 	if err := handler.Handle(context.Background(), message); err != nil {
 		t.Fatal(err)
 	}
-	body.WriteString("2026-12-14T12:00:00.000000Z  INFO mj_worker: distinct parent_session_id=\"abcd\" child_session_id=\"abc\"\n")
+	distinct := slog.NewRecord(time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC), slog.LevelInfo, "distinct", 0)
+	distinct.AddAttrs(slog.String("parent_session_id", "abcd"), slog.String("child_session_id", "abc"))
+	if err := handler.Handle(context.Background(), distinct); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "mj-daemon-20261214T120000.000Z-1.log"), body.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -151,11 +155,19 @@ func TestTraceLogsEmbeddedTimestampsAndOmissions(t *testing.T) {
 	if len(logs) != 0 || !strings.Contains(warnings.String(), "logs/first.log") {
 		t.Errorf("old first line: records %+v, warnings %q", logs, warnings.String())
 	}
-	contents = core.DiagnosticLogHeader +
-		"2026-12-14T12:00:00.000000Z  INFO mj_worker: matched session_id=\"abc\"\n" +
-		"2026-12-14T12:00:01Z subprocess failed session_id=\"abc\"\n" +
-		"2026-12-14T12:00:02.000000Z  INFO mj_worker: other session_id=\"abcd\"\n" +
-		"2026-12-14T12:00:03.000000Z  INFO mj_worker: incomplete session_id=\"abc\""
+	var marked bytes.Buffer
+	marked.WriteString(core.DiagnosticLogHeader)
+	handler, err := logfmt.NewControllerHandler("info", &marked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	record := slog.NewRecord(at, slog.LevelInfo, "matched", 0)
+	record.AddAttrs(slog.String("session_id", "abc"))
+	if err := handler.Handle(context.Background(), record); err != nil {
+		t.Fatal(err)
+	}
+	contents = marked.String() + "2026-12-14T12:00:01Z subprocess failed session_id=\"abc\"\n" + strings.TrimSuffix(strings.TrimPrefix(marked.String(), core.DiagnosticLogHeader), "\n")
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -164,8 +176,7 @@ func TestTraceLogsEmbeddedTimestampsAndOmissions(t *testing.T) {
 	if err := traceReadLog(path, "logs/new.log", "abc", false, &logs, &warnings); err != nil {
 		t.Fatal(err)
 	}
-	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	if len(logs) != 1 || logs[0].Line != 2 || !logs[0].Time.Equal(at) || logs[0].Text != "INFO mj_worker: matched session_id=\"abc\"" || warnings.Len() != 0 {
+	if len(logs) != 1 || logs[0].Line != 2 || !logs[0].Time.Equal(at) || !strings.Contains(logs[0].Text, "matched session_id=\"abc\"") || warnings.Len() != 0 {
 		t.Fatalf("marked controller records: %+v, warnings %q", logs, warnings.String())
 	}
 	contents = "old private worker\n" + core.DiagnosticLogHeader +
@@ -178,7 +189,7 @@ func TestTraceLogsEmbeddedTimestampsAndOmissions(t *testing.T) {
 	if err := traceReadLog(path, "worker.log", "abc", true, &logs, &warnings); err != nil {
 		t.Fatal(err)
 	}
-	if len(logs) != 0 || strings.Count(warnings.String(), "worker.log") != 1 || strings.Contains(warnings.String(), "private") {
+	if len(logs) != 3 || logs[0].Text != "old private worker" || logs[1].Text != strings.TrimSuffix(core.DiagnosticLogHeader, "\n") || logs[2].Line != 3 || !logs[2].Time.IsZero() || warnings.Len() != 0 {
 		t.Errorf("old worker: records %+v, warnings %q", logs, warnings.String())
 	}
 	contents = core.DiagnosticLogHeader + "startup error\n" +
@@ -191,7 +202,7 @@ func TestTraceLogsEmbeddedTimestampsAndOmissions(t *testing.T) {
 	if err := traceReadLog(path, "worker.log", "abc", true, &logs, &warnings); err != nil {
 		t.Fatal(err)
 	}
-	if len(logs) != 3 || logs[1].Line != 3 || !logs[1].Time.Equal(at) || logs[2].Line != 4 || logs[2].Text != "2026-12-14T12:00:01Z subprocess failed" {
+	if len(logs) != 4 || logs[2].Line != 3 || !logs[2].Time.IsZero() || logs[3].Line != 4 || logs[3].Text != "2026-12-14T12:00:01Z subprocess failed" {
 		t.Errorf("worker records: %+v", logs)
 	}
 }
@@ -212,7 +223,15 @@ func (w *traceFailingLogWriter) Write(p []byte) (int, error) {
 func TestTraceLogsDroppedLineNotice(t *testing.T) {
 	sink := &traceFailingLogWriter{}
 	writer := core.NewResilientWriter(sink)
-	_, _ = writer.Write([]byte("2026-12-14T12:00:00.000000Z  INFO mj_worker: kept session_id=\"abc\"\n"))
+	handler, err := logfmt.NewControllerHandler("info", writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := slog.NewRecord(time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC), slog.LevelInfo, "kept", 0)
+	record.AddAttrs(slog.String("session_id", "abc"))
+	if err := handler.Handle(context.Background(), record); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		sink.fail = true
 		_, _ = writer.Write([]byte("lost\n"))
@@ -230,11 +249,11 @@ func TestTraceLogsDroppedLineNotice(t *testing.T) {
 		if err := traceReadLog(path, "logs/example.log", "abc", worker, &logs, &warnings); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Count(warnings.String(), "logs/example.log") != 1 || strings.Contains(warnings.String(), "private") {
+		if (!worker && strings.Count(warnings.String(), "logs/example.log") != 1) || (worker && warnings.Len() != 0) || strings.Contains(warnings.String(), "private") {
 			t.Errorf("worker=%v warnings: %q", worker, warnings.String())
 		}
 		for _, record := range logs {
-			if strings.Contains(record.Text, "dropped ") || strings.Contains(record.Text, "private") {
+			if !worker && (strings.Contains(record.Text, "dropped ") || strings.Contains(record.Text, "private")) {
 				t.Errorf("worker=%v leaked summary: %q", worker, record.Text)
 			}
 		}
@@ -250,6 +269,47 @@ func TestTraceLogsDroppedLineNotice(t *testing.T) {
 			if len(logs) != 0 || strings.Count(warnings.String(), "logs/example.log") != 1 {
 				t.Errorf("unmatched session: records %+v, warnings %q", logs, warnings.String())
 			}
+		}
+	}
+}
+
+func TestTraceLogsCutControllerRecordDoesNotImpersonateSession(t *testing.T) {
+	var records bytes.Buffer
+	handler, err := logfmt.NewControllerHandler("info", &records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	bad := slog.NewRecord(at, slog.LevelError, "private", 0)
+	bad.AddAttrs(slog.String("session_id", "abcd"), slog.Any("error", errors.New("broken session_id=abc private")))
+	if err := handler.Handle(context.Background(), bad); err != nil {
+		t.Fatal(err)
+	}
+	badText := records.String()
+	cut := strings.Index(badText, "session_id=abc ")
+	if cut < 0 {
+		t.Fatal("fixture lacks fake session field")
+	}
+	cut += len("session_id=abc ")
+	records.Reset()
+	good := slog.NewRecord(at, slog.LevelInfo, "good", 0)
+	good.AddAttrs(slog.String("session_id", "abc"))
+	if err := handler.Handle(context.Background(), good); err != nil {
+		t.Fatal(err)
+	}
+	for _, recovery := range []string{"\n", "2026-12-14T12:00:01Z Mjolnir panicked: reason\n"} {
+		path := filepath.Join(t.TempDir(), "log")
+		contents := core.DiagnosticLogHeader + badText[:cut] + recovery + records.String()
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var logs []traceLog
+		var warnings bytes.Buffer
+		if err := traceReadLog(path, "controller.log", "abc", false, &logs, &warnings); err != nil {
+			t.Fatal(err)
+		}
+		if len(logs) != 1 || !strings.Contains(logs[0].Text, "good") || strings.ContainsAny(logs[0].Text, "\t\n") || warnings.Len() != 0 {
+			t.Errorf("recovery %q: records %+v, warnings %q", recovery, logs, warnings.String())
 		}
 	}
 }

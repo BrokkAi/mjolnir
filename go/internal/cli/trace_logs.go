@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -102,80 +101,31 @@ func traceReadLog(path, name, sessionID string, worker bool, logs *[]traceLog, w
 		}
 		return true
 	}
-	var current *traceLog
-	var body strings.Builder
-	flush := func() {
-		if current != nil {
-			current.Text = body.String()
-			*logs = append(*logs, *current)
-			current = nil
-			body.Reset()
-		}
-	}
 	marked := false
 	for line := 1; ; line++ {
 		text, err := reader.ReadString('\n')
-		if line == 1 {
-			marked = text == core.DiagnosticLogHeader
-		}
-		if !marked {
-			if worker && len(text) > 0 {
-				_, _ = fmt.Fprintln(warnings, l10n.F("Skipped %s because the older log format has no reliable record boundaries.", core.SanitizeTerminalText(name)))
-				return nil
+		if worker {
+			if len(text) > 0 {
+				*logs = append(*logs, traceLog{File: name, Line: line, Text: strings.TrimSuffix(text, "\n")})
 			}
-			if !worker && strings.Contains(text, sessionID) {
+		} else {
+			if line == 1 {
+				marked = text == core.DiagnosticLogHeader
+			}
+			if !marked && strings.Contains(text, sessionID) {
 				_, _ = fmt.Fprintln(warnings, l10n.F("Skipped older records in %s because their session could not be determined.", core.SanitizeTerminalText(name)))
 				return nil
-			}
-		} else if line > 1 && len(text) > 0 {
-			if noticeDropped(text) {
-				flush()
-			} else {
-				complete := strings.HasSuffix(text, "\n")
-				text = strings.TrimSuffix(strings.TrimSuffix(text, "\n"), "\r")
-				at, rest, found := logfmt.ParseHeader(text)
-				if found && complete {
-					flush()
-					if worker || traceHasSessionField(rest, sessionID) {
-						*logs = append(*logs, traceLog{Time: at, File: name, Line: line, Text: rest})
-					}
-				} else if worker {
-					if current == nil {
-						current = &traceLog{File: name, Line: line}
-					} else {
-						body.WriteByte('\n')
-					}
-					body.WriteString(text)
+			} else if marked && line > 1 && len(text) > 0 && !noticeDropped(text) {
+				if at, rest, found := logfmt.ParseControllerRecord(text, sessionID); found {
+					*logs = append(*logs, traceLog{Time: at, File: name, Line: line, Text: rest})
 				}
 			}
 		}
 		if err != nil {
-			flush()
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err
 		}
 	}
-}
-
-var traceLogToken = regexp.MustCompile(`(?:[^ "=]+=)?"(?:\\.|[^"\\])*"(?: |$)|[^ ]+`)
-
-func traceHasSessionField(text, sessionID string) bool {
-	if !strings.Contains(text, sessionID) {
-		return false
-	}
-	for _, token := range traceLogToken.FindAllString(text, -1) {
-		key, value, found := strings.Cut(strings.TrimSuffix(token, " "), "=")
-		if !found || (key != "session_id" && !strings.HasSuffix(key, "_session_id")) {
-			continue
-		}
-		if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
-			value = value[1 : len(value)-1]
-		}
-		if value == sessionID {
-			return true
-		}
-	}
-	return false
 }

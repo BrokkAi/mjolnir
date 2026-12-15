@@ -385,7 +385,7 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 	}
 	panicLogWriter.CompareAndSwap(nil, rotating)
 	filter, filterError := envFilter("info")
-	handler, err := logfmt.NewTracingHandler(filter, writer)
+	handler, err := logfmt.NewControllerHandler(filter, writer)
 	if err != nil {
 		return nil, fmt.Errorf("install Mjolnir log subscriber: %w", err)
 	}

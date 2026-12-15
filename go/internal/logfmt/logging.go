@@ -41,11 +41,20 @@ import (
 // through, an EnvFilter directive string, written to writer as lines
 // without ANSI. An invalid spec is the error EnvFilter::try_new reports.
 func NewTracingHandler(spec string, writer io.Writer) (slog.Handler, error) {
+	return newHandler(spec, writer, false)
+}
+
+// NewControllerHandler adds session attribution to controller records.
+func NewControllerHandler(spec string, writer io.Writer) (slog.Handler, error) {
+	return newHandler(spec, writer, true)
+}
+
+func newHandler(spec string, writer io.Writer, controller bool) (slog.Handler, error) {
 	filter, err := parseLogFilter(spec)
 	if err != nil {
 		return nil, err
 	}
-	return &stderrLogHandler{filter: filter, writer: writer}, nil
+	return &stderrLogHandler{filter: filter, writer: writer, controller: controller}, nil
 }
 
 // levelTrace is tracing's TRACE, more verbose than slog's Debug.
@@ -305,39 +314,38 @@ func (f logFilter) maxLevel() slog.Level {
 	return most
 }
 
-const (
-	logTimestampLayout = "2006-01-02T15:04:05.000000Z"
-	logError           = "ERROR"
-	logWarn            = " WARN"
-	logInfo            = " INFO"
-	logDebug           = "DEBUG"
-	logTrace           = "TRACE"
-)
+const logTimestampLayout = "2006-01-02T15:04:05.000000Z"
 
-// ParseHeader recognizes a tracing record header and returns its time and body.
-func ParseHeader(line string) (time.Time, string, bool) {
-	if len(line) <= len(logTimestampLayout) || line[len(logTimestampLayout)] != ' ' {
+// ParseControllerRecord returns a complete record attributed to sessionID.
+func ParseControllerRecord(line, sessionID string) (time.Time, string, bool) {
+	if !strings.HasSuffix(line, "\n") {
 		return time.Time{}, "", false
 	}
-	stamp := line[:len(logTimestampLayout)]
+	line = strings.TrimSuffix(line, "\n")
+	body, trailer, found := strings.Cut(line, "\t")
+	if !found || strings.ContainsAny(body, "\r\n") || strings.ContainsAny(trailer, "\t\r\n") {
+		return time.Time{}, "", false
+	}
+	length, ids, found := strings.Cut(trailer, ":[")
+	if !found || length != strconv.Itoa(len(body)) || !strings.HasSuffix(ids, "]") {
+		return time.Time{}, "", false
+	}
+	matched := false
+	for _, id := range strings.Split(strings.TrimSuffix(ids, "]"), ",") {
+		if core.ValidateID("session", id) != nil {
+			return time.Time{}, "", false
+		}
+		matched = matched || id == sessionID
+	}
+	if !matched || len(body) <= len(logTimestampLayout) || body[len(logTimestampLayout)] != ' ' {
+		return time.Time{}, "", false
+	}
+	stamp := body[:len(logTimestampLayout)]
 	at, err := time.Parse(logTimestampLayout, stamp)
 	if err != nil || at.Format(logTimestampLayout) != stamp {
 		return time.Time{}, "", false
 	}
-	body := line[len(logTimestampLayout)+1:]
-	if len(body) < 7 || body[5] != ' ' {
-		return time.Time{}, "", false
-	}
-	switch body[:5] {
-	case logError, logWarn, logInfo, logDebug, logTrace:
-	default:
-		return time.Time{}, "", false
-	}
-	target, _, found := strings.Cut(body[6:], " ")
-	if !found || len(target) < 2 || !strings.HasSuffix(target, ":") || strings.ContainsAny(target, "\t\r\n") {
-		return time.Time{}, "", false
-	}
-	return at, strings.TrimLeft(body, " "), true
+	return at, strings.TrimLeft(body[len(logTimestampLayout)+1:], " "), true
 }
 
 // stderrLogHandler is the slog.Handler installStderrLogging installs: each
@@ -345,8 +353,9 @@ func ParseHeader(line string) (time.Time, string, bool) {
 // without ANSI, `<RFC 3339 UTC time with microseconds>  <LEVEL right-aligned
 // to 5> <target>: <message> <key>=<value>...`, written to writer.
 type stderrLogHandler struct {
-	filter logFilter
-	writer io.Writer
+	filter     logFilter
+	writer     io.Writer
+	controller bool
 	// attrs are the attributes from WithAttrs, already qualified by the
 	// groups open when they were added.
 	attrs []slog.Attr
@@ -373,15 +382,15 @@ func (h *stderrLogHandler) Handle(_ context.Context, record slog.Record) error {
 	b.WriteString(" ")
 	switch tracingLevel(record.Level) {
 	case slog.LevelError:
-		b.WriteString(logError)
+		b.WriteString("ERROR")
 	case slog.LevelWarn:
-		b.WriteString(logWarn)
+		b.WriteString(" WARN")
 	case slog.LevelInfo:
-		b.WriteString(logInfo)
+		b.WriteString(" INFO")
 	case slog.LevelDebug:
-		b.WriteString(logDebug)
+		b.WriteString("DEBUG")
 	default:
-		b.WriteString(logTrace)
+		b.WriteString("TRACE")
 	}
 	b.WriteString(" " + target + ": ")
 	first := true
@@ -393,16 +402,21 @@ func (h *stderrLogHandler) Handle(_ context.Context, record slog.Record) error {
 	}
 	if record.Message != "" {
 		pad()
-		b.WriteString(FormatMessage(record.Message))
+		if h.controller {
+			b.WriteString(FormatMessage(record.Message))
+		} else {
+			b.WriteString(record.Message)
+		}
 	}
 	targetTaken := false
+	var ids []string
 	field := func(attr slog.Attr) {
 		if attr.Key == "target" && !targetTaken && attr.Value.Kind() == slog.KindString && attr.Value.String() == target {
 			// The target is metadata, not a field.
 			targetTaken = true
 			return
 		}
-		writeLogField(&b, pad, "", attr)
+		writeLogField(&b, pad, "", attr, h.controller, &ids)
 	}
 	for _, attr := range h.attrs {
 		field(attr)
@@ -415,6 +429,9 @@ func (h *stderrLogHandler) Handle(_ context.Context, record slog.Record) error {
 	for _, attr := range qualifyLogAttrs(h.groups, recordAttrs) {
 		field(attr)
 	}
+	if h.controller && len(ids) > 0 && !strings.ContainsAny(b.String(), "\t\r\n") {
+		fmt.Fprintf(&b, "\t%d:[%s]", b.Len(), strings.Join(ids, ","))
+	}
 	b.WriteString("\n")
 	_, _ = h.writer.Write([]byte(b.String()))
 	return nil
@@ -422,7 +439,7 @@ func (h *stderrLogHandler) Handle(_ context.Context, record slog.Record) error {
 
 // FormatMessage quotes text that could be mistaken for fields or another line.
 func FormatMessage(message string) string {
-	if strings.ContainsAny(message, "=\"\r\n") {
+	if strings.ContainsAny(message, "=\"\t\r\n") {
 		return core.RustDebugString(message)
 	}
 	return message
@@ -430,7 +447,7 @@ func FormatMessage(message string) string {
 
 // writeLogField writes `key=value`, quoting strings and display values that
 // need delimiters. Groups flatten to `group.key`.
-func writeLogField(b *strings.Builder, pad func(), prefix string, attr slog.Attr) {
+func writeLogField(b *strings.Builder, pad func(), prefix string, attr slog.Attr, controller bool, ids *[]string) {
 	value := attr.Value.Resolve()
 	if value.Kind() == slog.KindGroup {
 		for _, member := range value.Group() {
@@ -438,19 +455,26 @@ func writeLogField(b *strings.Builder, pad func(), prefix string, attr slog.Attr
 			if key != "" {
 				key += "."
 			}
-			writeLogField(b, pad, prefix+key, member)
+			writeLogField(b, pad, prefix+key, member, controller, ids)
 		}
 		return
 	}
 	if attr.Key == "" && value.Any() == nil {
 		return
 	}
+	key := prefix + attr.Key
+	if controller && (key == "session_id" || strings.HasSuffix(key, ".session_id") || strings.HasSuffix(key, "_session_id")) && value.Kind() == slog.KindString {
+		id := value.String()
+		if core.ValidateID("session", id) == nil {
+			*ids = append(*ids, id)
+		}
+	}
 	pad()
-	b.WriteString(prefix + attr.Key + "=" + formatLogValue(value))
+	b.WriteString(key + "=" + formatLogValue(value, controller))
 }
 
 // formatLogValue renders a field value, quoting free-form display text when needed.
-func formatLogValue(value slog.Value) string {
+func formatLogValue(value slog.Value, controller bool) string {
 	switch value.Kind() {
 	case slog.KindString:
 		return core.RustDebugString(value.String())
@@ -483,7 +507,7 @@ func formatLogValue(value slog.Value) string {
 	default:
 		text = fmt.Sprintf("%+v", any)
 	}
-	if strings.ContainsAny(text, " \t\r\n\"\\") {
+	if controller && strings.ContainsAny(text, " \t\r\n\"\\") {
 		return core.RustDebugString(text)
 	}
 	return text

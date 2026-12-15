@@ -15692,11 +15692,6 @@
         "internal/cli/migrate.go"
       ]
     },
-    "Skipped %s because the older log format has no reliable record boundaries.": {
-      "in": [
-        "internal/cli/trace_logs.go"
-      ]
-    },
     "Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):": {
       "in": [
         "internal/cli/main.go"

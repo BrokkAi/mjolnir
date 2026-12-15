@@ -21,7 +21,6 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/unix"
 )
 
@@ -75,17 +74,6 @@ func rootOwnerPlatformChild(t *testing.T, root, mode string) {
 			t.Fatal(err)
 		}
 		_, _ = os.Stderr.WriteString("new run\n")
-
-	case "prepare-startup-reexec":
-		owner, err := WorkerRootOwnerAcquire(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer owner.Release()
-		if err := owner.PrepareStartup(true); err != nil {
-			t.Fatal(err)
-		}
-		_, _ = os.Stderr.WriteString("reexec run\n")
 
 	case "reexec":
 		owner, err := WorkerRootOwnerAcquire(root)
@@ -184,9 +172,6 @@ func TestFreshStartPreservesPreviousWorkerLog(t *testing.T) {
 	}
 	rootOwnerChild(t, root, "prepare-startup")
 	for name, want := range map[string]string{"worker.log": "new run\n", "worker.previous.log": "panic trace\n"} {
-		if name == "worker.log" {
-			want = core.DiagnosticLogHeader + want
-		}
 		got, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatal(err)
@@ -194,16 +179,6 @@ func TestFreshStartPreservesPreviousWorkerLog(t *testing.T) {
 		if string(got) != want {
 			t.Fatalf("%s = %q, want %q", name, got, want)
 		}
-	}
-
-	// Re-exec appends to the current log without duplicating its byte-zero header.
-	rootOwnerChild(t, root, "prepare-startup-reexec")
-	got, err := os.ReadFile(filepath.Join(root, "worker.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := core.DiagnosticLogHeader + "new run\nreexec run\n"; string(got) != want {
-		t.Fatalf("worker.log after re-exec = %q, want %q", got, want)
 	}
 
 	// When the copy cannot be made, the new run appends rather than erasing
@@ -216,7 +191,7 @@ func TestFreshStartPreservesPreviousWorkerLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	rootOwnerChild(t, blocked, "prepare-startup")
-	got, err = os.ReadFile(filepath.Join(blocked, "worker.log"))
+	got, err := os.ReadFile(filepath.Join(blocked, "worker.log"))
 	if err != nil {
 		t.Fatal(err)
 	}

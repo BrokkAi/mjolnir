@@ -24,7 +24,7 @@ import (
 
 const recentLogBytes = 12 * 1024
 
-// DiagnosticLogHeader identifies files whose structured records occupy one line.
+// DiagnosticLogHeader identifies shared log files with session metadata.
 const DiagnosticLogHeader = "# mj-log-v2\n"
 
 // DroppedLines is one interval of unavailable diagnostic output, owned by its

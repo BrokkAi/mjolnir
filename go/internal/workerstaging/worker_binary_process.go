@@ -761,10 +761,7 @@ func StartFencedWorkerCommand(locator *core.TargetsTargetLocator, workerRoot, bo
 	binary := workerRoot + "/hel"
 	// A launch attempt cannot touch the incumbent's diagnostics or socket.
 	// The worker installs worker.log only after claiming worker.lock.
-	attemptLog := "umask 077; hel_launch_log=" + core.PosixQuote(workerRoot+"/"+core.WorkerLaunchLogName(operationID)) + "; " +
-		"if (set -C; : > \"$hel_launch_log\") 2>/dev/null; then " +
-		"printf %s " + core.PosixQuote(core.DiagnosticLogHeader) + " >>\"$hel_launch_log\" || echo 'failed to write worker launch log header' >&2; " +
-		"elif [ ! -e \"$hel_launch_log\" ]; then echo 'failed to create worker launch log header' >&2; fi; "
+	attemptLog := "umask 077; hel_launch_log=" + core.PosixQuote(workerRoot+"/"+core.WorkerLaunchLogName(operationID)) + "; "
 	worker := core.JoinRemoteCommand(append([]string{binary, "worker", "run", "--root", workerRoot, "--config", config}, identity...))
 	var command core.CommandSpec
 	if endpoint, ok := locator.ContainerEndpoint(); ok {

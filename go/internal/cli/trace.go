@@ -24,7 +24,7 @@ func trace(sessionID string, asJSON bool) error {
 }
 
 type traceRecord struct {
-	// Worker stderr before the first timestamp sorts first and has no time.
+	// Worker stderr has no reliable timestamps and sorts first in file order.
 	Time        time.Time `json:"time,omitzero"`
 	SessionID   string    `json:"session_id"`
 	Source      string    `json:"source"`
