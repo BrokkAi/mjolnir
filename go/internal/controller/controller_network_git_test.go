@@ -490,6 +490,105 @@ func TestAFreshWorkspaceTakesTwoCommandsAndARetryOne(t *testing.T) {
 	}
 }
 
+// Hard-won: a914e4356d84083ebdb5da4fc7b02804: one dropped podman exec
+// attach (status 125, write /dev/stdout: unexpected EOF) failed a whole
+// launch after provisioning had succeeded. The probe only reads and the
+// step script only switches and writes Git config, so both run again
+// when the transport dies under them.
+func TestWorkspaceInitRetriesATransientTransportFailure(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	bound := workspaceInitRetryBound
+	workspaceInitRetryBound = 30 * time.Millisecond
+	delay := time.Millisecond
+	core.SetSSHRetryBackoffForTest(&delay)
+	t.Cleanup(func() {
+		workspaceInitRetryBound = bound
+		core.SetSSHRetryBackoffForTest(nil)
+	})
+	host := CommittedRepository(t)
+	root := t.TempDir()
+	freshClone := func(name string) string {
+		destination := filepath.Join(root, name)
+		store.TestGit(root, []string{"clone", host, destination})
+		return destination
+	}
+	transportDead := core.CommandOutput{
+		Status: 125,
+		Stderr: []byte("Error: write /dev/stdout: unexpected EOF\n"),
+	}
+	// flaky answers the first failures of commands carrying marker with
+	// output, and runs everything else for real.
+	flaky := func(marker string, failures int, output core.CommandOutput) (*ctlTestExecutor, *int) {
+		attempts := new(int)
+		return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if slices.Contains(command.Args, marker) {
+				*attempts++
+				if *attempts <= failures {
+					return output, nil
+				}
+			}
+			return core.ProcessExecutor{}.Execute(command)
+		}}, attempts
+	}
+	assertMarker := func(destination string) {
+		t.Helper()
+		if got := store.TestGit(destination, []string{"config", "mj.remoteWorkspace"}); got != "true" {
+			t.Fatalf("marker = %s", got)
+		}
+	}
+
+	// The probe's transport dies once; the retry reads the answers and
+	// the write command completes the initialization.
+	probeClone := freshClone("11111111-1111-4111-8111-111111111111")
+	probeExecutor, probes := flaky("mj-init-workspace", 1, transportDead)
+	if err := initializeWorkspace(probeExecutor, networkGitLocalBare(probeClone), filepath.Base(probeClone), probeClone, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if *probes != 2 {
+		t.Fatalf("probe attempts = %d, want 2", *probes)
+	}
+	assertMarker(probeClone)
+
+	// The write command's transport dies once; the retry runs the whole
+	// step script again.
+	stepsClone := freshClone("22222222-2222-4222-8222-222222222222")
+	stepsExecutor, steps := flaky("mj-steps", 1, transportDead)
+	if err := initializeWorkspace(stepsExecutor, networkGitLocalBare(stepsClone), filepath.Base(stepsClone), stepsClone, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if *steps != 2 {
+		t.Fatalf("step attempts = %d, want 2", *steps)
+	}
+	assertMarker(stepsClone)
+
+	// A transport that stays dead fails with the last output once the
+	// bound elapses, instead of retrying forever or reporting success.
+	deadClone := freshClone("33333333-3333-4333-8333-333333333333")
+	deadExecutor, deadProbes := flaky("mj-init-workspace", 1<<30, transportDead)
+	err := initializeWorkspace(deadExecutor, networkGitLocalBare(deadClone), filepath.Base(deadClone), deadClone, nil, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "failed with status 125") {
+		t.Fatalf("persistent transport failure: %v", err)
+	}
+	if *deadProbes < 2 {
+		t.Fatalf("probe attempts = %d, want a retry before giving up", *deadProbes)
+	}
+	if out, err := exec.Command("git", "-C", deadClone, "config", "--local", "--get", "mj.remoteWorkspace").Output(); err == nil {
+		t.Fatalf("marker = %q after a failed initialization", out)
+	}
+
+	// A command failure is not a transport failure: it is not retried.
+	gitClone := freshClone("44444444-4444-4444-8444-444444444444")
+	gitFailure := core.CommandOutput{Status: 1, Stderr: []byte("fatal: not a git repository\n")}
+	gitExecutor, gitSteps := flaky("mj-steps", 1<<30, gitFailure)
+	err = initializeWorkspace(gitExecutor, networkGitLocalBare(gitClone), filepath.Base(gitClone), gitClone, nil, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "fatal: not a git repository") {
+		t.Fatalf("git failure: %v", err)
+	}
+	if *gitSteps != 1 {
+		t.Fatalf("step attempts = %d, want 1", *gitSteps)
+	}
+}
+
 func TestTheRepositoriesOfABundleInitializeConcurrently(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	first := CommittedRepository(t)
