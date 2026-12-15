@@ -545,6 +545,16 @@ func toldByFoldedMarker(connection Queryer, parent, child string, reported, fini
 	return false, nil
 }
 
+func acceptedDescendantInterrupt(tx Queryer, childID, turnID string, completed uint64) (bool, error) {
+	var quiet bool
+	err := tx.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM descendant_interrupts i JOIN materialized_accepted_commands a
+		 ON a.session_id=i.child_id AND a.command_id=i.command_id
+		WHERE i.child_id=?1 AND i.turn_id=?2 AND a.discarded=0
+		  AND a.accepted_ordinal < ?3)`, childID, turnID, completed).Scan(&quiet)
+	return quiet, err
+}
+
 // RecordDescendantInterrupt orders an Interrupt All request against the
 // transaction that commits the child's report. A caller joining an earlier
 // cancellation may arrive too late to change its already issued report.
@@ -561,6 +571,11 @@ func RecordDescendantInterrupt(childID, commandID, turnID string) error {
 			return unitResult{}, err
 		}
 		if inserted != 0 {
+			if open, err := quietOpenPoolMember(tx, childID, turnID); err != nil {
+				return unitResult{}, err
+			} else if open {
+				return unitResult{}, tx.Commit()
+			}
 			var reported bool
 			if err := tx.QueryRow(`SELECT EXISTS(
 				SELECT 1 FROM subagent_sessions s JOIN materialized_sessions m ON m.session_id=s.child_session_id
@@ -689,7 +704,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				return false, err
 			}
 			if pool {
-				_, enqueued, err := settleOraclePoolMemberWith(transaction, notice.RequestID, core.OraclePoolOutcome{State: "failed", Failure: "your question was not delivered: " + core.OracleFailureSummary(notice.Report.Failure)}, false)
+				_, enqueued, err := settleOraclePoolMemberWith(transaction, notice.RequestID, core.OraclePoolOutcome{State: "failed", Failure: "your question was not delivered: " + core.OracleFailureSummary(notice.Report.Failure)}, poolInterrupt{})
 				if err != nil {
 					return false, err
 				}
@@ -756,11 +771,8 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			// before the resulting cancellation, even across daemon handoff.
 			var quiet bool
 			if turn := finished.CancelledTurn; turn != nil {
-				if err := transaction.QueryRow(`SELECT EXISTS(
-					SELECT 1 FROM descendant_interrupts i JOIN materialized_accepted_commands a
-					 ON a.session_id=i.child_id AND a.command_id=i.command_id
-					WHERE i.child_id=?1 AND i.turn_id=?2 AND a.discarded=0
-					  AND a.accepted_ordinal < ?3)`, childID, turn.CommandID, turn.CompletedOrdinal).Scan(&quiet); err != nil {
+				quiet, err = acceptedDescendantInterrupt(transaction, childID, turn.CommandID, turn.CompletedOrdinal)
+				if err != nil {
 					return false, err
 				}
 			}
@@ -787,7 +799,11 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 						outcome.Output, outcome.Truncated = core.BoundedOracleReport(*finished.Report.Output)
 						outcome.Truncated = outcome.Truncated || finished.Report.Truncated
 					}
-					_, enqueued, err := settleOraclePoolMemberWith(transaction, key, outcome, quiet)
+					interrupt := poolInterrupt{Quiet: quiet}
+					if turn := finished.CancelledTurn; turn != nil {
+						interrupt.ChildID, interrupt.TurnID, interrupt.Completed = childID, turn.CommandID, turn.CompletedOrdinal
+					}
+					_, enqueued, err := settleOraclePoolMemberWith(transaction, key, outcome, interrupt)
 					if err != nil {
 						return false, err
 					}
