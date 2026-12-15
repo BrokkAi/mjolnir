@@ -450,18 +450,6 @@
         ]
       }
     },
-    "notification message": {
-      "Next": {
-        "in": [
-          "internal/tui/priority_cards.go"
-        ]
-      },
-      "Previous": {
-        "in": [
-          "internal/tui/priority_cards.go"
-        ]
-      }
-    },
     "operation kind": {
       "checkpoint": {
         "in": [
@@ -1811,12 +1799,6 @@
       ],
       "other": "%d days ago"
     },
-    "%d decision": {
-      "in": [
-        "internal/tui/render_sessions.go"
-      ],
-      "other": "%d decisions"
-    },
     "%d draft": {
       "in": [
         "internal/tui/workspaces.go"
@@ -1946,11 +1928,6 @@
         "internal/tui/palette.go"
       ],
       "other": "%d mounts"
-    },
-    "%d of %d": {
-      "in": [
-        "internal/tui/priority_cards.go"
-      ]
     },
     "%d on": {
       "in": [
@@ -5414,6 +5391,16 @@
     "Choose 1–3 reviewers for automatic review.": {
       "in": [
         "internal/tui/setup_events.go"
+      ]
+    },
+    "Choose Activity (%s) to see updates.": {
+      "in": [
+        "internal/tui/priority_view.go"
+      ]
+    },
+    "Choose Activity to see updates.": {
+      "in": [
+        "internal/tui/priority_view.go"
       ]
     },
     "Choose Create session from Commands to start.": {
@@ -10960,11 +10947,6 @@
         "internal/tui/actions.go"
       ]
     },
-    "Next message": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Next pane": {
       "in": [
         "internal/tui/actions.go"
@@ -11578,18 +11560,6 @@
       "in": [
         "internal/cli/ui_command.go"
       ]
-    },
-    "One other update needs you; choose Activity (%s) to see them.": {
-      "in": [
-        "internal/tui/priority_view.go"
-      ],
-      "other": "Other updates need you; choose Activity (%s) to see them."
-    },
-    "One other update needs you; choose Activity to see them.": {
-      "in": [
-        "internal/tui/priority_view.go"
-      ],
-      "other": "Other updates need you; choose Activity to see them."
     },
     "Only entries of a list can be removed.": {
       "in": [
@@ -12365,11 +12335,6 @@
       ]
     },
     "Previous card": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Previous message": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -15590,16 +15555,6 @@
       ]
     },
     "Show the last notices the footer reported, newest first, including failures that replaced each other.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Show the next message on this notification card.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Show the previous message on this notification card.": {
       "in": [
         "internal/tui/actions.go"
       ]

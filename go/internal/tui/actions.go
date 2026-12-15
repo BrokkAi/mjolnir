@@ -40,8 +40,6 @@ const (
 	CommandIdNotificationClear
 	CommandIdNotificationSkip
 	CommandIdNotificationIgnoreSession
-	CommandIdNotificationPreviousMessage
-	CommandIdNotificationNextMessage
 	CommandIdNotificationScrollUp
 	CommandIdNotificationScrollDown
 	CommandIdGoAfk
@@ -139,8 +137,6 @@ var commandIdNames = [...]string{
 	"NotificationClear",
 	"NotificationSkip",
 	"NotificationIgnoreSession",
-	"NotificationPreviousMessage",
-	"NotificationNextMessage",
 	"NotificationScrollUp",
 	"NotificationScrollDown",
 	"GoAfk",
@@ -885,32 +881,6 @@ func commandTable() []CommandSpec {
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
 			available:   retiredPaneCommand,
-		},
-		{
-			id:          CommandIdNotificationPreviousMessage,
-			label:       "Previous message",
-			description: "Show the previous message on this notification card.",
-			scope:       ScopeNotifications,
-			paneKeys:    []KeyHint{keyHintAlt(tea.KeyPgUp, "Alt+PgUp")},
-			footer:      noFooter,
-			footerGroup: FooterGroupPane,
-			footerRank:  0,
-			available: func(dashboard *DashboardState) Availability {
-				return notificationNavigationAvailable(dashboard, CommandIdNotificationPreviousMessage)
-			},
-		},
-		{
-			id:          CommandIdNotificationNextMessage,
-			label:       "Next message",
-			description: "Show the next message on this notification card.",
-			scope:       ScopeNotifications,
-			paneKeys:    []KeyHint{keyHintAlt(tea.KeyPgDown, "Alt+PgDn")},
-			footer:      noFooter,
-			footerGroup: FooterGroupPane,
-			footerRank:  0,
-			available: func(dashboard *DashboardState) Availability {
-				return notificationNavigationAvailable(dashboard, CommandIdNotificationNextMessage)
-			},
 		},
 		{
 			id:          CommandIdNotificationScrollUp,
@@ -2008,7 +1978,7 @@ func priorityStreamAvailable(dashboard *DashboardState) Availability {
 }
 
 func notificationAvailable(dashboard *DashboardState) Availability {
-	if len(dashboard.notificationEntries()) == 0 {
+	if dashboard.activeNotification() == nil {
 		return AvailabilityHidden{}
 	}
 	return AvailabilityReady{}
@@ -2040,24 +2010,17 @@ func notificationReplyAvailable(dashboard *DashboardState) Availability {
 // notificationSendAvailable is notificationReplyAvailable for the commands
 // that submit text. A failure card has nothing to submit it to.
 func notificationSendAvailable(dashboard *DashboardState) Availability {
-	if entries := dashboard.notificationEntries(); len(entries) > 0 && !entries[0].allowsQuickReply() {
+	if entry := dashboard.activeNotification(); entry != nil && !entry.allowsQuickReply() {
 		return AvailabilityHidden{}
 	}
 	return notificationReplyAvailable(dashboard)
 }
 
 func notificationRestoreAvailable(dashboard *DashboardState) Availability {
-	if entries := dashboard.notificationEntries(); len(entries) > 0 && !entries[0].allowsQuickReply() {
+	if entry := dashboard.activeNotification(); entry != nil && !entry.allowsQuickReply() {
 		return AvailabilityHidden{}
 	}
 	if _, ok := dashboard.NotificationFormSession(); !ok && dashboard.NotificationHasRecoverableReply() {
-		return AvailabilityReady{}
-	}
-	return AvailabilityHidden{}
-}
-
-func notificationNavigationAvailable(dashboard *DashboardState, command CommandId) Availability {
-	if dashboard.canNavigateNotification(command) {
 		return AvailabilityReady{}
 	}
 	return AvailabilityHidden{}
@@ -2067,18 +2030,18 @@ func notificationNavigationAvailable(dashboard *DashboardState, command CommandI
 // dismissed, as an explicit answer that selects no option. Ordinary
 // Activity cards are a feed and clear nothing.
 func notificationClearAvailable(dashboard *DashboardState) Availability {
-	entries := dashboard.notificationEntries()
-	if len(entries) == 0 || entries[0].decision == nil {
+	entry := dashboard.activeNotification()
+	if entry == nil || entry.decision == nil {
 		return AvailabilityHidden{}
 	}
 	// A review check-in has no dismissal.
-	if entries[0].decision.IsReviewCheckin() {
+	if entry.decision.IsReviewCheckin() {
 		return AvailabilityHidden{}
 	}
-	if entries[0].decision.Suspended {
+	if entry.decision.Suspended {
 		return AvailabilityBlocked{Reason: l10n.T(decisionSuspendedHint)}
 	}
-	if dashboard.decisionBlocked(entries[0].decision) {
+	if dashboard.decisionBlocked(entry.decision) {
 		return AvailabilityHidden{}
 	}
 	return AvailabilityReady{}
@@ -2377,7 +2340,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		}
 		return DashboardActionNone{}
 	case CommandIdNotificationOpen, CommandIdNotificationResume, CommandIdNotificationSend, CommandIdNotificationRestore,
-		CommandIdNotificationDefault, CommandIdNotificationPreviousMessage, CommandIdNotificationNextMessage:
+		CommandIdNotificationDefault:
 		return d.notificationAction(id)
 	case CommandIdNotificationClear:
 		return d.notificationClear()

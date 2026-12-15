@@ -36,6 +36,7 @@ type SurfaceControlNotification struct {
 	// SessionID and DecisionID name the card, as [priorityCardKey] does.
 	SessionID  string
 	DecisionID string
+	Event      priorityEventKey
 }
 
 // SurfaceControlFooter is a footer hint that runs its command.
@@ -142,8 +143,7 @@ func adjacentEnabledSessionAction(dashboard *DashboardState, current CommandId, 
 }
 
 func (d *DashboardState) beginSurfaceFrame() {
-	d.notifications.previewTextCards = nil
-	d.notifications.priorityCardAreas = nil
+	d.notifications.visiblePriorityEvents = nil
 	sessions := []string{}
 	for _, session := range d.orderedSessions() {
 		sessions = append(sessions, session.ID)

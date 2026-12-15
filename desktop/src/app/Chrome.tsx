@@ -2,9 +2,9 @@ import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
-import { useAttentionCount } from '@/components/shell/useSessionSelectors';
 import { quotaRemainingPercent } from '@/features/quota/quotaReading';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
+import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
@@ -111,7 +111,7 @@ export function TitleBar() {
   const set = useDesktop(state => state.set);
   const theme = useUiStore(state => state.theme);
   const route = useUiStore(state => state.route.name);
-  const attention = useAttentionCount();
+  const attention = useActivitySinceViewed();
   const navigate = (next: Route) => useUiStore.getState().navigate(next);
   const ThemeIcon = THEME_ICON[theme];
   return (
@@ -130,7 +130,7 @@ export function TitleBar() {
       <UpdateButton />
       <AwayButton shortcut={shortcutKeys('go-afk')} />
       <span className="relative">
-        <IconButton title={tf('Priority (%s)', shortcutKeys('priority'))} active={route === 'priority'} onClick={() => openPriority()}><Bell size={15} /></IconButton>
+        <IconButton title={tf('Priority (%s)', shortcutKeys('priority'))} active={route === 'priority'} onClick={() => openPriority(attention > 0 ? { tab: 'activity' } : undefined)}><Bell size={15} /></IconButton>
         {attention > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-4 text-white">{attention}</span>}
       </span>
       <IconButton title={t('Targets')} active={route === 'targets'} onClick={() => navigate({ name: 'targets' })}><Server size={15} /></IconButton>
@@ -163,7 +163,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const set = useDesktop(state => state.set);
   const all = Object.values(rows);
   const totalSessions = meta?.total_sessions ?? all.length;
-  const you = useAttentionCount();
+  const activityCount = useActivitySinceViewed();
   const working = all.filter(row => row.verdict.working).length;
   const active = connections?.connections.find(item => item.id === connections.activeId);
   const live = status === 'live';
@@ -182,11 +182,11 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
       <span className="flex items-center gap-1.5">
         <button
           type="button"
-          onClick={() => openPriority()}
+          onClick={() => openPriority({ tab: 'activity' })}
           title={tf('Priority (%s)', shortcutKeys('priority'))}
-          className={you ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}
+          className={activityCount ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}
         >
-          {tn(you, '%d needs you', '%d need you', you)}
+          {tf('Activity (%d)', activityCount)}
         </button>
         <span aria-hidden>·</span>
         <button type="button" onClick={() => set({ groupBy: 'attention', sidebarOpen: true })} className="hover:text-fg">
