@@ -189,7 +189,7 @@ archivos de inicio del shell. Las sesiones bare en esta máquina y por SSH no
 lanzan un harness del entorno desde esta ruta: usan la versión exacta gestionada
 por Mjolnir, y los harness basados en Node reutilizan un Node.js compatible del
 host. DSH gestiona `@brokkai/dsh-acp@0.8.4` en su caché de harness y necesita
-Node.js 24.9 o posterior; Mjolnir proporciona un Node.js 24.22.1 gestionado
+Node.js 24.9 o posterior; Mjolnir proporciona un Node.js 24.24.0 gestionado
 cuando hace falta. Se puede reutilizar un `dsh-acp` compatible que ya esté en el
 `PATH`. Kimi, Grok, Muse y OpenCode también descargan y verifican sus artefactos
 fijados sin requerir `curl`, `tar` ni un instalador de shell del proveedor.

@@ -78,7 +78,7 @@ func TestRepairSettlesAFailedAfterCommitFencedHold(t *testing.T) {
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor())
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil)
 	// A failed replacement harness is a settled destination failure, not a
 	// ready session: repair must report it and never publish Running.
 	if err == nil {
@@ -175,7 +175,7 @@ func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing
 	failedExecutor := stagedMoveExecutor()
 	failedExecutor.FailPurpose = ctlStr("start detached Mjolnir worker")
 	fencedExecutor := newFenceFixtureExecutor(t, failedExecutor)
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor)
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor, nil)
 	if err == nil {
 		t.Fatal("repair with a failing worker start succeeded")
 	}
@@ -292,7 +292,7 @@ func TestRepairReleasesAnOrphanedHoldWithoutAMoveRow(t *testing.T) {
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor())
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil)
 	requireNoError(t, err)
 	operation, err := store.LoadMoveOperation(core.LatchRelaySession)
 	requireNoError(t, err)
@@ -366,7 +366,7 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, interr
 	requireNoError(t, err)
 	defer owner.Release()
 	fencedExecutor := newFenceFixtureExecutor(t, stagedMoveExecutor())
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor)
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor, nil)
 	if err != nil {
 		t.Fatalf("repair: %v; persisted profile: %s", err, tbLoadSession(t).LastProfile)
 	}

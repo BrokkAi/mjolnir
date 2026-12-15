@@ -123,7 +123,7 @@ EC2 hosts created with `mj ec2 create`). A runtime says how the session runs on 
 
 | What you get | Runtime | Machine | Execution policy | Session boundary |
 | --- | --- | --- | --- | --- |
-| Local checkout or isolated clone | `bare` | `local`, on a Linux or macOS controller host | Configured approvals | Existing directory or independent clone under `.mj/clones/` |
+| Local checkout or isolated clone | `bare` | `local`, on a Linux, macOS, or native Windows controller host | Configured approvals | Existing directory or independent clone under `.mj/clones/` |
 | Podman container | `podman` | `local`, on Linux, WSL2, or native Windows with a Podman machine | Unconstrained | Disposable container |
 | Docker container | `docker` | `local`, with a reachable Linux Docker daemon, including a VM on macOS | Unconstrained | Disposable container |
 | Apple container | `apple-container` | `local` or an `ssh` machine, on macOS 26+ with Apple silicon | Unconstrained | Disposable container |
@@ -143,11 +143,12 @@ full-access environment. Use SSH or EC2 when the work needs a different host,
 architecture, or capacity pool. Per-runtime requirements are collected in
 the [Targets guide](/targets/).
 
-The controller, viewer, and local bare worker run on Linux and macOS. On macOS,
-Apple container, Docker through a
-Linux VM, and remote targets are also available. Native Windows is a
-[preview](/install/#native-windows-preview): it runs container and SSH targets,
-not local bare sessions.
+The controller, viewer, and local bare worker run on Linux, macOS, and native
+Windows as a [preview](/install/#native-windows-preview). On macOS, Apple
+container, Docker through a Linux VM, and remote targets are also available.
+Native Windows runs container and SSH targets and local bare sessions,
+including managed clones under `.mj/clones/<session id>`; a Windows host reached
+over SSH still runs only in its selected checkout.
 
 ## Where to go next
 

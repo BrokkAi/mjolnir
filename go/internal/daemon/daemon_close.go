@@ -522,38 +522,55 @@ func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string) 
 			return err
 		}
 		if isIdleSuspendRefusal(err) {
-			rolledBack, rollbackErr := blocking(ctx, func() (bool, error) {
-				snapshot, e := store.ActorSubmissionCheck(sessionID, nil)
-				if e != nil {
-					return false, e
-				}
-				if !snapshot.AutoSuspended {
-					return false, nil
-				}
-				record, e := store.ReadDurableSessionRecord(sessionID)
-				if e != nil || record == nil {
-					return false, e
-				}
-				record.State = core.SessionStateParked
-				if e := store.RollbackAutoSuspendedClosing(record); e != nil {
-					return false, e
-				}
-				return true, nil
-			})
-			if rollbackErr != nil {
-				return errors.Join(err, rollbackErr)
-			}
-			if rolledBack {
-				if reloadErr := r.ReloadController(ctx); reloadErr != nil {
-					return errors.Join(err, reloadErr)
-				}
-				r.publishRevision()
-			}
+			return r.rollbackRecoveredAutoSuspend(ctx, sessionID, err)
 		}
 		return err
 	}
 	_, err = waitStartedLifecycle(ctx, started)
-	return err
+	if err == nil || isUpgradeHandoffRefusal(err) || !isIdleSuspendRefusal(err) {
+		return err
+	}
+	// A refusal before acceptance leaves the durable Closing record for this
+	// rollback. An accepted close already owns its durable cleanup (for
+	// example a pending suspension) and must not be undone as though its
+	// preparation had refused.
+	if accepted := started.acceptance.Borrow(); accepted != nil && accepted.Err == nil {
+		return err
+	}
+	return r.rollbackRecoveredAutoSuspend(ctx, sessionID, err)
+}
+
+// rollbackRecoveredAutoSuspend puts an interrupted idle auto-suspend's child
+// back in Parked after recovery refuses it, keeping its parked_at episode.
+func (r *RuntimeState) rollbackRecoveredAutoSuspend(ctx context.Context, sessionID string, cause error) error {
+	rolledBack, rollbackErr := blocking(ctx, func() (bool, error) {
+		snapshot, e := store.ActorSubmissionCheck(sessionID, nil)
+		if e != nil {
+			return false, e
+		}
+		if !snapshot.AutoSuspended {
+			return false, nil
+		}
+		record, e := store.ReadDurableSessionRecord(sessionID)
+		if e != nil || record == nil {
+			return false, e
+		}
+		record.State = core.SessionStateParked
+		if e := store.RollbackAutoSuspendedClosing(record); e != nil {
+			return false, e
+		}
+		return true, nil
+	})
+	if rollbackErr != nil {
+		return errors.Join(cause, rollbackErr)
+	}
+	if rolledBack {
+		if reloadErr := r.ReloadController(ctx); reloadErr != nil {
+			return errors.Join(cause, reloadErr)
+		}
+		r.publishRevision()
+	}
+	return cause
 }
 
 func (r *RuntimeState) startSuspendSessionOrigin(ctx context.Context, sessionID string, consent core.SuspendConsent, control LifecycleControl, invocation suspendInvocation) (startedLifecycle, error) {
@@ -574,11 +591,6 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 	if err != nil {
 		return startedLifecycle{}, err
 	}
-	if suspendNeedsPreparation(&loaded, sessionID) {
-		if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
-			return startedLifecycle{}, err
-		}
-	}
 	recoveryPermanent := false
 	recoveryAutoSuspended := false
 	if invocation == suspendInvocationRecovery {
@@ -589,6 +601,17 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 		}
 		_, recoveryPermanent = core.RecoverySubagentCloseKind(snapshot.CloseKind, snapshot.IsSubagent, snapshot.ResumeWithParent, snapshot.AutoSuspended)
 		recoveryAutoSuspended = snapshot.AutoSuspended
+	}
+	if invocation == suspendInvocationRecovery && recoveryAutoSuspended {
+		if record := loaded.State.Sessions.GetShared(sessionID); record != nil {
+			if err := idleParkedSupportRefusal(&loaded, record); err != nil {
+				return startedLifecycle{}, err
+			}
+		}
+	} else if suspendNeedsPreparation(&loaded, sessionID) {
+		if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
+			return startedLifecycle{}, err
+		}
 	}
 	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (invocation == suspendInvocationRecovery && !recoveryAutoSuspended)
 	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
@@ -752,7 +775,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		return nil, err
 	}
 	// Recheck the support decision against the admitted session snapshot.
-	if invocation == suspendInvocationIdleParked {
+	if invocation == suspendInvocationIdleParked || (invocation == suspendInvocationRecovery && recoveryAutoSuspended) {
 		if err := idleParkedSupportRefusal(&loaded, loaded.State.Sessions.GetShared(sessionID)); err != nil {
 			return nil, err
 		}

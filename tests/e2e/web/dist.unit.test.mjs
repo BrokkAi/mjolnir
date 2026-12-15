@@ -58,11 +58,25 @@ test('index.html references hashed /assets/*.js and /assets/*.css that exist on 
   }
 });
 
+test('login-terminal.html carries no inline script or style and names existing hashed assets', () => {
+  const html = readDist('login-terminal.html');
+  assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), 'inline <script> tag found');
+  assert.ok(!/<style[\s>]/i.test(html), 'inline <style> tag found');
+  assert.ok(!/\son[a-z]+="/i.test(html), 'inline event handler attribute found');
+  const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(m => m[1]);
+  assert.ok(assets.some(asset => asset.endsWith('.js')), 'no module script reference found');
+  assert.ok(assets.some(asset => asset.endsWith('.css')), 'no stylesheet reference found');
+  for (const asset of assets) {
+    assert.ok(fs.existsSync(path.join(dist, asset)), `missing referenced asset ${asset}`);
+  }
+});
+
 test('every dist asset is served from /assets/ with immutable hashing or is a root PWA file', () => {
   const entries = distEntries();
   assert.ok(entries.length > 0, 'dist is empty');
   const allowedRoot = new Set([
     'index.html',
+    'login-terminal.html',
     'manifest.webmanifest',
     'service-worker.js',
     'push-sync.js',

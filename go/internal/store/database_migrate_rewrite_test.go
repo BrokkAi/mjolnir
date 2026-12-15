@@ -596,11 +596,12 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	record.Target = rewriteTestLocalBare(&spec, "one")
 	localRuntime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 	record.TargetRuntime = &localRuntime
+	rewriteProject := core.LocalPathFixture("/work/project")
 	record.ManagedWorktree = &core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindClone,
-		SourceProjectDirectory: "/work/project",
-		SourceRepository:       "/work/project",
-		WorktreeRoot:           "/work/project/.mj/clones/one",
+		SourceProjectDirectory: rewriteProject,
+		SourceRepository:       rewriteProject,
+		WorktreeRoot:           core.Join(rewriteProject, ".mj/clones/one"),
 		Branch:                 "mj/one",
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             nil,
@@ -793,7 +794,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	if target, ok := worktree.Target.(core.ManagedWorktreeTargetSsh); !ok || target.Destination != "alice@source" {
 		t.Fatalf("%#v", worktree.Target)
 	}
-	if !core.PathEqual(worktree.WorktreeRoot, "/work/project/.mj/clones/one") {
+	if !core.PathEqual(worktree.WorktreeRoot, core.Join(core.LocalPathFixture("/work/project"), ".mj/clones/one")) {
 		t.Fatal(worktree.WorktreeRoot)
 	}
 	var discoveryCount int64

@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -540,33 +541,44 @@ func TestKeepS3ScanSkippedNamesCountedOnceAcrossPages(t *testing.T) {
 
 func TestKeepS3ScanSkipsInvalidUTF8AcrossPages(t *testing.T) {
 	dir := t.TempDir()
+	// macOS's file system refuses to create a name that is not valid UTF-8
+	// (EILSEQ), so no such name can sit in a keep directory there and there
+	// is nothing for a scan to skip; the upload check below needs no file.
+	invalidNamesExist := true
 	for _, name := range []string{"a.txt", "bad\x80", "bad\x81", "good.txt"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("data"), 0600); err != nil {
-			t.Fatal(err)
+		err := os.WriteFile(filepath.Join(dir, name), []byte("data"), 0600)
+		if errors.Is(err, syscall.EILSEQ) && !utf8.ValidString(name) {
+			invalidNamesExist = false
+			continue
 		}
-	}
-	var names []string
-	var invalid uint64
-	after := ""
-	for {
-		page, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		invalid += page.SkippedInvalid
-		for _, file := range page.Files {
-			if file.Path <= after {
-				t.Fatal("cursor did not advance")
-			}
-			names = append(names, file.Path)
-			after = file.Path
-		}
-		if !page.Truncated {
-			break
-		}
 	}
-	if strings.Join(names, ",") != "a.txt,good.txt" || invalid != 2 {
-		t.Fatalf("files %v skipped %d", names, invalid)
+	if invalidNamesExist {
+		var names []string
+		var invalid uint64
+		after := ""
+		for {
+			page, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			invalid += page.SkippedInvalid
+			for _, file := range page.Files {
+				if file.Path <= after {
+					t.Fatal("cursor did not advance")
+				}
+				names = append(names, file.Path)
+				after = file.Path
+			}
+			if !page.Truncated {
+				break
+			}
+		}
+		if strings.Join(names, ",") != "a.txt,good.txt" || invalid != 2 {
+			t.Fatalf("files %v skipped %d", names, invalid)
+		}
 	}
 	if _, err := keepS3Upload(t.Context(), dir, []core.KeepS3UploadItem{{Path: "bad\x80", URL: "https://example.com"}}); err == nil {
 		t.Fatal("accepted invalid UTF-8 upload")

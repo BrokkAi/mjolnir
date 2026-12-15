@@ -407,7 +407,7 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 
 	sessionID := "0123456789abcdef0123456789abcde1"
 	source := "/remote/repo"
-	checkout := filepath.Join(source, ".mj", "clones", sessionID)
+	checkout := core.Join(source, ".mj/clones/"+sessionID)
 	session := store.CheckpointTestSession(sessionID)
 	session.TargetTemplateID = "ssh-bare"
 	session.Target = core.TargetLocatorSshBare{Host: "remote.example", Workspace: checkout, WorkerID: &sessionID}

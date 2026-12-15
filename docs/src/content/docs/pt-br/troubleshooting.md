@@ -189,7 +189,7 @@ harness do ambiente a partir desse caminho: elas usam exatamente a versão
 gerenciada pelo Mjolnir, e os harness baseados em Node reutilizam um Node.js
 compatível do host. O DSH gerencia o `@brokkai/dsh-acp@0.8.4` no cache de
 harness dele e precisa do Node.js 24.9 ou mais recente; o Mjolnir fornece um
-Node.js 24.22.1 gerenciado quando necessário. Um `dsh-acp` compatível que já
+Node.js 24.24.0 gerenciado quando necessário. Um `dsh-acp` compatível que já
 esteja no `PATH` pode ser reutilizado. Kimi, Grok, Muse e OpenCode também
 baixam e verificam os artefatos nas versões fixadas sem exigir `curl`, `tar`
 nem um instalador de shell do fornecedor. O Mjolnir nunca invoca sudo para

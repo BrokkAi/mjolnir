@@ -167,6 +167,8 @@ func newServerState(options ServerOptions) *serverState {
 //
 //	/ => GET viewer
 //	/login => GET viewer
+//	/login-terminal => GET login_terminal_viewer
+//	/login-terminal.html => GET login_terminal_viewer
 //	/assets/{*path} => GET hashed_asset
 //	/push-sync.js => GET push_sync_js
 //	/manifest.webmanifest => GET manifest
@@ -189,6 +191,8 @@ func routesRoutes(state *serverState) *Router {
 	return NewRouter().
 		Route(http.MethodGet, "/", viewer).
 		Route(http.MethodGet, "/login", viewer).
+		Route(http.MethodGet, "/login-terminal", loginTerminalViewer).
+		Route(http.MethodGet, "/login-terminal.html", loginTerminalViewer).
 		Route(http.MethodGet, "/assets/{*path}", hashedAsset).
 		Route(http.MethodGet, "/push-sync.js", pushSyncJS).
 		Route(http.MethodGet, "/manifest.webmanifest", manifest).

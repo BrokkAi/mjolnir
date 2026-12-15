@@ -179,6 +179,7 @@ const CONTENT_SECURITY_POLICY =
 // transcripts and tool output, keeps the strict one. Inline styles can load
 // nothing here either, since images and fonts are same-origin only.
 const TERMINAL_DOCUMENT = 'terminal.html';
+const LOGIN_TERMINAL_DOCUMENT = 'login-terminal.html';
 const TERMINAL_CONTENT_SECURITY_POLICY =
   "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; " +
   "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
@@ -192,7 +193,10 @@ async function serveRenderer(pathname: string): Promise<Response> {
     return new Response(new Uint8Array(body), {
       headers: {
         'content-type': CONTENT_TYPES[extname(file)] ?? 'application/octet-stream',
-        'content-security-policy': relative === TERMINAL_DOCUMENT ? TERMINAL_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY,
+        'content-security-policy':
+          relative === TERMINAL_DOCUMENT || relative === LOGIN_TERMINAL_DOCUMENT
+            ? TERMINAL_CONTENT_SECURITY_POLICY
+            : CONTENT_SECURITY_POLICY,
         'x-content-type-options': 'nosniff',
         // Hashed bundles never change; the page itself is read fresh.
         'cache-control': relative.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-store',

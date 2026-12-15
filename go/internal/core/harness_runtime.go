@@ -39,7 +39,7 @@ const (
 // NodeVersion is the exact Node.js release Mjolnir installs when the target
 // has no compatible runtime. Keep this in lockstep with
 // `go/internal/harnessinstall/assets/node/runtime.json`.
-const NodeVersion = "24.22.1"
+const NodeVersion = "24.24.0"
 
 // NodeMinimumVersion is the oldest Node.js a Node-using harness runs on.
 const NodeMinimumVersion = "22.0.0"
@@ -50,8 +50,8 @@ const DshACPMinimumNodeVersion = "24.9.0"
 
 // MiseVersion: keep in lockstep with
 // `go/internal/harnessinstall/assets/mise/runtime.json`. Static musl binary hashes:
-// https://github.com/jdx/mise/releases/download/v2026.11.9/SHASUMS256.txt
-const MiseVersion = "2026.11.9"
+// https://github.com/jdx/mise/releases/download/v2026.12.8/SHASUMS256.txt
+const MiseVersion = "2026.12.8"
 
 // ManagedHarnessManifest is the install receipt written by the worker and
 // checked by managed clients. Serialized with deny_unknown_fields.
@@ -297,17 +297,17 @@ const (
 	CodexACPPackage    = "@brokkai/codex-acp"
 	CodexACPVersion    = "1.16.0"
 	CodexCLIVersion    = "0.177.1"
-	ClaudeACPVersion   = "0.108.0"
-	ClaudeCLIVersion   = "2.1.326"
-	KimiVersion        = "2.6.3"
-	GrokVersion        = "1.0.89"
+	ClaudeACPVersion   = "0.117.1"
+	ClaudeCLIVersion   = "2.1.347"
+	KimiVersion        = "2.10.0"
+	GrokVersion        = "1.0.112"
 	MuseACPPackage     = "@brokkai/muse-acp"
-	MuseACPVersion     = "0.28.0"
+	MuseACPVersion     = "0.29.0"
 	MuseVersion        = "1.4.28-R10562.1"
-	OpencodeVersion    = "2.2.7"
+	OpencodeVersion    = "2.5.1"
 	DshACPVersion      = "0.8.4"
 	DshACPPackage      = "@brokkai/dsh-acp"
-	AntigravityVersion = "1.5.30"
+	AntigravityVersion = "1.5.31"
 )
 
 // HarnessNodeMinimumVersion is the oldest Node.js the harness runs on.
@@ -315,7 +315,7 @@ func HarnessNodeMinimumVersion(kind HarnessKind) string {
 	if kind == HarnessKindDsh {
 		return DshACPMinimumNodeVersion
 	}
-	// @minimax-ai/code 0.8.2 requires 22.19+ and excludes Node 23 and 27+.
+	// @minimax-ai/code 0.8.8 requires 22.19+ and excludes Node 23 and 27+.
 	if kind == HarnessKindMcode {
 		return "22.19.0"
 	}
@@ -697,8 +697,6 @@ func TargetLaunchRefusal(harness HarnessKind, template TargetTemplate) (string, 
 		return "", false
 	}
 	switch harness {
-	case HarnessKindOpenCode:
-		return "OpenCode sessions are not yet supported on Windows targets: its launcher imports the login before it starts", true
 	case HarnessKindAntigravity:
 		return "Antigravity sessions are not yet supported on Windows targets: its launcher needs an absolute home directory", true
 	case HarnessKindDsh:
@@ -904,11 +902,11 @@ func (kind HarnessKind) LazyHelperExecutables() []string {
 func Pin(kind HarnessKind) HarnessPin {
 	switch kind {
 	case HarnessKindMcode:
-		return HarnessPin{InstallID: "mcode-0.8.2", DisplayVersion: "MiniMax Code 0.8.2", Entrypoint: "node_modules/.bin/mcode", CLIEntrypoint: "node_modules/.bin/mcode"}
+		return HarnessPin{InstallID: "mcode-0.8.8", DisplayVersion: "MiniMax Code 0.8.8", Entrypoint: "node_modules/.bin/mcode", CLIEntrypoint: "node_modules/.bin/mcode"}
 	case HarnessKindAntigravity:
-		return HarnessPin{InstallID: "antigravity-1.5.30", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
+		return HarnessPin{InstallID: "antigravity-1.5.31", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:
-		return HarnessPin{InstallID: "muse-acp-0.28.0_muse-1.4.28-R10562.1", DisplayVersion: "muse-acp 0.28.0 + Muse Code 1.4.28-R10562.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
+		return HarnessPin{InstallID: "muse-acp-0.29.0_muse-1.4.28-R10562.1", DisplayVersion: "muse-acp 0.29.0 + Muse Code 1.4.28-R10562.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindMuseNative:
 		return HarnessPin{InstallID: "muse-native-1.4.28-R10562.1", DisplayVersion: "Muse Code 1.4.28-R10562.1 (native ACP)", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindCodex:
@@ -919,13 +917,13 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindClaude:
 		// pkg2 approved the native install script. pkg3 requires the
 		// installed CLI to run before issuing a receipt.
-		return HarnessPin{InstallID: "claude-agent-acp-0.108.0_claude-2.1.326_pkg3", DisplayVersion: "claude-agent-acp 0.108.0 + Claude Code 2.1.326", Entrypoint: "node_modules/.bin/claude-agent-acp", CLIEntrypoint: "node_modules/.bin/claude"}
+		return HarnessPin{InstallID: "claude-agent-acp-0.117.1_claude-2.1.347_pkg3", DisplayVersion: "claude-agent-acp 0.117.1 + Claude Code 2.1.347", Entrypoint: "node_modules/.bin/claude-agent-acp", CLIEntrypoint: "node_modules/.bin/claude"}
 	case HarnessKindKimi:
-		return HarnessPin{InstallID: "kimi-2.6.3", DisplayVersion: "Kimi Code 2.6.3", Entrypoint: "bin/kimi", CLIEntrypoint: "bin/kimi"}
+		return HarnessPin{InstallID: "kimi-2.10.0", DisplayVersion: "Kimi Code 2.10.0", Entrypoint: "bin/kimi", CLIEntrypoint: "bin/kimi"}
 	case HarnessKindGrok:
-		return HarnessPin{InstallID: "grok-1.0.89", DisplayVersion: "Grok 1.0.89", Entrypoint: "bin/grok", CLIEntrypoint: "bin/grok"}
+		return HarnessPin{InstallID: "grok-1.0.112", DisplayVersion: "Grok 1.0.112", Entrypoint: "bin/grok", CLIEntrypoint: "bin/grok"}
 	case HarnessKindOpenCode:
-		return HarnessPin{InstallID: "opencode-2.2.7", DisplayVersion: "OpenCode 2.2.7", Entrypoint: "opencode", CLIEntrypoint: "opencode"}
+		return HarnessPin{InstallID: "opencode-2.5.1", DisplayVersion: "OpenCode 2.5.1", Entrypoint: "opencode", CLIEntrypoint: "opencode"}
 	case HarnessKindDsh:
 		return HarnessPin{InstallID: "dsh-acp-0.8.4_pkg2", DisplayVersion: "dsh-acp 0.8.4", Entrypoint: "node_modules/.bin/dsh-acp", CLIEntrypoint: "node_modules/.bin/dsh-acp"}
 	}

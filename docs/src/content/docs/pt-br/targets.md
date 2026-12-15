@@ -1,7 +1,7 @@
 ---
 title: Destinos
 description: Comparar os destinos de execução locais, em contêiner, via SSH e na AWS e escolher o modelo certo de isolamento, projeto, recursos e ciclo de vida.
-sourceHash: "33ab8f4a008f"
+sourceHash: "b507a54ba503"
 ---
 
 Um ambiente de execução é um modelo de execução nomeado em `[targets.<id>]` e
@@ -124,9 +124,9 @@ Configurações → Ambientes de execução e
 | --- | --- | --- | --- | --- | --- | --- |
 | `bare` | `local` (máquina controladora Linux ou macOS) | nenhum | Diretório local existente, opcionalmente um clone Git isolado | não | definidos pelo host | A máquina e o diretório escolhido pelo usuário persistem; um clone gerenciado é arquivado e descartado ao suspender. |
 | `bare` | uma máquina `ssh` (host Linux remoto nomeado) | nenhum além do host/da conta | Diretório Git remoto existente, opcionalmente um clone isolado | não | definidos pelo host | O host e o diretório escolhido pelo usuário persistem; o clone gerenciado e as áreas de preparação são descartados ao suspender. |
-| `podman` | `local` (Linux ou WSL2) | contêiner sem root | Bundle | montagens de cópia na gravação ou somente leitura | CPU e memória | O contêiner e o armazenamento do espaço de trabalho são removidos depois de uma parada verificada. |
+| `podman` | `local` (Linux, WSL2 ou Windows nativo com uma máquina Podman) | contêiner sem root | Bundle | montagens de cópia na gravação ou somente leitura | CPU e memória | O contêiner e o armazenamento do espaço de trabalho são removidos depois de uma parada verificada. |
 | `podman` | uma máquina `ssh` Linux | contêiner sem root | Bundle | montagens de cópia na gravação ou somente leitura no host remoto | CPU e memória | O contêiner remoto e o armazenamento do espaço de trabalho são removidos depois de uma parada verificada. |
-| `docker` | `local` com um daemon Docker Linux (incluindo uma VM no macOS) ou uma máquina `ssh` | contêiner Docker | Bundle | visões OverlayFS de cópia na gravação ou somente leitura | CPU e memória | O contêiner e o volume gerenciado do espaço de trabalho são removidos depois de uma parada verificada. |
+| `docker` | `local` com um daemon Docker Linux (incluindo uma VM no macOS ou o Docker Desktop no Windows nativo) ou uma máquina `ssh` | contêiner Docker | Bundle | visões OverlayFS de cópia na gravação ou somente leitura | CPU e memória | O contêiner e o volume gerenciado do espaço de trabalho são removidos depois de uma parada verificada. |
 | `apple-container` | `local` (macOS 26+ com Apple silicon) | VM do Apple container | Bundle | montagens somente leitura | CPU e memória | O contêiner é removido depois de uma parada verificada. |
 | `apple-container` | uma máquina `ssh` (macOS 26+ com Apple silicon) | VM do Apple container no Mac remoto | Bundle | montagens somente leitura no host remoto | CPU e memória | O contêiner remoto é removido depois de uma parada verificada. |
 
@@ -286,7 +286,7 @@ reutilizam, no cache do usuário remoto, exatamente a versão do harness fixada
 pelo Mjolnir; um `dsh-acp` compatível que já esteja no `PATH` também pode ser
 reutilizado. Os harness baseados em Node reutilizam um ambiente de execução
 Node.js compatível do host; o DSH exige o Node.js 24.9 ou mais recente, e o
-Mjolnir fornece um Node.js 24.22.1 gerenciado quando necessário. Kimi, Grok,
+Mjolnir fornece um Node.js 24.24.0 gerenciado quando necessário. Kimi, Grok,
 Muse e OpenCode são instalados a partir de artefatos com soma de verificação
 conferida, baixados pelo Mjolnir; eles não exigem `curl`, `tar` nem um
 instalador do fornecedor baseado em shell.
@@ -323,10 +323,11 @@ para a plataforma dela. Consulte [Destinos de contêiner](/pt-br/containers/) e
 kind = "podman"
 ```
 
-O Podman sem root 4.0 ou mais recente é executado no Linux ou no WSL2. Ele é o único ambiente de execução com armazenamento do espaço de trabalho configurável:
+O Podman sem root 4.0 ou mais recente é executado no Linux ou no WSL2 e, no Windows nativo, por meio de uma máquina Podman. Ele é o único ambiente de execução com armazenamento do espaço de trabalho configurável:
 um volume nomeado por padrão, a camada do contêiner ou um caminho do host
-gerenciado por meio de um helper fornecido pelo operador. Uma máquina com Podman
-rootful e uma conexão remota configurada manualmente não são compatíveis.
+gerenciado por meio de um helper fornecido pelo operador. O Podman rootful
+e uma conexão remota configurada manualmente não são compatíveis; no Windows, o
+Mjolnir usa por conta própria a conexão sem root da máquina.
 Consulte [Podman](/pt-br/podman/).
 
 ### Docker

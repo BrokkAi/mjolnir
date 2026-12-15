@@ -155,14 +155,13 @@ func TestAHarnessWithNoWindowsLaunchIsRefusedWhenTheSessionIsRegistered(t *testi
 		id   string
 		kind core.HarnessKind
 	}{
-		{"opencode", core.HarnessKindOpenCode},
 		{"dsh", core.HarnessKindDsh},
 		{"antigravity", core.HarnessKindAntigravity},
 	} {
 		config.Profiles[entry.id] = core.NewHarnessProfile(entry.kind, "/home/dev/.harness")
 	}
 	controller := &Controller{Config: config, State: core.NewStateState()}
-	for _, id := range []string{"opencode", "dsh", "antigravity"} {
+	for _, id := range []string{"dsh", "antigravity"} {
 		repository := `C:\Users\dev\repo`
 		options := launchOptions(nil)
 		options.ProjectDirectory = &repository

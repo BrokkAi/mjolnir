@@ -249,10 +249,11 @@ with socket.socket(socket.AF_UNIX) as connection:
         queued = "resume-missing-image-queued-prompt"
         blocks = [{"type": "text", "text": "queued image after the recovery copy"},
                   {"type": "image", "data": "", "mimeType": reference["mime_type"], "uri": uri}]
-        self.daemon_request({"action": "submit_session_command", "arguments": {
-            "session_id": parent, "command_id": queued,
-            "command": {"type": "prompt", "data": {"prompt": blocks}},
-        }}, timeout=WAIT)
+        self.submit_session_command(
+            parent, queued,
+            {"type": "prompt", "data": {"prompt": blocks}},
+            timeout=WAIT,
+        )
         self.wait(lambda: any(item["command_id"] == queued for item in self.worker_status(parent)["state"]["queued_prompts"]), "image queued before runtime loss")
         blob = self.data / "sessions" / parent / "attachments" / reference["sha256"]
         blob_bytes = blob.read_bytes()

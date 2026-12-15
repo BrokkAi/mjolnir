@@ -1282,6 +1282,12 @@ func (c *Controller) rememberLaunchDirectory(sessionID string) error {
 }
 
 func (c *Controller) MarkWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string) error {
+	return c.markWorkerConnected(ctx, sessionID, nativeSessionID, nil)
+}
+
+// markWorkerConnected publishes a connected worker and, when workspaceID is
+// set, moves the session and its detached drafts there in the same write.
+func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string, workspaceID *string) error {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
@@ -1290,7 +1296,7 @@ func (c *Controller) MarkWorkerConnected(ctx context.Context, sessionID string, 
 		return fmt.Errorf("session %s has no provisioned target", sessionID)
 	}
 	updatedAt := now()
-	stagedAwsProfile, err := store.MarkSessionWorkerConnected(ctx, sessionID, nativeSessionID, updatedAt)
+	stagedAwsProfile, err := store.MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, workspaceID)
 	if err != nil {
 		return err
 	}
@@ -1303,6 +1309,9 @@ func (c *Controller) MarkWorkerConnected(ctx context.Context, sessionID string, 
 	if nativeSessionID != nil {
 		native := *nativeSessionID
 		session.NativeSessionID = &native
+	}
+	if workspaceID != nil {
+		session.WorkspaceID = *workspaceID
 	}
 	session.UpdatedAt = updatedAt
 	session.LastError = nil

@@ -1,15 +1,15 @@
 {
-  "version": "2026.11.9",
+  "version": "2026.12.8",
   "platforms": {
     "linux-x86_64": {
       "target": "linux-x64-musl",
-      "url": "https://github.com/jdx/mise/releases/download/v2026.11.9/mise-v2026.11.9-linux-x64-musl",
-      "sha256": "e55de2c37a08a9dfdb3ca95490f90f914b5ef362b62761f1bb2110e5d57210f7"
+      "url": "https://github.com/jdx/mise/releases/download/v2026.12.8/mise-v2026.12.8-linux-x64-musl",
+      "sha256": "fa2acc75a810ac62aa7b0851df39e09fb330115ed3b51d88933908986454317e"
     },
     "linux-aarch64": {
       "target": "linux-arm64-musl",
-      "url": "https://github.com/jdx/mise/releases/download/v2026.11.9/mise-v2026.11.9-linux-arm64-musl",
-      "sha256": "b15e52c9285a07854f4e81ec7e281625b56b0c23e4c0e8a553eb0e06fe4ae0a3"
+      "url": "https://github.com/jdx/mise/releases/download/v2026.12.8/mise-v2026.12.8-linux-arm64-musl",
+      "sha256": "0d578e1105d803e7cdadff4222739198195dbe84aa7e8d96633d660dded17a57"
     }
   }
 }

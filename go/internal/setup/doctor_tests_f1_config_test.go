@@ -223,7 +223,7 @@ func TestDoctorAcceptsOlderSharedContainerHostMbx(t *testing.T) {
 	if !strings.Contains(check.Detail, "compatible with the shared build cache") {
 		t.Fatal(check.Detail)
 	}
-	if strings.Contains(check.Detail, "1.30.0") {
+	if strings.Contains(check.Detail, core.MbxVersion) {
 		t.Fatal(check.Detail)
 	}
 	if !strings.Contains(check.Detail, "docker, podman") {

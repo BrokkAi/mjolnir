@@ -375,11 +375,11 @@ func waitForContainerUpgrade(ctx context.Context, executor core.CommandExecutor)
 }
 
 func (c *Controller) RecoverRemovedRestartContainer(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
-	return c.recoverRemovedContainerWithMode(ctx, sessionID, executor, false, false)
+	return c.recoverRemovedContainerWithMode(ctx, sessionID, executor, false, false, nil)
 }
 
-func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor) error {
-	result := c.recoverRemovedContainerWithMode(ctx, sessionID, executor, true, discardQueue)
+func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string) error {
+	result := c.recoverRemovedContainerWithMode(ctx, sessionID, executor, true, discardQueue, rebindWorkspaceID)
 	if result != nil {
 		current := c.State.Sessions.GetMut(sessionID)
 		if current == nil {
@@ -395,7 +395,7 @@ func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionI
 	return result
 }
 
-func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessionID string, executor core.CommandExecutor, forResume bool, discardQueue bool) error {
+func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessionID string, executor core.CommandExecutor, forResume bool, discardQueue bool, rebindWorkspaceID *string) error {
 	record, ok := c.State.Sessions.Get(sessionID)
 	if !ok {
 		return errors.New("session missing")
@@ -547,18 +547,18 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 		if err != nil {
 			return err
 		}
-		_, err = c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection)
+		_, err = c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, rebindWorkspaceID)
 		return err
 	case resumeEnvironmentWorkerMissing:
 		if record.NativeSessionID == nil {
-			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, discardQueue, executor)
+			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, discardQueue, executor, rebindWorkspaceID)
 			return err
 		}
 	case resumeEnvironmentUnknown:
 		return fmt.Errorf("replacement storage was kept; retry Resume when its components are reachable: %w", environment.value)
 	default:
 	}
-	_, err = c.recoverMissingParentData(ctx, sessionID, discardQueue, executor)
+	_, err = c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID)
 	return err
 }
 

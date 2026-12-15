@@ -105,6 +105,21 @@ Mjolnir maps an explicit `newer` and `always` to `docker run --pull=always`:
 Docker checks the registry manifest digest and reuses unchanged layers.
 `missing` and `never` map directly to Docker's matching run policies.
 
+## Native Windows
+
+On native Windows, Docker Desktop runs its Linux engine in a virtual machine.
+The built-in `docker` target works with it, with no SSH machine and no Linux
+distribution of your own.
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and
+   start it in Linux containers mode.
+2. Run `mj doctor`, then `mj doctor --smoke`. The second command runs a test
+   container and attaches a test directory read-only.
+
+Docker Desktop reaches Windows folders through a file share, which cannot back a
+copy-on-write overlay, so every attached directory is mounted read-only (see
+below). Mjolnir runs Docker from Windows PowerShell and needs no `sh`.
+
 ## Writable attached directories
 
 Mjolnir preserves the same attached-directory behavior on Docker and Podman. A

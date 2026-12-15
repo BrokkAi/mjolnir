@@ -1,4 +1,4 @@
-ARG GO_IMAGE=docker.io/library/golang:1.27.4-trixie
+ARG GO_IMAGE=docker.io/library/golang:1.27.5-trixie
 ARG BASE_IMAGE=docker.io/library/debian:trixie-slim
 
 # `mj` and the session worker, compiled from the same commit as the image, so a

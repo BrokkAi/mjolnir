@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JsonValue, SettingsDocument, SettingsPage } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
@@ -431,7 +431,8 @@ describe('SettingsView', () => {
 
   // Detect runtimes chosen on Targets opens Runtimes and runs there, once
   // that page is the one showing and only once. Its answer keeps a line for
-  // each runtime left out, and saving offers the way back to Targets.
+  // each runtime left out, warns instead of confirming (something was left
+  // out), and saving offers the way back to Targets.
   it('runs Detect runtimes asked for from Targets once Runtimes shows, then offers the way back', async () => {
     const runtimesPage = (): SettingsPage => ({
       ...childPage(),
@@ -451,7 +452,7 @@ describe('SettingsView', () => {
           answerDetect = () => resolve(jsonResponse({
             draft: withPodman,
             page: runtimesPage(),
-            notice: 'Added runtimes: podman. Review them, then Save.\n\nLeft out:\ndocker: Docker is not installed on this host.',
+            warning: 'Added runtimes: podman. Review them, then Save.\n\nLeft out:\ndocker: Docker is not installed on this host.',
           }));
         });
       },
@@ -475,12 +476,146 @@ describe('SettingsView', () => {
     const notice = await screen.findByText(/Added runtimes: podman/);
     expect(notice.textContent).toBe('Added runtimes: podman. Review them, then Save.\n\nLeft out:\ndocker: Docker is not installed on this host.');
     expect(notice).toHaveClass('whitespace-pre-line');
+    expect(notice.parentElement).toHaveClass('bg-warn/10');
     expect(edits).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Back to Targets' }));
     expect(useUiStore.getState().route).toEqual({ name: 'targets' });
     expect(useUiStore.getState().settingsReturn).toBeNull();
+  });
+
+  const managedChoices = [
+    { kind: 'codex', name: 'Codex', description: 'ChatGPT subscription or an OpenAI-compatible provider', login: true },
+    { kind: 'dsh', name: 'DSH', description: 'DeepSeek API key', key_variable: 'DEEPSEEK_API_KEY', login: false },
+  ];
+  function profilesPage(): SettingsPage {
+    return {
+      ...childPage(),
+      path: ['profiles'],
+      breadcrumb: ['Settings', 'Agent Profiles'],
+      actions: [
+        { id: 'profiles.detect', label: 'Detect profiles' },
+        { id: 'profiles.managed', label: 'Set up managed' },
+      ],
+      managed_setup: managedChoices,
+      groups: [{
+        rows: [{ path: ['profiles', 'claude'], label: 'claude', control: 'page', summary: 'Claude Code' }],
+      }],
+    };
+  }
+  function profileDetail(id: string): SettingsPage {
+    return {
+      ...childPage(),
+      path: ['profiles', id],
+      breadcrumb: ['Settings', 'Agent Profiles', id],
+      actions: [{ id: 'profiles.login', label: 'Sign in' }],
+      groups: [{ rows: [{ path: ['profiles', id, 'kind'], label: 'Kind', control: 'read_only', text: 'claude' }] }],
+    };
+  }
+
+  it('shows profile sign-in status and runs Detect profiles from Agent Profiles', async () => {
+    const edits: { page: string[]; edit: { kind: string; id?: string } }[] = [];
+    let answerDetect: () => void = () => {};
+    mockFetch({
+      '/api/v1/settings': () => jsonResponse(settingsDocument(profilesPage())),
+      '/api/v1/settings/profiles/login-statuses': () => jsonResponse({ claude: 'SignedOut' }),
+      '/api/v1/settings/edit': (_url, init) => {
+        edits.push(JSON.parse(String(init?.body)) as { page: string[]; edit: { kind: string; id?: string } });
+        return new Promise<Response>(resolve => {
+          answerDetect = () => resolve(jsonResponse({
+            draft: initialDraft,
+            page: profilesPage(),
+            notice: 'Added agent profiles: codex-found. Review them, then Save.',
+          }));
+        });
+      },
+      '/api/v1/git-identity': () => jsonResponse(defaultGitIdentity()),
+    });
+    render(<SettingsView path={['profiles']} />);
+    expect(await screen.findByText(/Claude Code · signed out/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Detect profiles' }));
+    expect(await screen.findByText('Looking for installed agents…')).toBeInTheDocument();
+    expect(edits.map(edit => [edit.page, edit.edit.kind, edit.edit.id])).toEqual([[['profiles'], 'action', 'profiles.detect']]);
+    answerDetect();
+    expect(await screen.findByText(/Added agent profiles: codex-found/)).toBeInTheDocument();
+  });
+
+  it('sets up a managed agent, opens its sign-in terminal, and refreshes status', async () => {
+    const managedBodies: { harness: string; key?: string }[] = [];
+    let statusCalls = 0;
+    const detail = profileDetail('claude-2');
+    mockFetch({
+      '/api/v1/settings': () => jsonResponse(settingsDocument(profilesPage())),
+      '/api/v1/settings/profiles/login-statuses': () => {
+        statusCalls += 1;
+        return jsonResponse({ claude: 'SignedOut' });
+      },
+      '/api/v1/settings/profiles/managed': (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { harness: string; key?: string; draft: JsonValue; original: JsonValue };
+        managedBodies.push({ harness: body.harness, ...(body.key ? { key: body.key } : {}) });
+        return jsonResponse({ original: body.draft, draft: body.draft, page: detail, profile_id: 'claude-2', sign_in: true });
+      },
+      '/api/v1/git-identity': () => jsonResponse(defaultGitIdentity()),
+    });
+    render(<SettingsView path={['profiles']} />);
+    expect(await screen.findByText(/Claude Code · signed out/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Set up managed' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Set up a managed agent' });
+    fireEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Set up and sign in' }));
+    await waitFor(() => expect(managedBodies).toEqual([{ harness: 'codex' }]));
+    expect(useUiStore.getState().route).toEqual({ name: 'settings', path: ['profiles', 'claude-2'] });
+    const login = await screen.findByRole('dialog', { name: 'Sign in · claude-2' });
+    const frame = within(login).getByTitle('Sign in for claude-2') as HTMLIFrameElement;
+    await waitFor(() => expect(frame.getAttribute('src')).toBe('/login-terminal.html?profile=claude-2'));
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { source: 'mj-login-terminal', event: 'ready' },
+        origin: window.location.origin,
+        source: frame.contentWindow,
+      }));
+    });
+    expect(await within(login).findByText('Sign in on the daemon. Browser localhost callbacks may need that computer.')).toBeInTheDocument();
+    const beforeExit = statusCalls;
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { source: 'mj-login-terminal', event: 'exited', code: 0 },
+        origin: window.location.origin,
+        source: frame.contentWindow,
+      }));
+    });
+    expect(await within(login).findByText('Signed in. Close this window to return to Settings.')).toBeInTheDocument();
+    await waitFor(() => expect(statusCalls).toBeGreaterThan(beforeExit));
+    fireEvent.click(within(login).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog', { name: 'Sign in · claude-2' })).not.toBeInTheDocument();
+  });
+
+  it('asks a key-only managed agent for its API key before saving', async () => {
+    const managedBodies: { harness: string; key?: string }[] = [];
+    const detail = profileDetail('dsh');
+    mockFetch({
+      '/api/v1/settings': () => jsonResponse(settingsDocument(profilesPage())),
+      '/api/v1/settings/profiles/login-statuses': () => jsonResponse({ claude: 'SignedOut' }),
+      '/api/v1/settings/profiles/managed': (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { harness: string; key?: string; draft: JsonValue };
+        managedBodies.push({ harness: body.harness, ...(body.key ? { key: body.key } : {}) });
+        return jsonResponse({ original: body.draft, draft: body.draft, page: detail, profile_id: 'dsh', sign_in: false });
+      },
+      '/api/v1/git-identity': () => jsonResponse(defaultGitIdentity()),
+    });
+    render(<SettingsView path={['profiles']} />);
+    expect(await screen.findByText(/Claude Code · signed out/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Set up managed' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Set up a managed agent' });
+    fireEvent.click(within(dialog).getByRole('radio', { name: /DSH/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save key' }));
+    expect(await within(dialog).findByText('Enter DEEPSEEK_API_KEY to save it.')).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText('DEEPSEEK_API_KEY'), { target: { value: 'sk-test-key' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save key' }));
+    await waitFor(() => expect(managedBodies).toEqual([{ harness: 'dsh', key: 'sk-test-key' }]));
+    expect(screen.queryByRole('dialog', { name: 'Set up a managed agent' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: /Sign in/ })).not.toBeInTheDocument();
   });
 });
 

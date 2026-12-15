@@ -1074,8 +1074,8 @@ func PublishCachedWorker(temporary *os.File, cacheRoot, digest string) (string, 
 func publishCachedWorker(ctx context.Context, temporary *os.File, cacheRoot, digest string, sync func(string) error) (string, error) {
 	name := temporary.Name()
 	closeErr := temporary.Close()
-	// The temporary name never becomes the artifact: publication links it
-	// under the artifact's name, as persist_noclobber does.
+	// The temporary name never outlives this call: publication moves it to
+	// the artifact's name, or it is removed on failure.
 	defer core.RemoveLeftover(name, core.LeftoverScratch)
 	if closeErr != nil {
 		return "", fmt.Errorf("write pinned worker staging file %s: %w", name, rustIOError(closeErr))
@@ -1109,21 +1109,11 @@ func publishCachedWorker(ctx context.Context, temporary *os.File, cacheRoot, dig
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	err := os.Link(name, destination)
-	switch {
-	case err == nil:
-		// A completed publication is finished, not abandoned.
-		var syncErr error
-		if runtime.GOOS != "windows" {
-			if err := sync(directory); err != nil {
-				syncErr = fmt.Errorf("flush pinned worker cache %s: %w", directory, rustIOError(err))
-			}
-		}
-		if err := errors.Join(ctx.Err(), syncErr); err != nil {
-			return "", err
-		}
-		return destination, nil
-	case errors.Is(err, os.ErrExist):
+	published, err := publishCacheArtifactNoReplace(name, destination)
+	if err != nil {
+		return "", fmt.Errorf("publish pinned worker artifact %s: %w", destination, rustIOError(err))
+	}
+	if !published {
 		if isFile(destination) {
 			if err := ctx.Err(); err != nil {
 				return "", err
@@ -1136,18 +1126,19 @@ func publishCachedWorker(ctx context.Context, temporary *os.File, cacheRoot, dig
 			}
 			return destination, nil
 		}
+		return "", fmt.Errorf("publish pinned worker artifact %s: %w", destination, rustIOError(os.ErrExist))
 	}
-	return "", fmt.Errorf("publish pinned worker artifact %s: %w", destination, rustIOError(linkCause(err)))
-}
-
-// linkCause is the OS error of a failed link, as tempfile's persist error
-// carries it.
-func linkCause(err error) error {
-	var linkErr *os.LinkError
-	if errors.As(err, &linkErr) {
-		return linkErr.Err
+	// A completed publication is finished, not abandoned.
+	var syncErr error
+	if runtime.GOOS != "windows" {
+		if err := sync(directory); err != nil {
+			syncErr = fmt.Errorf("flush pinned worker cache %s: %w", directory, rustIOError(err))
+		}
 	}
-	return err
+	if err := errors.Join(ctx.Err(), syncErr); err != nil {
+		return "", err
+	}
+	return destination, nil
 }
 
 // syncDirectory flushes a directory's entries to disk.
