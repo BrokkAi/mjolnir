@@ -46,7 +46,7 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 ## Decision Log
 
 - Decision (2026-12-15): Keep native-ID reads within the indexer's existing sync and add no source-token rechecks. Sync records the ID with the parsed row and inventory token; if the source changes during the pass, its parse and ID reads can observe different versions. A subsequent sync detects the changed token and rewrites the token, messages and ID together. This is the same correction the indexer already uses for source changes during parsing. A controlled Codex fixture pins that recovery.
-  Date/Author: 2026-12-15, user decision relayed by the parent session.
+  Date/Author: 2026-12-15, Claude (parent session).
 
 - 2026-12-15: Use a single harness-qualified, case-sensitive native identity key; canonicalize Muse Native to Muse. Exact native-ID search accepts any non-empty ID, while existing native prefix searches retain their search-only case folding.
 
