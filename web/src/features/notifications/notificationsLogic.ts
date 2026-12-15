@@ -249,30 +249,35 @@ export function projectActivity(
   for (const item of items) {
     const { row } = item;
     const card = row.notification_card;
+    const failed = isFailedSession(row);
     for (const completion of card?.entries ?? []) {
+      const eventTime = completion.completed_at_ms != null && completion.completed_at_ms > 0
+        ? completion.completed_at_ms : 0;
       result.push({
         kind: 'notification', id: `completion:${row.id}:${completion.completed_ordinal}`,
-        timestampMs: completion.completed_at_ms ?? card?.since_ms ?? item.timestamp,
-        sessionId: row.id, item, part: 'entry', completion,
+        timestampMs: eventTime || item.timestamp, sessionId: row.id, item: { ...item, timestamp: eventTime }, part: 'entry', completion,
       });
     }
     if (card?.form) {
+      const eventTime = card.form.raised_at_ms != null && card.form.raised_at_ms > 0 ? card.form.raised_at_ms : 0;
       result.push({
         kind: 'notification',
         id: `form:${row.id}:${card.holder ?? row.id}:${card.form.request_id}:${card.form.raised_at_ms ?? 0}`,
-        timestampMs: card.form.raised_at_ms ?? card.since_ms ?? item.timestamp,
-        sessionId: row.id, item, part: 'form',
+        timestampMs: elicitationTimestamp(row), sessionId: row.id, item: { ...item, timestamp: eventTime }, part: 'form',
       });
     }
-    if (!card || isFailedSession(row) || (!card.entries.length && !card.form)) {
+    if (!card || failed || (!card.entries.length && !card.form)) {
       const episode = failureEpisodes.get(row.id);
-      const id = isFailedSession(row)
+      const id = failed
         ? episode?.id ?? failureActivityId(row, 0)
         : `notification:${row.id}`;
+      const timestamp = failed ? episode?.timestampMs ?? sessionTimestamp(row) : item.timestamp;
       result.push({
-        kind: 'notification', id,
-        timestampMs: isFailedSession(row) ? episode?.timestampMs ?? sessionTimestamp(row) : item.timestamp,
-        sessionId: row.id, item, part: 'fallback',
+        kind: 'notification', id, timestampMs: timestamp, sessionId: row.id,
+        item: failed
+          ? { ...item, timestamp, badge: row.attention === 'unreachable' ? 'unreachable' : 'failed' }
+          : item,
+        part: 'fallback',
       });
     }
   }

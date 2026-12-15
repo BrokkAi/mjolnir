@@ -204,6 +204,7 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
   const form = card?.form ?? null;
   const formSelectorValue = formSelector(row);
   const fallbackPreview = row.launch_error || row.question_message || row.activity || '';
+  const showFailureBody = part === 'fallback' && !showHeader && (badge === 'failed' || badge === 'unreachable');
 
   return (
     <article
@@ -211,11 +212,11 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
       className={`min-w-0 ${showHeader ? 'border-t border-line pt-3' : 'pt-0'}`}
     >
       {showHeader && <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-        <button type="button" onClick={open} className="min-w-0 break-words text-left text-sm font-semibold text-fg hover:text-accent">{row.title || row.id}</button>
+        <button type="button" data-priority-session-name onClick={open} className="min-w-0 break-words text-left text-sm font-semibold text-fg hover:text-accent">{row.title || row.id}</button>
         {workspaceName && <span>{workspaceName}</span>}
         {row.project_label && <span>{row.project_label}</span>}
         <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${badgeTone(badge)}`}>{badgeLabel(badge)}</span>
-        <span>{relativeTime(completion?.completed_at_ms ?? (part === 'form' ? form?.raised_at_ms : undefined) ?? timestamp, now)}</span>
+        <span>{relativeTime(timestamp, now)}</span>
       </div>}
 
       <div className="mt-1 min-w-0 space-y-1">
@@ -247,12 +248,13 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute, 
               ))}
           </div>
         )}
+        {showFailureBody && <p className="text-[13px] font-semibold text-danger">{badgeLabel(badge)}</p>}
         {part === 'fallback' && fallbackPreview && (
           <p className="line-clamp-3 min-w-0 break-words whitespace-pre-wrap text-[13px] leading-relaxed text-fg">
             {fallbackPreview}
           </p>
         )}
-        {part === 'fallback' && !fallbackPreview && (
+        {part === 'fallback' && !fallbackPreview && !showFailureBody && (
           <p className="text-[13px] text-muted">
             {row.has_error || row.launch_error
               ? t('This session failed and may need a retry.')

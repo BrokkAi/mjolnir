@@ -1,10 +1,12 @@
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
-import { afterEach, expect, it } from 'vitest';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
 import { liveRow, metadata } from '../../../test-utils';
 import { installActivitySinceViewed, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../../stores/activitySinceViewed';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import NotificationsView from '../NotificationsView';
+import { NotificationItem } from '../NotificationItem';
+import { activityEntries } from '../notificationsLogic';
 
 afterEach(() => useSessionStore.getState().handleSignedOut());
 
@@ -39,7 +41,6 @@ it('counts a recurring failure once per occurrence, without counting republicati
   expect(result.current).toBe(1);
   act(() => { setActivityViewing(false); stop(); });
 });
-
 
 it('does not restore evicted equal-time events after a newer one disappears', () => {
   const failures = Array.from({ length: 1000 }, (_, index) => ({
@@ -101,4 +102,96 @@ it('does not move a discarded failure when the same occurrence is republished', 
   act(() => useSessionStore.setState({ sessionsById: { s: row(3) } }));
   expect(result.current?.some(entry => entry.id === 'failure:s:1:failed:observed:0')).toBe(false);
   act(() => { setActivityViewing(false); stop(); });
+});
+
+
+it.each(['failed', 'unreachable'] as const)('shows %s on its own fallback even alongside a card', attention => {
+  const row = liveRow('s', {
+    attention, activity: 'Waiting for the worker', last_activity_at_ms: 200,
+    notification_card: { badge: 'needs_input', since_ms: 100, holder: null, dismissal: null, form: null,
+      entries: [{ completed_ordinal: 1, completed_at_ms: 100, kind: 'needs_input', message: 'none' }] },
+  });
+  const events = activityEntries([row], [], []);
+  const completion = events.find(entry => entry.kind === 'notification' && entry.part === 'entry');
+  const failure = events.find(entry => entry.kind === 'notification' && entry.part === 'fallback');
+  expect(completion?.kind === 'notification' && completion.item.badge).toBe('needs_input');
+  expect(failure?.kind === 'notification' && failure.item.badge).toBe(attention);
+  if (failure?.kind !== 'notification') throw new Error('missing failure');
+  const label = attention === 'failed' ? 'Failed' : 'Unreachable';
+  const props = { item: failure.item, part: 'fallback' as const, now: 300, onDismiss: vi.fn(), onMute: vi.fn() };
+  const view = render(<NotificationItem {...props} showHeader />);
+  expect(screen.getAllByText(label)).toHaveLength(1);
+  expect(screen.getByText('Waiting for the worker')).toBeInTheDocument();
+  view.rerender(<NotificationItem {...props} showHeader={false} />);
+  expect(screen.getAllByText(label)).toHaveLength(1);
+  expect(screen.getByText('Waiting for the worker')).toBeInTheDocument();
+  view.unmount();
+});
+
+it.each([0, undefined, -1])('sorts by recency without showing an invented age for missing event time (%s)', raisedAt => {
+  const row = liveRow('s', {
+    attention: 'needs_input', last_activity_at_ms: 150_000,
+    notification_card: { badge: 'needs_input', since_ms: 0, holder: null, dismissal: null,
+      form: { request_id: 'request', message: 'Which?', raised_at_ms: raisedAt },
+      entries: [
+        { completed_ordinal: 1, completed_at_ms: raisedAt, kind: 'important', message: 'none' },
+        { completed_ordinal: 2, completed_at_ms: 80_000, kind: 'important', message: 'none' },
+      ] },
+  });
+  const failures = Array.from({ length: 1000 }, (_, index) => ({ id: String(index), workspace_id: 'w', created_at_ms: 1000 }));
+  const events = activityEntries([row], [], failures);
+  expect(events).toHaveLength(1000);
+  const completion = events.find(entry => entry.id === 'completion:s:1');
+  const form = events.find(entry => entry.kind === 'notification' && entry.part === 'form');
+  expect(completion?.timestampMs).toBe(80_000);
+  expect(form?.timestampMs).toBe(150_000);
+  const withSince = { ...row, notification_card: { ...row.notification_card!, since_ms: 60_000 } };
+  expect(activityEntries([withSince], [], []).find(entry => entry.kind === 'notification' && entry.part === 'form')?.timestampMs).toBe(60_000);
+  if (completion?.kind !== 'notification' || form?.kind !== 'notification') throw new Error('missing events');
+  const props = { now: 300_000, onDismiss: vi.fn(), onMute: vi.fn() };
+  const view = render(<NotificationItem {...props} item={completion.item} part="entry" completion={completion.completion} />);
+  expect(completion.item.timestamp).toBe(0);
+  expect(screen.queryByText(/\d+m ago/)).not.toBeInTheDocument();
+  view.rerender(<NotificationItem {...props} item={form.item} part="form" />);
+  expect(form.item.timestamp).toBe(0);
+  expect(screen.queryByText(/\d+m ago/)).not.toBeInTheDocument();
+  const positive = activityEntries([{ ...row, notification_card: { ...row.notification_card!,
+    form: { ...row.notification_card!.form!, raised_at_ms: 150_000 },
+  } }], [], []);
+  const datedCompletion = positive.find(entry => entry.id === 'completion:s:2');
+  const datedForm = positive.find(entry => entry.kind === 'notification' && entry.part === 'form');
+  if (datedCompletion?.kind !== 'notification' || datedForm?.kind !== 'notification') throw new Error('missing dated events');
+  view.rerender(<NotificationItem {...props} item={datedCompletion.item} part="entry" completion={datedCompletion.completion} />);
+  expect(screen.getByText('3m ago')).toBeInTheDocument();
+  view.rerender(<NotificationItem {...props} item={datedForm.item} part="form" />);
+  expect(screen.getByText('2m ago')).toBeInTheDocument();
+  view.unmount();
+});
+
+it('dismisses a card on its completion while leaving a concurrent failure visible', async () => {
+  const row = liveRow('s', {
+    attention: 'failed', activity: 'Worker failed', last_activity_at_ms: 200,
+    notification_dismissal: { failure: { generation: 1, state: 'error' } },
+    notification_card: { badge: 'important', since_ms: 100, holder: null, form: null,
+      dismissal: { read_through: 1 },
+      entries: [{ completed_ordinal: 1, completed_at_ms: 100, kind: 'important', message: 'none' }] },
+  });
+  const previousDispatch = useSessionStore.getState().dispatchAction;
+  const dispatch = vi.fn().mockResolvedValue({ accepted: true });
+  useUiStore.setState({ route: { name: 'priority' }, priorityTab: 'activity' });
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata(), sessionsById: { s: row }, decisionCards: [], dispatchAction: dispatch });
+  const view = render(<NotificationsView />);
+  try {
+    const completion = view.container.querySelector('[data-priority-entry="completion:s:1"]')!;
+    const failure = view.container.querySelector('[data-priority-entry^="failure:s:"]')!;
+    expect(within(failure as HTMLElement).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+    fireEvent.click(within(completion as HTMLElement).getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'dismiss-notification', session_id: 's', target: { read_through: 1 } }));
+    await waitFor(() => expect(view.container.querySelector('[data-priority-entry="completion:s:1"]')).toBeNull());
+    expect(screen.getByText('Worker failed')).toBeInTheDocument();
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    useSessionStore.setState({ dispatchAction: previousDispatch });
+  }
 });

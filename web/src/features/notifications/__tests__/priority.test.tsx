@@ -85,6 +85,16 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
       const scrolled = document.querySelector('main')?.scrollTop ?? 0;
       if (this.tagName === 'MAIN') return make(0, 400);
       if (this.getAttribute('aria-label') === 'Decision navigation') return make(0, options.bar ?? 0);
+      if (this.matches('[data-priority-session-name]')) {
+        const entry = this.closest('[data-priority-entry]');
+        const index = Array.from(document.querySelectorAll('[data-priority-entry]')).indexOf(entry!);
+        return index < 0 ? make(0, 0) : make(index * 100 - scrolled + 6, 20);
+      }
+      if (this.matches('button, a, input, select, textarea, summary')) {
+        const entry = this.closest('[data-priority-entry]');
+        const index = Array.from(document.querySelectorAll('[data-priority-entry]')).indexOf(entry!);
+        return index < 0 ? make(0, 0) : make(index * 100 - scrolled + 8, 32);
+      }
       const cards = Array.from(document.querySelectorAll('[data-decision-id]'));
       if (this.hasAttribute('data-decision-session-group')) {
         const first = cards.indexOf(this.querySelector('[data-decision-id]')!);
@@ -570,8 +580,8 @@ describe('Priority navigation', () => {
       const { container } = render(<AppShell><RouteOutlet /></AppShell>);
       await screen.findByRole('tablist', { name: 'Priority views' });
       const main = container.querySelector('main') as HTMLElement;
-      // s3 is the third entry (index 2, 240px down). Its top lands at 0, not 500px past.
-      expect(main.scrollTop).toBe(240);
+      // s3 is 240px down; its top lands below the 24px Activity strip.
+      expect(main.scrollTop).toBe(216);
     } finally {
       Object.defineProperty(Element.prototype, 'scrollTop', original);
       Element.prototype.getBoundingClientRect = originalRect;
@@ -1747,7 +1757,7 @@ describe('Decisions tab', () => {
       entries: [20, 40].map(completed_at_ms => ({ completed_ordinal: completed_at_ms, completed_at_ms, kind: 'important', message: 'none' })),
     }) })], []);
     useSessionStore.setState(state => ({ meta: { ...state.meta!, launch_failures: launches } }));
-    render(<NotificationsView />);
+    const { container } = render(<NotificationsView />);
     const rows = screen.getAllByRole('listitem');
     expect(rows.map(row => row.querySelector('[data-priority-entry]')?.getAttribute('data-priority-entry') ?? row.getAttribute('data-priority-entry')))
       .toEqual(['launch-failure:one', 'launch-failure:two', 'completion:s1:20', 'launch-failure:three', 'completion:s1:40', 'launch-failure:four', 'launch-failure:unknown1', 'launch-failure:unknown2', 'launch-failure:five']);
@@ -1755,7 +1765,92 @@ describe('Decisions tab', () => {
     for (const error of launches.map(launch => launch.error)) expect(screen.getByText(error)).toBeInTheDocument();
     const headings = screen.getAllByText('A session could not be started');
     expect(headings.map(heading => heading.classList.contains('sr-only'))).toEqual([false, true, true, true, false, false, false]);
+    expect(container.querySelector('[data-priority-entry="launch-failure:unknown1"]')).not.toHaveAttribute('data-priority-session-title');
     expect(screen.getAllByRole('button', { name: 'Dismiss launch failure' })).toHaveLength(7);
+  });
+
+  it('shows the first visible session name through long runs and transitions, then hides it at the heading', () => {
+    const layout = fakeActivityLayout();
+    try {
+      hydrate([
+        liveRow('s1', { title: 'Long session', notification_card: notification({ entries: [1, 2, 3].map(ordinal => ({
+          completed_ordinal: ordinal,
+          completed_at_ms: ordinal,
+          kind: 'important',
+          message: 'none',
+        })) }) }),
+        liveRow('s2', { title: 'Next session', notification_card: notification({ entries: [4, 5].map(ordinal => ({
+          completed_ordinal: ordinal,
+          completed_at_ms: ordinal,
+          kind: 'important',
+          message: 'none',
+        })) }) }),
+      ], []);
+      const { container } = render(<main><NotificationsView /></main>);
+      const main = container.querySelector('main')!;
+      const continuation = () => container.querySelector('div[aria-hidden="true"]')?.textContent ?? '';
+
+      main.scrollTop = 0;
+      fireEvent.scroll(main);
+      expect(continuation()).toBe('');
+      main.scrollTop = 150;
+      fireEvent.scroll(main);
+      expect(continuation()).toBe('Long session');
+      main.scrollTop = 250;
+      fireEvent.scroll(main);
+      expect(continuation()).toBe('Long session');
+      const strip = container.querySelector<HTMLDivElement>('div[aria-hidden="true"] > div')!;
+      expect(strip).toHaveStyle({ height: '24px' });
+      expect(strip.closest('[aria-hidden="true"]')).not.toHaveClass('pointer-events-none');
+      main.scrollTop = 280;
+      fireEvent.scroll(main);
+      expect(continuation()).toBe('');
+      main.scrollTop = 299.34;
+      fireEvent.scroll(main);
+      expect(continuation()).toBe('');
+      main.scrollTop = 300;
+      fireEvent.scroll(main);
+      expect(continuation()).toBe('');
+      main.scrollTop = 307;
+      fireEvent.scroll(main);
+      expect(continuation()).toBe('Next session');
+      main.scrollTop = 450;
+      fireEvent.scroll(main);
+      expect(continuation()).toBe('Next session');
+      main.scrollTop = 300;
+      fireEvent.scroll(main);
+      expect(continuation()).toBe('');
+      main.scrollTop = 0;
+      fireEvent.scroll(main);
+      expect(continuation()).toBe('');
+    } finally {
+      layout.restore();
+    }
+  });
+
+  it('keeps an expanded event mounted when an intervening session event is removed', async () => {
+    hydrate([
+      liveRow('s1', { title: 'Long session', notification_card: notification({ entries: [1, 3].map(ordinal => ({
+        completed_ordinal: ordinal,
+        completed_at_ms: ordinal,
+        kind: 'important',
+        message: { found: `m${ordinal}` },
+      })) }) }),
+      liveRow('s2', { title: 'Intervening session', attention: 'failed', last_activity_at_ms: 2 }),
+    ], []);
+    mockFetch({ '/api/v1/sessions/s1/notification-message': () => jsonResponse({ text: 'Expanded summary' }) });
+    const { container } = render(<main><NotificationsView /></main>);
+    const expanded = container.querySelector<HTMLElement>('[data-priority-entry="completion:s1:3"]')!;
+    fireEvent.click(within(expanded).getByRole('button', { name: 'Show full message' }));
+    expect(await within(expanded).findByText('Expanded summary')).toBeInTheDocument();
+
+    act(() => useSessionStore.setState(state => {
+      const { s2: _removed, ...sessionsById } = state.sessionsById;
+      return { sessionsById };
+    }));
+
+    expect(container.querySelector('[data-priority-entry="completion:s1:3"]')).toBe(expanded);
+    expect(within(expanded).getByText('Expanded summary')).toBeInTheDocument();
   });
 
   it('anchors Activity scroll restoration on launch failures when opening one and returning', () => {

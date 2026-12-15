@@ -36,13 +36,14 @@ export function LaunchFailureAlert({ failure, rows, from, showHeader = true }: {
   return (
     <div
       role="alert"
-      data-priority-entry={from === 'priority' ? `launch-failure:${failure.id}` : undefined}
       className="flex min-w-0 items-start gap-2 rounded-xl border border-danger/50 bg-danger/10 p-3"
     >
       <TriangleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
       <div className="min-w-0 flex-1">
         {from === 'priority' && showHeader && failure.session_id && rows[failure.session_id] && (
-          <p className="break-words text-sm font-semibold text-fg">{rows[failure.session_id].title || failure.session_id}</p>
+          <p className="break-words text-sm font-semibold text-fg">
+            <span data-priority-session-name>{rows[failure.session_id].title || rows[failure.session_id].id}</span>
+          </p>
         )}
         <p className={from === 'priority' && !showHeader ? 'sr-only' : 'break-words text-[13px] font-semibold text-fg'}>
           {t('A session could not be started')}

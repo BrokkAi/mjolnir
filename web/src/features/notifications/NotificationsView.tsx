@@ -30,6 +30,7 @@ import {
   flattenDecisionGroups,
   hasLiveElicitation,
   inboxItems,
+  isFailedSession,
   openRouteFor,
   activityEntries,
   visibleDecisionCards,
@@ -49,7 +50,7 @@ function ActivityDecision({ card, row, workspaceName, showHeader, now }: {
     <details open={open} onToggle={event => setOpen(event.currentTarget.open)} className={`group min-w-0 ${showHeader ? 'border-t border-line pt-3' : 'pt-0'}`}>
       <summary className="cursor-pointer break-words text-sm font-semibold text-fg">
         {showHeader && <span className="mr-2 text-xs text-muted">
-          {row.title || row.id}{workspaceName ? ` · ${workspaceName}` : ''} · {t('Decision')} · {relativeTime(card.created_at_ms, now)}
+          <span data-priority-session-name>{row.title || row.id}</span>{workspaceName ? ` · ${workspaceName}` : ''} · {t('Decision')} · {relativeTime(card.created_at_ms, now)}
         </span>}
         <h2 className="inline">{card.headline}</h2>
         {card.summary && <p className="line-clamp-2 break-words text-sm font-normal text-muted group-open:hidden">{card.summary}</p>}
@@ -65,6 +66,8 @@ export interface NotificationsViewProps {
 }
 
 const ENTRY = '[data-priority-entry]';
+const ACTIVITY_ENTRY_LIST = 'ul[data-priority-entry-list]';
+const CONTINUATION_BAR_HEIGHT = 24;
 /** The least of a restored entry that must stay inside the scrollport. */
 const VISIBLE_SLIVER_PX = 64;
 
@@ -76,6 +79,36 @@ function offsetIn(entry: Element, main: Element): number {
 function anchorOf(entry: Element, main: Element): PriorityAnchor | null {
   const key = entry.getAttribute('data-priority-entry');
   return key ? { key, offset: offsetIn(entry, main) } : null;
+}
+
+/** The first Activity event below the given scrollport inset, in feed order. */
+function firstVisibleActivityEntry(main: HTMLElement, inset = 0): HTMLElement | null {
+  const list = main.querySelector<HTMLUListElement>(ACTIVITY_ENTRY_LIST);
+  if (!list) return null;
+  const entries = list.children;
+  const viewport = main.getBoundingClientRect();
+  let low = 0;
+  let high = entries.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (entries[middle].getBoundingClientRect().bottom <= viewport.top + inset) low = middle + 1;
+    else high = middle;
+  }
+  const entry = entries.item(low) as HTMLElement | null;
+  return entry && entry.getBoundingClientRect().top < viewport.bottom ? entry : null;
+}
+
+function continuationName(main: HTMLElement): string | null {
+  const entry = firstVisibleActivityEntry(main, CONTINUATION_BAR_HEIGHT);
+  const name = entry?.dataset.prioritySessionTitle;
+  if (!entry || !name) return null;
+  const viewport = main.getBoundingClientRect();
+  const heading = entry.querySelector<HTMLElement>('[data-priority-session-name]');
+  if (heading) {
+    const box = heading.getBoundingClientRect();
+    if (box.top >= viewport.top && box.top < viewport.bottom) return null;
+  }
+  return name;
 }
 
 /**
@@ -92,7 +125,8 @@ function useRememberedScroll(
   tab: PriorityTab,
   barRef: RefObject<HTMLElement | null>,
   entries: readonly unknown[],
-): void {
+): string | null {
+  const [continuedSession, setContinuedSession] = useState<string | null>(null);
   const updateEntries = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     const main = ref.current?.closest('main');
@@ -111,13 +145,17 @@ function useRememberedScroll(
       const height = entry.getBoundingClientRect().height;
       const sliver = Math.min(height, VISIBLE_SLIVER_PX);
       // A sticky bar covers the top of the scrollport; land below it.
-      const barHeight = barRef.current?.getBoundingClientRect().height ?? 0;
+      const barHeight = tab === 'activity' ? CONTINUATION_BAR_HEIGHT : barRef.current?.getBoundingClientRect().height ?? 0;
       const offset = target.offset < sliver - height
         ? barHeight
         : Math.min(target.offset, main.getBoundingClientRect().height - sliver);
       main.scrollTop = Math.max(0, main.scrollTop + offsetIn(entry, main) - offset);
       ui.setPriorityAnchor(tab, anchorOf(entry, main));
     }
+    const refreshContinuation = () => {
+      setContinuedSession(tab === 'activity' ? continuationName(main) : null);
+    };
+    refreshContinuation();
 
     let disclosureFrame: number | null = null;
     let pendingRead: Element | null = null;
@@ -131,13 +169,16 @@ function useRememberedScroll(
     const onScroll = () => {
       const state = useUiStore.getState();
       following = !pendingRead && atBottom();
+      const firstActivityEntry = tab === 'activity' ? firstVisibleActivityEntry(main) : null;
+      refreshContinuation();
       if (following) {
         rememberBottom();
         return;
       }
       state.setPriorityScrollTop(tab, main.scrollTop);
-      const mainTop = main.getBoundingClientRect().top;
-      const top = Array.from(main.querySelectorAll(ENTRY)).find(el => el.getBoundingClientRect().bottom > mainTop);
+      const top = tab === 'activity'
+        ? firstActivityEntry
+        : Array.from(main.querySelectorAll(ENTRY)).find(el => el.getBoundingClientRect().bottom > main.getBoundingClientRect().top);
       state.setPriorityAnchor(tab, top ? anchorOf(top, main) : null);
     };
     const reconsiderDisclosure = (entry: Element | null) => {
@@ -188,11 +229,16 @@ function useRememberedScroll(
         const element = anchor && Array.from(main.querySelectorAll(ENTRY)).find(el => el.getAttribute('data-priority-entry') === anchor.key);
         if (anchor && element) main.scrollTop += offsetIn(element, main) - anchor.offset;
       }
+      refreshContinuation();
     };
     const observer = tab === 'activity' && typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(() => { if (following) main.scrollTop = main.scrollHeight; })
+      ? new ResizeObserver(() => {
+        if (following) main.scrollTop = main.scrollHeight;
+        refreshContinuation();
+      })
       : null;
     if (ref.current) observer?.observe(ref.current);
+    observer?.observe(main);
     main.addEventListener('scroll', onScroll, { passive: true });
     main.addEventListener('click', onClick, true);
     main.addEventListener('activity-message-settled', onMessageSettled);
@@ -211,6 +257,7 @@ function useRememberedScroll(
     previous.current = { tab, entries };
     if (last?.tab === tab && last.entries !== entries) updateEntries.current?.();
   }, [tab, entries]);
+  return continuedSession;
 }
 
 export default function NotificationsView({ emptyAction }: NotificationsViewProps) {
@@ -256,16 +303,22 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const visibleCards = useMemo(() => visibleDecisionCards(decisionCards, rowMap), [decisionCards, rowMap]);
   const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
   const trackedActivity = useTrackedActivity();
-  const entries = useMemo(() =>
-    (trackedActivity ?? activityEntries(rows, decisionCards, launchFailures))
-      .filter(entry => entry.kind !== 'notification' || !acceptedMatches(entry.item.row, accepted)),
-  [trackedActivity, rows, decisionCards, launchFailures, accepted]);
-  useRememberedScroll(rootRef, tab, navRef, entries);
-  const lastNotification = useMemo(() => {
-    const last = new Map<string, string>();
-    for (const entry of entries) if (entry.kind === 'notification') last.set(entry.sessionId, entry.id);
-    return last;
-  }, [entries]);
+  const { entries, lastNotification } = useMemo(() => {
+    const lastNotification = new Map<string, string>();
+    const feed = trackedActivity ?? activityEntries(rows, decisionCards, launchFailures);
+    const entries = feed.filter(entry => {
+      if (entry.kind !== 'notification') return true;
+      const { row } = entry.item;
+      // Dismissing a card covers its own messages. A concurrent failure
+      // gets its own actions once the daemon stops publishing the card.
+      if (entry.part === 'fallback' && row.notification_card && isFailedSession(row)) return true;
+      if (acceptedMatches(row, accepted)) return false;
+      lastNotification.set(entry.sessionId, entry.id);
+      return true;
+    });
+    return { entries, lastNotification };
+  }, [trackedActivity, rows, decisionCards, launchFailures, accepted]);
+  const continuedSession = useRememberedScroll(rootRef, tab, navRef, entries);
   const groups = useMemo(
     () => decisionSessionGroups(visibleCards, rowMap, elicitationRows),
     [elicitationRows, rowMap, visibleCards],
@@ -650,19 +703,28 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
             </section>
           ) : (
             <>
-              <ul role="list" className="flex min-w-0 flex-col gap-1">
+              <div aria-hidden="true" className="sticky top-0 z-20 h-0">
+                {continuedSession && (
+                  <div style={{ height: CONTINUATION_BAR_HEIGHT }} className="absolute inset-x-0 top-0 flex items-center truncate border-b border-line bg-surface px-3 text-xs font-semibold text-muted">
+                    {continuedSession}
+                  </div>
+                )}
+              </div>
+              <ul role="list" data-priority-entry-list className="flex min-w-0 flex-col gap-1">
                 {entries.map((entry, index) => {
                   const previous = entries[index - 1];
                   const showHeader = !entry.sessionId || previous?.sessionId !== entry.sessionId;
+                  const session = entry.sessionId ? sessionsById[entry.sessionId] : undefined;
+                  const sessionName = session ? session.title || session.id : undefined;
                   if (entry.kind === 'launch') return (
-                    <li key={entry.id} role="listitem">
+                    <li key={entry.id} role="listitem" data-priority-entry={entry.id} data-priority-session-title={sessionName}>
                       <LaunchFailureAlert failure={entry.failure} rows={sessionsById} from="priority" showHeader={showHeader} />
                     </li>
                   );
                   if (entry.kind === 'decision') {
                     const row = rowMap.get(entry.sessionId)!;
                     return (
-                      <li key={entry.id} role="listitem" data-priority-entry={entry.id}>
+                      <li key={entry.id} role="listitem" data-priority-entry={entry.id} data-priority-session-title={sessionName}>
                         <ActivityDecision
                           card={entry.card}
                           row={row}
@@ -676,7 +738,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                   const { item } = entry;
                   const showDismiss = lastNotification.get(entry.sessionId) === entry.id;
                   return (
-                    <li key={entry.id} role="listitem" className="min-w-0" data-priority-entry={entry.id}>
+                    <li key={entry.id} role="listitem" className="min-w-0" data-priority-entry={entry.id} data-priority-session-title={sessionName}>
                       <NotificationItem
                         item={item}
                         part={entry.part}

@@ -37,7 +37,7 @@ describe('Activity projection', () => {
   it('retains the newest thousand events with stable completion identities', () => {
     const card: NotificationCard = {
       badge: 'important', holder: null, dismissal: null, form: null,
-      entries: Array.from({ length: 1002 }, (_, completed_ordinal) => ({ completed_ordinal, completed_at_ms: completed_ordinal, kind: 'important', message: 'none' })),
+      entries: Array.from({ length: 1002 }, (_, completed_ordinal) => ({ completed_ordinal, completed_at_ms: completed_ordinal + 1, kind: 'important', message: 'none' })),
     };
     const entries = activityEntries([liveRow('s', { notification_card: card })], [], []);
     expect(entries).toHaveLength(1000);

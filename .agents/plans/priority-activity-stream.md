@@ -44,6 +44,8 @@ Second, track the identities seen on an Activity visit, refreshing them as event
 
 Third, remove the selected-first copy of the terminal event list and the special selection controls for headerless cards. In go/internal/tui/priority_view.go project the laid-out event spans into the visible rectangle. Use this mapping in component_events.go when routing clicks. Verify that a continuation can be opened after scrolling or resizing and that expanding an event leaves the order and target of its neighbors intact. Exercise the message reader starting with no selection and verify that all visible summaries appear.
 
+Integrate the desktop Send & Next shortcut added upstream in 42329f405. Read the same retained events that the dashboard shows. Scan from the newest end and skip the current session and launch alerts. Preserve direct decision targets, conversation and resume destinations, and the session store's accepted dismissals. Verify that dismissal, removal and eviction change the visible events and navigation choices together.
+
 ## Concrete Steps
 
 Run from the repository root with Go and Node from mise.toml. Install dependencies with npm ci in web and desktop if absent. Run the following and expect successful exits.
@@ -76,3 +78,5 @@ Plan updated on 2026-12-15 after the first terminal and browser tests. Launch fa
 Revised 2026-12-15 after checking the limit against dismissals and late arrivals. Simply slicing a shrinking list can bring back old entries. A timestamp cutoff also hides new failures on sessions with older last activity. Track discarded identities while published and group adjacent launch failures using the same session rule.
 
 Revised 2026-12-15 after the review check-in. Moving the selected event to the front for actions and registering different controls based on header visibility made input depend on presentation. Both inputs should name an event in the same ordered list. When no collapsed selection is visible, start keyboard navigation with a visible event in the requested direction.
+
+Revised 2026-12-15 after checking long runs and older messages. Use existing card or session recency to order a completion or form without a timestamp. Its age remains unknown because the session may have changed since the question was asked. A failure has its own label and identity even when the session has an outstanding message. The shared React view keeps each event under one stable key when runs join or split. It uses the first visible event to show the session name after the heading scrolls away.
