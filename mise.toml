@@ -2,19 +2,19 @@
 "aqua:aws-cli" = "latest"
 # Ubuntu Noble's apt gh is 2.45.0, which fails against GitHub's sunset
 # projectCards GraphQL field (fixed in gh 2.82.1).
-"aqua:cli/cli" = "2.105.0"
+"aqua:cli/cli" = "2.107.0"
 # slopcop runs SlopCop checks with the login Mjolnir syncs into the session.
 # It is not in the aqua registry, so it comes from its GitHub releases.
-"github:BrokkAi/slopcop" = "0.0.31"
+"github:BrokkAi/slopcop" = "0.0.48"
 "aqua:mstange/samply" = "0.13.1"
 # golangci-lint runs the Go linters configured in go/.golangci.yml. go.yml
 # installs the build this lock pins for linux-x64.
 "aqua:golangci/golangci-lint" = "2.16.0"
-go = "1.27.4"
+go = "1.27.5"
 java = "25"
 node = "24"
 python = "3"
-uv = "0.12.20"
+uv = "0.13.15"
 
 [env]
 PLAYWRIGHT_BROWSERS_PATH = "/opt/ms-playwright"
@@ -28,12 +28,12 @@ idiomatic_version_file_enable_tools = ["node", "python", "go"]
 # `--with-deps` runs apt-get. The browser is for session images, so the hook
 # does nothing unless /opt/mj-image/recipe (ImageRecipeDir in
 # go/internal/harnessinstall/session_image.go) exists. Skip it when the headless shell
-# for this Playwright version (revision 1234 for 1.62.1; update both numbers
+# for this Playwright version (revision 1259 for 1.66.0; update both numbers
 # together) launches, which proves the download completed and its system
 # libraries are present. Playwright installs it under chrome-headless-shell-linux64
 # on x86_64 and under chrome-linux on arm64. `--force` reinstalls over a partial download, which
 # Playwright would otherwise skip because its completion marker exists.
-postinstall = "[ -d /opt/mj-image/recipe ] || exit 0; for shell in /opt/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-linux64/chrome-headless-shell /opt/ms-playwright/chromium_headless_shell-1234/chrome-linux/headless_shell; do \"$shell\" --version >/dev/null 2>&1 && exit 0; done; npx --yes playwright@1.62.1 install --force --with-deps chromium-headless-shell"
+postinstall = "[ -d /opt/mj-image/recipe ] || exit 0; for shell in /opt/ms-playwright/chromium_headless_shell-1259/chrome-headless-shell-linux64/chrome-headless-shell /opt/ms-playwright/chromium_headless_shell-1259/chrome-linux/headless_shell; do \"$shell\" --version >/dev/null 2>&1 && exit 0; done; npx --yes playwright@1.66.0 install --force --with-deps chromium-headless-shell"
 
 [bootstrap.packages]
 "apt:bash" = "*"
@@ -50,7 +50,7 @@ postinstall = "[ -d /opt/mj-image/recipe ] || exit 0; for shell in /opt/ms-playw
 # Pre-clone `gh auth git-credential` fallback for images built by older mj
 # versions, which do not populate /opt/mj-image/bin. On current images
 # /opt/mise/shims/gh and /opt/mj-image/bin/gh both precede /usr/bin/gh, so
-# gh 2.105.0 (the [tools] entry above) runs everywhere.
+# gh 2.107.0 (the [tools] entry above) runs everywhere.
 "apt:gh" = "*"
 "apt:heaptrack" = "*"
 "apt:jq" = "*"

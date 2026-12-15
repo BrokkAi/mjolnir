@@ -39,7 +39,7 @@ const (
 // NodeVersion is the exact Node.js release Mjolnir installs when the target
 // has no compatible runtime. Keep this in lockstep with
 // `go/internal/harnessinstall/assets/node/runtime.json`.
-const NodeVersion = "24.22.1"
+const NodeVersion = "24.24.0"
 
 // NodeMinimumVersion is the oldest Node.js a Node-using harness runs on.
 const NodeMinimumVersion = "22.0.0"
