@@ -51,7 +51,7 @@ func activityFacts(change func(*ActivityFacts)) ActivityFacts {
 func agentI64(value int64) *int64 { return &value }
 func agentBool(value bool) *bool  { return &value }
 
-func activityQuietNo(reason string) Quiet { return Quiet{Kind: QuietNo, NoReason: reason} }
+func activityQuietNo(reason QuietReason) Quiet { return Quiet{Kind: QuietNo, NoReason: reason} }
 
 func activityMinutes(n int64) int64 { return n * int64(activityMinute) }
 

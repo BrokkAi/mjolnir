@@ -1385,6 +1385,25 @@ func (s *RelayOperationalState) IdleFor(context *IdleContext, nowMs int64) IdleV
 	adjusted := *context
 	adjusted.PreparationFailed = s.HarnessPreparationFailed()
 	facts := s.Facts()
+	adjusted.nativeAgents = s.NativeAgentCount
+	if adjusted.Suspend {
+		adjusted.reviewOpen = s.ReviewOpen
+		// Suspend must still protect accepted work in a closed projection.
+		if facts.Execution == RelayExecutionStateClosed {
+			facts.Execution = RelayExecutionStateIdle
+		}
+		facts.QueuedCommands = max(facts.QueuedCommands, len(s.QueuedPrompts))
+		switch {
+		case s.ClearContextStartedAtMs != nil:
+			adjusted.suspendTurn = "a context clear is in progress"
+		case facts.SteeringSettling:
+			adjusted.suspendTurn = "steering is settling"
+		case s.AuthenticationRetryIntent != nil:
+			adjusted.suspendTurn = "an authentication retry is waiting"
+		case s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted:
+			adjusted.suspendTurn = "a quota recovery is armed"
+		}
+	}
 	return IdleFor(&facts, &adjusted, nowMs)
 }
 

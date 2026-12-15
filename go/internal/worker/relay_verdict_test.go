@@ -1605,6 +1605,7 @@ func settledFinishedTurnWithServer(t *testing.T, relay *DurableRelay) {
 	verdictSettle(t, relay, "test")
 }
 
+// Hard-won: eea01fbdb: suspend refused work the shared idle judgment had released.
 func TestAConfidentUnneededJudgmentReleasesTheLeftoverTasksUntilTheEvidenceMoves(t *testing.T) {
 	dir := t.TempDir()
 	relay := settledClaudeRelay(t, dir)
@@ -1628,7 +1629,37 @@ func TestAConfidentUnneededJudgmentReleasesTheLeftoverTasksUntilTheEvidenceMoves
 		t.Fatalf("quiet reason %q", reason)
 	}
 
+	checkStop := func(stage string, wantIdle bool) {
+		t.Helper()
+		state := relay.OperationalState()
+		for _, replacement := range []core.WorkerReplacement{core.WorkerReplacementOther, core.WorkerReplacementAutomaticUpgrade, core.WorkerReplacementIdlePark} {
+			context := core.NewIdleContext(core.HarnessKindClaude, replacement)
+			if verdict := state.IdleFor(&context, core.EpochMillis()); verdict.IsIdle() != wantIdle {
+				t.Errorf("%s replacement %v: %#v", stage, replacement, verdict)
+			}
+		}
+		if move := state.SafeToMove(core.HarnessKindClaude, core.MovePurposeManual); move != wantIdle {
+			t.Errorf("%s manual move = %t, want %t", stage, move, wantIdle)
+		}
+		command := "suspend-" + stage
+		request := core.RelayRequestReserveSuspendIdle{CommandID: command}
+		response := relay.Handle(relayRequest("reserve-"+stage, request))
+		reservation, ok := rtOkPayload(t, response).(core.RelayResponsePayloadSuspendReservation)
+		if !ok || (reservation.Ordinal != nil) != wantIdle || (reservation.Refused == nil) != wantIdle {
+			t.Errorf("%s suspend: %#v", stage, response.Body)
+		}
+		if reservation.Ordinal != nil {
+			rtMust(relay.ClaimPendingCommands(true))
+			rtMust(relay.RecordCheckpointReady(command))
+			confirmed := rtOkPayload(t, relay.Handle(relayRequest("confirm-"+stage, request)))
+			rtEqual(t, confirmed, reservation)
+			_, _, err := relay.CancelCheckpointBarrierOnDisconnect(command)
+			rtNoErr(err)
+		}
+	}
+	checkStop("before", false)
 	verdictApplyGlide(t, relay, pending.Generation, glideAnswer("finished", &[3]float64{0.0, 1.0, 0.0}))
+	checkStop("after", true)
 	after := relay.ActivityFacts()
 	if after.BackgroundNeeded == nil || *after.BackgroundNeeded {
 		t.Fatalf("background needed = %v", after.BackgroundNeeded)
