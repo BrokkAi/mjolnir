@@ -252,11 +252,12 @@ describe('Composer', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('keeps a newly attached file when Send & Next is in flight', async () => {
+  it.each(['picker', 'drop'] as const)('keeps a newly attached file from %s when Send & Next is in flight', async source => {
     let finish!: (response: Response) => void;
+    let finishUpload!: (response: Response) => void;
     installRoutes({
       '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }),
-      '/api/v1/sessions/s1/attachments': () => jsonResponse({ file: { filename: 'new.txt' } }),
+      '/api/v1/sessions/s1/attachments': () => new Promise(resolve => { finishUpload = resolve; }),
     });
     const next = vi.fn();
     const view = render(<Composer session={session()} onSendAndNext={next} />);
@@ -265,13 +266,27 @@ describe('Composer', () => {
     fireEvent.change(message, { target: { value: 'First' } });
     fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true, shiftKey: true });
     await waitFor(() => expect(finish).toBeDefined());
-    const fileInput = view.container.querySelector('input[type="file"]') as HTMLInputElement;
-    fireEvent.change(fileInput, { target: { files: [new File(['data'], 'new.txt')] } });
+    expect(message).toHaveFocus();
+    const file = new File(['data'], 'new.txt');
+    if (source === 'picker') {
+      const fileInput = view.container.querySelector('input[type="file"]') as HTMLInputElement;
+      fireEvent.change(fileInput, { target: { files: [file] } });
+    } else {
+      const target = message.parentElement as HTMLElement;
+      const drop = createEvent.drop(target, { dataTransfer: { types: ['Files'], files: [file] } });
+      fireEvent(target, drop);
+      expect(drop.defaultPrevented).toBe(true);
+    }
+    await waitFor(() => expect(finishUpload).toBeDefined());
     await waitFor(() => expect(screen.getByTestId('composer')).toHaveAttribute('data-has-attachments', 'true'));
+    expect(message).toHaveFocus();
     finish(new Response(null, { status: 202 }));
-    await waitFor(() => expect(screen.getByText('new.txt')).toBeInTheDocument());
     await waitFor(() => expect(message).toHaveValue(''));
+    expect(message).toHaveFocus();
     expect(next).not.toHaveBeenCalled();
+    finishUpload(jsonResponse({ file: { filename: 'new.txt' } }));
+    await waitFor(() => expect(screen.getByText('new.txt')).toBeInTheDocument());
+    expect(screen.getByTestId('composer')).toHaveAttribute('data-has-attachments', 'true');
     view.unmount();
   });
 

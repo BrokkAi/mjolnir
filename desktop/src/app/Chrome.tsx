@@ -339,7 +339,11 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
               event.preventDefault();
               if (commands.length > 0) setSelectedId(commands[Math.max(active - 1, 0)].id);
             }
-            if (event.key === 'Enter' && active >= 0) run(commands[active]);
+            if (event.key === 'Enter' && active >= 0 && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              // The command may focus a text area before Enter's default action.
+              event.preventDefault();
+              run(commands[active]);
+            }
             if (event.key === 'Escape') { event.stopPropagation(); close(); }
           }}
           placeholder={t('Jump to a session or run a command')}

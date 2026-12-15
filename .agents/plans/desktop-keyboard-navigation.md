@@ -24,6 +24,7 @@ A person supervising several sessions can switch back to a recent session, work 
 - [x] (2026-12-15 14:11Z) Reproduced Escape failing to cancel navigation during a delayed send. Shared the same input listener across the wait for acceptance and the wait for a decision. A fresh key cancels only the jump. The daemon can still accept the message.
 - [x] (2026-12-15 14:17Z) Reproduced an old send overwriting a saved follow-up after a round trip with Ctrl+Tab. Moved the edit identity to the draft queue. The 50 composer and queue tests passed, including repeated text, sign-out and delayed reads.
 - [x] (2026-12-15 14:24Z) Confirmed both follow-up preservation and unchanged draft clearing in Electron. Removed delayed pane focus, shared the focus rules between both send buttons, and checked that sending only a file leaves saved text intact. All 55 composer and draft queue tests passed.
+- [x] (2026-12-15 14:27Z) Verified that F6 respects a subsequent click and a delayed ordinary send leaves focus on the other pane. Consumed Enter in the command palette and confirmed both drafts remained unchanged in Electron. Tested that a dropped file and a file chosen with the picker both stay attached when a prior send finishes.
 
 ## Surprises & Discoveries
 
