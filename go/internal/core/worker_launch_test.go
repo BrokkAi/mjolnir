@@ -423,6 +423,14 @@ func TestALaunchFileWritesSuspendCaptureTextAsSerdeDoes(t *testing.T) {
 	if !reflect.DeepEqual(reread.SuspendCapture, launch.SuspendCapture) {
 		t.Fatalf("reread %#v", reread.SuspendCapture)
 	}
+	launch.SuspendCapture.SkipCheckoutHolders = true
+	if err := launch.Write(path); err != nil {
+		t.Fatal(err)
+	}
+	reread, err = WorkerLaunchConfigRead(path)
+	if err != nil || !reflect.DeepEqual(reread.SuspendCapture, launch.SuspendCapture) {
+		t.Fatalf("attached capture reread %#v, %v", reread.SuspendCapture, err)
+	}
 }
 
 func TestOldLaunchConfigsDefaultToAmbientHarnesses(t *testing.T) {

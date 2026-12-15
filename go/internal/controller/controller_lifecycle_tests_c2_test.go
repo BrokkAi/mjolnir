@@ -111,7 +111,7 @@ func TestInterruptedParkedSuspendWithRawExportRestoresParkedOnCancel(t *testing.
 	PersistControllerFixture(&controller)
 	attempt, err := originDeltaSuspendLoad(&controller, sessionID, core.ProcessExecutor{})
 	requireNoError(t, err)
-	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true))
+	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true, false))
 	policy, err := controller.explicitSuspendExportPolicy(sessionID)
 	requireNoError(t, err)
 	if policy != checkpointExportPolicyOriginDeltaRaw {
@@ -227,7 +227,7 @@ func TestInterruptedStoppedRawAndPlainSuspendsRollBack(t *testing.T) {
 	)
 	attempt, err := originDeltaSuspendLoad(&controller, core.LatchRelaySession, core.ProcessExecutor{})
 	requireNoError(t, err)
-	requireNoError(t, attempt.accept(core.ProcessExecutor{}, false))
+	requireNoError(t, attempt.accept(core.ProcessExecutor{}, false, false))
 	operation := lifecycleCAcceptedOperation(t, workerRoot)
 	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendRequest, core.SuspendRequest{
 		Operation:     operation,
@@ -476,7 +476,7 @@ esac
 
 	attempt, err := originDeltaSuspendLoad(&controller, sessionID, core.ProcessExecutor{})
 	requireNoError(t, err)
-	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true))
+	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true, false))
 	accepted := lifecycleCAcceptedOperation(t, workerRoot)
 	requireNoError(t, interruptProbe(&controller, cancelledContainerProbeAtExistence))
 	requireNoError(t, interruptProbe(&controller, cancelledContainerProbeAtReadmission))
@@ -510,7 +510,7 @@ esac
 			session := controller.State.Sessions.IndexMut(sessionID)
 			session.State = core.SessionStateClosing
 			requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
-			requireNoError(t, attempt.accept(core.ProcessExecutor{}, true))
+			requireNoError(t, attempt.accept(core.ProcessExecutor{}, true, false))
 			reason := *priorReason
 			requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendRestart, core.SuspendReceipt{
 				Operation: lifecycleCAcceptedOperation(t, workerRoot),
@@ -715,10 +715,7 @@ func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
 		name,
 		core.ProcessExecutor{},
 		nil,
-		&struct {
-			V0 *core.MoveOperation
-			V1 *core.MovePreparation
-		}{V0: &moveOperation, V1: nil},
+		&moveSourceCapture{operation: &moveOperation},
 		SourceTargetDispositionRetainForInPlaceSwap,
 		checkpointExportPolicyOriginDelta,
 		&core.SuspendConsent{},

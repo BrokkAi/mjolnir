@@ -501,6 +501,19 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	// prepare the cache, and leaves the live worker root completely
 	// untouched.
 	if locator.Kind == core.TargetsTargetLocatorLocalBare {
+		// The controller's pinned source is named hel. On Windows run
+		// its private .exe staging link, just as for a remote upgrade.
+		if localWindows(locator) {
+			prepared, err := StageWorkerBinaryForUpgrade(executor, locator, sessionID, worker)
+			if err != nil {
+				return err
+			}
+			defer prepared.Close()
+			workerBinary, err = prepared.Executable()
+			if err != nil {
+				return err
+			}
+		}
 		_, err := targets.ExecuteChecked(executor, core.NewCommandSpec(workerBinary,
 			[]string{"worker", "prepare-harness", "--config", localConfig}).
 			WithPurpose("prepare exact managed harness"))

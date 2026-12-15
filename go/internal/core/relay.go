@@ -360,7 +360,9 @@ const (
 	RelayNoticeWordsProtocol  uint32 = 118
 	RelayCrashReportsProtocol uint32 = 119
 	RelayKeepS3Protocol       uint32 = 120
-	RelayProtocolVersion      uint32 = RelayKeepS3Protocol
+	// Idle Suspend uses cut-checked quiescence and honors the accepted holder policy.
+	RelaySkipCheckoutHoldersProtocol uint32 = 121
+	RelayProtocolVersion             uint32 = RelaySkipCheckoutHoldersProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

@@ -439,7 +439,7 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 		t.Fatal("the worker is not capable")
 	}
 
-	requireNoError(t, attempt.accept(fake, false))
+	requireNoError(t, attempt.accept(fake, false, false))
 	if !attempt.accepted() {
 		t.Fatal("the attempt is not accepted")
 	}
@@ -607,7 +607,9 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 		t.Fatalf("active borrowers = %v, want none", borrowers)
 	}
 
-	consent := core.SuspendConsent{DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny}}
+	// Exercise the host stop command over SSH. Idle-only stops use the
+	// checked relay request instead.
+	consent := core.SuspendConsent{Interrupt: true, DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny}}
 	closing := controller.State.Sessions.Index(sessionID)
 	requireNoError(t, store.SaveSuspensionIntent(closing, nil, &consent))
 	target := closing.Target
@@ -816,4 +818,72 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 	if restart.Operation != operation {
 		t.Fatalf("restart operation = %q, want %q", restart.Operation, operation)
 	}
+}
+
+func TestOriginDeltaMoveCannotReuseAttachedSuspend(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	id := originDeltaSession
+	checkout := "/remote/repo"
+	session := store.CheckpointTestSession(id)
+	session.TargetTemplateID = "ssh-bare"
+	session.Target = core.TargetLocatorSshBare{Host: "remote.example", Workspace: checkout, WorkerID: &id}
+	session.ProjectDirectory = &checkout
+	session.ManagedWorktree = nil
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, "/remote/profile")
+	config.Targets["ssh-bare"] = lifecycleDSSHBareTemplate("remote.example", "user")
+	controller := lifecycleDController(config, session)
+	fake := newSSHBareTargetWireFake()
+	load := func() originDeltaSuspend {
+		attempt, err := originDeltaSuspendLoad(&controller, id, fake)
+		requireNoError(t, err)
+		return attempt
+	}
+	attempt := load()
+	requireNoError(t, attempt.accept(fake, false, true))
+	original := attempt.operation
+	attempt = load()
+	if !attempt.skipCheckoutHolders {
+		t.Fatal("attached Suspend lost its policy")
+	}
+	_, err := loadMoveSuspend(&controller, id, fake)
+	requireErrorContains(t, err, "skips checkout holders")
+	requireErrorContains(t, attempt.reconcileAcceptancePolicy(fake, core.SessionStateClosing, false), "in-flight")
+	fake.files.put(core.WorkerSuspendRequest, lifecycleDSerdeJSON(core.SuspendRequest{Operation: original, Checkout: checkout}))
+	attempt = load()
+	requireErrorContains(t, attempt.reconcileAcceptancePolicy(fake, core.SessionStateRunning, false), "in-flight")
+	fake.files.remove(core.WorkerSuspendRequest)
+	attempt = load()
+	fake.workerAlive.Store(true)
+	launch, err := controller.currentWorkerLaunchConfig(id, &attempt.backend)
+	requireNoError(t, err)
+	launch.RunMode = core.WorkerRunModeCheckpointOnly
+	fake.files.put("launch.json", lifecycleDSerdeJSON(launch))
+	requireErrorContains(t, attempt.reconcileAcceptancePolicy(fake, core.SessionStateRunning, false), "during checkpoint capture")
+	if load().operation != original {
+		t.Fatal("in-flight operation replaced")
+	}
+
+	fake.workerAlive.Store(false)
+	requireNoError(t, attempt.reconcileAcceptancePolicy(fake, core.SessionStateRunning, false))
+	if attempt.accepted() || fake.files.has(core.WorkerSuspendAccepted) {
+		t.Fatal("stale acceptance survived")
+	}
+	requireNoError(t, attempt.accept(fake, false, false))
+	strict, err := loadMoveSuspend(&controller, id, fake)
+	requireNoError(t, err)
+	if !strict.accepted() || strict.operation == original || strict.skipCheckoutHolders {
+		t.Fatalf("Move reused attached Suspend: %+v", strict)
+	}
+	fake.files.put(core.WorkerSuspendAccepted, lifecycleDSerdeJSON(original))
+	if load().skipCheckoutHolders {
+		t.Fatal("legacy acceptance became permissive")
+	}
+	controller.State.Sessions.IndexMut(id).ManagedWorktree = lifecycleDSSHClone("/remote", checkout, "mj/managed", "user@remote.example")
+	fake.files.put(core.WorkerSuspendAccepted, lifecycleDSerdeJSON(core.SuspendCapture{Operation: original, Checkout: checkout, SkipCheckoutHolders: true}))
+	_, err = originDeltaSuspendLoad(&controller, id, fake)
+	requireErrorContains(t, err, "managed checkout")
 }

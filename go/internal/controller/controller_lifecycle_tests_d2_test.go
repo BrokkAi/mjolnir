@@ -180,7 +180,7 @@ func TestPodmanManagedWorkspaceOriginDeltaAndCutoffQuiescenceRoutesThroughContai
 	if !capable {
 		t.Fatal("the worker is not capable")
 	}
-	requireNoError(t, attempt.accept(fake, false))
+	requireNoError(t, attempt.accept(fake, false, false))
 	requireNoError(t, attempt.requestStop(fake))
 	// The worker exited without proving quiescence. The capture worker,
 	// which holds the root lock, owns that proof.

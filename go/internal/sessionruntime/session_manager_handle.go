@@ -212,9 +212,9 @@ type ManagedSessionLease struct {
 	// (hello, Status, ReserveIdle) and no projection: it must never be
 	// synced or handed back to the actor, only replaced or dropped.
 	Unverified bool
-	// BarrierCommandID and BarrierReadyCursor name the ReserveIdle
-	// barrier an unverified lease holds, so the swap can revalidate it
-	// before stopping the worker. Zero for ordinary leases.
+	// BarrierCommandID names the barrier held by an idle suspend or an
+	// unverified replacement lease. Only the latter needs a ready cursor
+	// to revalidate the cut before stopping the worker.
 	BarrierCommandID   string
 	BarrierReadyCursor core.RelayCursor
 }

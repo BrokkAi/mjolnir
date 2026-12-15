@@ -1141,7 +1141,7 @@ func verifyOriginDeltaCaptureScope(relayRoot string, workspaceRoot string, sessi
 	if capture := launch.SuspendCapture; capture != nil {
 		// The caller holds the relay barrier. This worker serves that
 		// barrier only after draining writers under its root lock.
-		if err := core.ValidateCaptureAcceptance(relayRoot, capture); err != nil {
+		if _, err := core.ValidateCaptureAcceptance(relayRoot, capture); err != nil {
 			return err
 		}
 		checkout = capture.Checkout

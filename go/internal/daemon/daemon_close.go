@@ -507,16 +507,14 @@ func (r *RuntimeState) startSuspendSessionControlled(ctx context.Context, sessio
 	return r.startSuspendSessionOrigin(ctx, sessionID, consent, control, suspendInvocationStandalone)
 }
 
+// A direct child close can stop a busy child. A user Suspend of a child
+// also settles as a permanent close, but has its own saved consent.
+func permanentChildCloseConsent() core.SuspendConsent {
+	return core.SuspendConsent{Interrupt: true}
+}
+
 func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string) error {
-	loaded, err := blocking(ctx, func() (*core.SuspendConsent, error) { return store.LoadClosingConsent(sessionID) })
-	if err != nil {
-		return err
-	}
-	var consent core.SuspendConsent
-	if loaded != nil {
-		consent = *loaded
-	}
-	started, err := r.startSuspendSessionOrigin(ctx, sessionID, consent, NewLifecycleControl(), suspendInvocationRecovery)
+	started, err := r.startSuspendSessionOrigin(ctx, sessionID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationRecovery)
 	if err != nil {
 		if isUpgradeHandoffRefusal(err) {
 			return err
@@ -604,6 +602,16 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 		}
 		_, recoveryPermanent = core.RecoverySubagentCloseKind(snapshot.CloseKind, snapshot.IsSubagent, snapshot.ResumeWithParent, snapshot.AutoSuspended)
 		recoveryAutoSuspended = snapshot.AutoSuspended
+		saved, err := blocking(ctx, func() (*core.SuspendConsent, error) { return store.LoadClosingConsent(id) })
+		if err != nil {
+			return startedLifecycle{}, err
+		}
+		if saved != nil {
+			consent = *saved
+		} else if recoveryPermanent && snapshot.IsSubagent {
+			// RecordPermanentChildCloseIntent stores no Suspend consent.
+			consent = permanentChildCloseConsent()
+		}
 	}
 	if invocation == suspendInvocationRecovery && recoveryAutoSuspended {
 		if record := loaded.State.Sessions.GetShared(sessionID); record != nil {
@@ -1673,7 +1681,7 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 				if previous.State == core.SessionStateParked {
 					acceptedRecord = &previous
 				}
-				return state.suspendAdmitted(ctx, &sessionAdmission, sessionID, control, core.SuspendConsent{}, acceptedRecord, false, nil, core.CloseKindClose)
+				return state.suspendAdmitted(ctx, &sessionAdmission, sessionID, control, permanentChildCloseConsent(), acceptedRecord, false, nil, core.CloseKindClose)
 			})
 		if err != nil {
 			return err

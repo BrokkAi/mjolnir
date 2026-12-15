@@ -105,7 +105,11 @@ func TestSessionTerminalIsOneShellWhoseOutputAViewerCanRejoin(t *testing.T) {
 		t.Fatal(err)
 	}
 	var admitted, released atomic.Int32
-	terminals := NewSessionTerminals(directory, func() (func(), error) {
+	terminals := NewSessionTerminals(directory, func(op core.RelaySessionTerminalOperation) (func(), error) {
+		if op == core.RelaySessionTerminalWrite {
+			return func() {}, nil
+		}
+
 		admitted.Add(1)
 		return func() { released.Add(1) }, nil
 	})
@@ -195,7 +199,12 @@ func TestClosingSessionTerminalsEndsTheShellAndItsJobs(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	t.Setenv("ENV", "")
 	var released atomic.Int32
-	terminals := NewSessionTerminals(home, func() (func(), error) { return func() { released.Add(1) }, nil })
+	terminals := NewSessionTerminals(home, func(op core.RelaySessionTerminalOperation) (func(), error) {
+		if op == core.RelaySessionTerminalWrite {
+			return func() {}, nil
+		}
+		return func() { released.Add(1) }, nil
+	})
 	answer, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalEnsure, Cols: 80, Rows: 24})
 	if err != nil {
 		t.Fatal(err)

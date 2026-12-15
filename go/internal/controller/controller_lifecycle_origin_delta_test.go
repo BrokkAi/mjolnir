@@ -421,7 +421,7 @@ func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testin
 				}
 			}
 		}()
-		result := attempt.requestCutCheckedStop(ctx, &admission, &relay, "barrier-command", cursor, probe)
+		result := attempt.requestCutCheckedStop(ctx, &admission, &relay, core.RelayRequestRequestQuiesce{BarrierCommandID: "barrier-command", Expected: cursor}, probe)
 		<-signalDone
 		requireNoError(t, os.WriteFile(hook+".release", []byte("release"), 0o644))
 		if message := probe.failedAssertion.Load(); message != nil {
@@ -661,6 +661,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //n
 			&held,
 			false,
 			nil,
+			false,
 			false,
 			SuspendSettlementSuspend,
 			false,

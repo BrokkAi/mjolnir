@@ -13,6 +13,24 @@ const originalDispatch = useSessionStore.getState().dispatchAction;
 beforeEach(() => { useSessionStore.getState().handleSignedOut(); useUiStore.setState({ route: { name: 'priority' }, layers: [], decisionDrafts: {}, elicitationSubmissions: {} }); });
 afterEach(() => { cleanup(); useSessionStore.setState({ dispatchAction: originalDispatch }); });
 
+// Hard-won: f97c626ec0: decisions placed evidence ahead of choices and omitted the recommendation label.
+it('shows the problem and labeled recommendation before choices, then evidence and questions', () => {
+  const detailed = { ...card, summary: 'The problem', recommendation: '**Choose Alpha**' };
+  useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [detailed] });
+  render(<NotificationsView />);
+  const headline = screen.getByText('Choose direction');
+  fireEvent.click(headline);
+  fireEvent.click(screen.getByRole('button', { name: /Alpha/ }));
+  const ordered = [headline, within(screen.getByRole('article')).getByText('The problem'),
+    screen.getByRole('heading', { name: 'Recommendation' }), screen.getByText('Choose Alpha'),
+    screen.getByRole('button', { name: /Alpha/ }), screen.getByText('Fast'),
+    screen.getByRole('button', { name: 'Confirm selection' }), screen.getByRole('table'),
+    screen.getByText('Evidence'), screen.getByRole('button', { name: /Why\?/ })];
+  for (let i = 1; i < ordered.length; i++) {
+    expect(ordered[i - 1]).toAppearBefore(ordered[i]);
+  }
+});
+
 it('accepts older snapshots and renders live delta cards interleaved with inbox entries by time', () => {
   const row = liveRow('s1', { title: 'Session one', attention: 'important', last_message_at_ms: 1 });
   const newer = { ...card, created_at_ms: 5 };

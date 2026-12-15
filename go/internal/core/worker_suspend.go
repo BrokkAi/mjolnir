@@ -25,11 +25,12 @@ const (
 )
 
 // SuspendCapture is the checkout and process scope of an accepted
-// checkpoint-only suspend.
+// suspend.
 type SuspendCapture struct {
-	Operation     string   `json:"operation"`
-	Checkout      string   `json:"checkout"`
-	ChildSessions []string `json:"child_sessions"`
+	Operation           string   `json:"operation"`
+	Checkout            string   `json:"checkout"`
+	ChildSessions       []string `json:"child_sessions"`
+	SkipCheckoutHolders bool     `json:"skip_checkout_holders,omitempty"`
 }
 
 // MarshalJSON writes a nil ChildSessions as an empty list, as serde writes a
@@ -43,8 +44,7 @@ func (c SuspendCapture) MarshalJSON() ([]byte, error) {
 	return SerdeJSON(plain(c))
 }
 
-// UnmarshalJSON requires every field, as serde does, and refuses null for
-// any of them.
+// UnmarshalJSON accepts older captures without skip_checkout_holders.
 func (c *SuspendCapture) UnmarshalJSON(data []byte) error {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(data, &members); err != nil {
@@ -53,8 +53,11 @@ func (c *SuspendCapture) UnmarshalJSON(data []byte) error {
 	if members == nil {
 		return errors.New("invalid type: null, expected struct SuspendCapture")
 	}
-	for _, name := range []string{"operation", "checkout", "child_sessions"} {
+	for _, name := range []string{"operation", "checkout", "child_sessions", "skip_checkout_holders"} {
 		raw, ok := members[name]
+		if !ok && name == "skip_checkout_holders" {
+			continue
+		}
 		if !ok {
 			return fmt.Errorf("missing field `%s`", name)
 		}
@@ -63,9 +66,10 @@ func (c *SuspendCapture) UnmarshalJSON(data []byte) error {
 		}
 	}
 	var wire struct {
-		Operation     string    `json:"operation"`
-		Checkout      string    `json:"checkout"`
-		ChildSessions []*string `json:"child_sessions"`
+		Operation           string    `json:"operation"`
+		Checkout            string    `json:"checkout"`
+		ChildSessions       []*string `json:"child_sessions"`
+		SkipCheckoutHolders bool      `json:"skip_checkout_holders"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
@@ -77,7 +81,7 @@ func (c *SuspendCapture) UnmarshalJSON(data []byte) error {
 		}
 		children = append(children, *child)
 	}
-	*c = SuspendCapture{Operation: wire.Operation, Checkout: wire.Checkout, ChildSessions: children}
+	*c = SuspendCapture{Operation: wire.Operation, Checkout: wire.Checkout, ChildSessions: children, SkipCheckoutHolders: wire.SkipCheckoutHolders}
 	return nil
 }
 
@@ -145,10 +149,22 @@ func (a AcceptedSuspend) Operation() string {
 // Scope is the capture scope of a scoped acceptance; nil for a legacy one.
 func (a AcceptedSuspend) Scope() *SuspendCapture { return a.Scoped }
 
+// SkipsCheckoutHolders is always false for legacy operations.
+func (a AcceptedSuspend) SkipsCheckoutHolders() bool {
+	return a.Scoped != nil && a.Scoped.SkipCheckoutHolders
+}
+
 // ValidateCaptureAcceptance validates checkpoint-only capture before
 // accessing its checkout or stopping writers.
-func ValidateCaptureAcceptance(root string, capture *SuspendCapture) error {
-	return ValidateAcceptedScope(root, capture.Operation, capture.Checkout, capture.ChildSessions, false)
+func ValidateCaptureAcceptance(root string, capture *SuspendCapture) (AcceptedSuspend, error) {
+	accepted, err := ValidateAcceptedScope(root, capture.Operation, capture.Checkout, capture.ChildSessions, false)
+	if err != nil {
+		return AcceptedSuspend{}, err
+	}
+	if capture.SkipCheckoutHolders != accepted.SkipsCheckoutHolders() {
+		return AcceptedSuspend{}, errors.New("suspend scope does not match acceptance")
+	}
+	return accepted, nil
 }
 
 // ValidateAcceptedScope validates the durable acceptance before stopping
@@ -156,26 +172,29 @@ func ValidateCaptureAcceptance(root string, capture *SuspendCapture) error {
 //
 // It always requires `suspend-operation.json` to exist and match operation.
 // Scoped acceptances must also match checkout and childSessions; when
-// requireScoped is true, legacy string-only acceptances are also rejected.
-func ValidateAcceptedScope(root, operation, checkout string, childSessions []string, requireScoped bool) error {
+// requireExclusive is true, cut-checked quiescence requires a strict scoped acceptance.
+func ValidateAcceptedScope(root, operation, checkout string, childSessions []string, requireExclusive bool) (AcceptedSuspend, error) {
 	accepted, ok, err := WorkerSuspendRead[AcceptedSuspend](root, WorkerSuspendAccepted)
 	if err != nil {
-		return err
+		return AcceptedSuspend{}, err
 	}
 	if !ok {
-		return errors.New("managed clone suspend has no accepted operation")
+		return AcceptedSuspend{}, errors.New("managed clone suspend has no accepted operation")
 	}
 	if accepted.Operation() != operation {
-		return errors.New("suspend operation does not match acceptance")
+		return AcceptedSuspend{}, errors.New("suspend operation does not match acceptance")
 	}
 	if scope := accepted.Scope(); scope != nil {
 		if !scope.MatchesScope(checkout, childSessions) {
-			return errors.New("suspend scope does not match acceptance")
+			return AcceptedSuspend{}, errors.New("suspend scope does not match acceptance")
 		}
-	} else if requireScoped {
-		return errors.New("scoped suspend acceptance is required for quiescence")
+	} else if requireExclusive {
+		return AcceptedSuspend{}, errors.New("scoped suspend acceptance is required for quiescence")
 	}
-	return nil
+	if requireExclusive && accepted.SkipsCheckoutHolders() {
+		return AcceptedSuspend{}, errors.New("cut-checked quiescence requires exclusive checkout holders")
+	}
+	return accepted, nil
 }
 
 // WorkerIdentity names one worker process: its pid and its start time, so a
@@ -190,6 +209,9 @@ type WorkerIdentity struct {
 func (w WorkerIdentity) IsAlive() (bool, error) { return workerIdentityIsAlive(w) }
 
 type SuspendRequest struct {
+	// IdleSuspend stops the parent before the daemon stops borrowers.
+	// When borrowers exist the checkpoint worker drains the full scope.
+	IdleSuspend   bool           `json:"idle_suspend,omitempty"`
 	Operation     string         `json:"operation"`
 	Worker        WorkerIdentity `json:"worker"`
 	Checkout      string         `json:"checkout"`
@@ -216,6 +238,7 @@ func (r SuspendRequest) MarshalJSON() ([]byte, error) {
 // to empty.
 func (r *SuspendRequest) UnmarshalJSON(data []byte) error {
 	var wire struct {
+		IdleSuspend   bool            `json:"idle_suspend"`
 		Operation     *string         `json:"operation"`
 		Worker        *WorkerIdentity `json:"worker"`
 		Checkout      *string         `json:"checkout"`
@@ -232,7 +255,7 @@ func (r *SuspendRequest) UnmarshalJSON(data []byte) error {
 	case wire.Checkout == nil:
 		return errors.New("missing field `checkout`")
 	}
-	*r = SuspendRequest{Operation: *wire.Operation, Worker: *wire.Worker, Checkout: *wire.Checkout, ChildSessions: wire.ChildSessions}
+	*r = SuspendRequest{IdleSuspend: wire.IdleSuspend, Operation: *wire.Operation, Worker: *wire.Worker, Checkout: *wire.Checkout, ChildSessions: wire.ChildSessions}
 	if r.ChildSessions == nil {
 		r.ChildSessions = []string{}
 	}

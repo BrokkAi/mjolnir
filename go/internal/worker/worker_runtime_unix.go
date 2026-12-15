@@ -307,7 +307,7 @@ func goalJournal(relay *RelayCell) core.GoalJournal {
 
 // quiescePrecheck answers a request_quiesce that needs no stop, or refuses
 // it; nil when the worker should be stopped for it.
-func quiescePrecheck(relay *DurableRelay, request core.RelayRequest) *core.RelayResponseBody {
+func quiescePrecheck(relay *DurableRelay, request core.RelayRequest, preparation core.HarnessPreparation) *core.RelayResponseBody {
 	quiesce, ok := request.(core.RelayRequestRequestQuiesce)
 	if !ok {
 		panic("quiesce requests only")
@@ -329,11 +329,18 @@ func quiescePrecheck(relay *DurableRelay, request core.RelayRequest) *core.Relay
 	if !complete {
 		if message, refused := relay.closeCutRefusal(quiesce.BarrierCommandID, &quiesce.Expected); refused {
 			refusal = &message
+		} else if quiesce.IdleSuspend {
+			// Some work (e.g. a foreground terminal job) does not move
+			// the journal cursor. Recheck it while holding the relay writer.
+			if busy := relay.suspendBusyReasonIgnoringBarrier(preparation, &quiesce.BarrierCommandID); busy != nil {
+				message := busy.String()
+				refusal = &message
+			}
 		}
 	}
 	switch decision := core.SourceCutMachineQuiescenceOf(complete, refusal); decision.Kind {
 	case core.SourceCutMachineQuiescenceAlreadyComplete:
-		if err := core.ValidateAcceptedScope(relay.Root(), quiesce.Operation, quiesce.Checkout, quiesce.ChildSessions, true); err != nil {
+		if _, err := core.ValidateAcceptedScope(relay.Root(), quiesce.Operation, quiesce.Checkout, quiesce.ChildSessions, !quiesce.IdleSuspend); err != nil {
 			body := compactionError(core.RelayErrorCodeInternal, err.Error())
 			return &body
 		}
@@ -364,7 +371,7 @@ func tryAcceptQuiesceBounded(relay *DurableRelay, drain *runtimeEventDrainGuard,
 }
 
 func tryAcceptQuiesceInner(relay *DurableRelay, gate *runtimeEventGate, mutationGate *quiesceMutationGate, request core.RelayRequest, pauseAdmission bool) quiesceAttempt {
-	if answer := quiescePrecheck(relay, request); answer != nil {
+	if answer := quiescePrecheck(relay, request, nil); answer != nil {
 		return quiesceAttempt{answer: *answer}
 	}
 	gate.mu.Lock()
@@ -394,26 +401,11 @@ func tryAcceptQuiesceInner(relay *DurableRelay, gate *runtimeEventGate, mutation
 			gate.draining = false
 			gate.notifyLocked()
 		}
-	}, requestQuiescence)
+	}, requestQuiescenceOnHost)
 	return quiesceAttempt{answer: answer, accepted: accepted}
 }
 
-// acceptQuiesce validates and accepts a request_quiesce, calling setQuiesced
-// to close admission around the stop.
-func acceptQuiesce(relay *DurableRelay, request core.RelayRequest, setQuiesced func(bool)) (core.RelayResponseBody, *core.SuspendRequest) {
-	if answer := quiescePrecheck(relay, request); answer != nil {
-		return *answer, nil
-	}
-	return acceptCheckedQuiesce(relay, request, setQuiesced, requestQuiescence)
-}
-
-// requestQuiescence stops the worker's checkout writers for the operation:
-// publishes the suspend request, closing admission through setQuiesced first.
-func requestQuiescence(root, operation, checkout string, childSessions []string, setQuiesced func(bool)) (*core.SuspendRequest, error) {
-	return requestQuiescenceOnHost(root, operation, checkout, childSessions, setQuiesced)
-}
-
-func acceptCheckedQuiesce(relay *DurableRelay, request core.RelayRequest, setQuiesced func(bool), stop func(root, operation, checkout string, childSessions []string, setQuiesced func(bool)) (*core.SuspendRequest, error)) (core.RelayResponseBody, *core.SuspendRequest) {
+func acceptCheckedQuiesce(relay *DurableRelay, request core.RelayRequest, setQuiesced func(bool), stop func(string, core.RelayRequestRequestQuiesce, func(bool)) (*core.SuspendRequest, error)) (core.RelayResponseBody, *core.SuspendRequest) {
 	quiesce, ok := request.(core.RelayRequestRequestQuiesce)
 	if !ok {
 		panic("quiesce requests only")
@@ -432,7 +424,7 @@ func acceptCheckedQuiesce(relay *DurableRelay, request core.RelayRequest, setQui
 		}
 		setQuiesced(closed || alreadyQuiesced)
 	}
-	accepted, err := stop(root, quiesce.Operation, quiesce.Checkout, quiesce.ChildSessions, fence)
+	accepted, err := stop(root, quiesce, fence)
 	if err != nil {
 		var fenced *FencedSuspendRequest
 		var acceptedRequest *core.SuspendRequest
@@ -1948,7 +1940,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// must drain writers before it can admit a checkpoint barrier.
 	if capture := config.SuspendCapture; checkpointOnly && !durableRelay.SealedByClose() && capture != nil {
 		config.SuspendCapture = nil
-		if err := core.ValidateCaptureAcceptance(root, capture); err != nil {
+		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
 			return err
 		}
 		if err := quiesceCheckpointCheckout(root, config.SessionID, capture); err != nil {
@@ -2172,12 +2164,8 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// The session terminal outlives harness restarts, so it belongs to this
 	// body and not to a harness. Every return ends its shells and waits for
 	// them, for the same caller that may remove the checkout next.
-	relay.terminals = NewSessionTerminals(config.Cwd, sessionTerminalAdmission(relay))
+	relay.hostSessionTerminals(config.Cwd)
 	defer relay.terminals.Close()
-	RelayWriteValue(relay, func(owner *DurableRelay) struct{} {
-		owner.sessionTerminalJobs = relay.terminals.ForegroundJobs
-		return struct{}{}
-	})
 	preparationContext, preparationCancel := context.WithCancel(context.Background())
 	defer cancelPreparationOnDrop(preparationCancel).Close()
 	dispatchWake := newDispatchWakeChannel()
@@ -5530,7 +5518,7 @@ func decideQuiesce(state *DurableRelay, validation *core.RelayRequestEnvelope, r
 	if !snapshot.isPending() && !state.isQuiesced() {
 		return preparationQuiesce{snapshot: snapshot}
 	}
-	if answer := quiescePrecheck(state, request); answer != nil {
+	if answer := quiescePrecheck(state, request, snapshot.state); answer != nil {
 		return preparationQuiesce{snapshot: snapshot, body: answer}
 	}
 	gate.mu.Lock()
@@ -5544,10 +5532,10 @@ func decideQuiesce(state *DurableRelay, validation *core.RelayRequestEnvelope, r
 		return preparationQuiesce{snapshot: snapshot, body: &body}
 	}
 	fenced := false
-	response, stop := acceptQuiesce(state, request, func(closed bool) {
+	response, stop := acceptCheckedQuiesce(state, request, func(closed bool) {
 		gate.quiesced = closed
 		fenced = closed
-	})
+	}, requestQuiescenceOnHost)
 	if stop != nil {
 		shutdown.recordAccepted(*stop)
 	}

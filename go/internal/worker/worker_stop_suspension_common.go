@@ -29,7 +29,7 @@ func (s *SuspendSignal) pollRequest() (*core.SuspendRequest, error) {
 		s.lastRejected = nil
 		return nil, nil
 	}
-	if err := core.ValidateAcceptedScope(s.root, request.Operation, request.Checkout, request.ChildSessions, false); err != nil {
+	if _, err := core.ValidateAcceptedScope(s.root, request.Operation, request.Checkout, request.ChildSessions, false); err != nil {
 		if s.lastRejected == nil || !suspendRequestEqual(*s.lastRejected, request) {
 			slog.Warn("ignoring persisted suspend request whose scope does not match acceptance",
 				"operation", request.Operation, "error", err)
@@ -44,22 +44,46 @@ func (s *SuspendSignal) pollRequest() (*core.SuspendRequest, error) {
 
 // suspendRequestEqual is Rust's derived PartialEq of SuspendRequest.
 func suspendRequestEqual(a, b core.SuspendRequest) bool {
-	return a.Operation == b.Operation && a.Worker == b.Worker && a.Checkout == b.Checkout &&
+	return a.Operation == b.Operation && a.Worker == b.Worker && a.IdleSuspend == b.IdleSuspend && a.Checkout == b.Checkout &&
 		slices.Equal(a.ChildSessions, b.ChildSessions)
+}
+
+type suspendDelivery uint8
+
+const (
+	hostSuspend suspendDelivery = iota
+	checkedMove
+	checkedIdleSuspend
+)
+
+// RequestSuspend delivers the stop through the durable record.
+func RequestSuspend(root, operation, checkout string, childSessions []string) error {
+	_, err := requestWithGate(root, operation, checkout, childSessions, hostSuspend, func(bool) {})
+	return err
+}
+
+// Relay admission is fenced before publication. The coordinator initiates
+// shutdown itself, so there is no separate host wakeup.
+func requestQuiescenceOnHost(root string, request core.RelayRequestRequestQuiesce, setQuiesced func(bool)) (*core.SuspendRequest, error) {
+	delivery := checkedMove
+	if request.IdleSuspend {
+		delivery = checkedIdleSuspend
+	}
+	return requestWithGate(root, request.Operation, request.Checkout, request.ChildSessions, delivery, setQuiesced)
 }
 
 // requestWithGate is RequestSuspend that also reports the request it left
 // durable (nil when a completed receipt already answers it). setQuiesced is
 // called with true before the request is published, so the caller's
 // admission closes first, and with false if the publication failed and left
-// no request behind. wake is whether to signal the worker.
-func requestWithGate(root string, operation string, checkout string, childSessions []string, requireAcceptedScope bool, wake bool, setQuiesced func(bool)) (*core.SuspendRequest, error) {
+// no request behind. Only host delivery needs to signal the worker.
+func requestWithGate(root string, operation string, checkout string, childSessions []string, delivery suspendDelivery, setQuiesced func(bool)) (*core.SuspendRequest, error) {
 	expected := core.SuspendCapture{
 		Operation:     operation,
 		Checkout:      checkout,
 		ChildSessions: childSessions,
 	}
-	if err := core.ValidateAcceptedScope(root, expected.Operation, expected.Checkout, expected.ChildSessions, requireAcceptedScope); err != nil {
+	if _, err := core.ValidateAcceptedScope(root, expected.Operation, expected.Checkout, expected.ChildSessions, delivery == checkedMove); err != nil {
 		return nil, err
 	}
 	receipt, found, err := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendReceipt)
@@ -80,7 +104,7 @@ func requestWithGate(root string, operation string, checkout string, childSessio
 	if err != nil {
 		return nil, err
 	}
-	if !wake {
+	if delivery != hostSuspend {
 		wakeWorker = func() {}
 	}
 	existing, found, err := core.WorkerSuspendRead[core.SuspendRequest](root, core.WorkerSuspendRequest)
@@ -89,7 +113,7 @@ func requestWithGate(root string, operation string, checkout string, childSessio
 	}
 	if found && existing.Operation == expected.Operation && existing.Worker == identity {
 		// Fail closed rather than overwriting a conflicting same-worker request.
-		if !existing.MatchesCapture(&expected) {
+		if !existing.MatchesCapture(&expected) || existing.IdleSuspend != (delivery == checkedIdleSuspend) {
 			return nil, errors.New("persisted suspend request scope does not match accepted suspend")
 		}
 		setQuiesced(true)
@@ -97,6 +121,7 @@ func requestWithGate(root string, operation string, checkout string, childSessio
 		return &existing, nil
 	}
 	request := core.SuspendRequest{
+		IdleSuspend:   delivery == checkedIdleSuspend,
 		Operation:     expected.Operation,
 		Worker:        identity,
 		Checkout:      expected.Checkout,
@@ -181,13 +206,21 @@ func publishRequest(root string, request *core.SuspendRequest, durableRequest **
 	return nil
 }
 
+type suspendDrain uint8
+
+const (
+	drainCheckpoint suspendDrain = iota
+	drainLiveCheckout
+	drainLiveParent
+)
+
 // quiesceCheckpointCheckout drains the writers of an accepted suspend
 // before the checkpoint-only worker opens the journal, under the same
 // worker-root lock as the journal capture.
 func quiesceCheckpointCheckout(root string, sessionID string, capture *core.SuspendCapture) error {
 	RecordStartupStep(root, "checkout-quiescence")
 	quiesced, err := core.SpawnBlocking(func() error {
-		return terminateSessionProcesses(root, sessionID, capture, false)
+		return terminateSessionProcesses(root, sessionID, capture, drainCheckpoint)
 	}).Join(context.Background())
 	if err != nil {
 		return fmt.Errorf("join checkpoint checkout quiescence: %w", err)
@@ -217,9 +250,18 @@ func finishSuspend(ctx context.Context, root string, sessionID string, request c
 			Checkout:      request.Checkout,
 			ChildSessions: request.ChildSessions,
 		}
-		outcome := core.ValidateAcceptedScope(root, capture.Operation, capture.Checkout, capture.ChildSessions, false)
+		accepted, outcome := core.ValidateAcceptedScope(root, capture.Operation, capture.Checkout, capture.ChildSessions, false)
 		if outcome == nil {
-			outcome = terminateSessionProcesses(root, sessionID, &capture, true)
+			capture.SkipCheckoutHolders = accepted.SkipsCheckoutHolders()
+			mode := drainLiveCheckout
+			if request.IdleSuspend && len(capture.ChildSessions) > 0 {
+				// The daemon cannot stop borrowers until the parent has
+				// accepted the idle cut. Leave their jobs and the outside
+				// holder check to the scoped checkpoint worker.
+				mode = drainLiveParent
+				capture.ChildSessions = nil
+			}
+			outcome = terminateSessionProcesses(root, sessionID, &capture, mode)
 		}
 		receipt := core.SuspendReceipt{Operation: capture.Operation}
 		var terminate *string
