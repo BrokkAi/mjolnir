@@ -35,19 +35,24 @@ func LoadToolCallDetailWithCheckpointFallbackFrom(dbPath string, sessionsDir str
 		return nil, err
 	}
 	if _, unavailable := local.(core.ToolCallDetailResultUnavailable); unavailable {
-		body, err := checkpointToolDetail(sessionsDir, sessionID, stableID)
+		items, err := LoadCheckpointToolDetails(sessionsDir, sessionID, map[string]struct{}{stableID: {}})
 		switch {
 		case err != nil:
 			slog.Warn("could not inspect tool detail checkpoints",
 				"session_id", sessionID, "stable_id", stableID, "error", err.Error())
-		case body != nil:
-			return core.ToolCallDetailResultFull{Body: body}, nil
+		case items[stableID].Body != nil:
+			return core.ToolCallDetailResultFull{Body: items[stableID].Body}, nil
 		}
 	}
 	return local, nil
 }
 
-func checkpointToolDetail(sessionsDir string, sessionID string, stableID string) (core.TranscriptBody, error) {
+// LoadCheckpointToolDetails reads selected full items from the newest verified
+// local checkpoint. The first verified checkpoint is authoritative.
+func LoadCheckpointToolDetails(sessionsDir, sessionID string, stableIDs map[string]struct{}) (map[string]core.TranscriptItem, error) {
+	if len(stableIDs) == 0 {
+		return nil, nil
+	}
 	entries, err := os.ReadDir(sessionsDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -92,18 +97,18 @@ func checkpointToolDetail(sessionsDir string, sessionID string, stableID string)
 			slog.Warn("checkpoint belongs to a different session", "session_id", sessionID, "path", candidate.path)
 			continue
 		}
+		items := make(map[string]core.TranscriptItem)
 		for index := range archive.CanonicalSession.Transcript {
-			item := &archive.CanonicalSession.Transcript[index]
-			if item.StableID != stableID {
+			canonical := &archive.CanonicalSession.Transcript[index]
+			if _, selected := stableIDs[canonical.StableID]; !selected {
 				continue
 			}
-			body := transcript.MaterializedTranscriptItemFromCanonical(item).Body
-			if core.TranscriptBodyHasTrimmedDetail(body) {
-				return nil, nil
+			item := transcript.MaterializedTranscriptItemFromCanonical(canonical)
+			if !core.TranscriptBodyHasTrimmedDetail(item.Body) {
+				items[item.StableID] = item
 			}
-			return body, nil
 		}
-		return nil, nil
+		return items, nil
 	}
 	return nil, nil
 }

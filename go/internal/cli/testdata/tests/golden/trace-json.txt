@@ -1,0 +1,8 @@
+{"time":"1970-01-01T00:00:01Z","session_id":"session-1","source":"transcript","data":{"stable_id":"user:1","position":1,"latest_content_event_ordinal":null,"created_at_ms":1000,"last_changed_at_ms":1000,"body":{"kind":"user","content":[{"text":"build it","type":"text"}]}}}
+{"time":"1970-01-01T00:00:01Z","session_id":"session-1","source":"transcript","data":{"stable_id":"agent:2","position":2,"latest_content_event_ordinal":2,"created_at_ms":1000,"last_changed_at_ms":1000,"body":{"kind":"agent","chunks":[{"_meta":{"provider":"test"},"content":{"text":"Working on it","type":"text"},"messageId":"answer-1"}],"streaming":false}}}
+{"time":"1970-01-01T00:00:02Z","session_id":"session-1","source":"notice","data":{"created_at_ms":2000,"command_id":"notice-1","text":"notice text"}}
+{"time":"1970-01-01T00:00:02Z","session_id":"session-1","source":"notice","data":{"created_at_ms":2000,"command_id":"notice-0","text":"second notice"}}
+{"time":"1970-01-01T00:00:03Z","session_id":"session-1","source":"log","data":{"file":"logs/mj-daemon-19700101T000000.000Z-42.log","line":3,"text":"INFO mj_daemon: selected session_id=\"session-1\""}}
+{"time":"1970-01-01T00:00:04Z","session_id":"session-1","source":"event","data":{"seq":1,"session_id":"session-1","recorded_at_ms":4000,"type":"session_fault","data":{"reason":"startup_failed","message":"first event","command_id":null}}}
+{"time":"1970-01-01T00:00:04Z","session_id":"session-1","source":"event","data":{"seq":3,"session_id":"session-1","recorded_at_ms":4000,"type":"session_fault","data":{"reason":"startup_failed","message":"second event","command_id":null}}}
+{"time":"2026-08-12T00:00:00Z","session_id":"session-1","source":"session","data":"created"}

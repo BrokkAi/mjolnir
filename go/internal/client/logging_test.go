@@ -492,6 +492,27 @@ func closeLogFileWhenDone(t *testing.T, file *rotatingLogFile) {
 	})
 }
 
+func TestLogHeaderResumesPartialWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "partial.log")
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	check(t, err)
+	defer func() { check(t, file.Close()) }()
+	const prefixLength = 4
+	_, err = file.Write([]byte(core.DiagnosticLogHeader[:prefixLength]))
+	check(t, err)
+	writer := deferredLogFile{path: path, file: file, remainingHeader: core.DiagnosticLogHeader[prefixLength:]}
+	n, err := writer.Write([]byte("record\n"))
+	check(t, err)
+	if n != len("record\n") {
+		t.Fatalf("payload count = %d", n)
+	}
+	contents, err := os.ReadFile(path)
+	check(t, err)
+	if string(contents) != core.DiagnosticLogHeader+"record\n" {
+		t.Fatalf("contents = %q", contents)
+	}
+}
+
 func TestRotationAcrossUTCMidnight(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Date(2026, 1, 1, 23, 59, 59, 0, time.UTC)
@@ -546,7 +567,12 @@ func TestRotationAcrossUTCMidnight(t *testing.T) {
 	check(t, err)
 	third, err := os.ReadFile(lastPath)
 	check(t, err)
-	if got := string(first) + string(second) + string(third); got != expected.String() {
+	for _, segment := range [][]byte{first, second, third} {
+		if !bytes.HasPrefix(segment, []byte(core.DiagnosticLogHeader)) {
+			t.Fatalf("segment missing header: %q", segment)
+		}
+	}
+	if got := strings.TrimPrefix(string(first), core.DiagnosticLogHeader) + strings.TrimPrefix(string(second), core.DiagnosticLogHeader) + strings.TrimPrefix(string(third), core.DiagnosticLogHeader); got != expected.String() {
 		t.Fatal("records lost, repeated, or reordered")
 	}
 	if file.currentPath() != lastPath {
@@ -575,7 +601,7 @@ func TestPanicLogBypassesBlockedWorkerAndPreservesBothWrites(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now().UTC()
 	path := filepath.Join(dir, logFilenameAt(ProcessKindDaemon, now))
-	file := &rotatingLogFile{directory: dir, kind: ProcessKindDaemon, now: time.Now, opened: now, path: path, file: &deferredLogFile{path: path}}
+	file := &rotatingLogFile{directory: dir, kind: ProcessKindDaemon, now: func() time.Time { return now }, opened: now, path: path, file: &deferredLogFile{path: path}}
 	closeLogFileWhenDone(t, file)
 	old := panicLogWriter.Swap(file)
 	defer panicLogWriter.Store(old)
@@ -595,8 +621,47 @@ func TestPanicLogBypassesBlockedWorkerAndPreservesBothWrites(t *testing.T) {
 	guard.Close()
 	contents, err = os.ReadFile(path)
 	check(t, err)
+	if !strings.HasPrefix(string(contents), core.DiagnosticLogHeader) || strings.Count(string(contents), core.DiagnosticLogHeader) != 1 {
+		t.Fatalf("panic-first log header: %q", contents)
+	}
 	if strings.Count(string(contents), "panic diagnostic\n") != 1 || strings.Count(string(contents), "queued diagnostic\n") != 1 {
 		t.Fatalf("contents = %q", contents)
+	}
+}
+
+func TestPanicLogRacesFirstWrite(t *testing.T) {
+	dir := t.TempDir()
+	old := panicLogWriter.Load()
+	defer panicLogWriter.Store(old)
+	for i := range 20 {
+		path := filepath.Join(dir, fmt.Sprintf("%d.log", i))
+		segment := &deferredLogFile{path: path}
+		now := time.Now().UTC()
+		file := &rotatingLogFile{directory: dir, file: segment, path: path, now: func() time.Time { return now }, opened: now}
+		panicLogWriter.Store(file)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := file.Write([]byte("normal\n")); err != nil {
+				t.Error(err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			PanicLog("panic diagnostic")
+		}()
+		close(start)
+		wg.Wait()
+		check(t, segment.file.Close())
+		contents, err := os.ReadFile(path)
+		check(t, err)
+		if !bytes.HasPrefix(contents, []byte(core.DiagnosticLogHeader)) || strings.Count(string(contents), core.DiagnosticLogHeader) != 1 || !strings.Contains(string(contents), "normal\n") || !strings.Contains(string(contents), "panic diagnostic\n") {
+			t.Fatalf("contents = %q", contents)
+		}
 	}
 }
 

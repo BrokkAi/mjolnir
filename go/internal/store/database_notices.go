@@ -90,15 +90,19 @@ func scanSessionNotices(rows *sql.Rows) (SessionNotice, error) {
 	if err := rows.Scan(&notice.CommandID, &notice.SessionID, &notice.Text, &words); err != nil {
 		return notice, err
 	}
+	notice.Words = decodeSessionNoticeWords(words)
+	return notice, nil
+}
+
+// Invalid or missing words leave the row's English text in use.
+func decodeSessionNoticeWords(words sql.NullString) *l10n.Message {
 	if words.Valid {
-		// Words that do not decode leave the English text to be delivered,
-		// which the row always holds.
 		var decoded l10n.Message
 		if err := json.Unmarshal([]byte(words.String), &decoded); err == nil && !decoded.IsZero() {
-			notice.Words = &decoded
+			return &decoded
 		}
 	}
-	return notice, nil
+	return nil
 }
 
 func loadAllSessionNoticesFrom(connection Queryer) ([]SessionNotice, error) {

@@ -1,0 +1,8 @@
+1970-01-01T00:00:01.000000Z transcript #1 user build it
+1970-01-01T00:00:01.000000Z transcript #2 agent Working on it
+1970-01-01T00:00:02.000000Z notice     notice-1 notice text
+1970-01-01T00:00:02.000000Z notice     notice-0 second notice
+1970-01-01T00:00:03.000000Z log        logs/mj-daemon-19700101T000000.000Z-42.log:3 INFO mj_daemon: selected session_id="session-1"
+1970-01-01T00:00:04.000000Z event      #1 session_fault {"reason":"startup_failed","message":"first event","command_id":null}
+1970-01-01T00:00:04.000000Z event      #3 session_fault {"reason":"startup_failed","message":"second event","command_id":null}
+2026-08-12T00:00:00.000000Z session    created
