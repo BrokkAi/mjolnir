@@ -3670,6 +3670,11 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
+    "--keep-s3 cannot be combined with --keep-bucket off": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "--mbx-remote-region requires --mbx-remote": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -4796,6 +4801,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Automatic (on for Spot)": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Automatic code review was turned off: none of your profiles offers a model Autoconfigure supports. Choose reviewers in Settings › Code Review.": {
       "in": [
         "internal/profilecatalog/profile_catalog.go"
@@ -4834,6 +4844,11 @@
     "Automatically replace an interrupted Podman Spot host": {
       "in": [
         "internal/cli/ec2.go"
+      ]
+    },
+    "Automatically sync keep files to S3 on Spot hosts, or choose on or off for this target.": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Available logical CPUs": {
@@ -7204,6 +7219,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Default (mj-keep-<account>-<region>)": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Default (on)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -8239,6 +8259,11 @@
     "Enter in Sessions opens its transcript or recovers it on a fresh target.": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "Enter off or a valid s3://bucket[/prefix] location.": {
+      "in": [
+        "internal/client/settings_edit.go"
       ]
     },
     "Enter opens or edits a setting. Changes stay in this draft until you save.": {
@@ -14811,6 +14836,16 @@
         "internal/tui/pane_controls.go"
       ]
     },
+    "S3 destination as s3://bucket[/prefix], or off": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "S3 keep bucket": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "SESSION": {
       "in": [
         "internal/tui/resume.go"
@@ -16266,6 +16301,11 @@
         "internal/daemon/daemon_ec2_replace_imds.go"
       ]
     },
+    "Spot interruption monitoring failed for %s (%s); pre-termination mirror and keep flushes may not run.": {
+      "in": [
+        "internal/daemon/daemon_ec2_replace_imds.go"
+      ]
+    },
     "Spot interruption monitoring resumed for %s.": {
       "in": [
         "internal/daemon/daemon_ec2_replace_imds.go"
@@ -16881,6 +16921,16 @@
     "Symbols": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Sync keep files to S3": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "Sync session keep files to S3": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "Synced skills for profile %s to %d session.": {
@@ -18645,6 +18695,11 @@
     "Use project": {
       "in": [
         "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Use s3://bucket[/prefix] for a custom destination, or off to disable S3 sync.": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Use several repositories together": {

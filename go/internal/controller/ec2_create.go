@@ -899,6 +899,8 @@ var ErrEc2ProvisionUncertainEmpty = errors.New("EC2 provisioning outcome is unce
 
 // Ec2ProvisionPlacementOptions describes one durable placement attempt.
 type Ec2ProvisionPlacementOptions struct {
+	KeepS3                                           *bool
+	KeepBucket                                       *string
 	OperationID, TargetName, Region, ExpectedAccount string
 	AwsProfile, ReplacementJobID                     *string
 	ExcludeOperations                                []string
@@ -1145,7 +1147,7 @@ func Ec2Create(ctx context.Context, root string, cloud *Ec2Cloud, executor core.
 	if configPath == "" {
 		configPath = core.ConfigPath()
 	}
-	if err := Ec2RegisterHostLocked(ctx, configPath, record.Target, machine, opts.LaunchSpec.Runtime, opts.LaunchSpec.CPUs, opts.LaunchSpec.MemoryGiB, *record.Platform); err != nil {
+	if err := Ec2RegisterHostLocked(ctx, configPath, record.Target, machine, opts.LaunchSpec.Runtime, opts.LaunchSpec.CPUs, opts.LaunchSpec.MemoryGiB, *record.Platform, opts.KeepS3, opts.KeepBucket); err != nil {
 		return record, err
 	}
 	return record, nil

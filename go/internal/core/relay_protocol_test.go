@@ -140,6 +140,8 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 		"pinned_finished_keys":      `{"pins":[],"next_after":""}`,
 		"subagent_requests_claimed": `{"claimed":[]}`,
 		"set_review_open":           `{"open":false}`,
+		"keep_s3_scanned":           `{"files":[],"skipped_symlinks":0}`,
+		"keep_s3_uploaded":          `{"uploads":[]}`,
 		"sync_prepared":             `{"prepare_id":"","files":[],"worker_fields_ordinal":0,"git":[]}`,
 		"sync_range":                `{"data":""}`,
 		"record_local_handback":     `{"handback":{"command_id":"","message":"","recorded_at_ms":0}}`,
@@ -1272,8 +1274,8 @@ func TestCrashReportsProtocolBoundary(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
-		t.Fatalf("protocol version = %d, retirement gate = %d, notice words = %d; want 120, 117, 118", RelayProtocolVersion, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
+	if RelayProtocolVersion != 121 || RelayHistoryV3Protocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+		t.Fatalf("protocol version = %d, history gate = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 121, 121, 120, 117, 118", RelayProtocolVersion, RelayHistoryV3Protocol, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
 		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {

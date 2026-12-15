@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida das sessões
 description: Criar, enfileirar, desconectar, salvar pontos de controle, parar, retomar, importar e recuperar sessões do Mjolnir.
-sourceHash: "4b682d48dd22"
+sourceHash: "2140ff9eafd1"
 ---
 
 Uma sessão do Mjolnir é uma conversa durável mais o destino em que o harness de código dela é executado. O dashboard pode ir e vir: o worker do lado do destino é dono da fila durável de prompts e do diário de eventos, enquanto o daemon de cada usuário é dono da conexão, da orquestração do ciclo de vida e dos pontos de controle, além de uma projeção local desse estado.
@@ -220,7 +220,13 @@ O daemon é encerrado de forma controlada, mas os workers desconectados continua
 
 ## Pontos de controle
 
-A suspensão salva um ponto de controle de recuperação verificado antes de liberar o ambiente. O ponto de controle guarda apenas o estado do Git: branches, tags, stashes, commits, alterações preparadas e não preparadas em arquivos rastreados e árvores de trabalho vinculadas dentro da cópia de trabalho. Os arquivos não rastreados são perdidos, a menos que passem por `git add` antes. Os arquivos ignorados pelo Git nunca são mantidos. `$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`) não é salvo ao suspender; um Mover para outra máquina o copia, e um Mover no lugar deixa a cópia de trabalho no disco. Suspender uma cópia de trabalho sem isolamento também deixa essa cópia de trabalho no disco. As sessões em execução não recebem cópias de recuperação automáticas. Para salvar um ponto de recuperação, suspenda a sessão e retome-a quando quiser continuar.
+As sessões em execução publicam pontos de controle ao vivo incrementais no armazenamento local `session-mirrors/` do daemon na conexão do worker, no fim de um turno, em alterações de referência ou commit do Git, no aviso de interrupção do EC2 Spot e na suspensão explícita. O trabalho posterior ao último espelho publicado ainda pode ser perdido se o destino desaparecer. A suspensão salva um ponto de controle verificado antes de liberar o ambiente. Os pontos de controle guardam o estado do Git: branches, tags, stashes, commits, alterações preparadas e não preparadas em arquivos rastreados e árvores de trabalho vinculadas dentro da cópia. Arquivos não rastreados são perdidos, a menos que passem por `git add` antes. Os arquivos ignorados pelo Git nunca são mantidos.
+
+`$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`) contém arquivos temporários grandes, evidências e recibos. Ele é excluído do Git e dos espelhos de pontos de controle do daemon. Mover para outra máquina o transfere diretamente; Suspender o descarta após a confirmação de descarte do keep.
+
+Em destinos EC2 Spot, `.mj/keep` é sincronizado com o S3 por padrão; em outros destinos EC2, ative com `keep_s3 = true` (a configuração do destino EC2; Automático a ativa no Spot) ou `mj ec2 create --keep-s3`. O bucket padrão, `mj-keep-<account-id>-<region>`, é criado quando necessário com acesso público bloqueado, criptografia AES-256 padrão, versionamento desativado e uma regra para cancelar uploads multipart incompletos após um dia. Altere-o com `keep_bucket = "s3://bucket[/prefix]"` ou `--keep-bucket s3://bucket[/prefix]`; use `keep_bucket = "off"` ou `--keep-bucket off` para desativar a sincronização, inclusive no Spot.
+
+O daemon assina previamente URLs de curta duração com suas credenciais AWS e as envia pelo relay SSH; não é necessária uma função do IAM para a instância. O worker envia os arquivos alterados diretamente ao S3 na conexão, no fim de um turno, em alterações de referência ou commit do Git e em avisos de interrupção Spot, usando uploads multipart acima de 16 MiB; o daemon conclui esses uploads e exclui as chaves removidas. Após a perda do host EC2, a substituição automática ou `mj resume` em qualquer destino baixa os arquivos salvos e verifica seu SHA-256 antes de iniciar o worker. Uma falha no download ou na verificação interrompe Retomar antes do início do worker, impedindo que um diretório vazio sobrescreva o S3. A barreira após a perda do Spot preserva o prefixo; Suspender ou Destruir intencionalmente, ou Mover para um destino sem a mesma configuração de keep no S3, exclui o prefixo da sessão e os uploads multipart incompletos.
 
 O Mjolnir verifica o arquivo byte a byte com o SHA-256 do destino e verifica o manifesto interno e os hashes do conteúdo dele antes de usá-lo. As credenciais e os tokens ativos do GitHub não são gravados nos pontos de controle.
 

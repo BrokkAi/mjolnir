@@ -982,6 +982,7 @@ type restoreIntoTarget struct {
 	ResumedProjectDirectory   *string
 	ResumedContainerWorkspace *string
 	RestoreRepositories       bool
+	RestoreKeepFromS3         bool
 	NativeContinuity          bool
 	DiscardQueuedPrompts      bool
 	// Whether the archived queue is resubmitted to a fresh native session.

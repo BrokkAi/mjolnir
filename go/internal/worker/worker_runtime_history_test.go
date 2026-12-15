@@ -388,21 +388,18 @@ func TestHistoryV3ProtocolGate(t *testing.T) {
 		{"search", core.HistoryQuerySearchHistory{Query: "x"}, false},
 	}
 	for _, tc := range queries {
-		for _, version := range []uint32{94, 119, 120} {
+		for _, version := range []uint32{94, 119, 120, 121} {
 			t.Run(fmt.Sprintf("%s/%d", tc.name, version), func(t *testing.T) {
-				if tc.v3 && version == 94 {
-					return
-				}
 				e := defaultHistoryEndpoint()
 				reply := make(chan core.HistoryResult, 1)
 				e.pending["id"] = &historyPending{request: core.HistoryRequest{RequestID: "id", Query: tc.query}, expires: time.Now().Add(time.Minute), reply: reply}
 				listed := e.RequestsForProtocol(version)
-				if tc.v3 && version == 119 {
+				if tc.v3 && version < core.RelayHistoryV3Protocol {
 					if len(listed) != 0 {
 						t.Fatal("v3 query listed")
 					}
 					result := <-reply
-					if !result.IsError || !strings.Contains(string(result.Value), "requires controller relay protocol 120") || !strings.Contains(string(result.Value), "newer daemon") {
+					if !result.IsError || !strings.Contains(string(result.Value), "requires controller relay protocol 121") || !strings.Contains(string(result.Value), "newer daemon") {
 						t.Fatalf("%s", result.Value)
 					}
 				} else if len(listed) != 1 {
@@ -421,15 +418,17 @@ func TestHistoryReadNegotiatedDefaultSlice(t *testing.T) {
 		wantTail               bool
 	}{
 		{"modern old", `{"session_id":"s"}`, 119, false, false, false},
-		{"modern current", `{"session_id":"s","role":"assistant"}`, 120, true, false, false},
+		{"modern S3-only", `{"session_id":"s","role":"assistant"}`, 120, false, false, false},
+		{"modern current", `{"session_id":"s","role":"assistant"}`, 121, true, false, false},
 		{"tail true old", `{"session_id":"s","tail":true}`, 119, false, false, true},
-		{"tail true current", `{"session_id":"s","tail":true}`, 120, true, false, true},
+		{"tail true current", `{"session_id":"s","tail":true}`, 121, true, false, true},
 		{"tail false old", `{"session_id":"s","tail":false}`, 119, false, false, false},
-		{"tail false current", `{"session_id":"s","tail":false}`, 120, true, false, false},
-		{"legacy current", `{"session_id":"s","start":0}`, 120, false, false, false},
-		{"legacy limit current", `{"session_id":"s","limit":20}`, 120, false, false, false},
+		{"tail false current", `{"session_id":"s","tail":false}`, 121, true, false, false},
+		{"legacy current", `{"session_id":"s","start":0}`, 121, false, false, false},
+		{"legacy limit current", `{"session_id":"s","limit":20}`, 121, false, false, false},
 		{"explicit slice old", `{"session_id":"s","slice_begin":0}`, 119, false, true, false},
-		{"explicit slice current", `{"session_id":"s","slice_begin":4}`, 120, true, false, false},
+		{"explicit slice S3-only", `{"session_id":"s","slice_begin":0}`, 120, false, true, false},
+		{"explicit slice current", `{"session_id":"s","slice_begin":4}`, 121, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			query, err := core.DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":` + tc.arguments + `}`))

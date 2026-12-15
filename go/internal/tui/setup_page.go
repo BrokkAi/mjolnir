@@ -72,7 +72,7 @@ func valueSummary(path []string, key string, value, draft any, automatic *string
 			summary = chat.CheckboxMarker(false)
 		}
 	// Every on/off setting is the same checkbox, whichever section holds it.
-	case isBool:
+	case isBool && len(client.Choices(client.StoragePath(childPath), draft)) == 0:
 		flag, _ := setupValueBool(value)
 		summary = chat.CheckboxMarker(flag)
 	// The cache size is measured in whole GB, whatever unit the file spells
@@ -100,7 +100,7 @@ func valueSummary(path []string, key string, value, draft any, automatic *string
 	default:
 		summary = client.ChoiceLabel(childPath, value, draft)
 	}
-	if !setupValueIsObject(value) && !setupValueIsArray(value) && !isBool &&
+	if !setupValueIsObject(value) && !setupValueIsArray(value) &&
 		len(client.Choices(client.StoragePath(childPath), draft)) > 0 {
 		return chat.ComboBoxDisplayValue(summary)
 	}

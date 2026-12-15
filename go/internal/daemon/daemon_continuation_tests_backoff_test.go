@@ -29,7 +29,7 @@ func TestRefusedQuotaSchedulingWaitsForBackoffOrANewAssessment(t *testing.T) {
 		var calls atomic.Int64
 		environment := continuationEnvironment(remote)
 		environment.sessionGate = gate
-		environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView) (plan, error) {
+		environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView, _ bool) (plan, error) {
 			calls.Add(1)
 			return planWait{value: continuationRecoveryFor(&view, nil)}, nil
 		}
@@ -90,7 +90,7 @@ func TestPanickedQuotaRecoveryHoldsTheSameEvidenceUntilItChanges(t *testing.T) {
 		var fail atomic.Bool
 		fail.Store(true)
 		environment := continuationEnvironment(remote)
-		environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView) (plan, error) {
+		environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView, _ bool) (plan, error) {
 			calls.Add(1)
 			if fail.Load() {
 				panic("quota resolver boom")
@@ -158,7 +158,7 @@ func TestUnansweredWaitReconcilesEvenWhenTheSnapshotAlreadyShowsItIsDue(t *testi
 		remote := continuationRemote(t)
 		prepared := make(chan struct{}, 16)
 		environment := continuationEnvironment(remote)
-		environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView) (plan, error) {
+		environment.quota = func(_ context.Context, _ string, view client.ManagedSessionView, _ bool) (plan, error) {
 			prepared <- struct{}{}
 			due := core.EpochMillis() - 1000
 			return planWait{value: continuationRecoveryFor(&view, &due)}, nil

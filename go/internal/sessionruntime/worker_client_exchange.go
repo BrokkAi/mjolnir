@@ -34,7 +34,7 @@ func relaySeconds(duration time.Duration) string {
 // result is Rust's `None`.
 func slowOperationWarningAfter(request core.RelayRequest) (time.Duration, bool) {
 	switch request.(type) {
-	case core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
+	case core.RelayRequestKeepS3Scan, core.RelayRequestKeepS3Upload, core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
 		return 0, false
 	case core.RelayRequestProjectMemoryTransfer:
 		return 40 * time.Second, true
@@ -278,7 +278,7 @@ func (c *RelayClient) Call(ctx context.Context, request core.RelayRequest) (core
 	var timeout *time.Duration
 	switch request.(type) {
 	case core.RelayRequestRestartHarnessInPlace,
-		core.RelayRequestPrepareSync,
+		core.RelayRequestKeepS3Scan, core.RelayRequestKeepS3Upload, core.RelayRequestPrepareSync,
 		core.RelayRequestReleaseSync,
 		core.RelayRequestRequestQuiesce,
 		core.RelayRequestProjectMemoryTransfer,

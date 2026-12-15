@@ -814,7 +814,7 @@ func TestSuspendWithoutCheckpointRefusesCorruptArchiveWithoutConfirmNoCheckpoint
 	PersistControllerFixture(&controller)
 
 	err := store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-		_, err := controller.suspendWithoutCheckpointWith(ctx, sessionID, false, failingExecutor{}, func(*core.SessionRecord) error { return nil })
+		_, err := controller.suspendWithoutCheckpointWith(ctx, sessionID, false, failingExecutor{}, true, func(*core.SessionRecord) error { return nil })
 		return err
 	})
 	if err == nil {
@@ -954,7 +954,7 @@ func TestConfirmedSuspendKeepsVerifiedPartialArchive(t *testing.T) {
 		t.Fatal("the partial archive was verified without confirmation")
 	}
 	err := store.WorkerTestScope(context.Background(), id, func(ctx context.Context) error {
-		_, err := controller.suspendWithoutCheckpointWith(ctx, id, true, failingExecutor{}, func(*core.SessionRecord) error { return nil })
+		_, err := controller.suspendWithoutCheckpointWith(ctx, id, true, failingExecutor{}, true, func(*core.SessionRecord) error { return nil })
 		return err
 	})
 	requireNoError(t, err)

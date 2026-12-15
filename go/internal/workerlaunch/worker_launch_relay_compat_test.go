@@ -60,6 +60,9 @@ func decodeRev119WorkerLaunch(t *testing.T, data []byte) {
 }
 
 func TestHarnessQualifiedPoliciesStayCompatibleWithRev119Workers(t *testing.T) {
+	if core.RelayProtocolVersion < 119 {
+		t.Fatalf("relay protocol = %d, want at least the frozen 119 compatibility boundary", core.RelayProtocolVersion)
+	}
 	claude, antigravity := core.HarnessKindClaude, core.HarnessKindAntigravity
 	policy := core.SubagentPolicy{
 		Mode:            core.SubagentPolicyMjolnir,

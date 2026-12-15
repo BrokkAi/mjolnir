@@ -634,6 +634,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var resolveSuspendBlockers workerCommandResolveSuspendBlockers
 	var suspendPreflight workerCommandSuspendPreflight
 	var restoreCheckpoint workerCommandRestoreCheckpoint
+	var restoreKeepS3 workerCommandRestoreKeepS3
 	var removeRawLaunch workerCommandRemoveRawLaunchRecord
 	var windowsCleanup workerCommandWindowsCleanup
 	var discardQueued workerCommandDiscardQueuedPrompts
@@ -859,6 +860,9 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				flag(flags, &windowsCleanup.stop, "stop", "", true)
 				repeated(flags, &windowsCleanup.paths, "paths", "path", "", true)
 			}, func() workerCommand { return windowsCleanup }),
+		leaf("restore-keep-s3", "Restore verified keep files from S3", false,
+			func(flags *pflag.FlagSet) { path(flags, &restoreKeepS3.spec, "spec", "") },
+			func() workerCommand { return restoreKeepS3 }),
 		leaf("restore-checkpoint", "Restore a verified archive into a freshly cloned target", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &restoreCheckpoint.spec, "spec", "")
