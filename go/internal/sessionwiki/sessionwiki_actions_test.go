@@ -303,7 +303,7 @@ func TestHistoryActionsSubagentsPublishedAndPurged(t *testing.T) {
 	}
 	defer db.Close()
 	historyExec(t, db, `CREATE TABLE sessions(session_id TEXT PRIMARY KEY); CREATE TABLE subagent_accounting(child_session_id TEXT, parent_session_id TEXT, task_name TEXT); CREATE TABLE materialized_transcript_items(session_id TEXT, stable_id TEXT, created_at_ms INTEGER, body_json TEXT, item_kind TEXT, position INTEGER); CREATE TABLE native_agent_transcript(owner TEXT,child TEXT,staging INTEGER,stable_id TEXT,position INTEGER,body TEXT);`)
-	historyExec(t, db, `INSERT INTO sessions VALUES ('child'); INSERT INTO subagent_accounting VALUES ('child','root','child task'),('purged','root','gone');`)
+	historyExec(t, db, `INSERT INTO sessions VALUES ('child'); INSERT INTO subagent_accounting VALUES ('child','root','child task'),('purged','root','gone TOKEN=synthetic-secret');`)
 	body := `{"kind":"tool","call":{"toolCallId":"x","title":"run","name":"shell","kind":"execute","status":"completed","rawInput":{"command":"echo child"}}}`
 	historyExec(t, db, `INSERT INTO materialized_transcript_items VALUES ('child','managed',1700000000000,?1,'tool',1)`, body)
 	item := `{"stable_id":"native","position":1,"latest_content_event_ordinal":null,"created_at_ms":1700000000000,"last_changed_at_ms":1700000000000,"body":` + body + `}`
@@ -329,7 +329,7 @@ func TestHistoryActionsSubagentsPublishedAndPurged(t *testing.T) {
 		t.Fatalf("sources: %#v", actions)
 	}
 	omitted := testJSONArray(t, testJSONAt(value, "omitted_purged_children"))
-	if len(omitted) != 1 || testJSONAt(omitted[0], "session_id") != "purged" {
+	if len(omitted) != 1 || testJSONAt(omitted[0], "session_id") != "purged" || testJSONAt(omitted[0], "task_name") != "gone TOKEN=[redacted:secret]" {
 		t.Fatalf("omitted: %#v", omitted)
 	}
 }

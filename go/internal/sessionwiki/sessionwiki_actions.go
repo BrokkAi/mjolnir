@@ -511,7 +511,7 @@ func historyActionsSubagents(ctx context.Context, actions []historyAction, scope
 						v.Set("parent_session_id", child.parent.String)
 					}
 					if child.task.Valid && child.task.String != "" {
-						v.Set("task_name", child.task.String)
+						v.Set("task_name", brokksessionwiki.Redact(child.task.String))
 					}
 					omitted = append(omitted, v)
 					seenOmitted[child.id] = true
