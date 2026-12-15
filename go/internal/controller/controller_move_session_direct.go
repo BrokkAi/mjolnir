@@ -191,9 +191,7 @@ func transferMoveSnapshotToDestination(ctx context.Context, operation *core.Move
 				instanceID,
 				DefaultEc2GrantConfig(),
 			)
-			// Cleanup must run even when the Move itself was cancelled.
-			cleanupClient := NewAwsEc2Client(context.WithoutCancel(ctx))
-			manager.cleanupClient = &cleanupClient
+			manager.cleanupClient = newMoveGrantCleanupClient(client, executor)
 			ec2Manager = &manager
 		}
 	}

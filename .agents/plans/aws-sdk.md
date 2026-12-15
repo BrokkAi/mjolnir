@@ -41,6 +41,10 @@ On 2026-12-15 Codex made prepared destination cleanup independent of Move cancel
 
 On 2026-12-15 Codex consolidated the ownership check after an uncertain or duplicate temporary ingress authorization. It now runs with the same client as revocation so Move cancellation cannot prevent cleanup of an observed Mjolnir rule. An external rule stays external. If the rule is still invisible, the existing durable reconciliation states apply.
 
+On 2026-12-15 the owner chose a fresh 15-second deadline for each ingress cleanup call. Direct Move uses the existing shutdown-aware cleanup executor for both rule lookup and removal, including credential resolution. The timer starts when the call starts. An ordinary Move cancellation leaves cleanup running, and daemon shutdown can interrupt it. A timed-out rule stays recorded for reconciliation.
+
+The controller can remove the SSH materials while EC2 releases the temporary rule between the two hosts. The transfer waits for both cleanup paths before returning. Ownership verification must finish before revocation, and the two SSH removals share an executor.
+
 ## Outcomes & Retrospective
 
 The daemon Move cleanup and stopped-session purge tests now use local SDK endpoints. Cancellation during prepared destination rollback passed under the race detector, as did the replacement and superseded Move scenarios. A separate isolated Nitro test let credentials expire, failed the metadata refresh and observed an S3 ExpiredToken error. A later read succeeded with new credentials after SDK backoff. The run took 77 seconds.

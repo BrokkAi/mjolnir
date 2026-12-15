@@ -537,11 +537,15 @@ type Ec2InstanceNetwork struct {
 // A failure is one of the [`Ec2ApiError`] values (Duplicate, NotFound, Other),
 // returned as the `error`.
 type Ec2SecurityGroupClient interface {
+	ec2GrantCleanupClient
 	// Authorize `key.port` from `key.cidr_ip` on `key.security_group_id`.
 	AuthorizeIngress(key *Ec2GrantKey, route *Ec2GrantRoute, description string) error
+	DescribeInstance(instanceID string, region *string, awsProfile *string) (Ec2InstanceNetwork, error)
+}
+
+type ec2GrantCleanupClient interface {
 	RevokeIngress(key *Ec2GrantKey, route *Ec2GrantRoute) error
 	DescribeIngressRules(groupID string, region *string, awsProfile *string) ([]Ec2IngressRule, error)
-	DescribeInstance(instanceID string, region *string, awsProfile *string) (Ec2InstanceNetwork, error)
 }
 
 // ec2IngressAPI is the SDK surface used for move grants and migration checks.
@@ -679,6 +683,36 @@ func (a *AwsEc2Client) DescribeIngressRules(groupID string, region, profile *str
 	return rules, nil
 }
 
+// Move cleanup survives a person's cancellation but stops for shutdown, with
+// a fresh budget for each AWS operation rather than for the transfer itself.
+type moveGrantCleanupClient struct {
+	client   AwsEc2Client
+	executor core.CommandExecutor
+}
+
+func newMoveGrantCleanupClient(client AwsEc2Client, executor core.CommandExecutor) *moveGrantCleanupClient {
+	return &moveGrantCleanupClient{client: client, executor: core.NewCleanupTimeout(core.NewShutdownOnly(executor), moveSourceCleanupTimeout)}
+}
+
+func (c *moveGrantCleanupClient) start(purpose string) (AwsEc2Client, func(*error)) {
+	client := c.client
+	ctx, finish := core.CommandExecutorContext(context.WithoutCancel(client.ctx), c.executor, purpose)
+	client.ctx = ctx
+	return client, finish
+}
+
+func (c *moveGrantCleanupClient) DescribeIngressRules(groupID string, region, profile *string) (_ []Ec2IngressRule, err error) {
+	client, finish := c.start("EC2 grant cleanup lookup")
+	defer finish(&err)
+	return client.DescribeIngressRules(groupID, region, profile)
+}
+
+func (c *moveGrantCleanupClient) RevokeIngress(key *Ec2GrantKey, route *Ec2GrantRoute) (err error) {
+	client, finish := c.start("EC2 grant cleanup revoke")
+	defer finish(&err)
+	return client.RevokeIngress(key, route)
+}
+
 // Tuning parameters for backoff waits in [`Ec2GrantManager`].
 type Ec2GrantConfig struct {
 	Backoff         time.Duration
@@ -695,7 +729,7 @@ type Ec2GrantManager[S Ec2GrantStore, C Ec2SecurityGroupClient] struct {
 	store  S
 	client C
 	// Cleanup can outlive a cancelled Move; recovery uses the daemon client.
-	cleanupClient    C
+	cleanupClient    ec2GrantCleanupClient
 	daemonInstanceID string
 	config           Ec2GrantConfig
 	// Owned by the store, not the manager; see [`Ec2GrantStore::coordination`].

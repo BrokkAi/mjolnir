@@ -739,15 +739,13 @@ func TestCancelledMoveStillReleasesEC2Grant(t *testing.T) {
 			sdk := ec2.NewFromConfig(cfg, func(o *ec2.Options) { o.BaseEndpoint = aws.String(server.URL) })
 			client := NewAwsEc2Client(ctx)
 			client.newClient = func(_, _ *string) (ec2IngressAPI, error) { return sdk, nil }
-			cleanup := NewAwsEc2Client(context.WithoutCancel(ctx))
-			cleanup.newClient = client.newClient
 			var operationClient Ec2SecurityGroupClient = &client
 			if tc.authorization == "duplicate" {
 				operationClient = cancelAfterAuthorizeClient{Ec2SecurityGroupClient: &client, cancel: cancel}
 			}
 			store := NewInMemoryGrantStore()
 			manager := NewEc2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient](&store, operationClient, "daemon", DefaultEc2GrantConfig())
-			manager.cleanupClient = &cleanup
+			manager.cleanupClient = newMoveGrantCleanupClient(client, core.ProcessExecutor{})
 			key := Ec2GrantKeySSH("sg-test", "192.0.2.1/32")
 			target := NewEc2GrantTarget(key, Ec2GrantRoute{})
 			outcome, err := manager.Acquire(&target, "move")
