@@ -57,12 +57,6 @@ func (s *SuspendSignal) wait(ctx context.Context) (core.SuspendRequest, error) {
 	}
 }
 
-// RequestSuspend delivers the legacy stop through the durable record.
-func RequestSuspend(root, operation, checkout string, childSessions []string) error {
-	_, err := requestWithGate(root, operation, checkout, childSessions, false, true, func(bool) {})
-	return err
-}
-
 func suspendWorkerWake(root string, identity core.WorkerIdentity) (func(), error) {
 	alive, err := identity.IsAlive()
 	if err != nil {
@@ -124,7 +118,8 @@ func borrowedWindowsIdentity(root, childID string) (*core.WorkerIdentity, error)
 	return &identity, nil
 }
 
-func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapture, cooperative bool) error {
+func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapture, mode suspendDrain) error {
+	cooperative := mode != drainCheckpoint
 	if !cooperative {
 		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
 			return err

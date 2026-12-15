@@ -91,10 +91,8 @@ func quiescedRequestClass(request core.RelayRequest) quiescedRequest {
 		core.RelayRequestReadFileAttachment,
 		core.RelayRequestProjectMemorySnapshot,
 		core.RelayRequestCpuUsage,
-		// The session terminal is the person's own shell, outside the relay's
-		// state: typing into one that exists changes nothing a checkpoint
-		// reads from the relay, and starting one asks the relay for an
-		// admission, which a quiesced worker refuses.
+		// The terminal registry admits new shells and input on the
+		// relay writer. Output remains readable during quiescence.
 		core.RelayRequestSessionTerminal,
 		core.RelayRequestCredentialState,
 		core.RelayRequestReadCredentials,

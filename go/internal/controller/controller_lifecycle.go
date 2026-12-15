@@ -352,22 +352,33 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, errors.New(reason))
 			}
 		}
+		// A refused idle cut must leave borrowers running. The live parent
+		// drains only its own processes when it has borrowers. Once it has
+		// stopped, the scoped checkpoint worker can check the whole tree.
+		idleOnly := owningSuspend && !interrupt
+		stopBorrowers := func() error {
+			if err := executor.BeginResumableWork(); err != nil {
+				return err
+			}
+			children := executor.StopBorrowedWorkersBeforeQuiesce(ctx)
+			if err := executor.EndResumableWork("continue managed clone quiescence"); err != nil {
+				return err
+			}
+			if children == nil {
+				return nil
+			}
+			if idleOnly || attempt.alreadyQuiescent() {
+				dropHeldRelay(heldRelay)
+				return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, children)
+			}
+			record := c.State.Sessions.GetMut(sessionID)
+			applyCloseCheckpointFailure(record, previous, children, now(), harnessFailure)
+			return c.persistFailedCheckpointStateOrRestore(sessionID, previous, children)
+		}
 		if !attempt.requestRecorded() && restart == nil {
-			if hasBeforeClose {
-				if err := executor.BeginResumableWork(); err != nil {
+			if hasBeforeClose && !idleOnly {
+				if err := stopBorrowers(); err != nil {
 					return false, false, err
-				}
-				children := executor.StopBorrowedWorkersBeforeQuiesce(ctx)
-				if err := executor.EndResumableWork("start managed clone quiescence"); err != nil {
-					return false, false, err
-				}
-				if children != nil {
-					if attempt.alreadyQuiescent() {
-						return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, children)
-					}
-					record := c.State.Sessions.GetMut(sessionID)
-					applyCloseCheckpointFailure(record, previous, children, now(), harnessFailure)
-					return false, false, c.persistFailedCheckpointStateOrRestore(sessionID, previous, children)
 				}
 			}
 			liveStop := func() error {
@@ -393,7 +404,6 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				quotaMove := exclusivity == latchExclusivityQuota
 				// Handoff restores consent, but a reservation cannot survive
 				// loss of the old daemon connection or worker replacement.
-				idleOnly := owningSuspend && !interrupt
 				stopped := func() error {
 					if (idleOnly || attempt.skipCheckoutHolders) && manager == nil {
 						return errors.New("suspend requires a session manager to verify worker protocol")
@@ -686,6 +696,11 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				return false, false, err
 			}
 			observeOriginal = present && mode == core.WorkerRunModeHarness
+		}
+		if idleOnly && hasBeforeClose && !observeOriginal {
+			if err := stopBorrowers(); err != nil {
+				return false, false, err
+			}
 		}
 		if !observeOriginal || *heldRelay == nil {
 			dropHeldRelay(heldRelay)

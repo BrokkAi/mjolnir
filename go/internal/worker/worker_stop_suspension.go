@@ -83,14 +83,6 @@ func (s *SuspendSignal) wait(ctx context.Context) (core.SuspendRequest, error) {
 	}
 }
 
-// RequestSuspend starts (or redelivers) a request for this exact worker
-// process. The worker's capability is published only after installing the
-// signal receiver.
-func RequestSuspend(root string, operation string, checkout string, childSessions []string) error {
-	_, err := requestWithGate(root, operation, checkout, childSessions, false, true, func(bool) {})
-	return err
-}
-
 // disappeared treats a process that is already gone as signalled.
 func disappeared(err error) error {
 	if errors.Is(err, syscall.ESRCH) {
@@ -99,7 +91,8 @@ func disappeared(err error) error {
 	return err
 }
 
-func terminateSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, cooperative bool) error {
+func terminateSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, mode suspendDrain) error {
+	cooperative := mode != drainCheckpoint
 	if !cooperative {
 		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
 			return err
@@ -186,7 +179,7 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 		}
 		time.Sleep(workerStopPollInterval)
 	}
-	if capture.SkipCheckoutHolders {
+	if mode == drainLiveParent || capture.SkipCheckoutHolders {
 		return nil
 	}
 	holders, err := checkoutHolders(capture.Checkout)

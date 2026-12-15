@@ -27,6 +27,8 @@ To observe the change working: start a session against a raw Git directory on lo
 - [x] (2026-12-15) Reused final capture rollback for an unsealed refusal from the new Move worker. The cross-target test starts with an unready source, injects a refusal, verifies harness restoration and removal of the acceptance, then retries capture successfully.
 - [x] (2026-12-15) After the second design check-in, routed idle-only Suspend through the worker's existing checked stop. Verified that a foreground job with no journal change and a spoiled checkpoint both prevent publication.
 
+- [x] (2026-12-15) Serialized terminal input with idle admission on the relay writer and moved borrower stops after the idle decision. A checked idle stop with borrowers records `idle_suspend` in the durable request, drains the parent, and leaves the full child and holder check to the scoped checkpoint worker. The acceptance still owns the checkout policy. Verified that an external holder blocks managed capture after the borrower drains and that input and reservation exclude each other.
+
 ## Surprises & Discoveries
 
 - Observation: On macOS (`gondolin`), `/usr/sbin/lsof -nP -Fpc .` exits 0 with 279 lines, `/usr/sbin/lsof -nP -Fpc .git/HEAD` exits 1 with 0 lines, `/usr/sbin/lsof -nP -Fpc . .git/HEAD` exits 1 with 279 lines and empty stderr, and `/usr/sbin/lsof -nP -Fpc +D "$PWD"` exits 1 with 283 lines and empty stderr.
@@ -149,7 +151,7 @@ Work:
    - Update `ValidateCaptureAcceptance(root string, capture *SuspendCapture) (AcceptedSuspend, error)` (`:150-152`) to call `ValidateAcceptedScope` and then verify policy agreement: compute `acceptedSkip := accepted.Scope() != nil && accepted.Scope().SkipCheckoutHolders`, and if `capture.SkipCheckoutHolders != acceptedSkip`, return `errors.New("suspend scope does not match acceptance")`. This guarantees that a checkpoint-only launch with `SkipCheckoutHolders: true` cannot validate against either a legacy string acceptance or a strict scoped acceptance, and vice versa.
 2. `go/internal/core/relay.go` and `go/internal/core/state_source_cut_machine.go`:
    - In `go/internal/core/relay.go:361-363`, add `RelaySkipCheckoutHoldersProtocol uint32 = 121` and set `RelayProtocolVersion uint32 = RelaySkipCheckoutHoldersProtocol`. Leave `RelayRequestRequestQuiesce` and `RelayRequestMinimumProtocol` (`go/internal/core/relay_protocol.go`) untouched because quota Move never skips outside holders.
-   - In `go/internal/core/state_source_cut_machine.go:132-141`, change `SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, skipCheckoutHolders bool) (uint32, bool)`: return `(RelaySkipCheckoutHoldersProtocol, true)` when `skipCheckoutHolders` is true; otherwise preserve `quotaMove` (`107`) and `mirrorSuspend` (`106`).
+   - In `go/internal/core/state_source_cut_machine.go:132-141`, change `SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, idleOnly, skipCheckoutHolders bool) (uint32, bool)`: return `(RelaySkipCheckoutHoldersProtocol, true)` when `skipCheckoutHolders` is true; otherwise preserve `quotaMove` (`107`) and `mirrorSuspend` (`106`).
 3. Worker validation and gating:
    - `go/internal/worker/worker_stop_suspension_common.go`:
      - In `pollRequest` (`:32`), ignore the returned `AcceptedSuspend` (only error matters for polling).
@@ -305,7 +307,7 @@ In `go/internal/core/worker_suspend.go`:
 
 In `go/internal/core/state_source_cut_machine.go`:
 
-    func SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, skipCheckoutHolders bool) (uint32, bool)
+    func SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend, idleOnly, skipCheckoutHolders bool) (uint32, bool)
 
 In `go/internal/worker/worker_stop_suspension_darwin_lsof.go` (`//go:build linux || darwin`):
 

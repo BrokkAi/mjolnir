@@ -563,7 +563,7 @@ func TestWindowsSuspendBorrowedJobsNative(t *testing.T) {
 			t.Fatal(err)
 		}
 		wrong := core.SuspendCapture{Operation: "borrow-op", Checkout: root, ChildSessions: []string{joblessID}}
-		if err := terminateSessionProcesses(root, "owner", &wrong, true); err == nil {
+		if err := terminateSessionProcesses(root, "owner", &wrong, drainLiveCheckout); err == nil {
 			t.Fatal("accepted a live borrower without its named job")
 		}
 		if err := os.WriteFile(filepath.Join(base, joblessID, "stop"), nil, 0600); err != nil {

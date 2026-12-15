@@ -25,7 +25,7 @@ func TestSessionTerminalIsPowerShellInTheSessionDirectoryOnAConPTY(t *testing.T)
 	if err := os.WriteFile(filepath.Join(directory, "marker.txt"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	terminals := NewSessionTerminals(directory, func() (func(), error) { return func() {}, nil })
+	terminals := NewSessionTerminals(directory, func(core.RelaySessionTerminalOperation) (func(), error) { return func() {}, nil })
 	defer terminals.Close()
 	serve := func(request core.RelayRequestSessionTerminal) core.RelayResponsePayloadSessionTerminal {
 		t.Helper()
