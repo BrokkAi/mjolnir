@@ -56,17 +56,17 @@ func sessionHostOS(host sessionHost, sshOS SshHostOs) SshHostOs {
 	panic("unclassified session host")
 }
 
-// localBareProjectPathIsSafe is whether path can be a local bare session's
-// project directory: a path on this machine, absolute as this machine spells
-// it (a drive or UNC path on Windows), without `..`.
-func localBareProjectPathIsSafe(path string) bool {
+// localHostPathIsSafe is whether path can name a project or managed checkout
+// on this machine: a path absolute as this machine spells it (a drive or UNC
+// path on Windows), without `..`.
+func localHostPathIsSafe(path string) bool {
 	return filepath.IsAbs(path) && !statePathHasParentDir(path)
 }
 
 // ValidateLocalBareProjectPath is ValidateBareProjectPath for a local bare
 // session, whose project is on this machine.
 func ValidateLocalBareProjectPath(path string) error {
-	if !localBareProjectPathIsSafe(path) {
+	if !localHostPathIsSafe(path) {
 		return errors.New("bare project directory must be an absolute safe path")
 	}
 	return nil
