@@ -47,6 +47,21 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
+	if selection.Subagents.UsesMjolnir() && selection.Subagents.Straightforward == nil &&
+		selection.Subagents.Subtle == nil && (selection.OracleChoice != nil || selection.Subagents.Orchestrators) {
+		base := source.Subagents
+		if previous != nil && !core.MoveNeedsFreshCapture(previous, source) &&
+			(previous.HoldsRetryState() || previous.OffersRetry()) && previous.Selection.Subagents != nil {
+			base = previous.Selection.Subagents
+		}
+		if base.UsesMjolnir() {
+			policy := *prepareClonePolicy(base)
+			policy.Straightforward = prepareCloneChoice(base.Straightforward)
+			policy.Subtle = prepareCloneChoice(base.Subtle)
+			policy.Orchestrators = policy.Orchestrators || selection.Subagents.Orchestrators
+			selection.Subagents = &policy
+		}
+	}
 	// The sealed selection owns retry defaults. Reconstructing them from
 	// the source can change the destination or lose an explicit policy.
 	if previous != nil && previous.HoldsRetryState() {

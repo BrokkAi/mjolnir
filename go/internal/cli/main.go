@@ -1597,25 +1597,6 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		selection.Consent.AbortOperations = core.OperationConsent{Kind: core.ConsentAny}
 	}
 	preparation, err := func() (core.MovePreparation, error) {
-		// Preserve worker choices when only the oracle or orchestrators change.
-		if (args.orchestrators || oracleChoice != nil) && args.subagents == nil && args.subagentStraightforward == nil && args.subagentSubtle == nil {
-			api, err := daemon.HTTP(ctx)
-			if err != nil {
-				return core.MovePreparation{}, err
-			}
-			record, err := api.SessionRecord(ctx, args.session)
-			if err != nil {
-				return core.MovePreparation{}, err
-			}
-			if record != nil && record.Subagents != nil && record.Subagents.Mode == core.SubagentPolicyMjolnir {
-				selection.Subagents = &core.SubagentPolicy{
-					Mode:            core.SubagentPolicyMjolnir,
-					Straightforward: record.Subagents.Straightforward,
-					Subtle:          record.Subagents.Subtle,
-					Orchestrators:   args.orchestrators || record.Subagents.Orchestrators,
-				}
-			}
-		}
 		api, err := daemon.HTTP(ctx)
 		if err != nil {
 			return core.MovePreparation{}, err

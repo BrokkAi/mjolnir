@@ -308,6 +308,47 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	if !preparation.InPlace {
 		t.Fatal("the preparation is not in place")
 	}
+	savedPolicy := &core.SubagentPolicy{
+		Mode:            core.SubagentPolicyMjolnir,
+		Straightforward: &core.SubagentChoice{Model: "destination-model"},
+		Subtle:          &core.SubagentChoice{Model: "destination-model"},
+	}
+	controller.State.Sessions.GetMut(selection.SessionID).Subagents = savedPolicy
+	controller.Config.Subagents.Straightforward = []core.SubagentChoice{{Model: "destination-model"}}
+	for _, orchestrators := range []bool{false, true} {
+		requestedPolicy := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
+		requested := selection
+		requested.Subagents = requestedPolicy
+		if !orchestrators {
+			requested.OracleChoice = &core.SubagentChoice{Model: "advisor"}
+		}
+		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, requested, executor, nil)
+		requireNoError(t, err)
+		expected := *savedPolicy
+		expected.Orchestrators = orchestrators
+		if !reflect.DeepEqual(prepared.Selection.Subagents, &expected) || requestedPolicy.Straightforward != nil || requestedPolicy.Subtle != nil || !reflect.DeepEqual(controller.State.Sessions.Index(selection.SessionID).Subagents, savedPolicy) {
+			t.Fatalf("inherited policy=%+v request=%+v source=%+v", prepared.Selection.Subagents, requestedPolicy, controller.State.Sessions.Index(selection.SessionID).Subagents)
+		}
+		if !orchestrators {
+			changed := *savedPolicy
+			changed.Orchestrators = true
+			controller.State.Sessions.GetMut(selection.SessionID).Subagents = &changed
+			rechecked, err := controller.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil)
+			requireNoError(t, err)
+			if rechecked.Fingerprint == prepared.Fingerprint {
+				t.Fatal("source policy change did not invalidate the prepared Move")
+			}
+			controller.State.Sessions.GetMut(selection.SessionID).Subagents = savedPolicy
+		}
+	}
+	plain := selection
+	plain.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	plainPrepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, plain, executor, nil)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(plainPrepared.Selection.Subagents, plain.Subagents) {
+		t.Fatalf("plain Mjolnir request inherited choices: %+v", plainPrepared.Selection.Subagents)
+	}
+	controller.State.Sessions.GetMut(selection.SessionID).Subagents = nil
 	none := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 	choice := core.SubagentChoice{Model: "advisor"}
 	// A stored dormant choice is not an explicit override in this Move.
@@ -499,6 +540,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	config := core.DefaultConfig()
 	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindClaude, sourceHome)
 	config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindClaude, destHome)
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: "source-model"}}
 	// An SSH bare target, not the local one: the Move is the subject, and a
 	// Windows controller refuses a Move to or from its own machine (#1795).
 	config.Targets["ssh-bare"] = lifecycleDSSHBareTemplate("builder", "agent")
@@ -506,6 +548,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	session.HarnessKind = core.HarnessKindClaude
 	session.State = core.SessionStateStopped
 	session.LastProfile = "source"
+	session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Straightforward: &core.SubagentChoice{Model: "source-model"}}
 	session.TargetTemplateID = "ssh-bare"
 	session.Target = nil
 	checkout := "/srv/project"
@@ -518,8 +561,8 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 
 	failed := SourceRecoveryOperation(&session)
 	failed.Selection.TargetTemplateID = &session.TargetTemplateID
-	// A retry keeps the saved oracle choice even when delegation is off.
-	failed.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	// A retry keeps the accepted empty worker choices, not the source's pins.
+	failed.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 	failed.Selection.OracleChoice = &core.SubagentChoice{Model: "advisor"}
 	failed.Phase = core.MovePhaseFailed
 	failed.Queue = core.ResumeQueueDispositionStart
@@ -566,6 +609,9 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	requireNoError(t, err)
 	if preparation.Selection.OracleChoice == nil || preparation.Selection.OracleChoice.Model != "advisor" {
 		t.Fatalf("retry lost oracle choice: %+v", preparation.Selection.OracleChoice)
+	}
+	if preparation.Selection.Subagents.Straightforward != nil {
+		t.Fatalf("retry inherited source workers: %+v", preparation.Selection.Subagents)
 	}
 	if len(preparation.QueuedCommands) != 0 {
 		t.Fatalf("queued commands = %d, want none", len(preparation.QueuedCommands))
