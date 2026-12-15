@@ -248,16 +248,15 @@ func attachFailure(err error, envelope *core.RelayRequestEnvelope, desynchronize
 // turn stalls with it. So attach reads the raw outbox rows on the writer and
 // decodes them on a blocking goroutine with the writer released.
 //
-// mutationGuard is the connection's admission of a mutating request: this
-// call owns it and releases it when the writer has run the request.
-func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, harnessPreparation core.HarnessPreparation, emptyDrain bool, mutationGuard *requestMutationGuard) (core.RelayResponseEnvelope, error) {
+// The connection holds mutation admission through this call. RelayWriteValue
+// waits for the writer, so neither path needs a second guard.
+func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, harnessPreparation core.HarnessPreparation, emptyDrain bool) (core.RelayResponseEnvelope, error) {
 	started := time.Now()
 	method := core.RelayRequestMethodName(envelope.Request)
 	if emptyDrain {
 		// Read the published gate: a relay write can be stalled for the whole
 		// sync, and an empty hook drain must still answer without the writer.
 		if relay.publishedDrainGate().quiesced {
-			releaseRequestMutation(mutationGuard)
 			return core.RelayResponseEnvelope{
 				RequestID:       envelope.RequestID,
 				ProtocolVersion: envelope.ProtocolVersion,
@@ -291,7 +290,6 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 	attachEnvelope := envelope
 	lockStarted := time.Now()
 	taken := RelayWriteValue(relay, func(guard *DurableRelay) admitted {
-		defer releaseRequestMutation(mutationGuard)
 		waitedUs := uint64(time.Since(lockStarted).Microseconds())
 		before := guard.timing
 		raw, err := guard.takeRawAttach(&envelope, harnessPreparation)
