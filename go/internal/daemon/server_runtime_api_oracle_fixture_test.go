@@ -154,3 +154,5 @@ func (e *oracleTestExports) PublishedQuotaProjections() []core.ProfileQuotaProje
 func (e *oracleTestExports) oracleQuotaBlocked(id, profile string) bool {
 	return e.quotaHints.oracleQuotaBlocked(id, profile)
 }
+
+func (e *oracleTestExports) forgetOracleQuota(id string) { e.quotaHints.forgetOracleQuota(id) }

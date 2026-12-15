@@ -1158,6 +1158,12 @@ func (r *RuntimeState) oracleQuotaBlocked(id, profile string) bool {
 	return ok
 }
 
+func (r *RuntimeState) forgetOracleQuota(id string) {
+	r.oracleQuotaMu.Lock()
+	defer r.oracleQuotaMu.Unlock()
+	delete(r.oracleQuota, id)
+}
+
 func (r *RuntimeState) rememberOracleQuota(id string, hint oracleQuotaHint) {
 	r.oracleQuotaMu.Lock()
 	defer r.oracleQuotaMu.Unlock()

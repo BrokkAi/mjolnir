@@ -112,11 +112,19 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 			if !exists || !a.exports.oracleQuotaBlocked(oracle, oracleSession.LastProfile) {
 				return a.askLiveOracle(ctx, oracle, question, request)
 			}
+			mailbox, _, accepted, err := parentInputAcceptance(ctx, oracle, request.RequestID)
+			if err != nil {
+				return nil, err
+			}
+			if mailbox || accepted {
+				return a.askLiveOracle(ctx, oracle, question, request)
+			}
 			excludedProfile = oracleSession.LastProfile
 		}
 		selection, err := server.ResolveOracleSelection(ctx, a.asSubagentBackend(), primary.LastProfile, choices, excludedProfile)
 		if err != nil {
 			if found {
+				a.exports.forgetOracleQuota(oracle)
 				return a.askLiveOracle(ctx, oracle, question, request)
 			}
 			return nil, errors.New(apiFailureText(err))

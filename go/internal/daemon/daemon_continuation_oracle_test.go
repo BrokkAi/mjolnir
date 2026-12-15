@@ -83,11 +83,18 @@ func continuationOracleView(t *testing.T, options continuationOraclePlanOptions)
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Registration prefixes this raw key in the database index.
 			relation.RequestKey = round.Members[0].DispatchKey
 		}
 		relation.ProfileID = session.LastProfile
 		if err := store.RegisterSubagentWithStartup(&session, &relation, nil, nil, nil, false); err != nil {
 			t.Fatal(err)
+		}
+		if options.pooled {
+			children, err := store.OraclePoolChildren(parent.ID)
+			if err != nil || len(children) != 1 || children[0].Relation.ChildSessionID != session.ID {
+				t.Fatalf("pooled fixture children = %#v, %v", children, err)
+			}
 		}
 	}
 	if options.priorFailedMove {

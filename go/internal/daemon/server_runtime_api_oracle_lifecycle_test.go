@@ -871,6 +871,15 @@ func TestQuotaBlockedOracleReplacementAndExpiry(t *testing.T) {
 	}
 
 	exports.quotaHints.rememberOracleQuota("oracle-1", oracleQuotaHint{profile: "codex-high"})
+	if result := call("expired"); result.IsError {
+		t.Fatal(result.Message)
+	}
+	if len(exports.captured()) != 1 {
+		t.Fatal("accepted request was sent to a replacement")
+	}
+	if !exports.quotaHints.oracleQuotaBlocked("oracle-1", "codex-high") {
+		t.Fatal("accepted replay cleared quota hint")
+	}
 	exports.mu.Lock()
 	moved := exports.records["oracle-1"]
 	moved.LastProfile = "parent"
@@ -916,6 +925,13 @@ func TestQuotaBlockedOracleReplacementAndExpiry(t *testing.T) {
 	}
 	backend.quotaReports.Unlock()
 	refillParent(backend)
+	if result := call("after-fallback"); result.IsError {
+		t.Fatal(result.Message)
+	}
+	if len(exports.captured()) != 1 {
+		t.Fatal("fallback did not clear quota hint")
+	}
+	exports.quotaHints.rememberOracleQuota("oracle-1", oracleQuotaHint{profile: "codex-high"})
 	result := call("replacement")
 	if result.IsError || !strings.Contains(result.Message, `"context_lost": true`) {
 		t.Fatalf("replacement: %#v", result)
