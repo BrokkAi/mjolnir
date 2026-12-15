@@ -1,0 +1,74 @@
+# Use the AWS SDK for Mjolnir's AWS operations
+
+This living document follows .agents/PLANS.md.
+
+## Purpose / Big Picture
+
+A controller with AWS credentials and OpenSSH should be able to run mj ec2, replace an interrupted Spot host, and save and restore keep files without an installed aws executable. Amazon Bedrock sessions must still get only their selected identity. Mjolnir should delegate signing, endpoint resolution and service protocols to the AWS SDK for Go v2.
+
+## Progress
+
+- [x] (2026-12-15 03:59Z) Inventoried API calls and protocol fixtures and added the SDK modules to go/go.mod.
+- [x] (2026-12-15 04:08Z) Replace host identity lookup, STS role assumption and doctor checks.
+- [x] (2026-12-15 04:10Z) Migrate EC2 operations, recovery, grants, both S3 clients and metadata.
+- [x] (2026-12-15 04:10Z) Exercise SDK calls against isolated services and update documentation.
+- [ ] Finish integrated race, build, and lint checks.
+- [ ] Review and publish.
+
+## Surprises & Discoveries
+
+The controller selects a different environment per Bedrock profile. Changing global environment variables during a request would let concurrent requests see each other's settings. The Nitro host cache is a second S3 signer with a separate identity requirement.
+
+The S3 v1.119.0 decoder lost the first version and delete marker when a listing interleaved version and marker elements. TestKeepS3SDKDeletesVersionsAndMarkers observed just three of five entries. The identical test and the full controller S3 selection passed with v1.114.3.
+
+## Decision Log
+
+On 2026-12-15 Codex chose to use the SDK in a private invocation of mj for the profile-specific Bedrock environment. The existing subprocess boundary isolates that environment. Ordinary cloud operations use the SDK directly. The host cache must use the host instance role alone. Keep the Spot warning probe on the remote host via SSH because controller-local metadata describes a different machine. User scripts and examples of operator commands are outside this product change.
+
+On 2026-12-15 Codex pinned service/s3 at v1.114.3. This keeps deletion complete without maintaining an XML parser. The regression test guards future updates. SDK requests in cleanup also share executor cancellation through core.CommandExecutorContext, adapting the existing worker download mechanism.
+
+## Outcomes & Retrospective
+
+The CLI, daemon, targets, setup, worker staging, credential sync, controller and Nitro cache fixtures exercised the SDK without live AWS calls. Both binaries include SDK code because the Linux worker runs the Nitro proxy. Matched stripped builds at a7782e4 on linux/amd64 measured 90,477,536 bytes for mj and 38,076,679 for mj-worker.
+
+## Context and Orientation
+
+The Go program lives under go/. The controller in mj provisions hosts, the remote mj-worker runs sessions, and the relay connects them. A presigned URL authorizes a single file transfer without sending the signing credentials to a worker. STS is the AWS identity service. EC2 manages instances, IAM manages roles, and SSM provides image parameters. A lost reply after a successful allocation is indistinguishable from a failed call, so the saved operation identifiers, tags and pending markers remain authoritative.
+
+## Plan of Work
+
+First replace aws configure and sts calls in go/internal/targets/aws_credentials.go and aws_assume_role.go with SDK config and STS, including the probe in go/internal/setup/doctor_harness.go. Check isolated profiles and role denial in the targets and setup tests.
+
+Next replace the command builder in go/internal/controller/ec2_aws.go with typed clients. Migrate ec2_create.go, ec2_address.go, ec2_destroy.go, ec2_spot_confirm.go and their daemon and CLI callers together. Preserve client tokens, exactly one allocation attempt, paged results and waiter cancellation. Convert the grant, move and recovery paths under go/internal/controller and termination in go/internal/targets/targets_cleanup.go. Exercise actual SDK requests via HTTP fixtures instead of an aws executable.
+
+Replace go/internal/core/s3_sigv4.go with SDK requests in go/internal/controller alongside ec2_keep_s3.go. Preserve the existing URL-only relay, manifest, expected account checks and version cleanup. Replace the host cache signer in go/internal/microvm/mbx_proxy_s3.go and metadata lookup in mbx_cache_imds.go with SDK S3 and EC2 instance metadata clients. Verify against local fake services without AWS access or billable work. Refresh docs and catalogs.
+
+## Concrete Steps
+
+From the repository root run the following after integration.
+
+    go -C go mod tidy
+    go/scripts/go-dev test ./internal/{targets,setup,controller,cli,daemon,microvm} -run 'AWS|Aws|Ec2|EC2|KeepS3|Mbx|MBX|Imds|IMDS|Bedrock|Migrate'
+    go -C go/scripts/l10ncheck run . ../..
+    (cd go && golangci-lint run ./...)
+    go/scripts/build.sh
+
+## Validation and Acceptance
+
+Expect each package to print ok and lint to find zero issues. Check that CLI fixtures launch and destroy simulated instances, an ambiguous address allocation does not start a second allocation, Spot recovery checks identity, denied roles stay denied, and multipart uploads can be restored using the same worker protocol. Compare stripped sizes with go build -trimpath -ldflags='-s -w' in go/ against ./cmd/mj and ./cmd/mj-worker using separate -o paths under bin/.
+
+## Idempotence and Recovery
+
+These checks use temporary records and fake endpoints. Repeat failed checks after correcting fixtures or code. No store, relay, or AWS resource migration is required. Never replay an uncertain allocation as a test against live resources.
+
+## Artifacts and Notes
+
+The current operation records and keep manifests must remain readable. Preserve the SSH and worker interfaces.
+
+## Interfaces and Dependencies
+
+Use targets.LoadAWSConfig(ctx context.Context, profile *string, region string) (aws.Config, error) for ordinary SDK configuration. Use github.com/aws/aws-sdk-go-v2 service clients for EC2, S3, IAM, SSM and STS and github.com/aws/smithy-go structured errors to identify operation and service failure. Keep per-service retries appropriate to each operation.
+
+Initial plan written 2026-12-15 for the product-wide migration.
+
+Updated 2026-12-15 after the integration tests to record the S3 pin, cancellation boundary and matched build baseline.

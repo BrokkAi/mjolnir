@@ -226,7 +226,7 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 		}
 		return strings.TrimSuffix(encoded.String(), "\n")
 	}()
-	denied := targets.TestFixturesAccessDenied
+	denied := "AWS refused request: AccessDenied"
 
 	var checks []DoctorCheck
 	// No role: sessions on the container target get the host's credentials.
@@ -239,16 +239,21 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 	ok := newFakeExecutor(respond(output(granted)))
 	checks = append(checks, awsScopeCheck("bedrock", profile(newRole()), containers, ok)...)
 	probe := ok.seen()
-	var name string
-	for index := 0; index+1 < len(probe[0].Args); index++ {
-		if probe[0].Args[index] == "--role-session-name" {
-			name = probe[0].Args[index+1]
-			break
-		}
+	if len(probe) != 1 || !slices.Equal(probe[0].Args, []string{targets.AWSHelperArg}) || !probe[0].SensitiveOutput {
+		t.Fatalf("unexpected helper command: %+v", probe)
 	}
-	if name == "" {
-		t.Fatalf("no --role-session-name in %q", probe[0].Args)
+	var request struct {
+		SessionName string              `json:"session_name"`
+		Profile     string              `json:"profile"`
+		Role        *core.AwsRoleConfig `json:"role"`
 	}
+	if err := json.Unmarshal(ok.inputs[0], &request); err != nil {
+		t.Fatal(err)
+	}
+	if request.Profile != "work" || request.Role == nil || request.Role.RoleARN != newRole().RoleARN {
+		t.Fatalf("request: %+v", request)
+	}
+	name := request.SessionName
 	id, hasPrefix := strings.CutPrefix(name, "mj-")
 	if !hasPrefix || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
 		t.Fatal(name)

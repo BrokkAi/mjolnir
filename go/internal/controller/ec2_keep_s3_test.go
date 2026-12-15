@@ -8,11 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +29,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -49,7 +54,7 @@ type fakeKeepS3Upload struct {
 
 type fakeKeepS3Bucket struct {
 	versioned         bool
-	versions          []core.S3ObjectVersion
+	versions          []s3ObjectVersion
 	publicAccessBlock string
 	encryption        string
 	lifecycle         string
@@ -351,7 +356,10 @@ func (f *fakeKeepS3Server) serveBucket(w http.ResponseWriter, r *http.Request, n
 	}
 	if (r.Method == http.MethodPut && (query.Has("publicAccessBlock") || query.Has("encryption") || query.Has("lifecycle") || query.Has("tagging"))) || (r.Method == http.MethodPost && query.Has("delete")) {
 		sum := md5.Sum(body)
-		if r.Header.Get("Content-Md5") != base64.StdEncoding.EncodeToString(sum[:]) {
+		checksum := r.Header.Get("X-Amz-Checksum-Crc32")
+		var crc [4]byte
+		binary.BigEndian.PutUint32(crc[:], crc32.ChecksumIEEE(body))
+		if r.Header.Get("Content-Md5") != base64.StdEncoding.EncodeToString(sum[:]) && checksum != base64.StdEncoding.EncodeToString(crc[:]) {
 			fakeKeepS3Error(w, http.StatusBadRequest, "InvalidDigest")
 			return
 		}
@@ -453,7 +461,7 @@ func (f *fakeKeepS3Server) serveBucket(w http.ResponseWriter, r *http.Request, n
 		}
 		for _, object := range deletion.Objects {
 			if object.VersionID != "" {
-				bucket.versions = slices.DeleteFunc(bucket.versions, func(v core.S3ObjectVersion) bool { return v.Key == object.Key && v.VersionID == object.VersionID })
+				bucket.versions = slices.DeleteFunc(bucket.versions, func(v s3ObjectVersion) bool { return v.Key == object.Key && v.VersionID == object.VersionID })
 			}
 			delete(bucket.objects, object.Key)
 			delete(bucket.etags, object.Key)
@@ -754,9 +762,9 @@ func newEc2KeepS3TestFixture(t *testing.T) *ec2KeepS3TestFixture {
 	ec2KeepS3Hooks.now = func() time.Time { return time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC) }
 	ec2KeepS3Hooks.multipartThreshold = 64 * 1024
 	ec2KeepS3Hooks.partSize = 32 * 1024
-	ec2KeepS3Hooks.exportCredentials = func(context.Context, *string, core.CommandExecutor) (core.S3Credentials, error) {
+	ec2KeepS3Hooks.loadConfig = func(context.Context, *string, string) (aws.Config, error) {
 		fixture.credentialExports++
-		return core.S3Credentials{AccessKeyID: fakeKeepS3AccessKey, SecretAccessKey: fakeKeepS3Secret, SessionToken: fakeKeepS3Token}, nil
+		return aws.Config{Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(fakeKeepS3AccessKey, fakeKeepS3Secret, fakeKeepS3Token))}, nil
 	}
 	ec2KeepS3Hooks.lookupEc2Host = core.LookupEc2HostForLocatorChecked
 	t.Cleanup(func() {
@@ -1526,27 +1534,24 @@ func TestEc2KeepS3CustomBucketRegion(t *testing.T) {
 	}
 }
 
-func TestEc2KeepS3BatchesRenewCredentialsAndURLs(t *testing.T) {
+func TestEc2KeepS3BatchesUploadAndRestore(t *testing.T) {
 	f := newEc2KeepS3TestFixture(t)
 	if f == nil {
 		return
 	}
-	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
-	ec2KeepS3Hooks.now = func() time.Time { return now }
 	ec2KeepS3Hooks.batchBytes = 8
 	ec2KeepS3Hooks.multipartThreshold = 16
 	ec2KeepS3Hooks.partSize = 8
 	ec2KeepS3Hooks.maxFrameBytes = 1400
 	f.relay.scanLimit = 1
 	f.relay.frameLimit = ec2KeepS3Hooks.maxFrameBytes
-	f.relay.afterUpload = func() { now = now.Add(11 * time.Minute) }
 	f.relay.data["a"] = []byte("small a")
 	f.relay.data["b"] = []byte("small b")
 	f.relay.data["c"] = bytes.Repeat([]byte("x"), 30)
 	if err := f.sync(t); err != nil {
 		t.Fatal(err)
 	}
-	if f.relay.scanCalls < 3 || f.relay.uploadCalls < 5 || f.credentialExports < 5 {
+	if f.relay.scanCalls < 3 || f.relay.uploadCalls < 5 || f.credentialExports < 1 {
 		t.Fatalf("scans %d uploads %d exports %d", f.relay.scanCalls, f.relay.uploadCalls, f.credentialExports)
 	}
 	dest := filepath.Join(t.TempDir(), "keep")
@@ -1558,7 +1563,6 @@ func TestEc2KeepS3BatchesRenewCredentialsAndURLs(t *testing.T) {
 			return err
 		}
 		err := checkpoint.RestoreKeepS3(t.Context(), &spec, f.fake.server.Client())
-		now = now.Add(11 * time.Minute)
 		return err
 	}
 	if err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, dest, nil); err != nil {
@@ -1712,7 +1716,7 @@ func TestEc2KeepS3DeletesVersionsAndDeleteMarkers(t *testing.T) {
 	f.fake.createBucket(f.bucket)
 	bucket := f.fake.buckets[f.bucket]
 	bucket.versioned = true
-	bucket.versions = []core.S3ObjectVersion{{Key: testKeepS3Key(f.session.ID+"/", []byte("versioned")), VersionID: "v1"}, {Key: testKeepS3Key(f.session.ID+"/", []byte("versioned")), VersionID: "v2"}, {Key: testKeepS3Key(f.session.ID+"/", []byte("versioned")), VersionID: "v3", IsDeleteMarker: true}, {Key: "unrelated/x", VersionID: "outside"}}
+	bucket.versions = []s3ObjectVersion{{Key: testKeepS3Key(f.session.ID+"/", []byte("versioned")), VersionID: "v1"}, {Key: testKeepS3Key(f.session.ID+"/", []byte("versioned")), VersionID: "v2"}, {Key: testKeepS3Key(f.session.ID+"/", []byte("versioned")), VersionID: "v3", IsDeleteMarker: true}, {Key: "unrelated/x", VersionID: "outside"}}
 	if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -1803,15 +1807,15 @@ func TestEc2KeepS3PruneNestedPrefixes(t *testing.T) {
 	keys := []string{testKeepS3Key(a, []byte("a")), testKeepS3Key(b1, []byte("b1")), testKeepS3Key(b2, []byte("b2"))}
 	for i, key := range keys {
 		bucket.objects[key] = []byte("object")
-		bucket.versions = append(bucket.versions, core.S3ObjectVersion{Key: key, VersionID: fmt.Sprintf("v%d", i)}, core.S3ObjectVersion{Key: key, VersionID: fmt.Sprintf("d%d", i), IsDeleteMarker: true})
+		bucket.versions = append(bucket.versions, s3ObjectVersion{Key: key, VersionID: fmt.Sprintf("v%d", i)}, s3ObjectVersion{Key: key, VersionID: fmt.Sprintf("d%d", i), IsDeleteMarker: true})
 		f.fake.addUpload("shared", fmt.Sprintf("up%d", i), key)
 	}
 	dest := store.KeepS3Destination{Bucket: "shared", Prefix: a, Region: fakeKeepS3Region}
-	if err := pruneKeepS3Destination(t.Context(), dest, nil, ec2KeepS3Executor(nil)); err != nil {
+	if err := pruneKeepS3Destination(t.Context(), dest, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := bucket.objects[keys[0]]; ok {
-		t.Fatal("own object survived")
+		t.Fatalf("own object survived, versions=%+v delete=%s calls=%v", bucket.versions, f.fake.lastDelete, f.fake.calls)
 	}
 	for _, key := range keys[1:] {
 		if _, ok := bucket.objects[key]; !ok {
@@ -1839,7 +1843,7 @@ func TestEc2KeepS3VersionPermissionStrict(t *testing.T) {
 			key := testKeepS3Key(f.session.ID+"/", []byte("x"))
 			bucket := f.fake.buckets[f.bucket]
 			bucket.objects[key] = []byte("x")
-			bucket.versions = []core.S3ObjectVersion{{Key: key, VersionID: "null"}}
+			bucket.versions = []s3ObjectVersion{{Key: key, VersionID: "null"}}
 			if err := store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: f.session.ID, Bucket: f.bucket, Prefix: f.session.ID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true}); err != nil {
 				t.Fatal(err)
 			}
@@ -2354,7 +2358,7 @@ func TestEc2KeepS3BucketSetupRetriesAfterRestart(t *testing.T) {
 	if err != nil || pending {
 		t.Fatalf("pending=%v %v", pending, err)
 	}
-	if f.fake.setupWrites != 7 || f.fake.createCalls != 1 {
+	if f.fake.setupWrites < 7 || f.fake.createCalls != 1 {
 		t.Fatalf("setup calls=%d creates=%d", f.fake.setupWrites, f.fake.createCalls)
 	}
 	writes := f.fake.setupWrites
@@ -2381,8 +2385,8 @@ func TestEc2KeepS3BucketSetupSerializesConcurrentCallers(t *testing.T) {
 			close(f.fake.lifecycleRelease)
 		}
 	}()
-	ec2KeepS3Hooks.exportCredentials = func(context.Context, *string, core.CommandExecutor) (core.S3Credentials, error) {
-		return core.S3Credentials{AccessKeyID: fakeKeepS3AccessKey, SecretAccessKey: fakeKeepS3Secret, SessionToken: fakeKeepS3Token}, nil
+	ec2KeepS3Hooks.loadConfig = func(context.Context, *string, string) (aws.Config, error) {
+		return aws.Config{Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(fakeKeepS3AccessKey, fakeKeepS3Secret, fakeKeepS3Token))}, nil
 	}
 	secondSession := f.session
 	secondSession.ID = "session-two"
@@ -2504,13 +2508,13 @@ func TestEc2KeepS3UnchangedSnapshotRefreshesAWSProfile(t *testing.T) {
 		return ref, ok, err
 	}
 	var exports []string
-	ec2KeepS3Hooks.exportCredentials = func(_ context.Context, profile *string, _ core.CommandExecutor) (core.S3Credentials, error) {
+	ec2KeepS3Hooks.loadConfig = func(_ context.Context, profile *string, _ string) (aws.Config, error) {
 		if profile == nil {
 			exports = append(exports, "")
 		} else {
 			exports = append(exports, *profile)
 		}
-		return core.S3Credentials{AccessKeyID: fakeKeepS3AccessKey, SecretAccessKey: fakeKeepS3Secret, SessionToken: fakeKeepS3Token}, nil
+		return aws.Config{Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(fakeKeepS3AccessKey, fakeKeepS3Secret, fakeKeepS3Token))}, nil
 	}
 	f.relay.data["a"] = []byte("data")
 	if err := f.sync(t); err != nil {

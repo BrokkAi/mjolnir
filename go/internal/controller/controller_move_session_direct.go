@@ -120,7 +120,7 @@ func transferMoveSnapshotToDestination(operation *core.MoveOperation, source *co
 
 	var directPeer *DirectPeerConfig
 	if !TargetsShareHost(source, destination) {
-		ec2Client := DefaultAwsCliEc2Client()
+		ec2Client := DefaultAwsEc2Client()
 		if peer, ok := tryBuildDirectPeerConfig(
 			operation.OperationID,
 			source,
@@ -181,7 +181,7 @@ func transferMoveSnapshotToDestination(operation *core.MoveOperation, source *co
 		// Rust: `daemon_instance_id().ok()`; without an instance id no grants
 		// are managed.
 		if instanceID, err := store.DaemonInstanceID(); err == nil {
-			client := DefaultAwsCliEc2Client()
+			client := DefaultAwsEc2Client()
 			manager := NewEc2GrantManager[Ec2GrantStore, Ec2SecurityGroupClient](
 				&SqliteEc2GrantStore{},
 				&client,

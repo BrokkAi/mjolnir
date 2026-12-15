@@ -1,5 +1,5 @@
 // Port of the `tests` module of mj-cli/src/ec2.rs. Each test that needs the
-// fake AWS CLI and host runs in a child process of the test binary (see
+// AWS HTTP fixture and fake host run in a child process of the test binary (see
 // ec2_fixture_host_test.go), as in Rust; the parent only checks that the
 // child passed.
 
@@ -190,7 +190,7 @@ func ec2TestPath(value any, keys ...string) any {
 	return value
 }
 
-// ec2TestInstanceState is the state name of the instance the fake AWS CLI
+// ec2TestInstanceState is the state name of the instance the AWS fixture
 // holds.
 func ec2TestInstanceState(t *testing.T, bin string) any {
 	t.Helper()
@@ -1153,13 +1153,20 @@ func TestUncertainLaunchAndErrorsAfterAcceptanceNeverLaunchAnotherCandidate(t *t
 		if !ec2FixtureExists(filepath.Join(directory, "id_ed25519")) {
 			t.Fatal("the recovery key is gone")
 		}
-		launches := len(ec2TestCallsOf(ec2FixtureCalls(t, bin), "run-instances"))
+		launches := ec2TestCallsOf(ec2FixtureCalls(t, bin), "run-instances")
+		var candidates []string
+		for _, launch := range launches {
+			token, _ := valueString(ec2TestPath(launch, "request", "ClientToken"))
+			if !slices.Contains(candidates, token) {
+				candidates = append(candidates, token)
+			}
+		}
 		want := 2
 		if uncertain {
 			want = 1
 		}
-		if launches != want {
-			t.Fatalf("uncertain %v: %d launches, want %d", uncertain, launches, want)
+		if len(candidates) != want {
+			t.Fatalf("uncertain %v: launch candidates %v, want %d", uncertain, candidates, want)
 		}
 		if uncertain {
 			ec2FixtureRemove(t, filepath.Join(bin, "lost-launch-response"))
@@ -1173,7 +1180,7 @@ func TestUncertainLaunchAndErrorsAfterAcceptanceNeverLaunchAnotherCandidate(t *t
 	}
 }
 
-func TestAwsCliContractPreservesConfigurationAndKeysUntilTerminationSucceeds(t *testing.T) {
+func TestAWSContractPreservesConfigurationAndKeysUntilTerminationSucceeds(t *testing.T) {
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -1270,7 +1277,7 @@ func TestAwsCliContractPreservesConfigurationAndKeysUntilTerminationSucceeds(t *
 	}
 	ec2FixtureRemove(t, filepath.Join(bin, "account"))
 	ec2FixtureWrite(t, filepath.Join(bin, "fail-terminate"), "")
-	if err := ec2TestMustFail(t, ec2TestDestroy(root, "builder", false)); !strings.Contains(err.Error(), "terminate-instances") {
+	if err := ec2TestMustFail(t, ec2TestDestroy(root, "builder", false)); !strings.Contains(err.Error(), "TerminateInstances") {
 		t.Fatalf("%v", err)
 	}
 	if !ec2TestLatest(t, root).DestroyRequested {
@@ -1310,7 +1317,7 @@ func TestAwsCliContractPreservesConfigurationAndKeysUntilTerminationSucceeds(t *
 	calls := ec2FixtureCalls(t, bin)
 	terminated := -1
 	for index := len(calls) - 1; index >= 0; index-- {
-		if valueIs(valueMember(calls[index], "operation"), "wait instance-terminated") {
+		if valueIs(valueMember(calls[index], "operation"), "describe-instances") && valueMember(valueMember(calls[index], "request"), "InstanceIds") != nil {
 			terminated = index
 			break
 		}
@@ -1395,12 +1402,14 @@ func TestNitroCreateUsesEnclaveAmiAndVerifiedBootstrapBeforeRegistration(t *test
 	policyText, _ := valueString(ec2TestPath(iamCalls[2], "request", "PolicyDocument"))
 	policy, err := jsonvalue.Parse([]byte(policyText))
 	check(t, err)
-	wantStatement := []any{
-		ec2Object("Effect", "Allow", "Action", "s3:GetObject", "Resource", "arn:aws:s3:::fixture-cache/nitro/mbx/*"),
-		ec2Object("Effect", "Allow", "Action", "s3:ListBucket", "Resource", "arn:aws:s3:::fixture-cache"),
+	statements, ok := valueArray(valueMember(policy, "Statement"))
+	if !ok || len(statements) != 2 {
+		t.Fatalf("policy statement %v", valueMember(policy, "Statement"))
 	}
-	if got := valueMember(policy, "Statement"); !jsonvalue.Equal(got, wantStatement) {
-		t.Fatalf("policy statement %v", got)
+	for i, expected := range [][2]string{{"s3:GetObject", "arn:aws:s3:::fixture-cache/nitro/mbx/*"}, {"s3:ListBucket", "arn:aws:s3:::fixture-cache"}} {
+		if !valueIs(valueMember(statements[i], "Effect"), "Allow") || !valueIs(valueMember(statements[i], "Action"), expected[0]) || !valueIs(valueMember(statements[i], "Resource"), expected[1]) {
+			t.Fatalf("policy statement %v", statements[i])
+		}
 	}
 	launches := ec2TestCallsOf(calls, "run-instances")
 	if len(launches) != 2 {
@@ -1559,10 +1568,12 @@ func TestBootstrapFailureWaitsForRunningAndDefersEipUntilCloudInitFinishes(t *te
 			operations = append(operations, operation)
 		}
 	}
-	if !slices.Contains(operations, "wait instance-running") {
+	if !slices.ContainsFunc(calls, func(call jsonvalue.Object) bool {
+		return valueIs(valueMember(call, "operation"), "describe-instances") && valueMember(valueMember(call, "request"), "InstanceIds") != nil
+	}) {
 		t.Fatal("the create did not wait for the running state")
 	}
-	for _, unwanted := range []string{"wait instance-status-ok", "allocate-address", "associate-address"} {
+	for _, unwanted := range []string{"describe-instance-status", "allocate-address", "associate-address"} {
 		if slices.Contains(operations, unwanted) {
 			t.Fatalf("the create called %s", unwanted)
 		}

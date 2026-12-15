@@ -9,10 +9,6 @@ package microvm
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +19,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 const (
@@ -37,17 +38,12 @@ const (
 	// microvmMbxS3Inactivity matches mbx's default connect and response
 	// inactivity deadlines.
 	microvmMbxS3Inactivity = 30 * time.Second
-	// microvmMbxMaxErrorBodyBytes matches the S3 diagnostic body limit in
-	// mbx-cache-core.
-	microvmMbxMaxErrorBodyBytes = 8 * 1024
-	microvmMbxEmptySHA256       = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 )
 
 type microvmMbxS3 struct {
-	base     *url.URL
+	bucket   string
 	prefix   string
-	region   string
-	client   *http.Client
+	client   *s3.Client
 	provider *microvmInstanceRoleCredentials
 	roleMu   sync.Mutex
 	role     microvmMbxRole
@@ -99,9 +95,7 @@ func microvmMbxS3Connect(remote MicrovmMbxRemote) (*microvmMbxS3, error) {
 	}
 	role, err := provider.fetch()
 	if err != nil {
-		var status *microvmIMDSStatusError
-		listing := strings.HasPrefix(err.Error(), microvmIMDSListRolesContext+": ")
-		if errors.Is(err, errMicrovmIMDSNoRole) || listing && errors.As(err, &status) && status.status == http.StatusNotFound {
+		if errors.Is(err, errMicrovmIMDSNoRole) {
 			return nil, nil
 		}
 		return nil, err
@@ -130,35 +124,15 @@ func microvmNewMbxS3(remote MicrovmMbxRemote, region string, provider *microvmIn
 	if !valid {
 		return nil, fmt.Errorf("invalid S3 region %s", microvmDebugString(region))
 	}
-	bucket := remote.Bucket
-	domain := "amazonaws.com"
-	if strings.HasPrefix(region, "cn-") {
-		domain = "amazonaws.com.cn"
-	}
-	var base *url.URL
-	var err error
-	switch {
-	case endpoint != nil:
+	if endpoint != nil {
 		credentialed := false
 		if user := endpoint.User; user != nil {
 			_, hasPassword := user.Password()
 			credentialed = user.Username() != "" || hasPassword
 		}
-		if (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Hostname() == "" || credentialed ||
-			endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
+		if (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Hostname() == "" || credentialed || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
 			return nil, errors.New("invalid S3 endpoint")
 		}
-		copied := *endpoint
-		copied.RawPath = ""
-		copied.Path = strings.TrimRight(endpoint.Path, "/") + "/" + bucket + "/"
-		base = &copied
-	case strings.Contains(bucket, "."):
-		base, err = url.Parse(fmt.Sprintf("https://s3.%s.%s/%s/", region, domain, bucket))
-	default:
-		base, err = url.Parse(fmt.Sprintf("https://%s.s3.%s.%s/", bucket, region, domain))
-	}
-	if err != nil {
-		return nil, err
 	}
 	dialer := &net.Dialer{Timeout: microvmMbxS3Inactivity}
 	client := &http.Client{
@@ -177,19 +151,25 @@ func microvmNewMbxS3(remote MicrovmMbxRemote, region string, provider *microvmIn
 			return http.ErrUseLastResponse
 		},
 	}
-	return &microvmMbxS3{
-		base: base,
-		// The literal prefix the IAM policy names; percent escapes are
-		// refused.
-		prefix:   remote.Prefix,
-		region:   region,
-		client:   client,
-		provider: provider,
-		role: microvmMbxRole{
-			refreshAfter: role.ExpiresAt.Add(-microvmMbxRenewalMargin),
-			temporary:    role,
-		},
-	}, nil
+	store := &microvmMbxS3{bucket: remote.Bucket, prefix: remote.Prefix, provider: provider, role: microvmMbxRole{refreshAfter: role.ExpiresAt.Add(-microvmMbxRenewalMargin), temporary: role}}
+	store.client = s3.New(s3.Options{Region: region, HTTPClient: client, Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		credentials, err := store.credentials()
+		if err != nil {
+			return aws.Credentials{}, err
+		}
+		token := ""
+		if credentials.SessionToken != nil {
+			token = *credentials.SessionToken
+		}
+		return aws.Credentials{AccessKeyID: credentials.AccessKeyID, SecretAccessKey: credentials.SecretAccessKey, SessionToken: token, Source: "EC2RoleProvider"}, nil
+	}), Retryer: aws.NopRetryer{}, UsePathStyle: endpoint != nil || strings.Contains(remote.Bucket, "."), BaseEndpoint: func() *string {
+		if endpoint == nil {
+			return nil
+		}
+		value := strings.TrimRight(endpoint.String(), "/")
+		return &value
+	}()})
+	return store, nil
 }
 
 // microvmInactivityConn fails a read that waits longer than idle for data,
@@ -244,34 +224,29 @@ func (s *microvmMbxS3) get(namespace string, route string) (*http.Response, erro
 	if s.prefix != "" {
 		key = s.prefix + "/" + namespace + route
 	}
-	target, err := url.Parse(s.base.String() + microvmMbxEncodeKey(key))
+	output, err := s.client.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
 	if err != nil {
-		return nil, fmt.Errorf("construct S3 object URL: %w", err)
-	}
-	credentials, err := s.credentials()
-	if err != nil {
-		return nil, err
-	}
-	response, err := s.client.Do(microvmMbxSignedGet(target, s.region, credentials, time.Now().UTC()))
-	if err != nil {
-		return nil, fmt.Errorf("read S3: %w", err)
-	}
-	if response.StatusCode == http.StatusOK {
-		return response, nil
-	}
-	var code *string
-	if body, err := microvmMbxReadBody(response, microvmMbxMaxErrorBodyBytes); err == nil {
-		var document struct {
-			Code *string `xml:"Code"`
+		var response *smithyhttp.ResponseError
+		if !errors.As(err, &response) {
+			return nil, fmt.Errorf("read S3: %w", err)
 		}
-		if xml.Unmarshal(body, &document) == nil {
-			code = document.Code
+		var api smithy.APIError
+		var code *string
+		if errors.As(err, &api) && api.ErrorCode() != "" && api.ErrorCode() != "UnknownError" && !(response.HTTPStatusCode() == http.StatusNotFound && api.ErrorCode() == "NotFound") {
+			value := api.ErrorCode()
+			code = &value
 		}
+		status := response.HTTPStatusCode()
+		if code != nil && *code == "NoSuchKey" || status == http.StatusNotFound && code == nil {
+			return nil, nil
+		}
+		return nil, &microvmMbxS3Error{status: status, code: code}
 	}
-	if code != nil && *code == "NoSuchKey" || response.StatusCode == http.StatusNotFound && code == nil {
-		return nil, nil
+	headers := make(http.Header)
+	if output.ETag != nil {
+		headers.Set("ETag", *output.ETag)
 	}
-	return nil, &microvmMbxS3Error{status: response.StatusCode, code: code}
+	return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: output.Body}, nil
 }
 
 // microvmMbxReadBody reads a response body of at most maxBytes, and closes
@@ -293,65 +268,4 @@ func microvmMbxReadBody(response *http.Response, maxBytes int) ([]byte, error) {
 			return nil, err
 		}
 	}
-}
-
-func microvmMbxEncodeKey(key string) string {
-	var encoded strings.Builder
-	encoded.Grow(len(key))
-	for i := 0; i < len(key); i++ {
-		b := key[i]
-		if microvmIsASCIIAlphanumeric(b) || strings.IndexByte("-._~/", b) >= 0 {
-			encoded.WriteByte(b)
-		} else {
-			fmt.Fprintf(&encoded, "%%%02X", b)
-		}
-	}
-	return encoded.String()
-}
-
-// microvmMbxSignedGet is a GET of target signed with AWS Signature
-// Version 4 for S3.
-func microvmMbxSignedGet(target *url.URL, region string, role microvmS3Credentials, now time.Time) *http.Request {
-	date := now.Format("20060102")
-	timestamp := now.Format("20060102T150405Z")
-	// The host as the request carries it: a default port is not written.
-	host := target.Host
-	if port := target.Port(); target.Scheme == "http" && port == "80" || target.Scheme == "https" && port == "443" {
-		host = strings.TrimSuffix(host, ":"+port)
-	}
-	headers := fmt.Sprintf("host:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n", host, microvmMbxEmptySHA256, timestamp)
-	names := "host;x-amz-content-sha256;x-amz-date"
-	if role.SessionToken != nil {
-		headers += fmt.Sprintf("x-amz-security-token:%s\n", *role.SessionToken)
-		names = "host;x-amz-content-sha256;x-amz-date;x-amz-security-token"
-	}
-	canonical := fmt.Sprintf("GET\n%s\n\n%s\n%s\n%s", target.EscapedPath(), headers, names, microvmMbxEmptySHA256)
-	scope := fmt.Sprintf("%s/%s/s3/aws4_request", date, region)
-	canonicalHash := sha256.Sum256([]byte(canonical))
-	toSign := fmt.Sprintf("AWS4-HMAC-SHA256\n%s\n%s\n%s", timestamp, scope, hex.EncodeToString(canonicalHash[:]))
-	key := microvmMbxHMAC([]byte("AWS4"+role.SecretAccessKey), date)
-	for _, input := range []string{region, "s3", "aws4_request", toSign} {
-		key = microvmMbxHMAC(key, input)
-	}
-	authorization := fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-		role.AccessKeyID, scope, names, hex.EncodeToString(key))
-	request, err := http.NewRequest(http.MethodGet, target.String(), nil)
-	if err != nil {
-		// target is a parsed absolute URL, which always forms a request.
-		panic(fmt.Sprintf("S3 request for %s: %v", target, err))
-	}
-	request.URL, request.Host = target, host
-	request.Header.Set("authorization", authorization)
-	request.Header.Set("x-amz-content-sha256", microvmMbxEmptySHA256)
-	request.Header.Set("x-amz-date", timestamp)
-	if role.SessionToken != nil {
-		request.Header.Set("x-amz-security-token", *role.SessionToken)
-	}
-	return request
-}
-
-func microvmMbxHMAC(key []byte, data string) []byte {
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(data))
-	return mac.Sum(nil)
 }

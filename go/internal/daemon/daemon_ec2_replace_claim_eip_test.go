@@ -71,6 +71,7 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec := &ec2ClaimEIPTestExecutor{responses: map[string]string{"describe-instances": `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`}}
+	ec2ReplacementAWSFixture(t, exec)
 	d := ec2ClaimEIPDeps{recordsRoot: root, configPath: config, executorFactory: func(context.Context) core.CommandExecutor { return exec }, newID: func() (string, error) { return "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", nil }}
 	r := testRuntimeState(t)
 
@@ -451,6 +452,7 @@ func TestEc2ReplacementClaimsBeforePlacementFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec := &ec2ClaimEIPTestExecutor{responses: map[string]string{"describe-instances": `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`, "describe-subnets": "ERROR:InvalidSubnetID.NotFound"}}
+	ec2ReplacementAWSFixture(t, exec)
 	d := ec2ClaimEIPDeps{recordsRoot: root, configPath: config, executorFactory: func(context.Context) core.CommandExecutor { return exec }, newID: func() (string, error) { return strings.Repeat("b", 32), nil }}
 	r := testRuntimeState(t)
 	result, err := claimEc2HostReplacement(t.Context(), r, "spot", true, d)

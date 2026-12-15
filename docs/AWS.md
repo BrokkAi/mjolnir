@@ -6,7 +6,9 @@ until `mj ec2 destroy` terminates it.
 
 ## Persistent Podman hosts
 
-Use the AWS CLI credentials already configured on your controller, plus OpenSSH:
+Mjolnir uses the AWS SDK for Go v2 to make AWS requests directly and resolves
+credentials through its standard AWS credential chain. The AWS CLI is not
+required; OpenSSH is still required to manage the host:
 
 ```console
 mj ec2 create <instance-type> --zone us-east-1a --name builder --cpus 4 --memory-gib 8
@@ -100,9 +102,9 @@ unrelated signatures are never formatted.
 
 `list` shows tagged hosts and unfinished local creates. With no `--region`, it
 queries regions in your saved provisioning records for the selected AWS profile,
-or the AWS CLI default when there are no records. Pass `--region` to discover
-hosts created from another controller. Add `--json` for machine-readable output
-on `create` and `list`.
+or uses the SDK's configured default region when there are no records. Pass
+`--region` to discover hosts created from another controller. Add `--json` for
+machine-readable output on `create` and `list`.
 
 Every create prints an operation ID and cleanup command before allocating cloud
 resources. If bootstrap, target registration, or a cloud request fails, the

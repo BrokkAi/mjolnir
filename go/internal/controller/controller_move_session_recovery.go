@@ -298,7 +298,7 @@ func SpawnEC2GrantReconcileBackground(activeOperationIDs map[string]struct{}) {
 				err    error
 			}
 			joined, joinErr := core.SpawnBlocking(func() outcome {
-				client := DefaultAwsCliEc2Client()
+				client := DefaultAwsEc2Client()
 				report, err := ReconcileEC2GrantsLive(&SqliteEc2GrantStore{}, &client, daemonInstanceID)
 				return outcome{report: report, err: err}
 			}).Join(context.Background())

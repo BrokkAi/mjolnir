@@ -50,6 +50,7 @@ func (f *microvmFakeS3) ServeHTTP(w http.ResponseWriter, request *http.Request) 
 	}
 	switch {
 	case request.Method == http.MethodPut && key == "/latest/api/token":
+		w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
 		_, _ = io.WriteString(w, "fixture-token")
 		return
 	case request.Method == http.MethodGet && key == "/latest/meta-data/iam/security-credentials/":

@@ -1,7 +1,7 @@
 ---
 title: "Máquinas AWS EC2"
 description: "Crear, listar y destruir hosts Podman persistentes de EC2 para las sesiones de Mjolnir con mj ec2."
-sourceHash: "2bdda3dc3b92"
+sourceHash: "e5b1a0633665"
 ---
 
 Mjolnir aprovisiona hosts EC2 persistentes con Podman. Las sesiones comparten el
@@ -10,7 +10,9 @@ permanece hasta que `mj ec2 destroy` lo termina.
 
 ## Hosts de Podman persistentes
 
-Usa las credenciales de la AWS CLI ya configuradas en tu controlador, además de OpenSSH:
+Mjolnir usa AWS SDK for Go v2 para hacer solicitudes directamente a AWS y
+resuelve las credenciales mediante la cadena estándar de credenciales de AWS.
+No necesitas la AWS CLI; OpenSSH sigue siendo necesario para administrar el host:
 
 ```console
 mj ec2 create <instance-type> --zone us-east-1a --name builder --cpus 4 --memory-gib 8
@@ -116,10 +118,10 @@ se formatean.
 
 `list` muestra los hosts etiquetados y las creaciones locales sin terminar. Sin
 `--region`, consulta las regiones de tus registros de aprovisionamiento
-guardados para el perfil de AWS seleccionado, o la región predeterminada de la
-AWS CLI cuando no hay registros. Pasa `--region` para descubrir hosts creados
-desde otro controlador. Agrega `--json` para obtener una salida legible por
-máquina en `create` y `list`.
+guardados para el perfil de AWS seleccionado, o usa la región predeterminada
+configurada para el SDK cuando no hay registros. Pasa `--region` para descubrir
+hosts creados desde otro controlador. Agrega `--json` para obtener una salida
+legible por máquina en `create` y `list`.
 
 Cada creación imprime un ID de operación y un comando de limpieza antes de
 asignar recursos en la nube. Si falla el arranque inicial, el registro del

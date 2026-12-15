@@ -3,6 +3,7 @@
 package targets
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -325,7 +326,10 @@ type WorkerControlPlan struct {
 	// and removes files of its session on this machine, in Go.
 	localCleanup *localWindowsCleanup
 	windowsStore *windowsStoreOperation
+	ec2Cleanup   *ec2Cleanup
 }
+
+type ec2Cleanup struct{ profile, region, instanceID string }
 
 type windowsStoreOperation struct {
 	locator core.TargetsTargetLocator
@@ -388,6 +392,10 @@ func (p *WorkerControlPlan) StagesControlWorker() bool {
 // nothing in the root to serve its subcommand (status 78) has the control
 // worker staged and is rerun once (RunStagedControlCommand).
 func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager ControlWorkerStager) ([]core.CommandOutput, error) {
+	return p.ExecuteContext(context.Background(), executor, stager)
+}
+
+func (p *WorkerControlPlan) ExecuteContext(ctx context.Context, executor core.CommandExecutor, stager ControlWorkerStager) (_ []core.CommandOutput, err error) {
 	outputs := make([]core.CommandOutput, 0, len(p.commands))
 	for i := range p.commands {
 		command := &p.commands[i]
@@ -438,6 +446,15 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 		}
 		outputs = append(outputs, checked)
 	}
+	if p.ec2Cleanup != nil {
+		ctx, finish := core.CommandExecutorContext(ctx, executor, "EC2 cleanup")
+		defer finish(&err)
+		c := p.ec2Cleanup
+		if err := TerminateEc2Instance(ctx, c.profile, c.region, c.instanceID); err != nil {
+			return nil, err
+		}
+		outputs = append(outputs, core.CommandOutput{})
+	}
 	if p.windowsStore != nil {
 		output, err := stager.RunWindowsStoreOperation(executor, &p.windowsStore.locator, p.windowsStore.args)
 		if err != nil {
@@ -462,6 +479,9 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 // control worker, for a caller that composes them itself. A plan that does
 // run it is refused: running its scripts would skip staging.
 func (p *WorkerControlPlan) CommandsWithoutStaging() ([]core.CommandSpec, error) {
+	if p.ec2Cleanup != nil {
+		return nil, fmt.Errorf("%s uses EC2, so it must run through execute", p.description)
+	}
 	if p.windowsStore != nil {
 		return nil, fmt.Errorf("%s uses the Windows worker store, so it must run through `execute`", p.description)
 	}
@@ -483,7 +503,7 @@ func (p *WorkerControlPlan) Scripts() []core.CommandSpec {
 // Equal compares plans by value, as Rust's derived PartialEq does.
 func (p *WorkerControlPlan) Equal(other *WorkerControlPlan) bool {
 	if p.description != other.description || len(p.commands) != len(other.commands) ||
-		!reflect.DeepEqual(p.localWorkers, other.localWorkers) || !reflect.DeepEqual(p.localCleanup, other.localCleanup) || !reflect.DeepEqual(p.windowsStore, other.windowsStore) {
+		!reflect.DeepEqual(p.ec2Cleanup, other.ec2Cleanup) || !reflect.DeepEqual(p.localWorkers, other.localWorkers) || !reflect.DeepEqual(p.localCleanup, other.localCleanup) || !reflect.DeepEqual(p.windowsStore, other.windowsStore) {
 		return false
 	}
 	for i := range p.commands {

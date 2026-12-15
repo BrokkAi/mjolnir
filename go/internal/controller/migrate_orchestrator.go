@@ -660,7 +660,7 @@ wait:
 				err   error
 			}
 			joined, err := core.SpawnBlockingIn(ctx, func() ingress {
-				client := DefaultAwsCliEc2Client()
+				client := DefaultAwsEc2Client()
 				check, err := CheckEC2Ingress(&client, &resource, ip, false)
 				return ingress{check, err}
 			}).Join(ctx)
@@ -695,7 +695,7 @@ wait:
 			}
 			authorize := preflight.EC2Resources[found]
 			authorized, err := core.SpawnBlockingIn(ctx, func() error {
-				client := DefaultAwsCliEc2Client()
+				client := DefaultAwsEc2Client()
 				_, err := CheckEC2Ingress(&client, &authorize, ip, true)
 				return err
 			}).Join(ctx)

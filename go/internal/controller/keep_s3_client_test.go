@@ -1,0 +1,187 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+)
+
+func testS3Client(endpoint string) s3Client {
+	return s3Client{Region: "us-east-1", Endpoint: endpoint, ExpectedOwner: "123", config: aws.Config{Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider("access", "secret", "token"))}}
+}
+func TestKeepS3SDKPresignedURLsUseOnlyURLAndBoundExpiry(t *testing.T) {
+	c := testS3Client("https://example.test")
+	expires := time.Now().Add(90 * time.Second)
+	c.config.Credentials = aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: "access", SecretAccessKey: "secret", SessionToken: "token", CanExpire: true, Expires: expires}, nil
+	})
+	for _, sign := range []func() (string, error){func() (string, error) { return c.PresignGetObject(t.Context(), "bucket", "a b", time.Hour) }, func() (string, error) { return c.PresignPutObject(t.Context(), "bucket", "a b", time.Hour) }, func() (string, error) { return c.PresignUploadPart(t.Context(), "bucket", "a b", "id+", 2, time.Hour) }} {
+		raw, err := sign()
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		signedAt, dateErr := time.Parse("20060102T150405Z", q.Get("X-Amz-Date"))
+		seconds, secondsErr := strconv.Atoi(q.Get("X-Amz-Expires"))
+		if dateErr != nil || secondsErr != nil || seconds < 1 || signedAt.Add(time.Duration(seconds)*time.Second).After(expires.Add(-30*time.Second)) || q.Get("X-Amz-SignedHeaders") != "host" || q.Get("X-Amz-Security-Token") != "token" || q.Get("x-amz-expected-bucket-owner") != "123" {
+			t.Fatalf("unexpected presign parameters: %v", q)
+		}
+	}
+	c.config.Credentials = aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: "access", SecretAccessKey: "secret", CanExpire: true, Expires: time.Now().Add(30 * time.Second)}, nil
+	})
+	c.presigner = nil
+	if _, err := c.PresignGetObject(t.Context(), "bucket", "key", time.Minute); err == nil {
+		t.Fatal("accepted credentials expiring too soon")
+	}
+}
+func TestKeepS3SDKPaginationAndErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Amz-Expected-Bucket-Owner") != "123" || !strings.Contains(r.Header.Get("Authorization"), "Credential=access/") {
+			t.Error("missing authenticated owner")
+		}
+		switch {
+		case r.URL.Query().Get("list-type") == "2":
+			if r.URL.Query().Get("continuation-token") == "" {
+				_, _ = io.WriteString(w, `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>a+b</NextContinuationToken><Contents><Key>one</Key></Contents></ListBucketResult>`)
+			} else {
+				_, _ = io.WriteString(w, `<ListBucketResult><Contents><Key>two</Key></Contents></ListBucketResult>`)
+			}
+		default:
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `<Error><Code>AccessDenied</Code><Message>secret?X-Amz-Signature=token</Message></Error>`)
+		}
+	}))
+	defer srv.Close()
+	c := testS3Client(srv.URL)
+	keys, err := c.ListObjectsV2(t.Context(), "bucket", "prefix")
+	if err != nil || strings.Join(keys, ",") != "one,two" {
+		t.Fatalf("%v %v", keys, err)
+	}
+	err = c.HeadBucket(t.Context(), "bucket")
+	if err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("unsafe error: %v", err)
+	}
+}
+
+// SDK S3 v1.119.0 drops earlier entries when versions and delete markers interleave.
+func TestKeepS3SDKDeletesVersionsAndMarkers(t *testing.T) {
+	var deleted string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Has("versions"):
+			if r.URL.Query().Get("key-marker") == "" {
+				_, _ = io.WriteString(w, `<ListVersionsResult><IsTruncated>true</IsTruncated><NextKeyMarker>a</NextKeyMarker><NextVersionIdMarker>v1</NextVersionIdMarker><Version><Key>a</Key><VersionId>v1</VersionId></Version><DeleteMarker><Key>a</Key><VersionId>d1</VersionId></DeleteMarker><Version><Key>b</Key><VersionId>v2</VersionId></Version><DeleteMarker><Key>b</Key><VersionId>d2</VersionId></DeleteMarker></ListVersionsResult>`)
+			} else {
+				if r.URL.Query().Get("version-id-marker") != "v1" {
+					t.Error("lost version marker")
+				}
+				_, _ = io.WriteString(w, `<ListVersionsResult><DeleteMarker><Key>c</Key><VersionId>d3</VersionId></DeleteMarker></ListVersionsResult>`)
+			}
+		case r.URL.Query().Has("delete"):
+			b, _ := io.ReadAll(r.Body)
+			deleted = string(b)
+			_, _ = io.WriteString(w, `<DeleteResult/>`)
+		default:
+			t.Error("unexpected operation")
+		}
+	}))
+	defer srv.Close()
+	c := testS3Client(srv.URL)
+	versions, err := c.ListObjectVersions(t.Context(), "bucket", "a")
+	if err != nil || len(versions) != 5 {
+		t.Fatalf("%v %v", versions, err)
+	}
+	if err := c.DeleteObjectVersions(t.Context(), "bucket", versions); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(deleted, "<VersionId>v1</VersionId>") || !strings.Contains(deleted, "<VersionId>v2</VersionId>") || !strings.Contains(deleted, "<VersionId>d1</VersionId>") || !strings.Contains(deleted, "<VersionId>d2</VersionId>") || !strings.Contains(deleted, "<VersionId>d3</VersionId>") {
+		t.Fatal(deleted)
+	}
+}
+
+func TestKeepS3SDKPresignRegionalEndpoints(t *testing.T) {
+	for _, tc := range []struct{ region, bucket, host, path string }{
+		{"eu-west-1", "ordinary-bucket", "ordinary-bucket.s3.eu-west-1.amazonaws.com", "/a%20b"},
+		{"eu-west-1", "dotted.bucket", "s3.eu-west-1.amazonaws.com", "/dotted.bucket/a%20b"},
+		{"cn-north-1", "ordinary-bucket", "ordinary-bucket.s3.cn-north-1.amazonaws.com.cn", "/a%20b"},
+		{"cn-north-1", "dotted.bucket", "s3.cn-north-1.amazonaws.com.cn", "/dotted.bucket/a%20b"},
+	} {
+		t.Run(tc.region+"/"+tc.bucket, func(t *testing.T) {
+			c := testS3Client("")
+			c.Region = tc.region
+			raw, err := c.PresignGetObject(t.Context(), tc.bucket, "a b", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u, err := url.Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.Host != tc.host || u.EscapedPath() != tc.path || u.Query().Get("x-amz-expected-bucket-owner") != "123" {
+				t.Fatalf("unexpected URL %s", raw)
+			}
+		})
+	}
+}
+
+func TestKeepS3SDKPresignPinsCredentialsPerBatch(t *testing.T) {
+	calls := 0
+	provider := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		calls++
+		return aws.Credentials{AccessKeyID: "access", SecretAccessKey: "secret", SessionToken: fmt.Sprint(calls), CanExpire: true, Expires: time.Now().Add(time.Hour)}, nil
+	})
+	cache := aws.NewCredentialsCache(provider)
+	batch := testS3Client("https://example.test")
+	batch.config.Credentials = cache
+	for range 2 {
+		raw, err := batch.PresignPutObject(t.Context(), "bucket", "key", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := url.Parse(raw)
+		if u.Query().Get("X-Amz-Security-Token") != "1" {
+			t.Fatal("batch did not retain its credentials")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("retrieved credentials %d times", calls)
+	}
+	cache.Invalidate()
+	next := testS3Client("https://example.test")
+	next.config.Credentials = cache
+	raw, err := next.PresignPutObject(t.Context(), "bucket", "key", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(raw)
+	if calls != 2 || u.Query().Get("X-Amz-Security-Token") != "2" {
+		t.Fatal("next batch did not refresh credentials")
+	}
+}
+
+func TestKeepS3ClientFormattingRedactsCredentials(t *testing.T) {
+	c := testS3Client("https://example.test")
+	if _, err := c.PresignGetObject(t.Context(), "bucket", "key", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{fmt.Sprintf("%v", c), fmt.Sprintf("%+v", c), fmt.Sprintf("%#v", c), c.LogValue().String()} {
+		if strings.Contains(text, "access") || strings.Contains(text, "secret") || strings.Contains(text, "token") {
+			t.Fatalf("credentials exposed: %s", text)
+		}
+	}
+}

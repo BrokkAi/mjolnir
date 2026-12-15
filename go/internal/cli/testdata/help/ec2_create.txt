@@ -27,7 +27,7 @@ Options:
       --region <REGION>
           Regions in preference order; repeat or separate with commas. Omitted infers regions from --zone. Tries regions, then types, then zones
       --aws-profile <AWS_PROFILE>
-          AWS CLI credential profile (independent of an mj harness profile)
+          AWS credential profile (independent of an mj harness profile)
       --name <NAME>
           Machine and target name. Omitted generates a unique name
       --subnet <SUBNET>
