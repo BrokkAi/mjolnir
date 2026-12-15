@@ -73,6 +73,42 @@ describe('Composer', () => {
     expect(message).toHaveValue('');
   });
 
+  it('cancels only the deferred navigation when Escape is pressed before acceptance', async () => {
+    let finish!: (response: Response) => void;
+    installRoutes({ '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }) });
+    const next = vi.fn();
+    render(<Composer session={session()} onSendAndNext={next} />);
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    fireEvent.change(message, { target: { value: 'Answer' } });
+    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(finish).toBeDefined());
+    const escape = createEvent.keyDown(message, { key: 'Escape' });
+    fireEvent(message, escape);
+    expect(escape.defaultPrevented).toBe(false);
+    finish(new Response(null, { status: 202 }));
+    await waitFor(() => expect(message).toHaveValue(''));
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('keeps the deferred navigation when Enter is held or only modifiers change', async () => {
+    let finish!: (response: Response) => void;
+    installRoutes({ '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }) });
+    const next = vi.fn();
+    render(<Composer session={session()} onSendAndNext={next} />);
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    fireEvent.change(message, { target: { value: 'Answer' } });
+    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(finish).toBeDefined());
+    fireEvent.keyDown(message, { key: 'Control' });
+    fireEvent.keyDown(message, { key: 'Shift' });
+    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true, shiftKey: true, repeat: true });
+    finish(new Response(null, { status: 202 }));
+    await waitFor(() => expect(next).toHaveBeenCalledOnce());
+    expect(message).toHaveValue('');
+  });
+
   it('keeps the clicked Send & Next button focused while the send is pending', async () => {
     let finish!: (response: Response) => void;
     installRoutes({ '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }) });

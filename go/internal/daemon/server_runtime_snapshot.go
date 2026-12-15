@@ -538,8 +538,8 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 					row.Pool = &label
 				}
 			}
-			// The controller reports headroom; a bar fills as a limit
-			// is consumed, so the phone is given the complement.
+			// The viewer wire carries the used complement; clients convert
+			// it to remaining headroom to match the terminal.
 			if window.RemainingPercent != nil {
 				used := uint8(0)
 				if left := *window.RemainingPercent; left < 100 {

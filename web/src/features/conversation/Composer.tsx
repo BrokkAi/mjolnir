@@ -34,6 +34,7 @@ import type {
   ViewerSession,
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
+import { listenForNavigationInput } from '../../stores/useUiStore';
 import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { CommandPalette, paletteMatches, type PaletteItem } from './CommandPalette';
 import { PromptHistoryModal } from './PromptHistoryModal';
@@ -429,9 +430,10 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
     const commandId = newCommandId();
     let moved = false;
     const noteFocusChange = () => { moved = true; };
+    let stopInput = () => {};
     if (advance) {
+      stopInput = listenForNavigationInput(noteFocusChange);
       document.addEventListener('focusin', noteFocusChange);
-      document.addEventListener('pointerdown', noteFocusChange);
       window.addEventListener('blur', noteFocusChange);
     }
     submittingRef.current = true;
@@ -480,8 +482,8 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
       setError(describeError(failure));
     } finally {
       if (advance) {
+        stopInput();
         document.removeEventListener('focusin', noteFocusChange);
-        document.removeEventListener('pointerdown', noteFocusChange);
         window.removeEventListener('blur', noteFocusChange);
       }
       submittingRef.current = false;
