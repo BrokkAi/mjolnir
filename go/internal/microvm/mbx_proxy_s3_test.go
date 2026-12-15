@@ -120,6 +120,58 @@ func TestMbxS3MissingAndDenied(t *testing.T) {
 	}
 }
 
+func TestMbxS3RetriesTransientFailure(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, "data")
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	store, err := microvmNewMbxS3(MicrovmMbxRemote{Bucket: "bucket"}, "us-east-1", aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider("id", "secret", "")), endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := store.get("namespace", "/object")
+	if err != nil || response == nil {
+		t.Fatalf("get: response=%v error=%v", response, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || string(body) != "data" || requests.Load() != 2 {
+		t.Fatalf("body=%q error=%v requests=%d", body, err, requests.Load())
+	}
+}
+
+func TestMbxS3DoesNotFollowRedirects(t *testing.T) {
+	var redirected atomic.Int32
+	destination := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected.Add(1) }))
+	defer destination.Close()
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, destination.URL, status)
+			}))
+			defer server.Close()
+			endpoint, _ := url.Parse(server.URL)
+			store, err := microvmNewMbxS3(MicrovmMbxRemote{Bucket: "bucket"}, "us-east-1", aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider("id", "secret", "")), endpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := store.get("namespace", "/object")
+			if response != nil {
+				response.Body.Close()
+			}
+			if err == nil || redirected.Load() != 0 {
+				t.Fatalf("response=%v error=%v redirected=%d", response, err, redirected.Load())
+			}
+		})
+	}
+}
+
 func TestMbxIMDSDoesNotFallBackToV1(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

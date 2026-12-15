@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -116,25 +117,18 @@ func microvmNewMbxS3(remote MicrovmMbxRemote, region string, credentials *aws.Cr
 			return nil, errors.New("invalid S3 endpoint")
 		}
 	}
-	dialer := &net.Dialer{Timeout: microvmMbxS3Inactivity}
-	client := &http.Client{
-		Transport: &http.Transport{
-			Proxy:              nil,
-			DisableCompression: true,
-			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-				conn, err := dialer.DialContext(ctx, network, address)
-				if err != nil {
-					return nil, err
-				}
-				return &microvmInactivityConn{Conn: conn, idle: microvmMbxS3Inactivity}, nil
-			},
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := awshttp.NewBuildableClient().
+		WithDialerOptions(func(d *net.Dialer) { d.Timeout = microvmMbxS3Inactivity }).
+		WithTransportOptions(func(t *http.Transport) {
+			t.Proxy = nil
+			t.DisableCompression = true
+			t.ForceAttemptHTTP2 = false
+		}).
+		WithReadTimeout(microvmMbxS3Inactivity).Freeze().(*http.Client)
+	// The SDK permits 307 and 308 redirects; signed requests must stay at the endpoint.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	store := &microvmMbxS3{bucket: remote.Bucket, prefix: remote.Prefix}
-	store.client = s3.New(s3.Options{Region: region, HTTPClient: client, Credentials: credentials, Retryer: aws.NopRetryer{}, UsePathStyle: endpoint != nil || strings.Contains(remote.Bucket, "."), BaseEndpoint: func() *string {
+	store.client = s3.New(s3.Options{Region: region, HTTPClient: client, Credentials: credentials, UsePathStyle: endpoint != nil || strings.Contains(remote.Bucket, "."), BaseEndpoint: func() *string {
 		if endpoint == nil {
 			return nil
 		}
@@ -142,20 +136,6 @@ func microvmNewMbxS3(remote MicrovmMbxRemote, region string, credentials *aws.Cr
 		return &value
 	}()})
 	return store, nil
-}
-
-// microvmInactivityConn fails a read that waits longer than idle for data,
-// as reqwest's read_timeout does.
-type microvmInactivityConn struct {
-	net.Conn
-	idle time.Duration
-}
-
-func (c *microvmInactivityConn) Read(buffer []byte) (int, error) {
-	if err := c.Conn.SetReadDeadline(time.Now().Add(c.idle)); err != nil {
-		return 0, err
-	}
-	return c.Conn.Read(buffer)
 }
 
 // get reads an object; a nil response means S3 does not hold it. The
