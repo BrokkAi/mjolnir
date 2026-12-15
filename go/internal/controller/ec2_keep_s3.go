@@ -10,9 +10,11 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -41,7 +43,7 @@ var ec2KeepS3Hooks = struct {
 	partSize            uint64
 	exportCredentials   func(context.Context, *string, core.CommandExecutor) (core.S3Credentials, error)
 	restoreViaWorker    func(*core.TargetsTargetLocator, string, []byte, core.CommandExecutor) error
-	lookupEc2Host       func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool)
+	lookupEc2Host       func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool, error)
 }{
 	maxFrameBytes:       core.KeepS3MaxFramePayloadBytes,
 	batchBytes:          ec2KeepS3BatchBytes,
@@ -50,7 +52,7 @@ var ec2KeepS3Hooks = struct {
 	partSize:            ec2KeepS3PartSize,
 	exportCredentials:   targets.ExportAwsProcessCredentials,
 	restoreViaWorker:    targets.RestoreKeepS3ViaWorker,
-	lookupEc2Host:       core.LookupEc2HostForLocator,
+	lookupEc2Host:       core.LookupEc2HostForLocatorChecked,
 }
 
 var ec2KeepS3DefaultBuckets = struct {
@@ -110,7 +112,10 @@ func (c *Controller) resolveSessionKeepS3Policy(sessionID string) (core.Ec2KeepS
 	if err != nil {
 		return core.Ec2KeepS3Policy{}, true, err
 	}
-	ec2Ref, found := ec2KeepS3Hooks.lookupEc2Host(&locator)
+	ec2Ref, found, err := ec2KeepS3Hooks.lookupEc2Host(&locator)
+	if err != nil {
+		return core.Ec2KeepS3Policy{}, true, err
+	}
 	if !found {
 		return core.Ec2KeepS3Policy{}, true, nil
 	}
@@ -232,35 +237,28 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	}
 	stableFiles := make([]core.KeepS3ScannedFile, 0, len(scanned.Files))
 	unstablePaths := map[string]bool{}
-	unreadableFiles := map[string]bool{}
-	var unreadableDirs []string
+	unreadableRoots := map[string]bool{}
 	for _, file := range scanned.Files {
 		switch {
 		case file.Unreadable:
-			if strings.HasSuffix(file.Path, "/") {
-				unreadableDirs = append(unreadableDirs, file.Path)
-			} else {
-				unreadableFiles[file.Path] = true
-			}
+			unreadableRoots[strings.TrimSuffix(file.Path, "/")] = true
 		case file.Unstable:
 			unstablePaths[file.Path] = true
 		default:
 			stableFiles = append(stableFiles, file)
 		}
 	}
-	protected := func(path string) bool {
-		if unreadableFiles[path] {
-			return true
-		}
-		for _, prefix := range unreadableDirs {
-			if strings.HasPrefix(path, prefix) {
+	protected := func(p string) bool {
+		for p != "." {
+			if unreadableRoots[p] {
 				return true
 			}
+			p = path.Dir(p)
 		}
 		return false
 	}
-	if len(unreadableFiles) > 0 || len(unreadableDirs) > 0 {
-		slog.Warn("skipped unreadable entries inside EC2 keep directory during S3 sync", "session_id", sessionID, "files", len(unreadableFiles), "directories", len(unreadableDirs))
+	if len(unreadableRoots) > 0 {
+		slog.Warn("skipped unreadable entries inside EC2 keep directory during S3 sync", "session_id", sessionID, "count", len(unreadableRoots))
 	}
 	if len(scanned.Files) == 0 {
 		return c.retireSessionKeepS3(ctx, sessionID, nil)
@@ -271,11 +269,19 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	if saved != nil && !matchingSaved {
 		for _, old := range saved.Manifest.Files {
 			if protected(old.Path) {
-				slog.Warn("EC2 keep S3 destination change deferred until files are readable", "session_id", sessionID)
-				return nil
+				slog.Warn("EC2 keep S3 destination change deferred; readable files continue syncing to the current destination", "session_id", sessionID)
+				policy.Bucket, policy.Region, policy.ExpectedAccount = saved.Bucket, saved.Region, saved.Account
+				policy.AwsProfile = nil
+				if saved.AwsProfile != nil {
+					profile := *saved.AwsProfile
+					policy.AwsProfile = &profile
+				}
+				policy.IsDefaultBucket = saved.IsDefaultBucket
+				prefix, resolvedRegion, matchingSaved = saved.Prefix, saved.Region, true
+				break
 			}
 		}
-		if len(stableFiles) == 0 && len(unstablePaths) == 0 {
+		if !matchingSaved && len(stableFiles) == 0 && len(unstablePaths) == 0 {
 			return c.retireSessionKeepS3(ctx, sessionID, nil)
 		}
 	}
@@ -414,14 +420,16 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		matchingSaved = true
 	} else if matchingSaved {
 		hadPriorPrune = saved.Manifest.PrunePending
-		if !hadPriorPrune {
+		if !hadPriorPrune || saved.Manifest.Retired {
 			saved.Manifest.PrunePending = true
+			saved.Manifest.Retired = false
 			if err := store.SaveSessionKeepS3(saved); err != nil {
 				return err
 			}
 		}
 	} else {
 		hadPriorPrune = keepS3HasPending(saved, newDestination)
+		saved.Manifest.Retired = false
 		keepS3AddPending(saved, newDestination)
 		if err := store.SaveSessionKeepS3(saved); err != nil {
 			return err
@@ -855,7 +863,7 @@ func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core
 
 func (c *Controller) RestoreSessionKeepFromS3(ctx context.Context, sessionID string, destLocator *core.TargetsTargetLocator, destKeepDir string, executor core.CommandExecutor) error {
 	saved, err := store.LoadSessionKeepS3(sessionID)
-	if err != nil || saved == nil || len(saved.Manifest.Files) == 0 {
+	if err != nil || saved == nil || saved.Manifest.Retired || len(saved.Manifest.Files) == 0 {
 		return err
 	}
 	executor = ec2KeepS3Executor(executor)
@@ -1153,25 +1161,39 @@ func isMissingKeepS3Bucket(err error) bool {
 }
 
 func (c *Controller) retireSessionKeepS3(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
-	saved, err := store.LoadSessionKeepS3(sessionID)
-	if err != nil || saved == nil {
+	found, err := store.RetireSessionKeepS3(sessionID)
+	if err != nil || !found {
 		return err
-	}
-	if len(saved.Manifest.Files) > 0 || !saved.Manifest.PrunePending {
-		saved.Manifest.Files = []store.KeepS3ManifestFile{}
-		saved.Manifest.PrunePending = true
-		saved.UpdatedAtMs = ec2KeepS3Now().UnixMilli()
-		if err := store.SaveSessionKeepS3(saved); err != nil {
-			return err
-		}
 	}
 	return c.DeleteSessionKeepFromS3(ctx, sessionID, executor)
 }
 
-func (c *Controller) DeleteSessionKeepS3BestEffort(ctx context.Context, sessionID string, executor core.CommandExecutor, operation string) {
-	if err := c.retireSessionKeepS3(ctx, sessionID, executor); err != nil {
-		slog.Warn("could not delete EC2 keep S3 data; empty cleanup record retained for retry", "session_id", sessionID, "operation", operation, "error", err)
+func PurgeRetiredSessionKeepS3(ctx context.Context, sessionID string, gate *core.RecoveryGate, executor core.CommandExecutor) (bool, error) {
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if gate != nil {
+		guard, turnCtx, ok := gate.ProjectMemorySyncSlot(sessionID).StartTurn()
+		if !ok {
+			return true, nil
+		}
+		defer guard.Release()
+		stop := context.AfterFunc(turnCtx, cancel)
+		defer stop()
 	}
+	saved, err := store.LoadSessionKeepS3(sessionID)
+	if err != nil || saved == nil || !saved.Manifest.Retired {
+		return false, err
+	}
+	if executor == nil {
+		executor = core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(workCtx)
+	}
+	if err := drainKeepS3Pending(workCtx, saved, executor); err != nil {
+		return false, err
+	}
+	if err := deleteKeepS3Destination(workCtx, keepS3RecordDestination(saved), executor); err != nil {
+		return false, err
+	}
+	return false, store.DeleteSessionKeepS3IfRetired(sessionID)
 }
 
 func (c *Controller) CleanupSessionKeepS3AfterMove(ctx context.Context, sessionID string, destTargetTemplate core.TargetTemplate, destLocator *core.TargetsTargetLocator, executor core.CommandExecutor) error {
@@ -1179,7 +1201,10 @@ func (c *Controller) CleanupSessionKeepS3AfterMove(ctx context.Context, sessionI
 	if err != nil || saved == nil {
 		return err
 	}
-	ec2Ref, found := ec2KeepS3Hooks.lookupEc2Host(destLocator)
+	ec2Ref, found, err := ec2KeepS3Hooks.lookupEc2Host(destLocator)
+	if err != nil {
+		return err
+	}
 	if found {
 		policy, err := core.ResolveEc2KeepS3Policy(destTargetTemplate, &ec2Ref)
 		if err != nil {
@@ -1189,5 +1214,6 @@ func (c *Controller) CleanupSessionKeepS3AfterMove(ctx context.Context, sessionI
 			return nil
 		}
 	}
-	return c.retireSessionKeepS3(ctx, sessionID, executor)
+	_, err = store.RetireSessionKeepS3(sessionID)
+	return err
 }

@@ -2,11 +2,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -118,22 +121,152 @@ func TestStoppedSuspendPurgesKeepS3(t *testing.T) {
 				if saved == nil || len(saved.Manifest.Files) != 1 || fake.calls != 0 {
 					t.Fatalf("temporary changed keep: %+v calls %d", saved, fake.calls)
 				}
-			} else if tc.fail {
-				if saved == nil || len(saved.Manifest.Files) != 0 || !saved.Manifest.PrunePending || fake.deleted {
-					t.Fatalf("failure record %+v", saved)
+			} else {
+				if saved == nil || !saved.Manifest.Retired || len(saved.Manifest.Files) != 0 || !saved.Manifest.PrunePending || fake.calls != 0 {
+					t.Fatalf("retired record %+v calls=%d", saved, fake.calls)
+				}
+				_, err := controller.PurgeRetiredSessionKeepS3(t.Context(), session.ID, nil, stoppedKeepExecutor{})
+				if (err != nil) != tc.fail {
+					t.Fatalf("purge error: %v", err)
 				}
 				fake.fail = false
-				if err := c.DeleteSessionKeepFromS3(t.Context(), session.ID, stoppedKeepExecutor{}); err != nil {
+				if _, err := controller.PurgeRetiredSessionKeepS3(t.Context(), session.ID, nil, stoppedKeepExecutor{}); err != nil {
 					t.Fatal(err)
 				}
 				saved, err = store.LoadSessionKeepS3(session.ID)
 				if err != nil || saved != nil || !fake.deleted {
-					t.Fatalf("retry %+v %v deleted=%v", saved, err, fake.deleted)
+					t.Fatalf("cleanup %+v %v deleted=%v", saved, err, fake.deleted)
 				}
-
-			} else if saved != nil || !fake.deleted {
-				t.Fatalf("cleanup record %+v deleted %v", saved, fake.deleted)
 			}
 		})
+	}
+}
+
+func TestKeepS3CleanupBackgroundRetryAndDrain(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	cfg := core.DefaultConfig()
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("cleanup-sweep", core.DefaultWorkspaceID, core.SessionStateStopped)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	record := &store.SessionKeepS3Record{SessionID: session.ID, Bucket: "b", Prefix: "p/", Region: "us-east-1", Manifest: store.KeepS3Manifest{Retired: true, PrunePending: true}}
+	if err := store.SaveSessionKeepS3(record); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeStateLoadingTheStore(t)
+	started := make(chan int, 4)
+	cancelled := make(chan struct{})
+	var attempts atomic.Int32
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: 10 * time.Millisecond, retryMaxBackoff: 20 * time.Millisecond, keepS3CleanupFunc: func(ctx context.Context, id string, _ *core.RecoveryGate, _ core.CommandExecutor) (bool, error) {
+		n := int(attempts.Add(1))
+		started <- n
+		if n == 1 {
+			<-ctx.Done()
+			close(cancelled)
+			return false, ctx.Err()
+		}
+		if n == 2 {
+			return false, errors.New("transient")
+		}
+		return false, store.DeleteSessionKeepS3IfRetired(id)
+	}})
+	defer s.stop()
+	r.wakeKeepS3Cleanup()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sweep did not start")
+	}
+	core.UpgradeGate().BeginDraining()
+	defer core.UpgradeGate().ExpireDrainForTest()
+	select {
+	case <-cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("drain did not cancel sweep")
+	}
+	core.UpgradeGate().ExpireDrainForTest()
+	for {
+		select {
+		case n := <-started:
+			if n >= 3 {
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("sweep did not retry after drain")
+		}
+	}
+}
+
+func TestStoppedSuspendReturnsBeforeKeepS3Cleanup(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	cfg := core.DefaultConfig()
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("suspend-background", core.DefaultWorkspaceID, core.SessionStateStopped)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("a", 64)
+	rec := &store.SessionKeepS3Record{SessionID: session.ID, Bucket: "b", Prefix: "p/", Region: "us-east-1", Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "x", SHA256: hash}}}}
+	if err := store.SaveSessionKeepS3(rec); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeStateLoadingTheStore(t)
+	c, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{keepS3CleanupFunc: func(ctx context.Context, id string, _ *core.RecoveryGate, _ core.CommandExecutor) (bool, error) {
+		close(started)
+		select {
+		case <-release:
+			return false, store.DeleteSessionKeepS3IfRetired(id)
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}})
+	defer s.stop()
+	control := NewLifecycleControl()
+	if _, err := r.suspendWithLoadedController(t.Context(), nil, session.ID, &c, stoppedKeepExecutor{}, nil, &control, false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sweeper not woken")
+	}
+	saved, err := store.LoadSessionKeepS3(session.ID)
+	if err != nil || saved == nil || !saved.Manifest.Retired || len(saved.Manifest.Files) != 0 {
+		t.Fatalf("retired %+v %v", saved, err)
+	}
+	close(release)
+	deadline := time.After(5 * time.Second)
+	for {
+		saved, err = store.LoadSessionKeepS3(session.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved == nil {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("cleanup did not finish")
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
 }

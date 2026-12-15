@@ -742,7 +742,7 @@ func newEc2KeepS3TestFixture(t *testing.T) *ec2KeepS3TestFixture {
 		fixture.credentialExports++
 		return core.S3Credentials{AccessKeyID: fakeKeepS3AccessKey, SecretAccessKey: fakeKeepS3Secret, SessionToken: fakeKeepS3Token}, nil
 	}
-	ec2KeepS3Hooks.lookupEc2Host = core.LookupEc2HostForLocator
+	ec2KeepS3Hooks.lookupEc2Host = core.LookupEc2HostForLocatorChecked
 	t.Cleanup(func() {
 		ec2KeepS3Hooks = oldHooks
 		ec2KeepS3DefaultBuckets.verified = oldVerified
@@ -816,7 +816,9 @@ func TestEc2KeepS3DisabledOldProtocolAndEmptyKeepAvoidAWS(t *testing.T) {
 		t.Fatal("disabled target performed keep S3 work")
 	}
 	originalLookup := ec2KeepS3Hooks.lookupEc2Host
-	ec2KeepS3Hooks.lookupEc2Host = func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) { return core.Ec2InstanceRef{}, false }
+	ec2KeepS3Hooks.lookupEc2Host = func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool, error) {
+		return core.Ec2InstanceRef{}, false, nil
+	}
 	f.template.ContainerTemplate.KeepS3 = nil
 	f.controller.Config.Targets["spot"] = f.template
 	if err := f.sync(t); err != nil {
@@ -1048,7 +1050,12 @@ func TestEc2KeepS3DeleteAbortsUploadsAndMoveCleanupPreservesOnlySameDestination(
 	if f.credentialExports != 0 || len(f.fake.snapshotBucket(f.bucket).objects) != 3 {
 		t.Fatal("same-destination Move deleted or contacted S3")
 	}
-	f.controller.DeleteSessionKeepS3BestEffort(t.Context(), f.session.ID, nil, "suspend")
+	if _, err := store.RetireSessionKeepS3(f.session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PurgeRetiredSessionKeepS3(t.Context(), f.session.ID, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	bucket := f.fake.snapshotBucket(f.bucket)
 	if len(bucket.objects) != 0 || len(bucket.uploads) != 0 {
 		t.Fatalf("cleanup left objects=%d uploads=%d", len(bucket.objects), len(bucket.uploads))
@@ -1116,7 +1123,9 @@ func TestEc2KeepS3MoveToDifferentDestinationCleanup(t *testing.T) {
 				location := "s3://another/prefix"
 				f.template.ContainerTemplate.KeepBucket = &location
 			} else if destination == "non-ec2" {
-				ec2KeepS3Hooks.lookupEc2Host = func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) { return core.Ec2InstanceRef{}, false }
+				ec2KeepS3Hooks.lookupEc2Host = func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool, error) {
+					return core.Ec2InstanceRef{}, false, nil
+				}
 			} else {
 				disabled := false
 				f.template.ContainerTemplate.KeepS3 = &disabled
@@ -1141,8 +1150,13 @@ func TestEc2KeepS3MoveToDifferentDestinationCleanup(t *testing.T) {
 				if len(f.fake.snapshotBucket(f.bucket).objects) != 0 || !bytes.Equal(f.fake.snapshotBucket("another").objects[testKeepS3Key("prefix/"+f.session.ID+"/", []byte("new"))], []byte("new")) {
 					t.Fatal("new sync did not replace old destination")
 				}
-			} else if saved != nil || len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
-				t.Fatal("old destination remains")
+			} else {
+				if saved == nil || !saved.Manifest.Retired || len(saved.Manifest.Files) != 0 {
+					t.Fatalf("not retired: %+v", saved)
+				}
+				if _, err := PurgeRetiredSessionKeepS3(t.Context(), f.session.ID, nil, nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}
@@ -1188,7 +1202,9 @@ func TestEc2KeepS3DeleteFailureRetainsDurableRecord(t *testing.T) {
 	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved == nil {
 		t.Fatalf("failed cleanup removed durable row: %+v %v", saved, err)
 	}
-	f.controller.DeleteSessionKeepS3BestEffort(t.Context(), f.session.ID, nil, "suspend")
+	if _, err := store.RetireSessionKeepS3(f.session.ID); err != nil {
+		t.Fatal(err)
+	}
 	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved == nil || len(saved.Manifest.Files) != 0 {
 		t.Fatalf("suspend cleanup record: %+v %v", saved, err)
 	}
@@ -1239,8 +1255,10 @@ func TestEc2KeepS3MoveFailureClearsRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.fake.list500 = true
-	ec2KeepS3Hooks.lookupEc2Host = func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) { return core.Ec2InstanceRef{}, false }
-	if err := f.controller.CleanupSessionKeepS3AfterMove(t.Context(), f.session.ID, f.template, &f.locator, nil); err == nil || !strings.Contains(err.Error(), "s3://"+f.bucket+"/") {
+	ec2KeepS3Hooks.lookupEc2Host = func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool, error) {
+		return core.Ec2InstanceRef{}, false, nil
+	}
+	if err := f.controller.CleanupSessionKeepS3AfterMove(t.Context(), f.session.ID, f.template, &f.locator, nil); err != nil {
 		t.Fatalf("cleanup error: %v", err)
 	}
 	if saved, err := store.LoadSessionKeepS3(f.session.ID); err != nil || saved == nil || len(saved.Manifest.Files) != 0 {
@@ -1458,10 +1476,10 @@ func TestEc2KeepS3CustomBucketRegion(t *testing.T) {
 		t.Fatalf("region: %+v %v", saved, err)
 	}
 	lookup := ec2KeepS3Hooks.lookupEc2Host
-	ec2KeepS3Hooks.lookupEc2Host = func(locator *core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) {
-		ref, ok := lookup(locator)
+	ec2KeepS3Hooks.lookupEc2Host = func(locator *core.TargetsTargetLocator) (core.Ec2InstanceRef, bool, error) {
+		ref, ok, err := lookup(locator)
 		ref.Region = "ap-southeast-2"
-		return ref, ok
+		return ref, ok, err
 	}
 	f.relay.data["b"] = []byte("after move")
 	if err := f.sync(t); err != nil {
@@ -1934,13 +1952,19 @@ func TestEc2KeepS3ArchiveTemporaryStopPreservesKeep(t *testing.T) {
 			f.fake.putObject(f.bucket, testKeepS3Key(sessionID+"/", []byte("keep")), []byte("keep"))
 			requireNoError(t, store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: sessionID, Bucket: f.bucket, Prefix: sessionID + "/", Region: fakeKeepS3Region, Account: fakeKeepS3Account, IsDefaultBucket: true, Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "x", SHA256: strings.TrimPrefix(testKeepS3Key(sessionID+"/", []byte("keep")), sessionID+"/blobs/")}}}}))
 			_, err := lifecycleAScope(t, sessionID, func(ctx context.Context) (bool, error) {
-				return controller.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: &metadata}, core.ProcessExecutor{}, func(*core.SessionRecord) error { return nil }, settlement.IsSuspendLike())
+				return controller.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: &metadata}, core.ProcessExecutor{}, func(*core.SessionRecord) error {
+					if settlement.IsSuspendLike() {
+						_, err := store.RetireSessionKeepS3(sessionID)
+						return err
+					}
+					return nil
+				}, settlement.IsSuspendLike())
 			})
 			requireNoError(t, err)
 			saved, err := store.LoadSessionKeepS3(sessionID)
 			requireNoError(t, err)
 			retained := settlement == SuspendSettlementTemporaryStop
-			if (saved != nil) != retained || (len(f.fake.snapshotBucket(f.bucket).objects) > 0) != retained {
+			if saved == nil || saved.Manifest.Retired == retained || len(f.fake.snapshotBucket(f.bucket).objects) != 1 {
 				t.Fatalf("retained=%v saved=%+v", retained, saved)
 			}
 		})
@@ -2266,16 +2290,15 @@ func TestEc2KeepS3RetiredMoveRecoveryFinishesCleanup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if fail {
-				if saved == nil || len(saved.Manifest.Files) != 0 {
-					t.Fatalf("record %+v", saved)
-				}
-				f.fake.list500 = false
-				if err := f.controller.DeleteSessionKeepFromS3(t.Context(), dest.ID, nil); err != nil {
-					t.Fatal(err)
-				}
-			} else if saved != nil {
+			if saved == nil || !saved.Manifest.Retired || len(saved.Manifest.Files) != 0 {
 				t.Fatalf("record %+v", saved)
+			}
+			if _, err := PurgeRetiredSessionKeepS3(t.Context(), dest.ID, nil, nil); (err != nil) != fail {
+				t.Fatalf("purge error: %v", err)
+			}
+			f.fake.list500 = false
+			if _, err := PurgeRetiredSessionKeepS3(t.Context(), dest.ID, nil, nil); err != nil {
+				t.Fatal(err)
 			}
 			if len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
 				t.Fatal("cleanup left blobs")
@@ -2461,10 +2484,10 @@ func TestEc2KeepS3UnchangedSnapshotRefreshesAWSProfile(t *testing.T) {
 	}
 	current := "old-prof"
 	lookup := ec2KeepS3Hooks.lookupEc2Host
-	ec2KeepS3Hooks.lookupEc2Host = func(locator *core.TargetsTargetLocator) (core.Ec2InstanceRef, bool) {
-		ref, ok := lookup(locator)
+	ec2KeepS3Hooks.lookupEc2Host = func(locator *core.TargetsTargetLocator) (core.Ec2InstanceRef, bool, error) {
+		ref, ok, err := lookup(locator)
 		ref.AwsProfile = &current
-		return ref, ok
+		return ref, ok, err
 	}
 	var exports []string
 	ec2KeepS3Hooks.exportCredentials = func(_ context.Context, profile *string, _ core.CommandExecutor) (core.S3Credentials, error) {
@@ -2606,7 +2629,7 @@ func TestEc2KeepS3UnreadableEntries(t *testing.T) {
 					t.Fatal("unreadable new file contacted AWS")
 				}
 			case "protected switch":
-				if saved == nil || saved.Bucket != f.bucket || f.fake.callCount() != calls {
+				if saved == nil || saved.Bucket != f.bucket || len(saved.Manifest.Files) != 1 {
 					t.Fatalf("old snapshot not retained %+v", saved)
 				}
 			case "unrelated switch":
@@ -2644,5 +2667,170 @@ func TestEc2KeepS3RejectsMalformedScanBeforeAWS(t *testing.T) {
 	saved, err := store.LoadSessionKeepS3(f.session.ID)
 	if err != nil || saved != nil {
 		t.Fatalf("record %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3UnreadableReplacements(t *testing.T) {
+	for _, tc := range []struct{ old, marker string }{{"out", "out/"}, {"out/a.txt", "out"}} {
+		t.Run(strings.ReplaceAll(tc.old, "/", "_"), func(t *testing.T) {
+			f := newEc2KeepS3TestFixture(t)
+			if f == nil {
+				return
+			}
+			f.relay.data[tc.old] = []byte("old")
+			f.relay.data["out-2"] = []byte("deleted")
+			if err := f.sync(t); err != nil {
+				t.Fatal(err)
+			}
+			delete(f.relay.data, tc.old)
+			delete(f.relay.data, "out-2")
+			f.relay.extraScanned = []core.KeepS3ScannedFile{{Path: tc.marker, Unreadable: true}}
+			if err := f.sync(t); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := store.LoadSessionKeepS3(f.session.ID)
+			if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || saved.Manifest.Files[0].Path != tc.old {
+				t.Fatalf("snapshot: %+v %v", saved, err)
+			}
+			if _, ok := f.fake.snapshotBucket(f.bucket).objects[testKeepS3Key(f.session.ID+"/", []byte("old"))]; !ok {
+				t.Fatal("protected blob deleted")
+			}
+		})
+	}
+}
+
+func TestEc2KeepS3LookupFailurePreservesSnapshot(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["file"] = []byte("data")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	ec2KeepS3Hooks.lookupEc2Host = func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool, error) {
+		return core.Ec2InstanceRef{}, false, errors.New("bad EC2 record")
+	}
+	before := f.fake.callCount()
+	if err := f.sync(t); err == nil {
+		t.Fatal("sync ignored lookup error")
+	}
+	if err := f.controller.CleanupSessionKeepS3AfterMove(t.Context(), f.session.ID, f.template, &f.locator, nil); err == nil {
+		t.Fatal("move ignored lookup error")
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 1 || f.fake.callCount() != before {
+		t.Fatalf("lost snapshot: %+v %v", saved, err)
+	}
+}
+
+func TestEc2KeepS3DeferredDestinationSyncsReadableFiles(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["secret"] = []byte("secret")
+	f.relay.data["notes"] = []byte("old notes")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.createBucket("other")
+	loc := "s3://other/prefix"
+	f.template.ContainerTemplate.KeepBucket = &loc
+	f.controller.Config.Targets["spot"] = f.template
+	delete(f.relay.data, "secret")
+	f.relay.extraScanned = []core.KeepS3ScannedFile{{Path: "secret", Unreadable: true}}
+	f.relay.data["notes"] = []byte("new notes")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || saved.Bucket != f.bucket || len(saved.Manifest.Files) != 2 {
+		t.Fatalf("deferred: %+v %v", saved, err)
+	}
+	if _, ok := f.fake.snapshotBucket(f.bucket).objects[testKeepS3Key(f.session.ID+"/", []byte("new notes"))]; !ok {
+		t.Fatal("updated notes not uploaded")
+	}
+	f.relay.extraScanned = nil
+	f.relay.data["secret"] = []byte("secret")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || saved.Bucket != "other" || len(saved.Manifest.Files) != 2 {
+		t.Fatalf("migrated: %+v %v", saved, err)
+	}
+	if len(f.fake.snapshotBucket(f.bucket).objects) != 0 {
+		t.Fatal("old bucket not drained")
+	}
+}
+
+type keepS3BlockingTransport struct {
+	base    http.RoundTripper
+	started chan struct{}
+}
+
+func (b keepS3BlockingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Query().Has("delete") {
+		close(b.started)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
+	return b.base.RoundTrip(req)
+}
+
+func TestEc2KeepS3RetiredPurgePreemptedAndActiveProtected(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["data"] = []byte("contents")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	gate := core.NewRecoveryGate()
+	calls := f.fake.callCount()
+	if busy, err := PurgeRetiredSessionKeepS3(t.Context(), f.session.ID, gate, nil); err != nil || busy || f.fake.callCount() != calls {
+		t.Fatalf("active purge: %v %v", busy, err)
+	}
+	if _, err := store.RetireSessionKeepS3(f.session.ID); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	originalClient := ec2KeepS3Hooks.httpClient
+	ec2KeepS3Hooks.httpClient = &http.Client{Transport: keepS3BlockingTransport{base: http.DefaultTransport, started: started}}
+	go func() { _, err := PurgeRetiredSessionKeepS3(t.Context(), f.session.ID, gate, nil); done <- err }()
+	<-started
+	if busy, err := PurgeRetiredSessionKeepS3(t.Context(), f.session.ID, gate, nil); !busy || err != nil {
+		t.Fatalf("busy %v %v", busy, err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	guard, err := gate.ProjectMemorySyncSlot(f.session.ID).Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.Release()
+	if err := <-done; err == nil {
+		t.Fatal("purge was not cancelled")
+	}
+	ec2KeepS3Hooks.httpClient = originalClient
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || !saved.Manifest.Retired {
+		t.Fatalf("row %+v %v", saved, err)
+	}
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || saved.Manifest.Retired {
+		t.Fatalf("reactivation %+v %v", saved, err)
+	}
+	if busy, err := PurgeRetiredSessionKeepS3(t.Context(), f.session.ID, gate, nil); busy || err != nil {
+		t.Fatalf("active purge: %v %v", busy, err)
+	}
+	if len(f.fake.snapshotBucket(f.bucket).objects) != 1 {
+		t.Fatal("active blob deleted")
 	}
 }

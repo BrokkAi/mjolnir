@@ -1777,7 +1777,7 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 			if _, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, store.SettleStoppedSuspend(sessionID) }); err != nil {
 				return nil, err
 			}
-			controllerArg.DeleteSessionKeepS3BestEffort(ctx, sessionID, executor, "suspend")
+			r.wakeKeepS3Cleanup()
 		}
 		if route == closeRouteDeferredCleanup {
 			return daemonLifecycleResultDeferredCleanup{}, nil

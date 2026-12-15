@@ -3258,9 +3258,6 @@ func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID
 		); err != nil {
 			return SuspendWithoutCheckpointOutcome{}, err
 		}
-		if deleteKeep {
-			c.DeleteSessionKeepS3BestEffort(ctx, sessionID, executor, "suspend")
-		}
 		return SuspendWithoutCheckpointOutcome{Deferred: deferred, Warnings: warnings}, nil
 	})
 }
@@ -3492,9 +3489,6 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 			persist,
 		); err != nil {
 			return false, err
-		}
-		if deleteKeep {
-			c.DeleteSessionKeepS3BestEffort(ctx, sessionID, executor, "suspend")
 		}
 		if _, mirror := verified.(verifiedSuspendSourceMirror); mirror {
 			if err := core.ReachTestHook("live_suspend_seal_committed"); err != nil {
@@ -3731,7 +3725,6 @@ func (c *Controller) stopTargetAndSettle(ctx context.Context, sessionID string, 
 		); err != nil {
 			return false, err
 		}
-		c.DeleteSessionKeepS3BestEffort(ctx, sessionID, executor, "suspend")
 		return deferred, nil
 	})
 }

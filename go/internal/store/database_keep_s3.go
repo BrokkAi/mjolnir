@@ -30,6 +30,7 @@ type KeepS3Destination struct {
 }
 
 type KeepS3Manifest struct {
+	Retired        bool                 `json:"retired,omitempty"`
 	PrunePending   bool                 `json:"prune_pending,omitempty"`
 	PendingCleanup []KeepS3Destination  `json:"pending_cleanup,omitempty"`
 	Files          []KeepS3ManifestFile `json:"files"`
@@ -114,11 +115,12 @@ func retireSessionKeepS3InTx(tx *Transaction, sessionID string) error {
 	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
 		return fmt.Errorf("decode keep S3 manifest: %w", err)
 	}
-	if len(manifest.Files) == 0 && manifest.PrunePending {
+	if len(manifest.Files) == 0 && manifest.PrunePending && manifest.Retired {
 		return nil
 	}
 	manifest.Files = []KeepS3ManifestFile{}
 	manifest.PrunePending = true
+	manifest.Retired = true
 	encoded, err := json.Marshal(manifest)
 	if err != nil {
 		return err
@@ -148,6 +150,81 @@ func ClearPendingKeepS3BucketSetup(bucketKey string) error {
 	_, err := submitDatabaseWrite("clear keep S3 bucket setup", func(c *Connection) (struct{}, error) {
 		_, err := c.Exec("DELETE FROM ec2_keep_s3_bucket_setup WHERE bucket_key=?1", bucketKey)
 		return struct{}{}, err
+	})
+	return err
+}
+
+func RetireSessionKeepS3(sessionID string) (bool, error) {
+	return submitDatabaseWrite("retire keep S3", func(c *Connection) (bool, error) {
+		tx, err := c.Begin()
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		var found bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_keep_s3 WHERE session_id=?1)", sessionID).Scan(&found); err != nil {
+			return false, err
+		}
+		if found {
+			if err := retireSessionKeepS3InTx(tx, sessionID); err != nil {
+				return false, err
+			}
+		}
+		return found, tx.Commit()
+	})
+}
+func ListRetiredSessionKeepS3() ([]string, error) {
+	c, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	rows, err := c.Query("SELECT session_id, manifest_json FROM session_keep_s3 ORDER BY updated_at_ms ASC, session_id ASC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		var m KeepS3Manifest
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			return nil, err
+		}
+		if m.Retired {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
+}
+func DeleteSessionKeepS3IfRetired(sessionID string) error {
+	_, err := submitDatabaseWrite("delete retired keep S3", func(c *Connection) (struct{}, error) {
+		tx, err := c.Begin()
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		var raw string
+		err = tx.QueryRow("SELECT manifest_json FROM session_keep_s3 WHERE session_id=?1", sessionID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return struct{}{}, tx.Commit()
+		}
+		if err != nil {
+			return struct{}{}, err
+		}
+		var m KeepS3Manifest
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			return struct{}{}, err
+		}
+		if m.Retired {
+			if _, err := tx.Exec("DELETE FROM session_keep_s3 WHERE session_id=?1", sessionID); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, tx.Commit()
 	})
 	return err
 }

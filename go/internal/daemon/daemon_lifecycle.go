@@ -1422,6 +1422,7 @@ func (t *lifecycleTask) run() {
 		return struct{}{}
 	})
 	state.publishRevision()
+	state.wakeKeepS3Cleanup()
 	releaseStartupEnqueue()
 	// Keep the notice under upgrade admission, but publish the
 	// result first: the relay actor can queue submissions

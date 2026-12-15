@@ -220,3 +220,39 @@ func TestSessionKeepS3SettlementRollback(t *testing.T) {
 		t.Fatalf("keep %+v %v", keep, err)
 	}
 }
+
+func TestSessionKeepS3RetiredListingAndConditionalDelete(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_KEEP_S3_RETIRED", "keep-s3-retired", "TestSessionKeepS3RetiredListingAndConditionalDelete") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	owner := session("keep-retired", "project")
+	schemaTestMust(t, SaveSession(&owner))
+	rec := &SessionKeepS3Record{SessionID: owner.ID, Bucket: "b", Prefix: "p", Region: "r", Manifest: KeepS3Manifest{PrunePending: true}}
+	schemaTestMust(t, SaveSessionKeepS3(rec))
+	ids, err := ListRetiredSessionKeepS3()
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("placeholder: %v %v", ids, err)
+	}
+	schemaTestMust(t, DeleteSessionKeepS3IfRetired(owner.ID))
+	found, err := RetireSessionKeepS3(owner.ID)
+	if err != nil || !found {
+		t.Fatalf("retire: %v %v", found, err)
+	}
+	got, err := LoadSessionKeepS3(owner.ID)
+	if err != nil || got == nil || !got.Manifest.Retired || !got.Manifest.PrunePending {
+		t.Fatalf("record: %+v %v", got, err)
+	}
+	ids, err = ListRetiredSessionKeepS3()
+	if err != nil || len(ids) != 1 || ids[0] != owner.ID {
+		t.Fatalf("list: %v %v", ids, err)
+	}
+	got.Manifest.Retired = false
+	schemaTestMust(t, SaveSessionKeepS3(got))
+	schemaTestMust(t, DeleteSessionKeepS3IfRetired(owner.ID))
+	got, err = LoadSessionKeepS3(owner.ID)
+	if err != nil || got == nil {
+		t.Fatalf("active deleted: %+v %v", got, err)
+	}
+}

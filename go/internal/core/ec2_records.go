@@ -12,6 +12,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,12 +134,20 @@ func decodeEc2StoredRecord(data []byte) (ec2StoredRecord, bool) {
 // LookupEc2HostForLocator is the EC2 instance behind locator, from the local
 // records in Ec2RecordsDir.
 func LookupEc2HostForLocator(locator *TargetsTargetLocator) (Ec2InstanceRef, bool) {
-	return LookupEc2HostForLocatorIn(locator, Ec2RecordsDir())
+	ref, ok, _ := LookupEc2HostForLocatorChecked(locator)
+	return ref, ok
 }
-
-// LookupEc2HostForLocatorIn is LookupEc2HostForLocator against an explicit
-// records root.
-func LookupEc2HostForLocatorIn(locator *TargetsTargetLocator, recordsRoot string) (Ec2InstanceRef, bool) {
+func LookupEc2HostForLocatorIn(locator *TargetsTargetLocator, root string) (Ec2InstanceRef, bool) {
+	ref, ok, _ := LookupEc2HostForLocatorCheckedIn(locator, root)
+	return ref, ok
+}
+func LookupEc2HostForLocatorChecked(locator *TargetsTargetLocator) (Ec2InstanceRef, bool, error) {
+	return LookupEc2HostForLocatorCheckedIn(locator, Ec2RecordsDir())
+}
+func LookupEc2HostForLocatorCheckedIn(locator *TargetsTargetLocator, root string) (Ec2InstanceRef, bool, error) {
+	if locator == nil {
+		return Ec2InstanceRef{}, false, nil
+	}
 	switch locator.Kind {
 	case TargetsTargetLocatorAwsEc2:
 		found := Ec2InstanceRef{InstanceID: locator.InstanceID, Region: locator.Region}
@@ -146,17 +155,18 @@ func LookupEc2HostForLocatorIn(locator *TargetsTargetLocator, recordsRoot string
 			profile := locator.Profile
 			found.AwsProfile = &profile
 		}
-		return found, true
+		return found, true, nil
 	case TargetsTargetLocatorSshPodman, TargetsTargetLocatorSshNitro, TargetsTargetLocatorSshBare, TargetsTargetLocatorSshHostBare:
 		for _, identity := range SSHIdentityFiles(locator.SSH) {
-			if found, ok := LookupEc2HostForIdentity(identity, recordsRoot); ok {
-				return found, true
+			found, ok, err := LookupEc2HostForIdentityChecked(identity, root)
+			if err != nil || ok {
+				return found, ok, err
 			}
 		}
 	default:
-		// other locators name no EC2 host
+		// Other locators name no EC2 host.
 	}
-	return Ec2InstanceRef{}, false
+	return Ec2InstanceRef{}, false, nil
 }
 
 // SSHIdentityFiles is the identity files named by `-i <path>` or `-i<path>`
@@ -209,25 +219,24 @@ func IsEc2ManagedIdentityPath(identity, recordsRoot string) bool {
 }
 
 // LookupEc2HostForIdentity resolves the original identity without refreshing SSH configuration.
-func LookupEc2HostForIdentity(identity, recordsRoot string) (Ec2InstanceRef, bool) {
-	components, operation, ok := ec2IdentityOperation(identity, recordsRoot)
+func LookupEc2HostForIdentity(identity, root string) (Ec2InstanceRef, bool) {
+	ref, ok, _ := LookupEc2HostForIdentityChecked(identity, root)
+	return ref, ok
+}
+func LookupEc2HostForIdentityChecked(identity, root string) (Ec2InstanceRef, bool, error) {
+	components, operation, ok := ec2IdentityOperation(identity, root)
 	if !ok {
-		return Ec2InstanceRef{}, false
+		return Ec2InstanceRef{}, false, nil
 	}
-	// The record beside the key: the key's parent built from its
-	// components, as Path::parent and join do, without cleaning `..`.
 	data, err := os.ReadFile(ec2ComponentsPath(components[:len(components)-1]) + string(filepath.Separator) + "resources.json")
 	if err != nil {
-		return Ec2InstanceRef{}, false
+		return Ec2InstanceRef{}, false, fmt.Errorf("read EC2 record %s: %w", operation, err)
 	}
 	record, ok := decodeEc2StoredRecord(data)
-	if !ok || record.operation != operation || (record.state != ec2StoredStateActive && !(record.state == ec2StoredStateCleanedUp && record.instanceTerminated)) {
-		return Ec2InstanceRef{}, false
+	if !ok || record.operation != operation || (record.state != ec2StoredStateActive && !(record.state == ec2StoredStateCleanedUp && record.instanceTerminated)) || record.instanceID == nil || *record.instanceID == "" {
+		return Ec2InstanceRef{}, false, fmt.Errorf("invalid or inactive EC2 record %s", operation)
 	}
-	if record.instanceID == nil || *record.instanceID == "" {
-		return Ec2InstanceRef{}, false
-	}
-	return Ec2InstanceRef{InstanceID: *record.instanceID, Region: record.region, Account: record.account, AwsProfile: record.awsProfile, ConfirmedTerminated: record.instanceTerminated, Spot: record.spot}, true
+	return Ec2InstanceRef{InstanceID: *record.instanceID, Region: record.region, Account: record.account, AwsProfile: record.awsProfile, ConfirmedTerminated: record.instanceTerminated, Spot: record.spot}, true, nil
 }
 
 // ec2ComponentsPath is the path whose Path::components are components (the

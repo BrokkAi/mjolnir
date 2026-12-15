@@ -23,6 +23,7 @@ import (
 const ec2ReplacementUnreachableDebounce = 30 * time.Second
 
 type ec2ReplacementServiceConfig struct {
+	keepS3CleanupFunc                                        func(context.Context, string, *core.RecoveryGate, core.CommandExecutor) (bool, error)
 	recordsRoot, configPath                                  string
 	debounce                                                 time.Duration
 	imdsExecutorFactory                                      func(context.Context) core.CommandExecutor
@@ -115,6 +116,13 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 				s.reconcileImdsWatchers(s.ctx)
 			}
 		}()
+	}
+	if r != nil && r.keepS3CleanupWake != nil {
+		if s.cfg.keepS3CleanupFunc == nil {
+			s.cfg.keepS3CleanupFunc = controller.PurgeRetiredSessionKeepS3
+		}
+		s.wg.Add(1)
+		go func() { defer s.wg.Done(); s.runKeepS3Cleanup() }()
 	}
 	return s
 }
@@ -306,6 +314,7 @@ func (s *ec2ReplacementService) logError(ctx context.Context, n string, err erro
 	}
 }
 func (s *ec2ReplacementService) startStartupRecovery() {
+	s.state.wakeKeepS3Cleanup()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
