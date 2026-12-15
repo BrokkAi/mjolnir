@@ -632,6 +632,10 @@
       "one": "%d session",
       "other": "%d sessions"
     },
+    "%d session was omitted because its project is unknown": {
+      "one": "%d session a été omise parce que son projet est inconnu",
+      "other": "%d sessions ont été omises parce que leurs projets sont inconnus"
+    },
     "%d session(s) failed to purge untracked payloads": "la purge des données non suivies a échoué pour %d session(s)",
     "%d setting": {
       "one": "%d paramètre",

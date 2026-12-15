@@ -745,6 +745,12 @@ func usageRollupLines(report *core.UsageRollupReport) []string {
 		usageValuationLine(&report.Valuation),
 		l10n.F("Sessions with unknown cost: %d", report.UnknownCostSessions),
 	}
+	if report.UnresolvedProjectRoots > 0 {
+		lines = append(lines, l10n.Count(report.UnresolvedProjectRoots,
+			"%d session was omitted because its project is unknown",
+			"%d sessions were omitted because their projects are unknown",
+			report.UnresolvedProjectRoots))
+	}
 	for _, row := range report.Sessions {
 		cost := l10n.T("unknown")
 		if row.HasKnownCost {

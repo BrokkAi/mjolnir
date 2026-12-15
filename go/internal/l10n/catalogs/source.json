@@ -2059,6 +2059,12 @@
       ],
       "other": "%d sessions"
     },
+    "%d session was omitted because its project is unknown": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ],
+      "other": "%d sessions were omitted because their projects are unknown"
+    },
     "%d session(s) failed to purge untracked payloads": {
       "in": [
         "internal/cli/api_commands.go"

@@ -41,6 +41,29 @@ func TestUsageRollupLinesDistinguishUnknownAndLowerBound(t *testing.T) {
 	}
 }
 
+func TestUsageRollupLinesReportUnknownProjectOmissions(t *testing.T) {
+	for _, tc := range []struct {
+		count uint64
+		want  string
+	}{
+		{count: 0},
+		{count: 1, want: "1 session was omitted because its project is unknown"},
+		{count: 2, want: "2 sessions were omitted because their projects are unknown"},
+	} {
+		report := core.UsageRollupReport{UnresolvedProjectRoots: tc.count}
+		text := strings.Join(usageRollupLines(&report), "\n")
+		if tc.want == "" {
+			if strings.Contains(text, "omitted because") {
+				t.Fatalf("unexpected omission line for zero count: %s", text)
+			}
+			continue
+		}
+		if !strings.Contains(text, tc.want) {
+			t.Errorf("missing %q in %s", tc.want, text)
+		}
+	}
+}
+
 func TestUsageRollupJSONKeepsZeroAndUnknownDistinct(t *testing.T) {
 	report := core.UsageRollupReport{Sessions: []core.UsageRollupSession{{SessionID: "zero", HasKnownCost: true}, {SessionID: "unknown"}}}
 	output := captureStdout(t, func() error { return printJSON(report) })

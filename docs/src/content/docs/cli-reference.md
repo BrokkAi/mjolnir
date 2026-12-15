@@ -525,7 +525,10 @@ mj new --workspace eval --bundle product --target builder \
   `--details` shows every matching session. With `--session`, it reads one
   session's usage entries (`--after-seq` and `--limit` page those entries);
   with `--parent`, it shows the parent and its descendants. These scope modes
-  cannot be combined with rollup filters. The rollup reports coverage gaps
+  cannot be combined with rollup filters. When filtering by project, the
+  report counts omitted sessions whose project is unknown. If a container
+  path matches several bundles, use the checkout path on the host to select
+  the project. The rollup reports coverage gaps
   separately from valuation assumptions: API list-rate baseline dated
   2026-10-14 with later model additions, subscription profiles valued at
   API-equivalent rates, catalog alias repricing, requested-model fallback

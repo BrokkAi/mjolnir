@@ -632,6 +632,10 @@
       "one": "%d sessão",
       "other": "%d sessões"
     },
+    "%d session was omitted because its project is unknown": {
+      "one": "%d sessão foi omitida porque seu projeto é desconhecido",
+      "other": "%d sessões foram omitidas porque seus projetos são desconhecidos"
+    },
     "%d session(s) failed to purge untracked payloads": "não foi possível limpar os dados não rastreados de %d sessão(ões)",
     "%d setting": {
       "one": "%d configuração",
