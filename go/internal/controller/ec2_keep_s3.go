@@ -57,9 +57,8 @@ var ec2KeepS3Hooks = struct {
 
 var ec2KeepS3DefaultBuckets = struct {
 	sync.Mutex
-	verified map[ec2KeepS3BucketKey]struct{}
 	inflight map[ec2KeepS3BucketKey]chan struct{}
-}{verified: map[ec2KeepS3BucketKey]struct{}{}, inflight: map[ec2KeepS3BucketKey]chan struct{}{}}
+}{inflight: map[ec2KeepS3BucketKey]chan struct{}{}}
 
 var ec2KeepS3BucketRegions = struct {
 	sync.Mutex
@@ -169,6 +168,8 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	slices.SortFunc(known, func(a, b core.KeepS3KnownFile) int { return strings.Compare(a.Path, b.Path) })
 	scanned := core.RelayResponsePayloadKeepS3Scanned{}
 	after := ""
+	scanRootID := ""
+	pageNum := 0
 	for {
 		req := core.RelayRequestKeepS3Scan{After: after}
 		frame, err := json.Marshal(req)
@@ -202,6 +203,15 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 		page, ok := response.(core.RelayResponsePayloadKeepS3Scanned)
 		if !ok {
 			return errors.New("unexpected keep S3 scan response")
+		}
+		pageNum++
+		if pageNum == 1 {
+			if page.Truncated && page.RootID == "" {
+				return errors.New("keep S3 scan missing root identity")
+			}
+			scanRootID = page.RootID
+		} else if page.RootID == "" || page.RootID != scanRootID {
+			return errors.New("EC2 keep directory changed during scan; retrying")
 		}
 		cursor := after
 		for _, file := range page.Files {
@@ -791,17 +801,6 @@ func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core
 		return err
 	}
 	defer unlock()
-	ec2KeepS3DefaultBuckets.Lock()
-	_, cached := ec2KeepS3DefaultBuckets.verified[key]
-	ec2KeepS3DefaultBuckets.Unlock()
-	if cached {
-		return nil
-	}
-	cache := func() {
-		ec2KeepS3DefaultBuckets.Lock()
-		ec2KeepS3DefaultBuckets.verified[key] = struct{}{}
-		ec2KeepS3DefaultBuckets.Unlock()
-	}
 	encoded, err := json.Marshal([4]string{s3.Endpoint, policy.ExpectedAccount, policy.Region, policy.Bucket})
 	if err != nil {
 		return err
@@ -814,7 +813,6 @@ func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core
 	headErr := s3.HeadBucket(ctx, policy.Bucket)
 	if headErr == nil {
 		if !pending {
-			cache()
 			return nil
 		}
 	} else if !isMissingKeepS3Bucket(headErr) {
@@ -833,11 +831,7 @@ func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core
 			}
 			if errors.As(createErr, &s3Err) && s3Err.Code == "BucketAlreadyOwnedByYou" {
 				if !pending {
-					if err := store.ClearPendingKeepS3BucketSetup(setupKey); err != nil {
-						return err
-					}
-					cache()
-					return nil
+					return store.ClearPendingKeepS3BucketSetup(setupKey)
 				}
 			} else {
 				if errors.As(createErr, &s3Err) && s3Err.Status >= 400 && s3Err.Status < 500 {
@@ -861,11 +855,7 @@ func ensureDefaultKeepBucket(ctx context.Context, s3 *core.S3Client, policy core
 	if err := s3.PutBucketTagging(ctx, policy.Bucket, map[string]string{"mjolnir:managed": "true", "mjolnir:purpose": "keep"}); err != nil {
 		return err
 	}
-	if err := store.ClearPendingKeepS3BucketSetup(setupKey); err != nil {
-		return err
-	}
-	cache()
-	return nil
+	return store.ClearPendingKeepS3BucketSetup(setupKey)
 }
 
 func (c *Controller) RestoreSessionKeepFromS3(ctx context.Context, sessionID string, destLocator *core.TargetsTargetLocator, destKeepDir string, executor core.CommandExecutor) error {

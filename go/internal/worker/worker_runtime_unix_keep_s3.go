@@ -79,6 +79,18 @@ func keepS3OpenDirectory(dir string) (*os.File, error) {
 	return keepS3Open(checkout, ".mj/keep/"+filepath.Base(dir))
 }
 
+func keepS3RootID(root *os.File) (string, error) {
+	info, err := root.Stat()
+	if err != nil {
+		return "", err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", errors.New("missing keep directory identity")
+	}
+	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino), nil
+}
+
 func keepS3SameRoot(root *os.File, dir string) bool {
 	original, err := root.Stat()
 	if err != nil {
@@ -98,29 +110,33 @@ var keepS3ScanBeforeHash func(string)
 var errKeepS3ScanPageFull = errors.New("keep scan page full")
 
 func keepS3Scan(ctx context.Context, dir string, known []core.KeepS3KnownFile) ([]core.KeepS3ScannedFile, uint64, uint64, error) {
-	files, _, skipped, invalid, err := keepS3ScanPage(ctx, dir, known, "", core.MaxFrameBytes)
-	return files, skipped, invalid, err
+	page, err := keepS3ScanPage(ctx, dir, known, "", core.MaxFrameBytes)
+	return page.Files, page.SkippedSymlinks, page.SkippedInvalid, err
 }
 
-func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFile, after string, limit int) ([]core.KeepS3ScannedFile, bool, uint64, uint64, error) {
+func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFile, after string, limit int) (core.RelayResponsePayloadKeepS3Scanned, error) {
 	var skipped, pendingSkipped, invalid, pendingInvalid uint64
 	files := []core.KeepS3ScannedFile{}
-	empty, err := json.Marshal(core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: true, SkippedSymlinks: math.MaxUint64, SkippedInvalid: math.MaxUint64})
-	if err != nil {
-		return nil, false, 0, 0, err
-	}
-	frameBytes := len(empty)
 	root, err := keepS3OpenDirectory(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		if after != "" {
-			return nil, false, 0, 0, errors.New("keep directory disappeared during scan; retrying")
+			return core.RelayResponsePayloadKeepS3Scanned{}, errors.New("keep directory disappeared during scan; retrying")
 		}
-		return files, false, 0, 0, nil
+		return core.RelayResponsePayloadKeepS3Scanned{Files: files}, nil
 	}
 	if err != nil {
-		return nil, false, 0, 0, err
+		return core.RelayResponsePayloadKeepS3Scanned{}, err
 	}
 	defer func() { _ = root.Close() }()
+	rootID, err := keepS3RootID(root)
+	if err != nil {
+		return core.RelayResponsePayloadKeepS3Scanned{}, err
+	}
+	empty, err := json.Marshal(core.RelayResponsePayloadKeepS3Scanned{RootID: rootID, Files: files, Truncated: true, SkippedSymlinks: math.MaxUint64, SkippedInvalid: math.MaxUint64})
+	if err != nil {
+		return core.RelayResponsePayloadKeepS3Scanned{}, err
+	}
+	frameBytes := len(empty)
 	cache := make(map[string]core.KeepS3KnownFile, len(known))
 	for _, k := range known {
 		cache[k.Path] = k
@@ -367,16 +383,16 @@ func keepS3ScanPage(ctx context.Context, dir string, known []core.KeepS3KnownFil
 	err = walk("")
 	truncated := errors.Is(err, errKeepS3ScanPageFull)
 	if err != nil && !truncated {
-		return nil, false, 0, 0, err
+		return core.RelayResponsePayloadKeepS3Scanned{}, err
 	}
 	if !keepS3SameRoot(root, dir) {
-		return nil, false, 0, 0, errors.New("keep directory changed during scan")
+		return core.RelayResponsePayloadKeepS3Scanned{}, errors.New("keep directory changed during scan")
 	}
 	if !truncated {
 		skipped += pendingSkipped
 		invalid += pendingInvalid
 	}
-	return files, truncated, skipped, invalid, nil
+	return core.RelayResponsePayloadKeepS3Scanned{RootID: rootID, Files: files, Truncated: truncated, SkippedSymlinks: skipped, SkippedInvalid: invalid}, nil
 }
 
 type keepS3ContextReader struct {
@@ -714,8 +730,8 @@ func keepS3Response(ctx context.Context, relay *RelayCell, envelope core.RelayRe
 		}
 		switch request := envelope.Request.(type) {
 		case core.RelayRequestKeepS3Scan:
-			files, truncated, skipped, invalid, err := keepS3ScanPage(operation, dir, request.Known, request.After, keepS3MaxScanResponseBytes)
-			return result{payload: core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: truncated, SkippedSymlinks: skipped, SkippedInvalid: invalid}, err: err}
+			payload, err := keepS3ScanPage(operation, dir, request.Known, request.After, keepS3MaxScanResponseBytes)
+			return result{payload: payload, err: err}
 		case core.RelayRequestKeepS3Upload:
 			uploads, err := keepS3Upload(operation, dir, request.Uploads)
 			return result{payload: core.RelayResponsePayloadKeepS3Uploaded{Uploads: uploads}, err: err}

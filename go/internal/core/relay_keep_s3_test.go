@@ -35,13 +35,17 @@ func TestRelayKeepS3WireAndRedaction(t *testing.T) {
 	if _, err = UnmarshalRelayRequestJSON([]byte(`{"method":"keep_s3_upload","params":{}}`)); err == nil {
 		t.Fatal("missing uploads accepted")
 	}
-	response := RelayResponsePayloadKeepS3Scanned{Files: []KeepS3ScannedFile{{Path: "a", Size: 1}}, SkippedSymlinks: 2}
+	response := RelayResponsePayloadKeepS3Scanned{RootID: "1:2", Files: []KeepS3ScannedFile{{Path: "a", Size: 1}}, SkippedSymlinks: 2}
 	data, err = json.Marshal(response)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = UnmarshalRelayResponsePayloadJSON(data); err != nil {
+	decodedResp, err := UnmarshalRelayResponsePayloadJSON(data)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if got, ok := decodedResp.(RelayResponsePayloadKeepS3Scanned); !ok || got.RootID != "1:2" {
+		t.Fatalf("unexpected decoded scan response: %#v", decodedResp)
 	}
 	if _, err = UnmarshalRelayResponsePayloadJSON([]byte(`{"type":"keep_s3_scanned","data":{"files":[]}}`)); err == nil {
 		t.Fatal("missing count accepted")

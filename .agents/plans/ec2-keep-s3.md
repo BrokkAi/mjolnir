@@ -95,6 +95,10 @@ To complete the user's request cleanly, this plan also tracks wiring `.mj/keep` 
   Rationale: Borrowed subagents share their parent's container and cannot independently resume from a mirror, so skipping them structurally prevents `purgeBorrowedDescendantsInTx`'s FK cascade from ever orphaning S3 objects while keeping standalone orchestrator children eligible; allowlisted restore reasons give users actionable failure diagnostics (disk full, HTTP status, hash/size mismatch, case-insensitive collision remedy) without risking presigned URL leakage; rejecting control/non-XML chars in `keep_bucket` prefixes ensures S3 XML listing responses always unmarshal cleanly. Deferred shared cross-OS case-insensitive keep collisions (`#2149`) and adaptive slow-link batch sizing (`#2150`).
   Date/Author: 2026-12-14, parent.
 
+- Decision: Remove the in-memory `ec2KeepS3DefaultBuckets.verified` cache (retaining the per-bucket lock and durable `ec2_keep_s3_bucket_setup` recovery) and return response-only `RootID` (`dev:ino` of the pinned root FD) in `RelayResponsePayloadKeepS3Scanned`.
+  Rationale: Eliminates daemon-memory staleness if an operator externally deletes an empty default bucket while keeping clean unchanged syncs at zero AWS calls (1 `HeadBucket` only on upload syncs), and lets multi-page scans reject cross-page `$MJ_KEEP_DIR` root replacements cleanly before committing without adding request fields or DB state.
+  Date/Author: 2026-12-14, parent.
+
 ## Outcomes & Retrospective
 
 Pending implementation. Will be updated after Milestone 7 validation and review complete.

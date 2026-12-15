@@ -404,19 +404,29 @@ func TestKeepS3ScanPageOrder(t *testing.T) {
 	}
 	var names []string
 	after := ""
+	rootID := ""
 	for {
-		files, truncated, _, _, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
+		page, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(files) != 1 {
-			t.Fatalf("page: %+v", files)
+		if page.RootID == "" || (rootID != "" && page.RootID != rootID) {
+			t.Fatalf("unexpected root ID: got %q want %q", page.RootID, rootID)
 		}
-		names = append(names, files[0].Path)
-		after = files[0].Path
-		if !truncated {
+		rootID = page.RootID
+		if len(page.Files) != 1 {
+			t.Fatalf("page: %+v", page.Files)
+		}
+		names = append(names, page.Files[0].Path)
+		after = page.Files[0].Path
+		if !page.Truncated {
 			break
 		}
+	}
+	replacement := t.TempDir()
+	page2, err := keepS3ScanPage(t.Context(), replacement, nil, "", 1)
+	if err != nil || page2.RootID == "" || page2.RootID == rootID {
+		t.Fatalf("replacement root ID: %q vs %q err=%v", page2.RootID, rootID, err)
 	}
 	if strings.Join(names, ",") != "a-b,a/b,z" {
 		t.Fatal(names)
@@ -518,13 +528,13 @@ func TestKeepS3ScanSkippedNamesCountedOnceAcrossPages(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "a"), filepath.Join(dir, `c\link`)); err != nil {
 		t.Fatal(err)
 	}
-	files, truncated, symlinks, invalid, err := keepS3ScanPage(t.Context(), dir, nil, "", 1)
-	if err != nil || !truncated || len(files) != 1 || files[0].Path != "a" || symlinks != 0 || invalid != 0 {
-		t.Fatalf("first page %+v %v %d %d %v", files, truncated, symlinks, invalid, err)
+	page, err := keepS3ScanPage(t.Context(), dir, nil, "", 1)
+	if err != nil || !page.Truncated || len(page.Files) != 1 || page.Files[0].Path != "a" || page.SkippedSymlinks != 0 || page.SkippedInvalid != 0 {
+		t.Fatalf("first page %+v %v", page, err)
 	}
-	files, truncated, symlinks, invalid, err = keepS3ScanPage(t.Context(), dir, nil, "a", 1)
-	if err != nil || truncated || len(files) != 1 || files[0].Path != "z" || symlinks != 1 || invalid != 1 {
-		t.Fatalf("second page %+v %v %d %d %v", files, truncated, symlinks, invalid, err)
+	page, err = keepS3ScanPage(t.Context(), dir, nil, "a", 1)
+	if err != nil || page.Truncated || len(page.Files) != 1 || page.Files[0].Path != "z" || page.SkippedSymlinks != 1 || page.SkippedInvalid != 1 {
+		t.Fatalf("second page %+v %v", page, err)
 	}
 }
 
@@ -539,19 +549,19 @@ func TestKeepS3ScanSkipsInvalidUTF8AcrossPages(t *testing.T) {
 	var invalid uint64
 	after := ""
 	for {
-		files, truncated, _, skipped, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
+		page, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		invalid += skipped
-		for _, file := range files {
+		invalid += page.SkippedInvalid
+		for _, file := range page.Files {
 			if file.Path <= after {
 				t.Fatal("cursor did not advance")
 			}
 			names = append(names, file.Path)
 			after = file.Path
 		}
-		if !truncated {
+		if !page.Truncated {
 			break
 		}
 	}
@@ -584,26 +594,26 @@ func TestKeepS3UnreadableDirectoryPagingAndUpload(t *testing.T) {
 	var names []string
 	after := ""
 	for {
-		files, truncated, _, _, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
+		page, err := keepS3ScanPage(t.Context(), dir, nil, after, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(files) != 1 {
-			t.Fatalf("page %+v", files)
+		if len(page.Files) != 1 {
+			t.Fatalf("page %+v", page.Files)
 		}
-		names = append(names, files[0].Path)
-		if files[0].Path == "a/" && !files[0].Unreadable {
+		names = append(names, page.Files[0].Path)
+		if page.Files[0].Path == "a/" && !page.Files[0].Unreadable {
 			t.Fatal("directory marker not unreadable")
 		}
-		after = files[0].Path
-		if !truncated {
+		after = page.Files[0].Path
+		if !page.Truncated {
 			break
 		}
 	}
 	if strings.Join(names, ",") != "a-b,a/,z" {
 		t.Fatalf("order %v", names)
 	}
-	if _, _, _, _, err := keepS3ScanPage(t.Context(), dir, nil, "a/file", 1); err == nil {
+	if _, err := keepS3ScanPage(t.Context(), dir, nil, "a/file", 1); err == nil {
 		t.Fatal("accepted backward directory marker")
 	}
 	keepS3OpenHook = func(name string) error {
@@ -663,14 +673,14 @@ func TestKeepS3ScanVanishedEntryPreservesSiblings(t *testing.T) {
 	if len(files) != 3 || files[0].Path != "gone.tmp" || !files[0].Unstable || files[1].Path != "good.txt" || files[1].Unstable || files[1].SHA256 == "" || files[2].Path != "vanished-dir/" || !files[2].Unstable {
 		t.Fatalf("unexpected scan results: %+v", files)
 	}
-	if _, _, _, _, err := keepS3ScanPage(t.Context(), dir, nil, "vanished-dir/child", 1); err == nil {
+	if _, err := keepS3ScanPage(t.Context(), dir, nil, "vanished-dir/child", 1); err == nil {
 		t.Fatal("accepted backward vanished directory marker")
 	}
 	missing := filepath.Join(t.TempDir(), "missing")
-	if files, truncated, _, _, err := keepS3ScanPage(t.Context(), missing, nil, "", 1); err != nil || truncated || len(files) != 0 {
-		t.Fatalf("first page missing root: %+v %v %v", files, truncated, err)
+	if page, err := keepS3ScanPage(t.Context(), missing, nil, "", 1); err != nil || page.Truncated || len(page.Files) != 0 || page.RootID != "" {
+		t.Fatalf("first page missing root: %+v %v", page, err)
 	}
-	if _, _, _, _, err := keepS3ScanPage(t.Context(), missing, nil, "a.txt", 1); err == nil {
+	if _, err := keepS3ScanPage(t.Context(), missing, nil, "a.txt", 1); err == nil {
 		t.Fatal("accepted missing root on continuation page")
 	}
 }

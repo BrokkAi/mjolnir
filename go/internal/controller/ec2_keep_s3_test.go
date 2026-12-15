@@ -573,6 +573,8 @@ type fakeKeepS3Relay struct {
 	skippedInvalid uint64
 	scanLimit      int
 	frameLimit     int
+	rootID         string
+	afterScanPage  func(after string)
 }
 
 func (r *fakeKeepS3Relay) ProtocolVersion() uint32 { return r.protocol }
@@ -625,7 +627,14 @@ func (r *fakeKeepS3Relay) Call(_ context.Context, request core.RelayRequest) (co
 			}
 			files = append(files, file)
 		}
-		result := core.RelayResponsePayloadKeepS3Scanned{Files: files, Truncated: truncated, SkippedInvalid: r.skippedInvalid}
+		rootID := r.rootID
+		if rootID == "" {
+			rootID = "fake-root-1"
+		}
+		result := core.RelayResponsePayloadKeepS3Scanned{RootID: rootID, Files: files, Truncated: truncated, SkippedInvalid: r.skippedInvalid}
+		if r.afterScanPage != nil {
+			r.afterScanPage(request.After)
+		}
 		if r.frameLimit > 0 {
 			encoded, _ := json.Marshal(result)
 			if len(encoded) > r.frameLimit {
@@ -736,10 +745,8 @@ func newEc2KeepS3TestFixture(t *testing.T) *ec2KeepS3TestFixture {
 	installIsolatedWriter(t)
 	fake := newFakeKeepS3Server(t)
 	oldHooks := ec2KeepS3Hooks
-	oldVerified := ec2KeepS3DefaultBuckets.verified
 	oldRegions := ec2KeepS3BucketRegions.regions
 	ec2KeepS3BucketRegions.regions = map[struct{ endpoint, bucket string }]string{}
-	ec2KeepS3DefaultBuckets.verified = map[ec2KeepS3BucketKey]struct{}{}
 	fixture := &ec2KeepS3TestFixture{fake: fake, bucket: "mj-keep-" + fakeKeepS3Account + "-" + fakeKeepS3Region}
 	ec2KeepS3Hooks.endpoint = fake.server.URL
 	ec2KeepS3Hooks.httpClient = fake.server.Client()
@@ -754,7 +761,6 @@ func newEc2KeepS3TestFixture(t *testing.T) *ec2KeepS3TestFixture {
 	ec2KeepS3Hooks.lookupEc2Host = core.LookupEc2HostForLocatorChecked
 	t.Cleanup(func() {
 		ec2KeepS3Hooks = oldHooks
-		ec2KeepS3DefaultBuckets.verified = oldVerified
 		ec2KeepS3BucketRegions.regions = oldRegions
 	})
 
@@ -2004,9 +2010,6 @@ func TestEc2KeepS3ExistingDefaultBucketSettingsSurviveRestart(t *testing.T) {
 				return
 			}
 			f.fake.createBucket(f.bucket)
-			ec2KeepS3DefaultBuckets.Lock()
-			ec2KeepS3DefaultBuckets.verified = map[ec2KeepS3BucketKey]struct{}{}
-			ec2KeepS3DefaultBuckets.Unlock()
 			bucket := f.fake.buckets[f.bucket]
 			bucket.encryption = "custom KMS"
 			bucket.lifecycle = "custom lifecycle"
@@ -2336,9 +2339,6 @@ func TestEc2KeepS3BucketSetupRetriesAfterRestart(t *testing.T) {
 		t.Fatalf("pending=%v %v", pending, err)
 	}
 	f.fake.lifecycleFail = false
-	ec2KeepS3DefaultBuckets.Lock()
-	ec2KeepS3DefaultBuckets.verified = map[ec2KeepS3BucketKey]struct{}{}
-	ec2KeepS3DefaultBuckets.Unlock()
 	if err := f.sync(t); err != nil {
 		t.Fatal(err)
 	}
@@ -2350,9 +2350,6 @@ func TestEc2KeepS3BucketSetupRetriesAfterRestart(t *testing.T) {
 		t.Fatalf("setup calls=%d creates=%d", f.fake.setupWrites, f.fake.createCalls)
 	}
 	writes := f.fake.setupWrites
-	ec2KeepS3DefaultBuckets.Lock()
-	ec2KeepS3DefaultBuckets.verified = map[ec2KeepS3BucketKey]struct{}{}
-	ec2KeepS3DefaultBuckets.Unlock()
 	f.relay.data["b"] = []byte("new")
 	if err := f.sync(t); err != nil {
 		t.Fatal(err)
@@ -2940,5 +2937,71 @@ func TestEc2KeepS3UnstableDirectoryPreservesSubtreeSnapshot(t *testing.T) {
 	}
 	if len(f.fake.snapshotBucket(f.bucket).objects) != 3 {
 		t.Fatal("fast path pruned blobs under unstable directory")
+	}
+}
+
+func TestEc2KeepS3RecreatesExternallyDeletedEmptyDefaultBucket(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["first"] = []byte("one")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	delete(f.relay.data, "first")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.mu.Lock()
+	delete(f.fake.buckets, f.bucket)
+	f.fake.mu.Unlock()
+
+	f.relay.data["second"] = []byte("two")
+	if err := f.sync(t); err != nil {
+		t.Fatalf("sync after external empty bucket deletion failed: %v", err)
+	}
+	if f.fake.createCalls != 2 {
+		t.Fatalf("expected bucket recreation, createCalls=%d", f.fake.createCalls)
+	}
+	got := f.fake.snapshotBucket(f.bucket)
+	if got.encryption == "" || got.lifecycle == "" || got.publicAccessBlock == "" || got.tagging == "" {
+		t.Fatalf("recreated bucket missing setup: %+v", got)
+	}
+	if _, ok := got.objects[testKeepS3Key(f.session.ID+"/", []byte("two"))]; !ok {
+		t.Fatal("new blob missing from recreated bucket")
+	}
+}
+
+func TestEc2KeepS3PagedScanRejectsRootReplacement(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	f.relay.data["m"] = []byte("middle")
+	f.relay.data["z"] = []byte("last")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+
+	f.relay.scanLimit = 1
+	f.relay.afterScanPage = func(after string) {
+		if after == "" {
+			f.relay.data = map[string][]byte{"a": []byte("replacement")}
+			f.relay.rootID = "fake-root-2"
+		}
+	}
+	if err := f.sync(t); err == nil {
+		t.Fatal("expected paged scan to fail after keep root replacement")
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || len(saved.Manifest.Files) != 2 || saved.Manifest.Files[0].Path != "m" || saved.Manifest.Files[1].Path != "z" {
+		t.Fatalf("manifest modified after root replacement: %+v %v", saved, err)
+	}
+	objects := f.fake.snapshotBucket(f.bucket).objects
+	for _, content := range [][]byte{[]byte("middle"), []byte("last")} {
+		if _, ok := objects[testKeepS3Key(f.session.ID+"/", content)]; !ok {
+			t.Fatalf("pruned blob for %q after root replacement", content)
+		}
 	}
 }
