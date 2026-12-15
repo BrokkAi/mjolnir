@@ -536,6 +536,19 @@ func TestAHelRecordReplacesTheNativeSessionItWasImportedFrom(t *testing.T) {
 	}
 }
 
+func TestResumeMuseNativeProfileJoinsIndexedMuseHit(t *testing.T) {
+	cfg := config()
+	state := resumeStateWith(nil)
+	history := resumeHistoryFrom(resumeCandidatesFor(&cfg, &state))
+	profile := resumeCodexProfile([]ImportSessionOption{resumeNative("Muse-Real", "Muse", 10)})
+	profile.HarnessKind = core.HarnessKindMuseNative
+	id := "Muse-Real"
+	rows := mergedResumeRows(&cfg, &state, HistoryLoadLoaded{Value: &history}, []ImportProfileOption{profile}, []client.WikiRow{{ID: "wiki-muse", Tool: "muse", NativeID: &id}}, ResumeTabImport, true, false)
+	if len(rows) != 1 || rows[0].key != resumeRowKeyNative(core.HarnessKindMuseNative, id) || rows[0].wikiMatch == nil || *rows[0].wikiMatch != "wiki-muse" {
+		t.Fatalf("Muse join: %+v", rows)
+	}
+}
+
 // The native session behind a live Hel session must not be offered as an
 // import: that would start a second Hel session on the same conversation.
 func TestALiveSessionHidesItsNativeCounterpartFromTheDialog(t *testing.T) {

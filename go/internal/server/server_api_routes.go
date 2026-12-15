@@ -258,6 +258,7 @@ func router(state *serverState) *Router {
 		Route(post, "/checkpoints/purge-untracked", purgeUntracked).
 		Route(post, "/ui/requests", requestUI).
 		Route(get, "/wiki/search", wikiSearch).
+		Route(post, "/wiki/search", wikiSearch).
 		Route(post, "/wiki/sync", wikiSyncRequest).
 		Route(get, "/wiki/sync/watch", wikiSyncWatch).
 		Route(get, "/wiki/sessions/{wiki_id}", wikiSession).

@@ -208,9 +208,15 @@ func (c *HttpDaemonClient) WikiSyncWatch(ctx context.Context, epoch string, afte
 		[][2]string{{"epoch", epoch}, {"after", strconv.FormatUint(after, 10)}})
 }
 
+type WikiNativeKey struct {
+	Harness  core.HarnessKind `json:"harness"`
+	NativeID string           `json:"native_id"`
+}
+
 type WikiSearchScope struct {
-	Tab    WikiSearchTab
-	Recent bool
+	Importable []WikiNativeKey
+	Tab        WikiSearchTab
+	Recent     bool
 }
 
 func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, scope *WikiSearchScope) (WikiSearchPage, error) {
@@ -225,6 +231,16 @@ func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit i
 			pairs = append(pairs, [2]string{"order", "recent"})
 		}
 		pairs = append(pairs, [2]string{"tab", string(scope.Tab)})
+	}
+	if scope != nil {
+		spec, err := jsonBody(http.MethodPost, "/api/v1/wiki/search", struct {
+			Importable []WikiNativeKey `json:"importable"`
+		}{scope.Importable})
+		if err != nil {
+			return WikiSearchPage{}, err
+		}
+		spec.query = core.FormURLEncodePairs(pairs)
+		return httpJSON[WikiSearchPage](ctx, c, spec, false)
 	}
 	return httpGetJSONQueryOnce[WikiSearchPage](ctx, c, "/api/v1/wiki/search", pairs)
 }

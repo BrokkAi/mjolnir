@@ -84,6 +84,9 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	// keeps the first matching copy of each session (see onePerCopy).
 	importCopies := map[string][]string{}
 	importable := map[string]struct{}{}
+	for key := range ownership.importableNative {
+		importable[string(key.Harness)+"\x00"+key.NativeSessionID] = struct{}{}
+	}
 	archivedCopies := map[string]string{}
 	archivedTitled := map[string]bool{}
 	for rows.Next() {
@@ -106,11 +109,7 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 			}
 			return child
 		}
-		if (tab == client.WikiSearchTabArchived || tab == client.WikiSearchTabImport) && tabAdmitsSession(client.WikiSearchTabImport, sessionID, tool, path, project, kind, nativeID, archived, live, active, ownership) && !isChild() {
-			if key, ok := tabNativeKey(tool, path, nativeID); ok {
-				importable[key] = struct{}{}
-			}
-		}
+
 		// On Import, retained copies become candidates only if a live copy
 		// of the same conversation passes the actual Import rule.
 		if tab == client.WikiSearchTabImport && archived && tabAdmitsSession(client.WikiSearchTabArchived, sessionID, tool, path, project, kind, nativeID, archived, live, active, ownership) && !isChild() {
@@ -211,14 +210,13 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 			return false
 		}
 		harness, importID, known := brokksessionwiki.ResolveWikiNative(tool, path, nativeID, nil)
-		if !known || !mjimport.SupportsNativeSessionImport(harness) {
+		if !known {
 			return false
 		}
-		if slices.ContainsFunc(ownership.localCheckoutRoots, func(root string) bool {
-			return core.PathStartsWith(project, root)
-		}) {
+		if _, listed := ownership.importableNative[store.NativeConversationKey{Harness: harness, NativeSessionID: importID}]; !listed {
 			return false
 		}
+
 		_, owned := ownership.adoptedNative[store.NativeConversationKey{Harness: harness, NativeSessionID: importID}]
 		return !owned
 	case client.WikiSearchTabArchived:

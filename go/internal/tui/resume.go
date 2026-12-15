@@ -1455,10 +1455,11 @@ type ResumeRowsBuild struct {
 
 // ResumeRowsAnswer is what a build computed from its inputs.
 type ResumeRowsAnswer struct {
-	inputs   resumeRowsInputs
-	rows     []ResumeRow
-	identity string
-	hits     [resumeTabCount]int
+	importable []client.WikiNativeKey
+	inputs     resumeRowsInputs
+	rows       []ResumeRow
+	identity   string
+	hits       [resumeTabCount]int
 }
 
 func (b *ResumeRowsBuild) transition(id string) *core.SessionTransitionKind {
@@ -1632,7 +1633,19 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 		keys[index] = rows[index].key.GoString()
 	}
 	identity := "[" + strings.Join(keys, ", ") + "]"
-	return ResumeRowsAnswer{inputs: b.dialog.inputs, rows: rows, identity: identity, hits: hits}
+	var importable []client.WikiNativeKey
+	all := mergedResumeRows(&b.config, &b.state, dialog.history, dialog.profiles, nil, ResumeTabImport, false, false)
+	for _, row := range all {
+		if row.key.Kind != ResumeRowKeyKindNative {
+			continue
+		}
+		harness := row.key.Harness
+		if harness == core.HarnessKindMuseNative {
+			harness = core.HarnessKindMuse
+		}
+		importable = append(importable, client.WikiNativeKey{Harness: harness, NativeID: row.key.ID})
+	}
+	return ResumeRowsAnswer{inputs: b.dialog.inputs, rows: rows, identity: identity, hits: hits, importable: importable}
 }
 
 // RebuildResumeRows marks the current derived answer obsolete. Every
@@ -1720,6 +1733,7 @@ func (d *DashboardState) ApplyResumeRowsBuild(generation uint64, answer ResumeRo
 		}
 		retire(d.resumeRowsField)
 		d.resumeRowsField = answer.rows
+		d.resumeImportable = answer.importable
 		d.resumeRowsIdentity = answer.identity
 		d.resumeHitCounts = answer.hits[:]
 		if dialog := resumeDialogMut(&d.mode); dialog != nil {
@@ -1842,6 +1856,7 @@ func (d *DashboardState) resumeCommandSessionID() (string, bool) {
 }
 
 func (d *DashboardState) ShowResumeDialog(discoveryID uint64, profiles []ImportProfileOption) {
+	d.resumeImportable = nil
 	d.wikiSearchGeneration++
 	d.mode = ModeResumeDialog{&ResumeDialog{
 		discoveryID: discoveryID,
@@ -2247,6 +2262,9 @@ func (d *DashboardState) wikiSearchAction() DashboardAction {
 	}
 	return DashboardActionSearchArchivedSessions{RequestID: requestID, Query: query, UserOnly: userOnly, MostRecent: mostRecent, Tab: d.ResumeWikiSearchTab()}
 }
+
+// ResumeImportable is the Import list from the most recent background build.
+func (d *DashboardState) ResumeImportable() []client.WikiNativeKey { return d.resumeImportable }
 
 // ResumeWikiSearchTab is the history tab the current search answers. An empty
 // query stays untabbed so the dialog still receives the index status and its

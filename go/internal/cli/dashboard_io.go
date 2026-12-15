@@ -1104,7 +1104,17 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	}
 	switch update := update.(type) {
 	case dashboardIoUpdateResumeRows:
+		before := c.dashboard.ResumeImportable()
 		c.dashboard.ApplyResumeRowsBuild(update.generation, update.answer, update.err)
+		if !slices.Equal(before, c.dashboard.ResumeImportable()) {
+			if requestID, query, userOnly, mostRecent, ok := c.dashboard.RefreshWikiSearch(); ok {
+				previous := c.wikiSearchTask
+				c.wikiSearchTask = &generationTask{generation: requestID, cancel: spawnWikiSearch(requestID, query, userOnly, mostRecent, c.dashboard.ResumeWikiSearchTab(), c.dashboard.ResumeImportable(), 0, c.dashboardIoTx)}
+				if previous != nil {
+					previous.cancel()
+				}
+			}
+		}
 	case dashboardIoUpdateGuardianStats:
 		c.dashboard.GuardianStatsFinished(update.generation, update.response, update.err)
 	case dashboardIoUpdateOperatorAway:
@@ -1564,7 +1574,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				previous := c.wikiSearchTask
 				c.wikiSearchTask = &generationTask{
 					generation: requestID,
-					cancel:     spawnWikiSearch(requestID, query, userOnly, mostRecent, c.dashboard.ResumeWikiSearchTab(), 0, c.dashboardIoTx),
+					cancel:     spawnWikiSearch(requestID, query, userOnly, mostRecent, c.dashboard.ResumeWikiSearchTab(), c.dashboard.ResumeImportable(), 0, c.dashboardIoTx),
 				}
 				// Rust drops the replaced guard, which cancels its task.
 				if previous != nil {

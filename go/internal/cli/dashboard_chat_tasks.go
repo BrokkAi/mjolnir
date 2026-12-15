@@ -97,7 +97,7 @@ func (c *dashboardContext) startResumeDiscoveryWithFilter(filter *resumeDiscover
 	if requestID, query, userOnly, mostRecent, ok := c.dashboard.NextWikiSearch(); ok {
 		// The dialog has just opened and has nothing to show yet, so this
 		// first ask does not wait out a typing pause.
-		guard := spawnWikiSearch(requestID, query, userOnly, mostRecent, c.dashboard.ResumeWikiSearchTab(), 0, c.dashboardIoTx)
+		guard := spawnWikiSearch(requestID, query, userOnly, mostRecent, c.dashboard.ResumeWikiSearchTab(), c.dashboard.ResumeImportable(), 0, c.dashboardIoTx)
 		// Replacing the task drops the previous search, which cancels it.
 		if c.wikiSearchTask != nil {
 			c.wikiSearchTask.cancel()

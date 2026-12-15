@@ -2695,7 +2695,7 @@ func migrateTokenizer(conn store.Queryer) error {
 // message matches to the user's own messages. An empty tab keeps the untabbed
 // rank search used by agents and the web viewer; recent applies only to a tab.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
-func QueryRows(query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, tab client.WikiSearchTab, adopted map[store.NativeConversationKey]struct{}) ([]client.WikiRow, error) {
+func QueryRows(query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches bool, userOnly bool, recent bool, tab client.WikiSearchTab, adopted map[store.NativeConversationKey]struct{}, importable ...[]client.WikiNativeKey) ([]client.WikiRow, error) {
 	limit = min(max(limit, 1), MaxWikiLimit)
 	connection, err := readableIndex()
 	if err != nil {
@@ -2714,6 +2714,12 @@ func QueryRows(query string, limit int, hasSession func(string) bool, live, acti
 	}
 	if tab != "" {
 		ownership.adoptedNative = adopted
+		ownership.importableNative = map[store.NativeConversationKey]struct{}{}
+		if len(importable) != 0 {
+			for _, key := range importable[0] {
+				ownership.importableNative[store.NativeConversationKey{Harness: key.Harness, NativeSessionID: key.NativeID}] = struct{}{}
+			}
+		}
 	}
 	visibility := newQueryVisibility(&ownership, mjimport.NativeScanCacheShared())
 	if tab != "" {

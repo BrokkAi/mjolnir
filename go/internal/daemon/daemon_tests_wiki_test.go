@@ -233,7 +233,7 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 		t.Fatal(err)
 	}
 	for _, recent := range []bool{false, true} {
-		result, err := state.WikiSearch(ctx, "projectionunique", 1, false, recent, client.WikiSearchTabImport)
+		result, err := state.WikiSearch(ctx, "projectionunique", 1, false, recent, client.WikiSearchTabImport, []client.WikiNativeKey{{Harness: core.HarnessKindCodex, NativeID: projectedNative}, {Harness: core.HarnessKindCodex, NativeID: "0a000000-0000-4000-8000-000000000011"}})
 		if err != nil {
 			t.Fatal(err)
 		}

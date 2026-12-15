@@ -34,8 +34,9 @@ type preparedFiles struct {
 // SessionWiki index. Its sets are not changed after it is built, so copies
 // may share them.
 type topLevelSnapshot struct {
-	childSessionIDs map[string]struct{}
-	childNativeIDs  map[store.NativeConversationKey]struct{}
+	importableNative map[store.NativeConversationKey]struct{}
+	childSessionIDs  map[string]struct{}
+	childNativeIDs   map[store.NativeConversationKey]struct{}
 	// topLevelSessionIDs is the top-level sessions Mjolnir records, whether
 	// or not they are indexed.
 	topLevelSessionIDs map[string]struct{}

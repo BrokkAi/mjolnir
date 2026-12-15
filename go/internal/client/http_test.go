@@ -1048,8 +1048,8 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 			"POST /api/v1/wiki/sync HTTP/1.1",
 			"GET /api/v1/wiki/sync/watch?epoch=original&after=17 HTTP/1.1",
 			"GET /api/v1/wiki/search?q=words&limit=2 HTTP/1.1",
-			"GET /api/v1/wiki/search?q=words&limit=2&tab=import HTTP/1.1",
-			"GET /api/v1/wiki/search?q=words&limit=2&order=recent&tab=suspended HTTP/1.1",
+			"POST /api/v1/wiki/search?q=words&limit=2&tab=import HTTP/1.1",
+			"POST /api/v1/wiki/search?q=words&limit=2&order=recent&tab=suspended HTTP/1.1",
 			"GET /api/v1/events HTTP/1.1",
 		} {
 			request, err := httpTestReadRequest(initial)
@@ -1059,6 +1059,9 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 			if request.line != expected {
 				request.conn.Close()
 				return fmt.Errorf("request line %q, want %q", request.line, expected)
+			}
+			if strings.Contains(expected, "tab=import") && !bytes.Contains(request.body, []byte(`"native_id":"native-one"`)) {
+				return fmt.Errorf("missing Import identity in %s", request.body)
 			}
 			if err := httpTestRespond(request, httpTestUnavailable, httpTestHandoff); err != nil {
 				return err
@@ -1071,7 +1074,7 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 	_, syncErr := client.WikiSyncRequest(ctx)
 	_, watchErr := client.WikiSyncWatch(ctx, "original", 17)
 	_, searchErr := client.WikiSearch(ctx, "words", 2, false, nil)
-	_, recentSearchErr := client.WikiSearch(ctx, "words", 2, false, &WikiSearchScope{Tab: WikiSearchTabImport})
+	_, recentSearchErr := client.WikiSearch(ctx, "words", 2, false, &WikiSearchScope{Tab: WikiSearchTabImport, Importable: []WikiNativeKey{{Harness: core.HarnessKindCodex, NativeID: "native-one"}}})
 	_, tabSearchErr := client.WikiSearch(ctx, "words", 2, false, &WikiSearchScope{Tab: WikiSearchTabSuspended, Recent: true})
 	_, streamErr := client.GetStream(ctx, "/api/v1/events")
 	for _, err := range []error{syncErr, watchErr, searchErr, recentSearchErr, tabSearchErr, streamErr} {
