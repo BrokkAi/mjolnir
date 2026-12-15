@@ -29,6 +29,17 @@ func ec2VerifyAddressAssociation(address types.Address, expectedInstanceID strin
 	return nil
 }
 
+func ec2DescribeAddresses(ctx context.Context, client *ec2.Client, input *ec2.DescribeAddressesInput) ([]types.Address, error) {
+	result, err := client.DescribeAddresses(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if result.Addresses == nil {
+		return nil, errors.New("EC2 DescribeAddresses response is missing the address set")
+	}
+	return result.Addresses, nil
+}
+
 func ec2ReconcileAddressLocked(cloud *Ec2Cloud, record *Ec2Record, root string, requireIP bool) (string, string, error) {
 	clients, err := cloud.clients(cloud.ctx)
 	if err != nil {
@@ -38,11 +49,10 @@ func ec2ReconcileAddressLocked(cloud *Ec2Cloud, record *Ec2Record, root string, 
 	if record.EipAllocationID != nil {
 		request = &ec2.DescribeAddressesInput{AllocationIds: []string{*record.EipAllocationID}}
 	}
-	result, err := clients.ec2.DescribeAddresses(cloud.ctx, request)
+	addresses, err := ec2DescribeAddresses(cloud.ctx, clients.ec2, request)
 	if err != nil {
 		return "", "", err
 	}
-	addresses := result.Addresses
 	if len(addresses) > 1 {
 		return "", "", l10n.Errorf("operation %s owns more than one Elastic IP; inspect its AWS tags", record.Operation)
 	}
@@ -162,13 +172,9 @@ func ReleaseEc2OperationEIPsForAllocation(ctx context.Context, cloud *Ec2Cloud, 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		answer, err := clients.ec2.DescribeAddresses(ctx, &ec2.DescribeAddressesInput{Filters: Ec2ManagedFilters(&operation)})
-		var addresses []types.Address
+		addresses, err := ec2DescribeAddresses(ctx, clients.ec2, &ec2.DescribeAddressesInput{Filters: Ec2ManagedFilters(&operation)})
 		if err != nil && !Ec2AwsErrorCode(err, "InvalidAllocationID.NotFound") {
 			return err
-		}
-		if err == nil {
-			addresses = answer.Addresses
 		}
 		if knownAllocationID != nil && *knownAllocationID != "" {
 			present := false
@@ -179,17 +185,17 @@ func ReleaseEc2OperationEIPsForAllocation(ctx context.Context, cloud *Ec2Cloud, 
 				}
 			}
 			if !present {
-				result, err := clients.ec2.DescribeAddresses(ctx, &ec2.DescribeAddressesInput{AllocationIds: []string{*knownAllocationID}})
+				result, err := ec2DescribeAddresses(ctx, clients.ec2, &ec2.DescribeAddressesInput{AllocationIds: []string{*knownAllocationID}})
 				if err != nil && !Ec2AwsErrorCode(err, "InvalidAllocationID.NotFound") {
 					return err
 				}
 				if err == nil {
-					for _, address := range result.Addresses {
+					for _, address := range result {
 						if aws.ToString(address.AllocationId) != *knownAllocationID {
 							return errors.New("EC2 returned an unexpected allocation ID")
 						}
 					}
-					addresses = append(addresses, result.Addresses...)
+					addresses = append(addresses, result...)
 				}
 			}
 		}

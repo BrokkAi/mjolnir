@@ -53,6 +53,8 @@ On 2026-12-15 the owner chose the SDK termination waiter for rollback of previou
 
 Following the same preference for SDK facilities, use its read timeout and standard retry policy for idempotent Nitro S3 cache reads. Keep the existing 30-second inactivity limit and direct connections with no redirects. A transient failure may take longer to report. A lost response to an address allocation or multipart creation still requires reconciliation because another attempt could create a duplicate resource.
 
+The pinned EC2 SDK preserves an explicitly empty inventory as a non-nil slice. An empty HTTP success or a response missing the inventory leaves it nil. On 2026-12-15 Codex restored the pre-migration requirement for explicit inventory before allocating or discarding ownership. Validate each page before combining results and share security group lookup between Move and provisioning. This uses the SDK's typed results throughout.
+
 ## Outcomes & Retrospective
 
 The daemon Move cleanup and stopped-session purge tests now use local SDK endpoints. Cancellation during prepared destination rollback passed under the race detector, as did the replacement and superseded Move scenarios. A separate isolated Nitro test let credentials expire, failed the metadata refresh and observed an S3 ExpiredToken error. A later read succeeded with new credentials after SDK backoff. The run took 77 seconds.

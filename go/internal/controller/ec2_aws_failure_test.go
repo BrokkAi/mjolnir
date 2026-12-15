@@ -19,6 +19,101 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
+func TestEc2InventoryMissingSets(t *testing.T) {
+	for _, operation := range []struct {
+		name, set, item string
+		list            func(*Ec2Cloud) (int, error)
+	}{
+		{"instances", "reservationSet", "<instancesSet><item/></instancesSet>", func(c *Ec2Cloud) (int, error) { v, err := c.Instances(); return len(v), err }},
+		{"spot requests", "spotInstanceRequestSet", "", func(c *Ec2Cloud) (int, error) {
+			v, err := c.SpotRequests(&ec2.DescribeSpotInstanceRequestsInput{})
+			return len(v), err
+		}},
+		{"security groups", "securityGroupInfo", "", func(c *Ec2Cloud) (int, error) {
+			v, err := c.SecurityGroups(&ec2.DescribeSecurityGroupsInput{})
+			return len(v), err
+		}},
+		{"move security groups", "securityGroupInfo", "", func(c *Ec2Cloud) (int, error) {
+			clients, err := c.clients(c.ctx)
+			if err != nil {
+				return 0, err
+			}
+			a := AwsEc2Client{ctx: c.ctx, newClient: func(*string, *string) (ec2IngressAPI, error) { return clients.ec2, nil }}
+			v, err := a.securityGroups("sg-1", nil, nil)
+			return len(v), err
+		}},
+	} {
+		t.Run(operation.name, func(t *testing.T) {
+			set := "<" + operation.set + "/>"
+			item := "<" + operation.set + "><item>" + operation.item + "</item></" + operation.set + ">"
+			for _, tc := range []struct {
+				name      string
+				bodies    []string
+				wantCount int
+				wantErr   bool
+			}{
+				{"empty body", []string{""}, 0, true},
+				{"missing set", []string{"<Response/>"}, 0, true},
+				{"empty set", []string{"<Response>" + set + "</Response>"}, 0, false},
+				{"populated set", []string{"<Response>" + item + "</Response>"}, 1, false},
+				{"missing later page", []string{"<Response><nextToken>next</nextToken>" + item + "</Response>", "<Response/>"}, 0, true},
+				{"service error", []string{"ERROR"}, 0, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					calls := 0
+					cloud := ec2FixtureCloud(t, nil, func(r *http.Request) (*http.Response, error) {
+						if err := r.ParseForm(); err != nil {
+							t.Fatal(err)
+						}
+						if calls >= len(tc.bodies) {
+							t.Fatal("unexpected extra request")
+						}
+						if calls == 1 && r.Form.Get("NextToken") != "next" {
+							t.Fatalf("missing page token: %v", r.Form)
+						}
+						body := tc.bodies[calls]
+						calls++
+						if body == "ERROR" {
+							return ec2FixtureResponse(r, 403, `<Response><Errors><Error><Code>AccessDenied</Code><Message>denied</Message></Error></Errors></Response>`), nil
+						}
+						return ec2FixtureResponse(r, 200, body), nil
+					})
+					count, err := operation.list(cloud)
+					if (err != nil) != tc.wantErr || count != tc.wantCount || calls != len(tc.bodies) {
+						t.Fatalf("count=%d err=%v calls=%d", count, err, calls)
+					}
+					if tc.name == "service error" && !Ec2AwsErrorCode(err, "AccessDenied") {
+						t.Fatalf("lost service error: %v", err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestEc2InventoryMissingNestedInstances(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantErr    bool
+	}{
+		{"missing", `<Response><reservationSet><item/></reservationSet></Response>`, true},
+		{"empty", `<Response><reservationSet><item><instancesSet/></item></reservationSet></Response>`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cloud := ec2FixtureCloud(t, nil, func(r *http.Request) (*http.Response, error) {
+				if err := r.ParseForm(); err != nil {
+					t.Fatal(err)
+				}
+				return ec2FixtureResponse(r, 200, tc.body), nil
+			})
+			instances, err := cloud.Instances()
+			if (err != nil) != tc.wantErr || len(instances) != 0 {
+				t.Fatalf("instances=%v err=%v", instances, err)
+			}
+		})
+	}
+}
+
 func serviceFailure(service, operation, code string) error {
 	return &smithy.OperationError{ServiceID: service, OperationName: operation, Err: &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
 		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusForbidden}},

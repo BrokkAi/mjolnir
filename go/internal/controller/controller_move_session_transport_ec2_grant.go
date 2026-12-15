@@ -587,11 +587,7 @@ func (a *AwsEc2Client) securityGroups(groupID string, region, profile *string) (
 	if err != nil {
 		return nil, err
 	}
-	result, err := api.DescribeSecurityGroups(a.ctx, &ec2.DescribeSecurityGroupsInput{GroupIds: []string{groupID}})
-	if err != nil {
-		return nil, err
-	}
-	return result.SecurityGroups, nil
+	return ec2SecurityGroups(a.ctx, api, &ec2.DescribeSecurityGroupsInput{GroupIds: []string{groupID}})
 }
 
 // IPv4 networks admitting SSH, including wider port ranges and all-protocol rules.

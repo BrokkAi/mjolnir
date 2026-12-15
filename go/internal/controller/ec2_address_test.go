@@ -1,14 +1,15 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -155,6 +156,85 @@ func TestEc2AddressSavedIdentityOwnershipAndAssociation(t *testing.T) {
 			}
 			if !tc.accepted && (saved.PublicIP == nil || *saved.PublicIP != oldIP) {
 				t.Fatalf("adopted address: %+v", saved)
+			}
+		})
+	}
+}
+
+// An empty HTTP body is not an empty EC2 inventory: accepting it can lose
+// cleanup ownership or authorize a second, non-idempotent allocation.
+func TestEc2AddressEmptyHTTPInventory(t *testing.T) {
+	const valid = `<DescribeAddressesResponse><addressesSet/></DescribeAddressesResponse>`
+	for _, tc := range []struct {
+		name, invalid string
+		cleanup       bool
+	}{
+		{name: "pre-allocation invalid", invalid: "tag"},
+		{name: "pre-allocation valid empty"},
+		{name: "cleanup tag lookup invalid", invalid: "tag", cleanup: true},
+		{name: "cleanup saved ID lookup invalid", invalid: "id", cleanup: true},
+		{name: "cleanup valid empty", cleanup: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cfg := ""
+			if tc.cleanup {
+				root, cfg = ec2CleanupTestPaths(t)
+			}
+			id := "eipalloc-1"
+			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "us-east-1", State: Ec2RecordStateActive, ReplacementTombstone: tc.cleanup}
+			if tc.cleanup {
+				rec.EipAllocationID = &id
+			}
+			if err := Ec2SaveAttempt(rec, root); err != nil {
+				t.Fatal(err)
+			}
+			var calls []string
+			cloud := ec2FixtureCloud(t, nil, func(r *http.Request) (*http.Response, error) {
+				if err := r.ParseForm(); err != nil {
+					t.Fatal(err)
+				}
+				action := r.Form.Get("Action")
+				calls = append(calls, action)
+				switch action {
+				case "DescribeInstances":
+					return ec2FixtureResponse(r, 200, `<DescribeInstancesResponse><reservationSet/></DescribeInstancesResponse>`), nil
+				case "DescribeAddresses":
+					byID := r.Form.Get("AllocationId.1") != ""
+					if (byID && tc.invalid == "id") || (!byID && tc.invalid == "tag") {
+						return ec2FixtureResponse(r, 200, ""), nil
+					}
+					return ec2FixtureResponse(r, 200, valid), nil
+				case "AllocateAddress":
+					return ec2FixtureResponse(r, 200, `<AllocateAddressResponse><allocationId>eipalloc-new</allocationId><publicIp>192.0.2.1</publicIp></AllocateAddressResponse>`), nil
+				case "DescribeSecurityGroups":
+					return ec2FixtureResponse(r, 200, `<DescribeSecurityGroupsResponse><securityGroupInfo/></DescribeSecurityGroupsResponse>`), nil
+				case "DescribeKeyPairs":
+					return ec2FixtureResponse(r, 200, `<DescribeKeyPairsResponse><keySet/></DescribeKeyPairsResponse>`), nil
+				case "ReleaseAddress":
+					t.Errorf("unexpected address release")
+					return ec2FixtureResponse(r, 200, `<ReleaseAddressResponse/>`), nil
+				default:
+					t.Fatalf("unexpected action %s", action)
+					return nil, nil
+				}
+			})
+			var err error
+			if tc.cleanup {
+				err = Ec2CleanupReplacedRecordLocked(context.Background(), root, cfg, cloud, rec, true)
+			} else {
+				_, _, err = Ec2AllocateAddressLocked(cloud, rec, root)
+			}
+			saved, found, loadErr := LoadEc2Record(root, rec.Operation)
+			if loadErr != nil || !found {
+				t.Fatalf("record found=%v err=%v", found, loadErr)
+			}
+			if tc.invalid != "" {
+				if err == nil || slices.Contains(calls, "AllocateAddress") || slices.Contains(calls, "ReleaseAddress") || (tc.cleanup && (saved.State != Ec2RecordStateActive || saved.EipAllocationID == nil || *saved.EipAllocationID != id)) {
+					t.Fatalf("invalid inventory accepted: err=%v calls=%v record=%+v", err, calls, saved)
+				}
+			} else if err != nil || (tc.cleanup && saved.State != Ec2RecordStateCleanedUp) || (!tc.cleanup && !slices.Contains(calls, "AllocateAddress")) {
+				t.Fatalf("valid empty inventory: err=%v calls=%v record=%+v", err, calls, saved)
 			}
 		})
 	}

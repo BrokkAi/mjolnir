@@ -353,6 +353,17 @@ const ec2CloudInitWait = `cloud-init status --wait; status=$?; if [ "$status" -n
 // ec2NitroVerifyCommand checks the Nitro host after its reboot.
 const ec2NitroVerifyCommand = `set -eu; version=$(uname -r | cut -d- -f1); printf '%s\n' "$version" | awk -F. '{ if (($1*1000000+$2*1000+$3) < (6*1000000+18*1000+51)) exit 1 }' || { echo 'Nitro host kernel must be at least 6.18.51' >&2; exit 1; }; sudo dmesg | grep -F 'nitro_enclaves: CMA pool' || { echo 'Nitro Enclaves CMA pool was not initialized' >&2; exit 1; }`
 
+func ec2OperationKeyPairs(ctx context.Context, client *ec2.Client, operation string) ([]types.KeyPairInfo, error) {
+	out, err := client.DescribeKeyPairs(ctx, &ec2.DescribeKeyPairsInput{Filters: Ec2ManagedFilters(&operation)})
+	if err != nil {
+		return nil, err
+	}
+	if out.KeyPairs == nil {
+		return nil, errors.New("EC2 response omitted key pair inventory")
+	}
+	return out.KeyPairs, nil
+}
+
 func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2ProvisionPlacement, cloud *Ec2Cloud, executor core.CommandExecutor, record *Ec2Record, root string, identity *sts.GetCallerIdentityOutput, lookups *Ec2ProvisionLookups) (Ec2Record, error) {
 	if lookups == nil {
 		lookups = &Ec2ProvisionLookups{}
@@ -524,14 +535,14 @@ func ec2ProvisionBody(ctx context.Context, args *ec2ProvisionArgs, placement ec2
 		if err != nil {
 			return Ec2Record{}, err
 		}
-		keys, err := clients.ec2.DescribeKeyPairs(ctx, &ec2.DescribeKeyPairsInput{Filters: Ec2ManagedFilters(&record.Operation)})
+		keys, err := ec2OperationKeyPairs(ctx, clients.ec2, record.Operation)
 		if err != nil {
 			return Ec2Record{}, err
 		}
-		if len(keys.KeyPairs) > 1 {
+		if len(keys) > 1 {
 			return Ec2Record{}, fmt.Errorf("operation %s has multiple key pairs", record.Operation)
 		}
-		if len(keys.KeyPairs) == 0 {
+		if len(keys) == 0 {
 			if _, err := clients.ec2.ImportKeyPair(ctx, &ec2.ImportKeyPairInput{
 				KeyName: aws.String(keyName), PublicKeyMaterial: publicKey,
 				TagSpecifications: []types.TagSpecification{Ec2Tags(record, types.ResourceTypeKeyPair)},

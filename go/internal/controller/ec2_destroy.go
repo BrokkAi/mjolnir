@@ -209,11 +209,11 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 			return err
 		}
 	}
-	keys, err := clients.ec2.DescribeKeyPairs(ctx, &ec2.DescribeKeyPairsInput{Filters: Ec2ManagedFilters(&record.Operation)})
+	keys, err := ec2OperationKeyPairs(ctx, clients.ec2, record.Operation)
 	if err != nil {
 		return err
 	}
-	for _, key := range keys.KeyPairs {
+	for _, key := range keys {
 		if aws.ToString(key.KeyPairId) == "" {
 			return errors.New("EC2 key pair missing ID")
 		}

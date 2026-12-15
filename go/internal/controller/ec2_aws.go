@@ -285,7 +285,13 @@ func (c *Ec2Cloud) DescribeInstances(input *ec2.DescribeInstancesInput) ([]types
 		if err != nil {
 			return nil, err
 		}
+		if page.Reservations == nil {
+			return nil, errors.New("AWS returned no reservation set")
+		}
 		for _, r := range page.Reservations {
+			if r.Instances == nil {
+				return nil, errors.New("AWS returned no instance set in reservation")
+			}
 			instances = append(instances, r.Instances...)
 		}
 	}
@@ -304,6 +310,9 @@ func (c *Ec2Cloud) SpotRequests(input *ec2.DescribeSpotInstanceRequestsInput) ([
 		if err != nil {
 			return nil, err
 		}
+		if page.SpotInstanceRequests == nil {
+			return nil, errors.New("AWS returned no spot instance request set")
+		}
 		requests = append(requests, page.SpotInstanceRequests...)
 	}
 	return requests, nil
@@ -314,12 +323,19 @@ func (c *Ec2Cloud) SecurityGroups(input *ec2.DescribeSecurityGroupsInput) ([]typ
 	if err != nil {
 		return nil, err
 	}
-	pages := ec2.NewDescribeSecurityGroupsPaginator(clients.ec2, input)
+	return ec2SecurityGroups(c.ctx, clients.ec2, input)
+}
+
+func ec2SecurityGroups(ctx context.Context, client ec2.DescribeSecurityGroupsAPIClient, input *ec2.DescribeSecurityGroupsInput) ([]types.SecurityGroup, error) {
+	pages := ec2.NewDescribeSecurityGroupsPaginator(client, input)
 	var groups []types.SecurityGroup
 	for pages.HasMorePages() {
-		page, err := pages.NextPage(c.ctx)
+		page, err := pages.NextPage(ctx)
 		if err != nil {
 			return nil, err
+		}
+		if page.SecurityGroups == nil {
+			return nil, errors.New("AWS returned no security group set")
 		}
 		groups = append(groups, page.SecurityGroups...)
 	}

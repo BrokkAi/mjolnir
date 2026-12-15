@@ -47,6 +47,14 @@ func TestEc2CleanupReplacedRecordRetainsTombstoneOnCloudFailure(t *testing.T) {
 		t.Fatalf("partial cleanup lost active tombstone: %+v", saved)
 	}
 	executor.responses["describe-security-groups"] = `<Response><securityGroupInfo/></Response>`
+	executor.responses["describe-key-pairs"] = `<Response/>`
+	if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, configPath, executor.cloud(t), saved, true); err == nil {
+		t.Fatal("missing key pair inventory was accepted as empty")
+	}
+	saved, _, err = LoadEc2Record(root, record.Operation)
+	if err != nil || saved == nil || !saved.ReplacementTombstone || saved.State != Ec2RecordStateActive {
+		t.Fatalf("missing key pair inventory lost active tombstone: %+v %v", saved, err)
+	}
 	executor.responses["describe-key-pairs"] = `<Response><keySet/></Response>`
 	if err := Ec2CleanupReplacedRecordLocked(context.Background(), root, configPath, executor.cloud(t), saved, true); err != nil {
 		t.Fatal(err)
