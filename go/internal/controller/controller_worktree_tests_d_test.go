@@ -62,9 +62,6 @@ func worktreeTestsArchiveInput(session core.SessionManifest, bundleID string, ca
 }
 
 func TestLegacyLinkedWorktreeOriginDeltaCaptureAndRestoreAsClone(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1292: a local managed checkout runs mkdir and requires POSIX paths")
-	}
 	for _, withOrigin := range []bool{true, false} {
 		temp := t.TempDir()
 		source := filepath.Join(temp, "source")
@@ -282,9 +279,6 @@ func TestPlanWorkspaceToRawOriginDeltaSkipsSourceOriginRefreshAndLaunchBranch(t 
 }
 
 func TestLegacyWorktreeArchiveResumesOntoFreshManagedCloneFetchingMissingBaseAndDetachingOnBranchCollision(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1292: a local managed checkout runs mkdir and requires POSIX paths")
-	}
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "origin.git")
 	source := filepath.Join(temp, "source")
