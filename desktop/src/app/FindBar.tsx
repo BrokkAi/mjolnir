@@ -26,14 +26,6 @@ interface Results {
   // -1 leaves matches unselected until the reader steps to one.
   active: number;
   selected: StaticRange | null;
-  reveal: boolean;
-}
-
-function select(matches: Match[], active: number, reveal = true): Results {
-  // A live Range loses its offsets when React updates a text node in place.
-  const range = matches[active]?.range;
-  if (!range || range.collapsed) return { matches, active: -1, selected: null, reveal: false };
-  return { matches, active, selected: new StaticRange(range), reveal };
 }
 
 function samePosition(a: AbstractRange, b: AbstractRange): boolean {
@@ -41,16 +33,13 @@ function samePosition(a: AbstractRange, b: AbstractRange): boolean {
     a.endContainer === b.endContainer && a.endOffset === b.endOffset;
 }
 
-function refresh(matches: Match[], previous: Results | null): Results {
-  if (!previous) return select(matches, 0);
-  if (!previous.selected) return select(matches, -1);
+function retainedIndex(matches: Match[], previous: Results): number {
+  if (!previous.selected) return -1;
   // Incremental edits can shift a live range. Replacing nodeValue instead
   // collapses it, in which case the saved endpoints still identify the hit.
   const live = previous.matches[previous.active].range;
   const selected = live.collapsed ? previous.selected : live;
-  const kept = matches.findIndex(match => samePosition(match.range, selected));
-  // Remember the current offsets without revealing the result again.
-  return select(matches, kept, false);
+  return matches.findIndex(match => samePosition(match.range, selected));
 }
 
 const SCROLLABLE = /auto|scroll|hidden/;
@@ -98,6 +87,7 @@ export function FindBar() {
   const [results, setResults] = useState<Results | null>(null);
   const bar = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const navigate = useRef<((direction: number) => void) | null>(null);
 
   const close = useCallback((restoreFocus = false) => {
     setOpened(null);
@@ -131,6 +121,43 @@ export function FindBar() {
     let cancelled = false;
     let running = false;
     let dirty = false;
+    let current: Results | null = null;
+    let pendingStep = 0;
+
+    // Validate, reveal and consume an action together. If a scan went stale,
+    // its mutation already scheduled a fresh pass. Leave the action pending.
+    function publish(matches: Match[], all?: Highlight) {
+      const reveal = !current || pendingStep !== 0;
+      let index = current ? (all ? retainedIndex(matches, current) : current.active) : 0;
+      if (pendingStep && matches.length) {
+        const from = index < 0 && pendingStep < 0 ? 0 : index;
+        index = (from + pendingStep % matches.length + matches.length) % matches.length;
+      }
+      const hit = matches[index];
+      if (hit && (hit.range.collapsed || !hit.isCurrent())) return;
+
+      pendingStep = 0;
+      current = { matches, active: hit ? index : -1, selected: hit ? new StaticRange(hit.range) : null };
+      if (all) CSS.highlights.set(ALL_MATCHES, all);
+      CSS.highlights.delete(ACTIVE_MATCH);
+      if (hit) {
+        const active = new Highlight(hit.range);
+        active.priority = 1;
+        CSS.highlights.set(ACTIVE_MATCH, active);
+        if (reveal && canNavigate() && hit.range.getClientRects().length) {
+          hit.range.startContainer.dispatchEvent(new Event(FIND_SELECTION, { bubbles: true }));
+          revealMatch(hit.range);
+        }
+      }
+      setResults(current);
+    }
+
+    navigate.current = direction => {
+      if (!current?.matches.length) return;
+      pendingStep += direction;
+      publish(current.matches);
+    };
+
     // Coalesce streaming updates without starving a search already in progress.
     // A different query cancels the whole loop.
     const schedule = async () => {
@@ -153,8 +180,7 @@ export function FindBar() {
           // A removed traversal node can cut the scan short. The observer
           // schedules another pass without discarding the current selection.
           if (!complete) continue;
-          CSS.highlights.set(ALL_MATCHES, all);
-          setResults(previous => refresh(matches, previous));
+          publish(matches, all);
         } while (dirty);
       } catch (error) {
         if (!cancelled) console.error('Could not search rendered text', error);
@@ -179,25 +205,11 @@ export function FindBar() {
       cancelled = true;
       window.removeEventListener('resize', schedule);
       observer.disconnect();
+      navigate.current = null;
       CSS.highlights.delete(ALL_MATCHES);
+      CSS.highlights.delete(ACTIVE_MATCH);
     };
   }, [query, close]);
-
-  useLayoutEffect(() => {
-    if (!results?.selected) return;
-    // A streaming update can replace text while the search yields, even
-    // when the old offsets still fit. Never pause for a stale result.
-    const { range, isCurrent } = results.matches[results.active];
-    if (!isCurrent()) return;
-    const active = new Highlight(range);
-    active.priority = 1;
-    CSS.highlights.set(ACTIVE_MATCH, active);
-    if (results.reveal && canNavigate() && range.getClientRects().length) {
-      range.startContainer.dispatchEvent(new Event(FIND_SELECTION, { bubbles: true }));
-      revealMatch(range);
-    }
-    return () => { CSS.highlights.delete(ACTIVE_MATCH); };
-  }, [results]);
 
   // Let the focused control handle Escape first, then dismiss Find before
   // the window shortcut can navigate away from the current page.
@@ -218,12 +230,7 @@ export function FindBar() {
   const matches = results?.matches;
   const count = results && (results.matches.length ? tf('%d of %d', results.active + 1, results.matches.length) : t('No results'));
   const step = (direction: number) => {
-    setResults(current => {
-      if (!current?.matches.length) return current;
-      const size = current.matches.length;
-      if (current.active < 0) return select(current.matches, direction > 0 ? 0 : size - 1);
-      return select(current.matches, (current.active + direction + size) % size);
-    });
+    navigate.current?.(direction);
     input.current?.focus();
   };
   return (

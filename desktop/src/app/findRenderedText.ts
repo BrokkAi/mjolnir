@@ -32,14 +32,19 @@ export async function findRenderedText(
           range.startContainer !== start || range.endContainer !== end ||
           range.startOffset !== startOffset || range.endOffset !== endOffset ||
           !document.body.contains(start) || !document.body.contains(end)) return false;
-      if (start === end) return snapshots.get(start)?.data === start.data;
+      // Streaming may keep appending to this node throughout a long scan.
+      // Only the portion that contributed to the match must still agree.
+      if (start === end) return snapshots.get(start)?.data.slice(startOffset, endOffset) === start.data.slice(startOffset, endOffset);
       const current = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       current.currentNode = start;
       let node: Node | null = start;
       let previous: number | undefined;
       while (node instanceof Text) {
         const snapshot = snapshots.get(node);
-        if (!snapshot || snapshot.data !== node.data || (previous !== undefined && snapshot.ordinal !== previous + 1)) return false;
+        if (!snapshot || (previous !== undefined && snapshot.ordinal !== previous + 1)) return false;
+        const from = node === start ? startOffset : 0;
+        const to = node === end ? endOffset : undefined;
+        if (snapshot.data.slice(from, to) !== node.data.slice(from, to)) return false;
         if (node === end) return true;
         previous = snapshot.ordinal;
         node = current.nextNode();

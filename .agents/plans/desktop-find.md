@@ -23,6 +23,7 @@ A reader can press Cmd+F on a Mac or Ctrl+F elsewhere to find words in the loade
 - [x] (2026-12-15 15:51Z) Drop the selection when its occurrence disappears. Leave the remaining matches highlighted for explicit navigation. Preserve automatic tall-reply disclosure behavior separately from Find's pause.
 - [x] (2026-12-15 16:04Z) Adopt one scroll per Find action. Remove automatic recentering, validate the hit before pausing and handle Escape after focus moves into the page.
 - [x] (2026-12-15 16:07Z) Refresh saved offsets when a live match moves. Check the source text before using a result from a scan that yielded while messages were changing.
+- [x] (2026-12-15 16:10Z) Validate and apply each requested selection in the search loop. A stale candidate leaves the action pending for the next scan. Appended text outside a hit no longer invalidates it.
 
 
 ## Surprises & Discoveries
