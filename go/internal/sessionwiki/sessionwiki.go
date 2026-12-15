@@ -20,7 +20,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,8 +39,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"modernc.org/sqlite"
-
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
@@ -60,27 +57,6 @@ import (
 // under. One name means one search partition; reconciliation is scoped per
 // instance instead (see MjolnirAdapter.ReconcileScope).
 const mjolnirTool = "mjolnir"
-
-func init() {
-	sqlite.MustRegisterScalarFunction("mj_native_id", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		path, ok := args[0].(string)
-		if !ok {
-			return nil, nil
-		}
-		id, ok := brokksessionwiki.NativeIDOf(path)
-		if !ok {
-			return nil, nil
-		}
-		return id, nil
-	})
-	sqlite.MustRegisterScalarFunction("mj_path_session_id", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		path, ok := args[0].(string)
-		if !ok {
-			return nil, nil
-		}
-		return sessionIDFromIndexPath(path), nil
-	})
-}
 
 // sessionParseFormatVersion: the low token slot identifies the Session
 // projection format. Raising it makes rows indexed by older parse rules
