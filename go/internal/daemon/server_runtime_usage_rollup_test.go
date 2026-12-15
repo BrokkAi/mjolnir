@@ -49,6 +49,21 @@ func TestUsageProjectMatcherMatchesCloneAndCatalogBasename(t *testing.T) {
 	if match("", "/home/user/repository", "clone") {
 		t.Fatal("matched unrelated path prefix")
 	}
+	clone := repo + "/.mj/clones/123"
+	for _, tc := range []struct {
+		query, dir string
+		want       bool
+	}{
+		{clone, clone, true},
+		{clone, repo + "/.mj/clones/456", false},
+		{repo, clone, true},
+		{"repo", clone, true},
+		{clone, repo, false},
+	} {
+		if got := usageProjectMatcher(tc.query, core.ProjectCatalogView{}, nil)("", tc.dir, ""); got != tc.want {
+			t.Errorf("query %q, dir %q: %v", tc.query, tc.dir, got)
+		}
+	}
 	identity := core.RepositoryIdentityLocal{Root: "/actual/repo"}
 	catalog := core.ProjectCatalogView{Locations: []core.ProjectLocation{{Directory: "/some/repo", Identity: identity}}, Projects: []core.SavedProject{{BundleID: "catalog", Project: core.ProjectBundleSnapshot{Identities: map[string]core.RepositoryIdentity{"one": identity}}}}}
 	if !usageProjectMatcher("repo", catalog, nil)("", "", "catalog") {

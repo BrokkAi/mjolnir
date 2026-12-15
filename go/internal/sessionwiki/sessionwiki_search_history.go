@@ -96,15 +96,6 @@ func searchHistoryTimeKey(raw string) string {
 	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
 }
 
-func searchHistoryProjectMatch(stored, query string) bool {
-	stored = core.NormalizeProjectPath(stored)
-	query = core.NormalizeProjectPath(query)
-	if i := strings.Index(stored, "/.mj/clones/"); i >= 0 {
-		stored = stored[:i]
-	}
-	return stored != "" && (stored == query || (!strings.Contains(query, "/") && core.ProjectBasename(stored) == query))
-}
-
 const searchHistoryAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 // searchHistoryEncode is the unpadded base64url form of the opaque history
@@ -1043,7 +1034,15 @@ func searchHistoryTermCounts(conn store.Queryer, groups [][]queryAtom, files map
 }
 
 func searchHistoryList(files map[string]*searchHistoryFileMeta, scope []string, global bool, caller *string, visibility *queryVisibility, newest bool, fingerprint, order string, cursor jsonvalue.Object, hasCursor bool, limit int, unresolved []any, filteredTime bool) (any, error) {
-	sessions := []string{}
+	type listingSession struct{ id, started string }
+	sessions := []listingSession{}
+	compare := func(a, b listingSession) int {
+		c := cmp.Or(strings.Compare(a.started, b.started), strings.Compare(a.id, b.id))
+		if newest {
+			return -c
+		}
+		return c
+	}
 	omitted := 0
 	for id, meta := range files {
 		if visibility.isChildLenient(&meta.row) || (!global && !slices.Contains(scope, id)) {
@@ -1053,32 +1052,28 @@ func searchHistoryList(files map[string]*searchHistoryFileMeta, scope []string, 
 			omitted++
 			continue
 		}
-		sessions = append(sessions, id)
-	}
-	slices.SortFunc(sessions, func(a, b string) int {
-		c := cmp.Or(strings.Compare(files[a].orderKey(newest), files[b].orderKey(newest)), strings.Compare(a, b))
-		if newest {
-			return -c
+		started := ""
+		if meta.row.Started != nil {
+			started = searchHistoryTimeKey(*meta.row.Started)
 		}
-		return c
-	})
+		sessions = append(sessions, listingSession{id: id, started: started})
+	}
+	slices.SortFunc(sessions, compare)
 	total := len(sessions)
 	if hasCursor {
 		key, _ := searchHistoryString(searchHistoryMember(cursor, "r"))
 		id, _ := searchHistoryString(searchHistoryMember(cursor, "s"))
-		sessions = slices.DeleteFunc(sessions, func(s string) bool {
-			c := cmp.Or(strings.Compare(files[s].orderKey(newest), key), strings.Compare(s, id))
-			if newest {
-				return c >= 0
-			}
-			return c <= 0
+		boundary := listingSession{id: id, started: key}
+		sessions = slices.DeleteFunc(sessions, func(s listingSession) bool {
+			return compare(s, boundary) <= 0
 		})
 	}
 	limit = min(max(limit, 1), 50)
 	more := len(sessions) > limit
 	sessions = sessions[:min(limit, len(sessions))]
 	values := []any{}
-	for _, id := range sessions {
+	for _, session := range sessions {
+		id := session.id
 		r := &files[id].row
 		item := jsonvalue.Object{{Key: "session_id", Value: id}, {Key: "title", Value: brokksessionwiki.Redact(r.Title)}, {Key: "tool", Value: r.Tool}, {Key: "project", Value: r.Project}, {Key: "started", Value: searchHistoryOptionalString(r.Started)}, {Key: "ended", Value: searchHistoryOptionalString(r.LastActive)}, {Key: "indexed_at", Value: searchHistoryOptionalString(r.IndexedAt)}, {Key: "total_messages", Value: r.MsgCount}, {Key: "archived", Value: r.Archived}}
 		if active, known := historyResponseActive(visibility.ownershipSnapshot(), r); known {
@@ -1088,8 +1083,8 @@ func searchHistoryList(files map[string]*searchHistoryFileMeta, scope []string, 
 	}
 	var next any
 	if more && len(sessions) > 0 {
-		id := sessions[len(sessions)-1]
-		raw, err := jsonvalue.Marshal(jsonvalue.Object{{Key: "v", Value: 1}, {Key: "o", Value: order}, {Key: "s", Value: id}, {Key: "r", Value: files[id].orderKey(newest)}, {Key: "i", Value: nil}, {Key: "f", Value: fingerprint}})
+		last := sessions[len(sessions)-1]
+		raw, err := jsonvalue.Marshal(jsonvalue.Object{{Key: "v", Value: 1}, {Key: "o", Value: order}, {Key: "s", Value: last.id}, {Key: "r", Value: last.started}, {Key: "i", Value: nil}, {Key: "f", Value: fingerprint}})
 		if err != nil {
 			return nil, err
 		}

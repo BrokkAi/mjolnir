@@ -91,6 +91,50 @@ func searchTestRepeat(text string, count int) []string {
 	return texts
 }
 
+func TestSearchHistoryListingCursorUsesStarted(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	for _, id := range []string{"a-missing", "b-invalid", "c-tie", "d-tie", "e-new"} {
+		searchTestAdd(t, db, id, "message")
+	}
+	historyExec(t, db, `UPDATE files SET started=NULL, ended='2026-03-01' WHERE session_id='a-missing'`)
+	searchTestStamp(t, db, "b-invalid", "invalid", "2026-02-01")
+	searchTestStamp(t, db, "c-tie", "2026-01-01T00:00:00Z", "2026-01-02")
+	searchTestStamp(t, db, "d-tie", "2026-01-01T01:00:00+01:00", "2026-01-03")
+	searchTestStamp(t, db, "e-new", "2026-02-01", "2026-02-02")
+	for _, tc := range []struct {
+		order string
+		want  []string
+	}{
+		{"newest", []string{"e-new", "d-tie", "c-tie", "b-invalid", "a-missing"}},
+		{"oldest", []string{"a-missing", "b-invalid", "c-tie", "d-tie", "e-new"}},
+	} {
+		t.Run(tc.order, func(t *testing.T) {
+			p := searchTestParams("")
+			p.order = &tc.order
+			p.limit = 1
+			for i, want := range tc.want {
+				page := searchTestRun(t, db, &p, nil)
+				if got := searchTestSessionIDs(t, page); !slices.Equal(got, []string{want}) {
+					t.Fatalf("page %d: got %v, want %s", i, got, want)
+				}
+				if i > 0 && testJSONAt(page, "sessions", 0, "ended") != "2030-01-01" {
+					t.Fatalf("updated activity not displayed: %#v", page)
+				}
+				if i == len(tc.want)-1 {
+					if testJSONAt(page, "next_cursor") != nil {
+						t.Fatalf("last page has cursor: %#v", page)
+					}
+					break
+				}
+				p.cursor = testPtr(testJSONString(t, testJSONAt(page, "next_cursor")))
+				// Update both returned and unseen sessions between requests.
+				historyExec(t, db, `UPDATE files SET ended='2030-01-01'`)
+			}
+		})
+	}
+}
+
 func TestSearchHistoryGlobalBreadthAndScopedCursors(t *testing.T) {
 	defer SkipWhileBrokkSessionwikiUnported(t)
 	TagsTestingLock(t)

@@ -71,6 +71,23 @@ func ProjectBasename(raw string) string {
 	return name
 }
 
+// ProjectPathMatches compares a stored checkout with a project path or name.
+// Managed checkouts also match their parent project, but not sibling checkouts.
+func ProjectPathMatches(stored, query string) bool {
+	stored = NormalizeProjectPath(stored)
+	query = NormalizeProjectPath(query)
+	if stored == "" || query == "" {
+		return false
+	}
+	if stored == query {
+		return true
+	}
+	if i := strings.Index(stored, "/.mj/clones/"); i >= 0 {
+		stored = stored[:i]
+	}
+	return stored == query || (!strings.Contains(query, "/") && ProjectBasename(stored) == query)
+}
+
 // ParseHistoryTimeBound parses an RFC3339 timestamp or a UTC calendar date.
 // Date-only upper bounds include the whole day.
 func ParseHistoryTimeBound(raw string, isUpper bool) (time.Time, error) {

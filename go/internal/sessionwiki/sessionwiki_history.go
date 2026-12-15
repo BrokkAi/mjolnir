@@ -44,7 +44,7 @@ func historyProjectFilter(deps *HistoryDeps, project *string) (func(string, stri
 		return nil, nil
 	}
 	match := HistoryProjectMatcher(func(_ string, path string) (string, bool) {
-		return "", searchHistoryProjectMatch(path, *project)
+		return "", core.ProjectPathMatches(path, *project)
 	})
 	if deps != nil && deps.ProjectMatcher != nil {
 		var err error

@@ -535,13 +535,17 @@ mj new --workspace eval --bundle product --target builder \
   turns, and turns whose billing is unknown. Unknown billing is reported
   explicitly rather than presumed API-billed.
 - `mj history search` searches indexed session transcripts; omit the query to
-  list sessions. `--project` and inclusive `--since`/`--until` filter the
-  session set, while `--session` can be repeated to scope a search. Results
+  list sessions. Listings use recorded start time, newest first by default.
+  Resuming an older session leaves it in place when its start time is unchanged.
+  Full-text searches still show the most recently active sessions first by
+  default. `--project` and inclusive `--since`/`--until` filter the session
+  set, while `--session` can be repeated to scope a search. Results
   page with `--cursor`; `--role`, `--order`, `--limit`, `--context`, and
   `--max-chars` control matching and the bounded page. Times accept RFC3339 or
   UTC dates (`YYYY-MM-DD`). For both `history search` and `history actions`,
-  use the host checkout path with `--project` if multiple bundles share a
-  container path such as `/workspace/repo`.
+  `--project` accepts an exact indexed checkout path or its repository root.
+  Use the host checkout path if multiple bundles share a container path such
+  as `/workspace/repo`.
 - `mj history read` prints a page or slice of one session's messages. `--begin`
   is an inclusive start and `--end` an exclusive end; both use Python-style
   signed indices, so negative values count from the end (`--begin -1` selects

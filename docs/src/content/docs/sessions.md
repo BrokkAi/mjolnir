@@ -617,9 +617,11 @@ reading.
 The `mj-memory` MCP server gives agents three ways to query the same history
 as [`mj history`](/cli-reference/).
 
-- `search_history` does full-text search, or lists recent sessions when
-  `query` is omitted or empty. `project`, `since`, and `until` filter the
-  session set; the time bounds are inclusive and accept RFC3339 or UTC dates.
+- `search_history` does full-text search, or lists sessions by recorded start
+  time when `query` is omitted or empty. The default order shows the newest
+  starts first for listings and the most recent activity first for searches.
+  `project`, `since`, and `until` filter the session set. The time bounds are
+  inclusive and accept RFC3339 or UTC dates.
 - `read_session` reads a selected session with Python-style signed
   `slice_begin` and exclusive `slice_end` indices. Negative indices count from
   the end after any role filter. Use `slice_begin=-1` for the last message.

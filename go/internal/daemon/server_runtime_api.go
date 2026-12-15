@@ -5127,11 +5127,7 @@ func usageProjectMatcher(project string, catalog core.ProjectCatalogView, bundle
 		if dir == "" || (strings.HasPrefix(wanted, "/workspace/") && len(bundleMatches) > 0) {
 			return false
 		}
-		normalized := core.NormalizeProjectPath(dir)
-		if at := strings.Index(normalized, "/.mj/clones/"); at >= 0 {
-			normalized = normalized[:at]
-		}
-		return normalized == wanted || (bare && core.ProjectBasename(normalized) == wanted)
+		return core.ProjectPathMatches(dir, wanted)
 	}
 }
 

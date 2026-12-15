@@ -246,6 +246,20 @@ func TestHistoryV3SearchListAndFilters(t *testing.T) {
 	if got := searchTestSessionIDs(t, matched); len(got) != 1 || got[0] != "one" {
 		t.Fatalf("project %v", got)
 	}
+	for _, tc := range []struct {
+		project string
+		want    bool
+	}{
+		{`c:\work\demo\.mj\clones\abc`, true},
+		{`C:\work\demo\.mj\clones\other`, false},
+		{`C:\work\demo`, true},
+	} {
+		p.project = &tc.project
+		got := searchTestSessionIDs(t, searchTestRun(t, db, &p, nil))
+		if (len(got) == 1 && got[0] == "one") != tc.want {
+			t.Errorf("project %q: %v", tc.project, got)
+		}
+	}
 	since := "2026-01-01T08:30:00Z"
 	p.project = nil
 	p.since = &since
