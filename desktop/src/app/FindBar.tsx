@@ -32,34 +32,35 @@ function refresh(matches: Range[], previous: Results | null): Results {
   return { matches, active, reveal: kept < 0 };
 }
 
-/** Scroll inside out. An ellipsis hides the tail of a line even though its
- * text has a layout position. Temporarily scroll that line like a code pane. */
+/** Scroll inside out. Leave the page at the result. Only reset clipped
+ * labels and previews, where the reader has no way to scroll back. */
 function revealMatch(range: Range, scroll: boolean): () => void {
   const restore: Array<() => void> = [];
   for (let parent = range.startContainer.parentElement; parent; parent = parent.parentElement) {
     const element = parent;
     const css = getComputedStyle(element);
-    const clipped = css.textOverflow === 'ellipsis' && element.scrollWidth > element.clientWidth;
-    if (clipped) {
-      const left = element.scrollLeft;
-      element.setAttribute('data-find-clip', '');
-      restore.push(() => {
-        element.removeAttribute('data-find-clip');
-        element.scrollLeft = left;
-      });
-    }
-    const horizontal = clipped || (scroll && /auto|scroll/.test(css.overflowX) && element.scrollWidth > element.clientWidth);
-    const vertical = scroll && /auto|scroll/.test(css.overflowY) && element.scrollHeight > element.clientHeight;
+    const hiddenX = css.overflowX === 'hidden';
+    const hiddenY = css.overflowY === 'hidden';
+    const horizontal = (hiddenX || (scroll && /auto|scroll/.test(css.overflowX))) && element.scrollWidth > element.clientWidth;
+    const vertical = (hiddenY || (scroll && /auto|scroll/.test(css.overflowY))) && element.scrollHeight > element.clientHeight;
     if (!horizontal && !vertical) continue;
+    if (horizontal && css.textOverflow === 'ellipsis') {
+      element.setAttribute('data-find-clip', '');
+      restore.push(() => element.removeAttribute('data-find-clip'));
+    }
     const hit = range.getBoundingClientRect();
     const box = element.getBoundingClientRect();
     const left = box.left + element.clientLeft;
     const top = box.top + element.clientTop;
     if (horizontal && (hit.left < left || hit.right > left + element.clientWidth)) {
-      element.scrollLeft += hit.left - left - Math.max(0, (element.clientWidth - hit.width) / 2);
+      const x = element.scrollLeft;
+      if (hiddenX) restore.push(() => { element.scrollLeft = x; });
+      element.scrollLeft = x + hit.left - left - Math.max(0, (element.clientWidth - hit.width) / 2);
     }
     if (vertical && (hit.top < top || hit.bottom > top + element.clientHeight)) {
-      element.scrollTop += hit.top - top - Math.max(0, (element.clientHeight - hit.height) / 2);
+      const y = element.scrollTop;
+      if (hiddenY) restore.push(() => { element.scrollTop = y; });
+      element.scrollTop = y + hit.top - top - Math.max(0, (element.clientHeight - hit.height) / 2);
     }
   }
   return () => restore.forEach(reset => reset());
@@ -80,7 +81,7 @@ export function FindBar() {
     setQuery('');
     setResults(null);
     const previous = opened?.previous;
-    if (restoreFocus && previous instanceof HTMLElement && previous.isConnected && canNavigate()) previous.focus();
+    if (restoreFocus && previous instanceof HTMLElement && previous.isConnected && canNavigate()) previous.focus({ preventScroll: true });
   }, [opened]);
 
   useLayoutEffect(() => {
@@ -143,9 +144,14 @@ export function FindBar() {
       childList: true, characterData: true, subtree: true,
       attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'role'],
     });
-    if (query) void schedule();
+    // Responsive layout can show or hide text without a DOM mutation.
+    if (query) {
+      window.addEventListener('resize', schedule);
+      void schedule();
+    }
     return () => {
       cancelled = true;
+      window.removeEventListener('resize', schedule);
       observer.disconnect();
       CSS.highlights.delete(ALL_MATCHES);
     };

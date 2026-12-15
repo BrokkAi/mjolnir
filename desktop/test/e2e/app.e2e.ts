@@ -160,11 +160,19 @@ test('the app signs in to the local daemon and follows it across a restart', { s
         '<pre><code><span class="hljs-keyword">const</span>  <span class="hljs-title">raven</span> = 1;\nnext line</code></pre>' +
         '<details><summary class="block truncate">' +
         'A long transcript summary with many words before the hidden needleinellipsis</summary></details>' +
-        '<div id="find-scroll"><p>jknword</p><p>jknword</p></div>';
+        '<div id="find-scroll"><p>jknword</p><p>jknword</p></div>' +
+        '<div id="find-hidden-row"><span>Leading chips</span><span>quartzchipneedle</span></div>' +
+        '<div id="find-hidden-preview"><pre>' + 'preview line\n'.repeat(20) + 'quartzpreviewneedle</pre></div>';
       fixture.querySelector('summary')!.style.width = '140px';
       const scroller = fixture.querySelector<HTMLElement>('#find-scroll')!;
       scroller.style.cssText = 'height:64px;overflow:auto';
       scroller.querySelector<HTMLElement>('p:last-child')!.style.marginTop = '200px';
+      const row = fixture.querySelector<HTMLElement>('#find-hidden-row')!;
+      row.style.cssText = 'width:180px;overflow:hidden;white-space:nowrap';
+      row.querySelector<HTMLElement>('span')!.style.cssText = 'display:inline-block;width:400px';
+      const preview = fixture.querySelector<HTMLElement>('#find-hidden-preview')!;
+      preview.style.cssText = 'width:360px;max-height:48px;overflow:hidden';
+      preview.querySelector<HTMLElement>('pre')!.style.margin = '0';
       document.body.append(fixture);
     });
     const clipped = await page.locator('#e2e-find-rendered summary').evaluate(element => {
@@ -201,6 +209,24 @@ test('the app signs in to the local daemon and follows it across a restart', { s
       return unclipped && match.width > 0 && match.left >= 0 && match.right <= innerWidth &&
         match.top >= 0 && match.bottom <= innerHeight;
     });
+    // A match beyond an overflow-hidden chip row or a clipped preview must be
+    // brought inside that element's visible bounds as well.
+    for (const [query, selector, axis] of [
+      ['quartzchipneedle', '#find-hidden-row', 'x'],
+      ['quartzpreviewneedle', '#find-hidden-preview', 'y'],
+    ] as const) {
+      await searchFor(query, query);
+      await page.waitForFunction(({ selector, axis }) => {
+        const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
+        const clip = document.querySelector(selector);
+        if (!(range instanceof Range) || !clip) return false;
+        const hit = range.getBoundingClientRect();
+        const box = clip.getBoundingClientRect();
+        return axis === 'x'
+          ? hit.left >= box.left - 1 && hit.right <= box.right + 1
+          : hit.top >= box.top - 1 && hit.bottom <= box.bottom + 1;
+      }, { selector, axis });
+    }
     await find.fill('');
     await page.keyboard.type('j');
     await page.waitForFunction(() => Array.from(CSS.highlights.get('mj-find-active') ?? [])[0]?.toString().toLowerCase() === 'j');
@@ -220,10 +246,44 @@ test('the app signs in to the local daemon and follows it across a restart', { s
       return document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1' &&
         hit.top >= box.top - 1 && hit.bottom <= box.bottom + 1;
     });
+    const scrolledToHit = await page.locator('#find-scroll').evaluate(element => element.scrollTop);
+    assert.ok(scrolledToHit > 0);
     await page.keyboard.press('Escape');
     await find.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('#find-scroll').evaluate(element => element.scrollTop), scrolledToHit);
     assert.equal(await newSession.evaluate(element => element === document.activeElement), true);
     await page.locator('#e2e-find-rendered').evaluate(element => element.remove());
+
+    // A window resize can change @container visibility without mutating the
+    // text or its attributes. An open search must update in both directions.
+    const originalSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize());
+    try {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(900, 700));
+      await page.evaluate(() => {
+        const fixture = document.createElement('div');
+        fixture.id = 'e2e-find-container';
+        fixture.className = '@container';
+        fixture.style.cssText = 'position:fixed;top:100px;left:20px;width:calc(100vw - 300px)';
+        fixture.innerHTML = '<span class="hidden @2xl:inline">quartzcontainerneedle</span>';
+        document.body.append(fixture);
+      });
+      await page.keyboard.press('ControlOrMeta+f');
+      await find.waitFor();
+      await find.fill('quartzcontainerneedle');
+      await page.waitForFunction(() => getComputedStyle(document.querySelector('#e2e-find-container span')!).display === 'none' &&
+        document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === 'No results');
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1200, 700));
+      await page.waitForFunction(() => getComputedStyle(document.querySelector('#e2e-find-container span')!).display !== 'none' &&
+        document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === '1 of 1');
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(900, 700));
+      await page.waitForFunction(() => getComputedStyle(document.querySelector('#e2e-find-container span')!).display === 'none' &&
+        document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label') === 'No results');
+      await page.keyboard.press('Escape');
+      await find.waitFor({ state: 'detached' });
+      await page.locator('#e2e-find-container').evaluate(element => element.remove());
+    } finally {
+      await app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0]!.setSize(width, height), originalSize);
+    }
 
     // A dialog takes precedence over an open, empty Find bar.
     await page.keyboard.press('ControlOrMeta+f');
