@@ -17143,7 +17143,7 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "The oracle (ask_oracle) is also disabled for this session.": {
+    "The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session.": {
       "in": [
         "internal/daemon/daemon_create.go"
       ]

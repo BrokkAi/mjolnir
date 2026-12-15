@@ -98,7 +98,6 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 					placementNotices = append(placementNotices, l10n.Msg(
 						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.",
 						request.ProfileID, profile.Kind.DisplayName()))
-					placementNotices = append(placementNotices, l10n.Msg("The oracle (ask_oracle) is also disabled for this session."))
 				}
 			}
 		}
@@ -896,7 +895,6 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if !kind.SupportsDelegationTools() {
 			notice = l10n.F("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
 		}
-		notice += " " + l10n.T("The oracle (ask_oracle) is also disabled for this session.")
 		delegationNotice = &notice
 	}
 	if request.ResourceAllocation != nil {
@@ -1097,6 +1095,9 @@ prepareDestination:
 		if notice != nil {
 			notices = append(notices, *notice)
 		}
+	}
+	if !policy.UsesMjolnir() && (request.OracleChoice != nil || delegationNotice != nil) {
+		notices = append(notices, l10n.T("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
 	}
 	var warning *string
 	if joined := strings.Join(notices, "\n"); joined != "" {
