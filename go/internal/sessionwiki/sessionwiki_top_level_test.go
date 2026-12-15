@@ -459,15 +459,17 @@ func TestTabChildMemoUsesIndexChangeToken(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "019a0000-0000-7000-8000-000000000002.jsonl")
 	row := brokksessionwiki.SessionRow{SessionID: path, Path: path, Tool: "codex", Kind: "main"}
 	visibility := func() *queryVisibility { return newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache()) }
-	if tabChild(visibility(), &row, 1) {
+	if tabChild(visibility(), &row, 1, 10) {
 		t.Fatal("missing source classified as child")
 	}
 	topLevelTestWrite(t, path, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000002","source":{"subagent":{"parent_thread_id":"parent"}}}}`+"\n")
-	if tabChild(visibility(), &row, 1) {
+	if tabChild(visibility(), &row, 1, 10) {
 		t.Fatal("warm lookup reread the changed source")
 	}
-	if !tabChild(visibility(), &row, 2) {
-		t.Fatal("new index mtime did not reclassify the source")
+	// The index records whole seconds and compares size, so a rewrite
+	// within the same second shows only as a new size.
+	if !tabChild(visibility(), &row, 1, 20) {
+		t.Fatal("new index size under the same mtime did not reclassify the source")
 	}
 
 	// A source that cannot be read is skipped, but not remembered: once it
@@ -477,14 +479,14 @@ func TestTabChildMemoUsesIndexChangeToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	failing := brokksessionwiki.SessionRow{SessionID: unreadable, Path: unreadable, Tool: "codex", Kind: "main"}
-	if !tabChild(visibility(), &failing, 1) {
+	if !tabChild(visibility(), &failing, 1, 10) {
 		t.Fatal("unreadable source was admitted")
 	}
 	if err := os.Remove(unreadable); err != nil {
 		t.Fatal(err)
 	}
 	topLevelTestWrite(t, unreadable, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000003"}}`+"\n")
-	if tabChild(visibility(), &failing, 1) {
+	if tabChild(visibility(), &failing, 1, 10) {
 		t.Fatal("a source that reads again stayed skipped under the same index token")
 	}
 }

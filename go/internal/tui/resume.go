@@ -1143,6 +1143,10 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			}
 		}
 	}
+	// joined is the rows a hit already joined: a second index copy of the
+	// same session joins the same row and must not list it again. The
+	// daemon's order puts the better copy first, so the first one wins.
+	joined := map[int]struct{}{}
 	for index := range wiki {
 		hit := &wiki[index]
 		existing := -1
@@ -1167,6 +1171,10 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			}
 		}
 		if existing >= 0 {
+			if _, seen := joined[existing]; seen {
+				continue
+			}
+			joined[existing] = struct{}{}
 			row := &rows[existing]
 			id := hit.ID
 			row.wikiMatch = &id

@@ -1141,6 +1141,23 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		t.Fatalf("OpenCode result: %+v", openRows)
 	}
 
+	// Two indexed copies of one native transcript join the same Import row,
+	// so only the more recently changed copy takes a place on the page.
+	index("copy-old", "codex", "/native/a/0a000000-0000-4000-8000-000000000009.jsonl", "main", "copy", "duplicated copy", "2027-02-01T00:00:00Z", false)
+	index("copy-new", "codex", "/native/b/0a000000-0000-4000-8000-000000000009.jsonl", "main", "copy", "duplicated copy", "2027-02-01T00:00:00Z", false)
+	if _, err := connection.Exec("UPDATE files SET mtime = CASE session_id WHEN 'copy-old' THEN 100 ELSE 200 END WHERE session_id IN ('copy-old', 'copy-new')"); err != nil {
+		t.Fatal(err)
+	}
+	for _, recent := range []bool{false, true} {
+		copies, err := queryRowsTabbedFrom(connection, "duplicated", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(copies) != 1 || copies[0].ID != "copy-new" {
+			t.Fatalf("recent=%v copies = %+v, want only the newer copy", recent, copies)
+		}
+	}
+
 	// An exact ID remains ahead of message and activity matches in both orders.
 	index("abcdef1234567890", "codex", "/native/pasted.jsonl", "main", "pasted", "", "2026-01-01T00:00:00Z", true)
 	index("mentions-id", "codex", "/native/mentions.jsonl", "main", "mention", "abcdef1234567890", "2026-12-01T00:00:00Z", true)

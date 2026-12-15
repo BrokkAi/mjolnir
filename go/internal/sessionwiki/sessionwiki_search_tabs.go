@@ -37,7 +37,7 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	}
 	ownership := visibility.ownershipSnapshot()
 	needle := strToLowercase(query)
-	rows, err := conn.Query("SELECT session_id, tool, path, kind, archived_at IS NOT NULL, title, project, mtime FROM files")
+	rows, err := conn.Query("SELECT session_id, tool, path, kind, archived_at IS NOT NULL, title, project, mtime, size FROM files")
 	if err != nil {
 		return tabSearchFilter{}, err
 	}
@@ -46,11 +46,19 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	excluded := map[string]struct{}{}
 	nativeIDs := map[string]string{}
 	titled := map[string]struct{}{}
+	// importCopy is, per importable session, the index row standing for it:
+	// two indexed copies of one native transcript join the same Import row,
+	// so only the most recently changed copy may take a place on the page.
+	type importCopy struct {
+		sessionID string
+		mtime     int64
+	}
+	importCopies := map[[2]string]importCopy{}
 	for rows.Next() {
 		var sessionID, tool, path, kind, title, project string
 		var archived bool
-		var mtime int64
-		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived, &title, &project, &mtime); err != nil {
+		var mtime, size int64
+		if err := rows.Scan(&sessionID, &tool, &path, &kind, &archived, &title, &project, &mtime, &size); err != nil {
 			return tabSearchFilter{}, err
 		}
 		if nativeID, ok := brokksessionwiki.NativeIDOf(path); ok {
@@ -58,9 +66,24 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 		}
 		if tabAdmitsSession(tab, sessionID, tool, path, project, kind, archived, live, active, ownership) {
 			row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived}
-			if tabChild(visibility, &row, mtime) {
+			if tabChild(visibility, &row, mtime, size) {
 				excluded[sessionID] = struct{}{}
 				continue
+			}
+			if tab == client.WikiSearchTabImport {
+				if harness, importID, ok := client.ResolveWikiNative(tool, path, nil, nil); ok {
+					key := [2]string{string(harness), importID}
+					if previous, seen := importCopies[key]; seen {
+						if previous.mtime > mtime || (previous.mtime == mtime && previous.sessionID < sessionID) {
+							excluded[sessionID] = struct{}{}
+							continue
+						}
+						delete(included, previous.sessionID)
+						delete(titled, previous.sessionID)
+						excluded[previous.sessionID] = struct{}{}
+					}
+					importCopies[key] = importCopy{sessionID: sessionID, mtime: mtime}
+				}
 			}
 			included[sessionID] = struct{}{}
 			if strings.Contains(strToLowercase(title), needle) || strings.Contains(strToLowercase(project), needle) {
@@ -475,8 +498,8 @@ func escapeIDPrefix(query string) string {
 // a source that could not be read is tried again on the next search, since
 // restoring access does not change the index's token.
 type tabChildKey struct {
-	id, path string
-	mtime    int64
+	id, path    string
+	mtime, size int64
 }
 
 var tabChildMemo = struct {
@@ -484,21 +507,27 @@ var tabChildMemo = struct {
 	entries map[tabChildKey]bool
 }{entries: make(map[tabChildKey]bool)}
 
-func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime int64) bool {
+func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime, size int64) bool {
 	if v.ownership.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
 		return true
 	}
-	key := tabChildKey{row.SessionID, row.Path, mtime}
+	// The index stores whole-second times and also compares size, so both
+	// make up its change token. The lock guards the map only: reading a
+	// source happens outside it, so a slow file never holds up another
+	// search, and two searches that miss together both read it.
+	key := tabChildKey{row.SessionID, row.Path, mtime, size}
 	tabChildMemo.Lock()
 	child, found := tabChildMemo.entries[key]
+	tabChildMemo.Unlock()
 	var err error
 	if !found {
 		child, err = isChild(row, &topLevelSnapshot{}, v.cache)
 		if err == nil {
+			tabChildMemo.Lock()
 			tabChildMemo.entries[key] = child
+			tabChildMemo.Unlock()
 		}
 	}
-	tabChildMemo.Unlock()
 	if err != nil {
 		slog.Warn("skipping an indexed session whose source could not be classified; the next search tries again", "session_id", row.SessionID, "error", err.Error())
 		v.notice(fmt.Sprintf("session %s was skipped: its source could not be classified (%s)", row.SessionID, rootCause(err)))
