@@ -10,6 +10,8 @@ package nativeparser
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -155,7 +157,7 @@ func (a *Dsh) readTranscript(path string, input *transcriptInput) (*Session, err
 	if cdaIsDir(path) {
 		return input.dshParseNative(path)
 	}
-	return dshParseACP(path)
+	return input.dshParseACP(path)
 }
 
 // ParseKey parses one session of the store by its key.
@@ -199,26 +201,36 @@ func dshContentText(content any) string {
 	return strings.Join(texts, "\n")
 }
 
-func dshParseACP(path string) (*Session, error) {
-	body, err := ReadToStringCapped(path)
+// The bridge writes one JSON object with a messages array. Decode each
+// element on its own, keeping the compact parts until outcomes are known.
+type dshBridgeMessages struct {
+	ctx      context.Context
+	messages []Message
+	rawPaths []string
+	seen     bool
+}
+
+func (b *dshBridgeMessages) UnmarshalJSONFrom(d *jsontext.Decoder) error {
+	start, err := d.ReadToken()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	record, err := jsonvalue.Parse([]byte(body))
-	if err != nil {
-		return nil, fmt.Errorf("parse DSH session %s: %w", path, err)
+	if start.Kind() != '[' {
+		return errors.New("expected DSH messages array")
 	}
-	messagesValue, hasMessages := jsGet(record, "messages")
-	_, isArray := jsArray(messagesValue)
-	if _, isObject := jsObject(record); !isObject || !hasMessages || !isArray {
-		return nil, errors.New("DSH session has no messages array")
-	}
-	started := dshStamp(jsIndex(record, "created_at"))
-	ended := dshStamp(jsIndex(record, "updated_at"))
-	var messages []Message
-	var rawPaths []string
-	items, _ := jsArray(messagesValue)
-	for _, message := range items {
+	b.seen = true
+	for d.PeekKind() != ']' {
+		if err := b.ctx.Err(); err != nil {
+			return err
+		}
+		raw, err := d.ReadValue()
+		if err != nil {
+			return err
+		}
+		message, err := jsonvalue.Parse(raw)
+		if err != nil {
+			return err
+		}
 		var role Role
 		switch name, _ := jsStr(jsIndex(message, "role")); name {
 		case "user":
@@ -236,24 +248,14 @@ func dshParseACP(path string) (*Session, error) {
 			if id, ok := jsStr(jsIndex(message, "tool_call_id")); ok {
 				callID = &id
 			}
-			isError := false
-			if callID != nil {
-				if outcomes, ok := jsGet(record, "tool_outcomes"); ok {
-					if outcome, ok := jsGet(outcomes, *callID); ok {
-						status, _ := jsStr(jsIndex(outcome, "status"))
-						isError = status == "failed"
-					}
-				}
-			}
-			messages = append(messages, NewToolResultMessage(nil, ToolResult{
-				CallID:  callID,
-				Text:    boundedRedactedOutput(text),
-				IsError: isError,
+			b.messages = append(b.messages, NewToolResultMessage(nil, ToolResult{
+				CallID: callID,
+				Text:   boundedRedactedOutput(text),
 			}))
 			continue
 		}
 		if strings.TrimSpace(text) != "" {
-			messages = append(messages, Message{Role: role, Text: Redact(text)})
+			b.messages = append(b.messages, Message{Role: role, Text: Redact(text)})
 		}
 		if role != RoleAssistant {
 			continue
@@ -273,7 +275,7 @@ func dshParseACP(path string) (*Session, error) {
 			if name == "write_file" || name == "edit_file" {
 				if value, ok := jsParse(raw); ok {
 					if edited, ok := jsStr(jsIndex(value, "path")); ok {
-						rawPaths = append(rawPaths, edited)
+						b.rawPaths = append(b.rawPaths, edited)
 					}
 				}
 			}
@@ -281,33 +283,65 @@ func dshParseACP(path string) (*Session, error) {
 			if text, ok := jsStr(jsIndex(call, "id")); ok {
 				id = &text
 			}
-			messages = append(messages, NewToolCallMessage(nil, ToolCall{ID: id, Name: name, Args: args}))
+			b.messages = append(b.messages, NewToolCallMessage(nil, ToolCall{ID: id, Name: name, Args: args}))
 		}
 	}
-	var title string
-	if text, ok := jsStr(jsIndex(record, "title")); ok && strings.TrimSpace(text) != "" {
-		title = redactedTruncate(text, 80)
-	} else {
-		title = titleFromMessages(messages)
+	_, err = d.ReadToken()
+	return err
+}
+
+func (input *transcriptInput) dshParseACP(path string) (*Session, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
 	}
-	cwd, hasCwd := jsStr(jsIndex(record, "cwd"))
-	var rawCwd *string
-	if hasCwd {
-		rawCwd = &cwd
+	defer file.Close()
+	var record struct {
+		Messages dshBridgeMessages `json:"messages"`
+		Outcomes map[string]struct {
+			Status string `json:"status"`
+		} `json:"tool_outcomes"`
+		Created string  `json:"created_at"`
+		Updated string  `json:"updated_at"`
+		Title   string  `json:"title"`
+		Cwd     *string `json:"cwd"`
+		Parent  string  `json:"parent_session_id"`
 	}
-	parent, _ := jsStr(jsIndex(record, "parent_session_id"))
+	record.Messages.ctx = input.ctx
+	if err := json.UnmarshalRead(file, &record); err != nil {
+		return nil, fmt.Errorf("parse DSH session %s: %w", path, err)
+	}
+	if !record.Messages.seen {
+		return nil, errors.New("DSH session has no messages array")
+	}
+	messages := record.Messages.messages
+	for i := range messages {
+		result, ok := toolPartResult(&messages[i])
+		if ok && result.CallID != nil && record.Outcomes[*result.CallID].Status == "failed" {
+			result.IsError = true
+			messages[i] = NewToolResultMessage(nil, result)
+		}
+	}
+	title := titleFromMessages(messages)
+	if strings.TrimSpace(record.Title) != "" {
+		title = redactedTruncate(record.Title, 80)
+	}
+	var cwd string
+	if record.Cwd != nil {
+		cwd = *record.Cwd
+	}
 	return &Session{
 		ID:                     ShortID(path),
 		Tool:                   "dsh",
 		Path:                   path,
 		Project:                cwd,
-		Started:                started,
-		Ended:                  ended,
+		Started:                dshStamp(record.Created),
+		Ended:                  dshStamp(record.Updated),
 		Title:                  title,
-		Subagent:               parent != "",
+		Subagent:               record.Parent != "",
 		Messages:               messages,
-		RawCwd:                 rawCwd,
-		OperationalEditedPaths: dedupRawPaths(rawPaths),
+		RawCwd:                 record.Cwd,
+		OperationalEditedPaths: dedupRawPaths(record.Messages.rawPaths),
 	}, nil
 }
 

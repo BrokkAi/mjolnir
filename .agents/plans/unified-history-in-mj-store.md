@@ -72,6 +72,9 @@ You will be able to observe this working end-to-end in an isolated daemon (`go/b
 
 ## Decision Log
 
+- 2026-12-15. Report each failed native refresh through the sync outcome while continuing with other sessions. Preserve the previous source identity when a damaged bridge file has no readable ID. The JSON decoder skips unknown fields and streams DSH messages individually. A 268,767,636-byte DSH bridge fixture with the embedded ID after the array indexed in 3 seconds. A separate 279,815,384-byte Codex fixture with 2,050 paired commands retained 30,922 bytes of previews and spawn parameters across 2,056 actions, with 3,670,928 bytes for the database and WAL combined.
+- 2026-12-15. Check container project ambiguity among the explicitly selected sessions, so an exact ID can disambiguate two bundles using the same checkout path.
+
 - 2026-12-15. The user selected full streaming reads. File-backed JSONL sessions now use the same record iterator for import and polling, including concatenated zstd frames. Each pass retains conversation text and compact tool data. Spawn inputs retain their complete redacted parameters. The old head and tail previews and extra passes for edit provenance were removed. An isolated daemon indexed a 268,874,704-byte rollout and found the middle message and spawn brief.
 - 2026-12-15. Reconcile native IDs from a complete inventory after other sources have had a chance to claim them. This covers reuse of the same path for a new thread. Continue action queries after the last timestamp and action key so inserts do not duplicate earlier results. A capped per-message preview lets later messages share a page.
 

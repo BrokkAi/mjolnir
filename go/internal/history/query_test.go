@@ -198,6 +198,17 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	cursor = pageActions("b", cursor)
 	exec("DELETE FROM history_actions WHERE action_key IN ('c','b','new')")
 	pageActions("opaque", cursor)
+	// A checkout path can be shared by unrelated bundles.
+	exec("UPDATE history_sessions SET project='/workspace/same'")
+	exec("INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES('second-session','other','2026-01-01')")
+	scoped = search(`,"session_ids":["first-session"],"project":"/workspace/same"`)
+	if rows := scoped["sessions"].([]any); len(rows) != 1 || rows[0].(object)["session_id"] != "first-session" {
+		t.Fatalf("scope %v", scoped)
+	}
+	scoped = queryHistory(t, "query_actions", `{"session_id":"first-session","project":"/workspace/same"}`)
+	if len(scoped["actions"].([]any)) != 1 {
+		t.Fatalf("scope %v", scoped)
+	}
 }
 
 func TestHistoryLegacyArchiveImport(t *testing.T) {
@@ -289,6 +300,12 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	adapters := []nativeparser.Adapter{nativeparser.CodexInHome(home), nativeparser.CodexArchivedIn(home), nativeparser.CodexHistoryInHome(home)}
+	incomplete := func(source string) {
+		t.Helper()
+		if err := pollAdapters(t.Context(), adapters); err == nil || !strings.Contains(err.Error(), source) {
+			t.Fatalf("expected refresh failure for %q, got %v", source, err)
+		}
+	}
 	run := func() {
 		t.Helper()
 		if err := pollAdapters(t.Context(), adapters); err != nil {
@@ -317,12 +334,12 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	if err := os.WriteFile(path, raw[:len(raw)-4], 0600); err != nil {
 		t.Fatal(err)
 	}
-	run()
+	incomplete(path)
 	root := filepath.Join(home, "sessions")
 	if err := os.Rename(root, root+"-offline"); err != nil {
 		t.Fatal(err)
 	}
-	run()
+	incomplete(root)
 	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("lost last complete action %d: %v", count, err)
 	}
@@ -337,7 +354,7 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	if err := os.Rename(path, path2); err != nil {
 		t.Fatal(err)
 	}
-	run()
+	incomplete(path2)
 	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("lost action during interrupted move: %d %v", count, err)
 	}
@@ -482,5 +499,42 @@ func TestHistoryDetailLimitsRedactedJSON(t *testing.T) {
 	}
 	if string(action["input"].(json.RawMessage)) != `{"n":9007199254740993}` || action["input_truncated"] != nil {
 		t.Fatal("lost JSON precision")
+	}
+}
+
+func TestHistoryBridgeIdentitySurvivesPartialWrite(t *testing.T) {
+	db := isolatedHistory(t)
+	home := t.TempDir()
+	root := filepath.Join(home, "sessions")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "bridge.json")
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll := func() error { return pollAdapters(t.Context(), []nativeparser.Adapter{nativeparser.DshInHome(home)}) }
+	write(file, `{"messages":[{"role":"user","content":"preserve this"}],"id":"embedded"}`)
+	if err := poll(); err != nil {
+		t.Fatal(err)
+	}
+	write(file, `{"messages":[{`)
+	write(filepath.Join(root, "other.json"), `{"id":"healthy","messages":[{"role":"user","content":"new message"}]}`)
+	if err := poll(); err == nil || !strings.Contains(err.Error(), file) {
+		t.Fatalf("damaged file: %v", err)
+	}
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE archived_at_ms IS NULL AND native_id IN ('embedded','healthy')").Scan(&n); err != nil || n != 2 {
+		t.Fatalf("live sessions: %d %v", n, err)
+	}
+	write(file, `{"messages":[{"role":"user","content":"repaired"}],"id":"embedded"}`)
+	if err := poll(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM history_messages WHERE text='repaired'").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("recovered: %d %v", n, err)
 	}
 }

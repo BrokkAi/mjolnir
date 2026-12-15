@@ -132,7 +132,7 @@ func (w WikiIndexer) RunWarm(ctx context.Context) {
 			return
 		}
 		if previous, failed := w.State().Outcome.(client.WikiSyncOutcomeFailed); err != nil && (!failed || previous.Reason != err.Error()) {
-			slog.Error("history import failed", "error", err)
+			slog.Warn("history refresh incomplete, will retry", "error", err)
 		}
 		w.update(func(s *WikiSyncState) {
 			s.Running = nil
@@ -163,6 +163,10 @@ func pollNative(ctx context.Context) error {
 }
 
 type indexedSource struct{ id, token string }
+type nativeEntry struct {
+	path, token string
+	db          bool
+}
 type pollSnapshot struct {
 	known                map[string]map[string]indexedSource
 	owned, claimed       map[string]bool
@@ -229,16 +233,12 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 	}
 	_, rootErr := os.Stat(root)
 	root = fmt.Sprintf("%T/%s", a, root)
-	type entry struct {
-		path, token string
-		db          bool
-	}
-	var entries []entry
+	var entries []nativeEntry
 	incomplete := rootErr != nil
 	if shared := a.Store(); shared != nil {
 		incomplete = incomplete || shared.HadError
 		for _, k := range shared.Keys {
-			entries = append(entries, entry{k.Key, strconv.FormatInt(k.Token, 10), true})
+			entries = append(entries, nativeEntry{k.Key, strconv.FormatInt(k.Token, 10), true})
 		}
 	} else {
 		// A shared store supersedes files left behind by a native migration.
@@ -250,10 +250,14 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 				incomplete = true
 				continue
 			}
-			entries = append(entries, entry{path, fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size()), false})
+			entries = append(entries, nativeEntry{path, fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size()), false})
 		}
 	}
 	previous := p.known[root]
+	var failures []error
+	if incomplete && (len(previous) > 0 || !errors.Is(rootErr, os.ErrNotExist)) {
+		failures = append(failures, fmt.Errorf("incomplete native inventory at %s", root))
+	}
 	for _, e := range entries {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -265,61 +269,11 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 			p.claimed[old.id] = true
 			continue
 		}
-		native, ok, definitive := nativeparser.NativeIDDefinitive(a, e.path)
-		if !ok || !definitive || native == "" {
+		if err := p.refresh(ctx, a, kind, root, e, old); err != nil {
 			if old.id != "" {
 				p.claimed[old.id] = true
 			}
-			continue
-		}
-		id := store.NativeHistoryID(kind.ID(), native)
-		if p.owned[id] {
-			p.ignored = append(p.ignored, id)
-			continue
-		}
-		if p.claimed[id] {
-			continue
-		}
-		p.claimed[id] = true
-		if !e.db && (kind == core.HarnessKindClaude || kind == core.HarnessKindCodex) {
-			eligible, err := mjimport.NativeScanCacheShared().IndexEligible(kind, e.path)
-			if err != nil {
-				continue
-			}
-			if !eligible {
-				p.ignored = append(p.ignored, id)
-				continue
-			}
-		}
-		session, err := nativeparser.ParseHistory(ctx, a, e.path, e.db)
-		if err != nil || session == nil {
-			continue
-		}
-		if session.Subagent {
-			p.ignored = append(p.ignored, id)
-			continue
-		}
-		if session.Incomplete || len(session.Messages) == 0 {
-			continue
-		}
-		source := store.HistorySource{ID: id, Native: native, Harness: kind.ID(), Tool: a.Name(), Project: session.Project, Title: session.Title, Root: root, Path: e.path, Token: e.token, Start: millis(session.Started), End: millis(session.Ended)}
-		for i, m := range session.Messages {
-			row := store.HistoryMessage{Key: strconv.Itoa(i), Position: uint64(i + 1), Text: m.Text, Role: string(m.Role), Created: millis(m.Ts)}
-			if ev, ok := m.Tool.(*nativeparser.ToolEventSummary); ok {
-				tool, err := ev.Summary.CompactNativeTool(i)
-				if err != nil {
-					return err
-				}
-				compact, err := store.HistoryItem(&core.TranscriptItem{Body: tool})
-				if err != nil {
-					return err
-				}
-				row.Action, row.Text = compact.Action, compact.Text
-			}
-			source.Messages = append(source.Messages, row)
-		}
-		if err := store.UpsertPolledNativeSession(ctx, &source); err != nil {
-			return err
+			failures = append(failures, fmt.Errorf("%s: %w", e.path, err))
 		}
 	}
 	for _, old := range previous {
@@ -329,7 +283,67 @@ func (p *pollSnapshot) pollAdapter(ctx context.Context, a nativeparser.Adapter) 
 			p.inventoried = append(p.inventoried, old.id)
 		}
 	}
-	return nil
+	return errors.Join(failures...)
+}
+
+func (p *pollSnapshot) refresh(ctx context.Context, a nativeparser.Adapter, kind core.HarnessKind, root string, e nativeEntry, old indexedSource) error {
+	native, ok, definitive := nativeparser.NativeIDDefinitive(a, e.path)
+	if !ok || !definitive || native == "" {
+		return errors.New("could not read native session identity")
+	}
+	id := store.NativeHistoryID(kind.ID(), native)
+	if p.owned[id] {
+		p.ignored = append(p.ignored, id)
+		return nil
+	}
+	if p.claimed[id] {
+		return nil
+	}
+	p.claimed[id] = true
+	if !e.db && (kind == core.HarnessKindClaude || kind == core.HarnessKindCodex) {
+		eligible, err := mjimport.NativeScanCacheShared().IndexEligible(kind, e.path)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			p.ignored = append(p.ignored, id)
+			return nil
+		}
+	}
+	session, err := nativeparser.ParseHistory(ctx, a, e.path, e.db)
+	if err != nil {
+		return err
+	}
+	if session == nil || session.Incomplete {
+		return errors.New("incomplete native transcript")
+	}
+	if session.Subagent {
+		p.ignored = append(p.ignored, id)
+		return nil
+	}
+	if len(session.Messages) == 0 {
+		if old.id != "" {
+			return errors.New("previously indexed transcript is empty")
+		}
+		return nil
+	}
+	source := store.HistorySource{ID: id, Native: native, Harness: kind.ID(), Tool: a.Name(), Project: session.Project, Title: session.Title, Root: root, Path: e.path, Token: e.token, Start: millis(session.Started), End: millis(session.Ended)}
+	for i, m := range session.Messages {
+		row := store.HistoryMessage{Key: strconv.Itoa(i), Position: uint64(i + 1), Text: m.Text, Role: string(m.Role), Created: millis(m.Ts)}
+		if ev, ok := m.Tool.(*nativeparser.ToolEventSummary); ok {
+			tool, err := ev.Summary.CompactNativeTool(i)
+			if err != nil {
+				return err
+			}
+			compact, err := store.HistoryItem(&core.TranscriptItem{Body: tool})
+			if err != nil {
+				return err
+			}
+			row.Action, row.Text = compact.Action, compact.Text
+		}
+		source.Messages = append(source.Messages, row)
+	}
+	return store.UpsertPolledNativeSession(ctx, &source)
 }
 func millis(t *time.Time) *int64 {
 	if t == nil {

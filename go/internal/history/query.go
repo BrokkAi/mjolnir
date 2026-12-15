@@ -216,7 +216,7 @@ func (r reader) scope(f *filter, project, single *string, multi *[]string) error
 	if err != nil {
 		return err
 	}
-	rows, err := r.db.Query("SELECT s.session_id,s.target,s.project,coalesce(c.bundle_id,'') FROM " + sessions + " LEFT JOIN session_contexts c USING(session_id)")
+	rows, err := r.db.Query("SELECT s.session_id,s.target,s.project,coalesce(c.bundle_id,'') FROM "+sessions+" LEFT JOIN session_contexts c USING(session_id) WHERE 1"+f.sql, f.args...)
 	if err != nil {
 		return err
 	}

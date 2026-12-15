@@ -4,6 +4,7 @@ package nativeparser
 
 import (
 	"context"
+	json "encoding/json/v2"
 	"errors"
 	"io/fs"
 	"iter"
@@ -138,6 +139,7 @@ func (AdapterDefaults) ModifiedAt(string) (time.Time, bool) { return time.Time{}
 func (AdapterDefaults) PathKeyDepth() (int, bool)           { return 0, false }
 func (AdapterDefaults) ReconcileScope() (string, bool)      { return "", false }
 
+//sumtype:decl
 type fileReader interface {
 	readTranscript(string, *transcriptInput) (*Session, error)
 }
@@ -456,19 +458,25 @@ func directoryName(path string) (string, bool) {
 	return name, true
 }
 
-// jsonFileID is the `id` of a JSON file when it has a non-blank one, else the
-// file's stem.
+// Only a complete JSON object can establish a new identity. Skip the
+// messages while streaming, including when the id follows the transcript.
 func jsonFileIDDefinitive(path string) (string, bool, bool) {
-	text, err := ReadToStringCapped(path)
-	if err == nil {
-		if value, ok := jsParse(text); ok {
-			if id, ok := jsNonblank(jsIndex(value, "id")); ok {
-				return id, true, true
-			}
-		}
+	stem, ok := filenameStem(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return stem, ok, false
 	}
-	id, ok := filenameStem(path)
-	return id, ok, err == nil
+	defer file.Close()
+	var header *struct {
+		ID string `json:"id"`
+	}
+	if json.UnmarshalRead(file, &header) != nil || header == nil {
+		return stem, ok, false
+	}
+	if strings.TrimSpace(header.ID) != "" {
+		return header.ID, true, true
+	}
+	return stem, ok, true
 }
 
 // NativeIDDefinitive reports whether an adapter's result survived source reads.
