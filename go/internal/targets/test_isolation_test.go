@@ -25,6 +25,9 @@ func TestIsolatedTestDoesNotInheritTheHostConfigDir(t *testing.T) {
 
 	test := NewIsolatedTest("TestDoesNotMatter")
 	defer test.removeConfigDir()
+	if child, _ := isolatedChildEnv(test, IsolatedTestChildEnv); child != "1" {
+		t.Fatalf("child marker = %q, want 1", child)
+	}
 	child, ok := isolatedChildEnv(test, "MJ_CONFIG_DIR")
 	if !ok {
 		t.Fatal("child has no MJ_CONFIG_DIR")
