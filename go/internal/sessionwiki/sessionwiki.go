@@ -1683,6 +1683,9 @@ func syncBlocking(since *int64, cache *mjimport.NativeScanCache, owner *indexer)
 			recordFullPass(marker, generation)
 		}
 	}
+	if err := warmTabChildren(connection, cache); err != nil {
+		slog.Debug("SessionWiki child cache warm-up failed; the next sync tries again", "error", err)
+	}
 	return nil
 }
 

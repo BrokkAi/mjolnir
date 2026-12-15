@@ -1,6 +1,7 @@
 package sessionwiki
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -541,6 +543,16 @@ func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime, size 
 	if v.ownership.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
 		return true
 	}
+	child, _, err := tabNativeChild(row, mtime, size, v.cache)
+	if err != nil {
+		slog.Warn("skipping an indexed session whose source could not be classified; the next search tries again", "session_id", row.SessionID, "error", err.Error())
+		v.notice(fmt.Sprintf("session %s was skipped: its source could not be classified (%s)", row.SessionID, rootCause(err)))
+		return true
+	}
+	return child
+}
+
+func tabNativeChild(row *brokksessionwiki.SessionRow, mtime, size int64, cache *mjimport.NativeScanCache) (bool, bool, error) {
 	// The index stores whole-second times and also compares size, so both
 	// make up its change token. The lock guards the map only: reading a
 	// source happens outside it, so a slow file never holds up another
@@ -549,20 +561,54 @@ func tabChild(v *queryVisibility, row *brokksessionwiki.SessionRow, mtime, size 
 	tabChildMemo.Lock()
 	decision, found := tabChildMemo.entries[key]
 	tabChildMemo.Unlock()
-	child := decision.child
-	var err error
-	if !found || decision.mtime != mtime || decision.size != size {
-		child, err = isChild(row, &topLevelSnapshot{}, v.cache)
-		if err == nil {
-			tabChildMemo.Lock()
-			tabChildMemo.entries[key] = tabChildDecision{mtime: mtime, size: size, child: child}
-			tabChildMemo.Unlock()
+	if found && decision.mtime == mtime && decision.size == size {
+		return decision.child, false, nil
+	}
+	child, err := isChild(row, &topLevelSnapshot{}, cache)
+	if err != nil {
+		return false, true, err
+	}
+	tabChildMemo.Lock()
+	tabChildMemo.entries[key] = tabChildDecision{mtime: mtime, size: size, child: child}
+	tabChildMemo.Unlock()
+	return child, true, nil
+}
+
+// warmTabChildren runs on the indexer's connection after sync. Ownership is
+// checked at search time; these are only the native file decisions.
+func warmTabChildren(conn store.Queryer, cache *mjimport.NativeScanCache) error {
+	started := time.Now()
+	rows, err := conn.Query("SELECT session_id, tool, path, mtime, size FROM files WHERE kind = 'main'")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	worked, failed := 0, 0
+	for rows.Next() {
+		row := brokksessionwiki.SessionRow{Kind: "main"}
+		var mtime, size int64
+		if err := rows.Scan(&row.SessionID, &row.Tool, &row.Path, &mtime, &size); err != nil {
+			return err
+		}
+		kind, ok := harnessForTool(row.Tool)
+		if !ok || (kind != core.HarnessKindCodex && kind != core.HarnessKindClaude) {
+			continue
+		}
+		_, didWork, err := tabNativeChild(&row, mtime, size, cache)
+		if didWork {
+			worked++
+		}
+		if err != nil {
+			failed++
 		}
 	}
-	if err != nil {
-		slog.Warn("skipping an indexed session whose source could not be classified; the next search tries again", "session_id", row.SessionID, "error", err.Error())
-		v.notice(fmt.Sprintf("session %s was skipped: its source could not be classified (%s)", row.SessionID, rootCause(err)))
-		return true
+	if err := rows.Err(); err != nil {
+		return err
 	}
-	return child
+	level := slog.LevelDebug
+	if worked > 0 {
+		level = slog.LevelInfo
+	}
+	slog.Log(context.Background(), level, "SessionWiki child cache warm-up finished", "count", worked, "failed", failed, "duration_ms", time.Since(started).Milliseconds())
+	return nil
 }

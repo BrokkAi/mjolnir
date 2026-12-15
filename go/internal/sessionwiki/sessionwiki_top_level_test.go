@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func topLevelTestWrite(t testing.TB, path string, text string) {
@@ -488,5 +489,39 @@ func TestTabChildMemoUsesIndexChangeToken(t *testing.T) {
 	topLevelTestWrite(t, unreadable, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000003"}}`+"\n")
 	if tabChild(visibility(), &failing, 1, 10) {
 		t.Fatal("a source that reads again stayed skipped under the same index token")
+	}
+}
+
+func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
+	const child = "MJ_TEST_WIKI_WARM_SYNC"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("sessionwiki", "TestIndexerSyncWarmsTabChildMemo")).
+			Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	path := filepath.Join(t.TempDir(), "019a0000-0000-7000-8000-000000000004.jsonl")
+	topLevelTestWrite(t, path, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000004"}}`+"\n")
+	if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count) VALUES (?, 'codex', ?, '', '', 1, 10, 0)`, path, path); err != nil {
+		t.Fatal(err)
+	}
+	owner := newIndexer()
+	if err := syncBlocking(nil, owner.nativeScanCache, owner); err != nil {
+		t.Fatal(err)
+	}
+	var mtime, size int64
+	if err := connection.QueryRow("SELECT mtime, size FROM files WHERE path = ?", path).Scan(&mtime, &size); err != nil {
+		t.Fatal(err)
+	}
+	topLevelTestWrite(t, path, `{"type":"session_meta","payload":{"id":"019a0000-0000-7000-8000-000000000004","source":{"subagent":{"parent_thread_id":"parent"}}}}`+"\n")
+	if err := warmTabChildren(connection, mjimport.NewNativeScanCache()); err != nil {
+		t.Fatal(err)
+	}
+	row := brokksessionwiki.SessionRow{SessionID: path, Path: path, Tool: "codex", Kind: "main"}
+	if tabChild(newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache()), &row, mtime, size) {
+		t.Fatal("sync did not warm the indexed decision")
 	}
 }
