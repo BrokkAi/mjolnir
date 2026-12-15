@@ -1056,6 +1056,9 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	index("archived-message", "codex", "/native/archived-message.jsonl", "main", "archive", "restic archive", "2026-03-01T00:00:00Z", true)
 	index("archived-title", "codex", "/native/archived-title.jsonl", "main", "restic archive title", "unrelated", "2026-04-01T00:00:00Z", true)
 	index("import-message", "codex", "/native/0a000000-0000-4000-8000-000000000003.jsonl", "main", "import", "restic import", "2026-05-01T00:00:00Z", false)
+	index("archived-import-copy", "codex", "/retained/0a000000-0000-4000-8000-000000000003.jsonl", "main", "restic copied", "restic", "2028-05-01T00:00:00Z", true)
+	index("archived-other-harness", "claude-code", "/retained/claude/0a000000-0000-4000-8000-000000000003.jsonl", "main", "different harness", "", "2028-05-01T00:00:00Z", true)
+	index("archived-owned-copy", "codex", "/retained/"+ownedNative+".jsonl", "main", "owned archive", "", "2028-05-01T00:00:00Z", true)
 	index("import-title", "codex", "/native/0a000000-0000-4000-8000-000000000004.jsonl", "main", "restic import title", "unrelated", "2026-06-01T00:00:00Z", false)
 	index("owned-native", "codex", "/native/"+ownedNative+".jsonl", "main", "owned", "restic owned", "2026-09-01T00:00:00Z", false)
 	index("child-native", "codex", "/native/"+childNative+".jsonl", "main", "native child", "restic native child", "2026-08-01T00:00:00Z", false)
@@ -1115,6 +1118,24 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		})
 	}
 	for _, recent := range []bool{false, true} {
+		copies, err := queryRowsTabbedFrom(connection, "copied", 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(copies) != 0 {
+			t.Fatalf("recent=%v: importable archived copy appeared: %+v", recent, copies)
+		}
+		for query, want := range map[string]string{"different harness": "archived-other-harness", "owned archive": "archived-owned-copy"} {
+			rows, err := queryRowsTabbedFrom(connection, query, 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].ID != want {
+				t.Fatalf("recent=%v query=%q: got %+v, want %s", recent, query, rows, want)
+			}
+		}
+	}
+	for _, recent := range []bool{false, true} {
 		rows, err := queryRowsTabbedFrom(connection, "équipe", 1, live, active, false, recent, client.WikiSearchTabSuspended, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
 		if err != nil {
 			t.Fatal(err)
@@ -1167,7 +1188,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	}
 
 	// An exact ID remains ahead of message and activity matches in both orders.
-	index("abcdef1234567890", "codex", "/native/pasted.jsonl", "main", "pasted", "", "2026-01-01T00:00:00Z", true)
+	index("abcdef1234567890", "codex", "/native/pasted.jsonl", "main", "pasted", "the ID abcdef1234567890 appears here", "2026-01-01T00:00:00Z", true)
 	index("mentions-id", "codex", "/native/mentions.jsonl", "main", "mention", "abcdef1234567890", "2026-12-01T00:00:00Z", true)
 	for _, recent := range []bool{false, true} {
 		rows, err := queryRowsTabbedFrom(connection, "abcdef1234567890", 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()))
@@ -1176,6 +1197,9 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		}
 		if len(rows) != 1 || rows[0].ID != "abcdef1234567890" {
 			t.Fatalf("recent=%v ID rows = %+v, want the pasted ID first", recent, rows)
+		}
+		if rows[0].Snippet == nil || !strings.Contains(*rows[0].Snippet, "abcdef1234567890") || !strings.Contains(*rows[0].Snippet, "\x02") {
+			t.Fatalf("recent=%v ID match lacks highlighted message snippet: %+v", recent, rows[0].Snippet)
 		}
 	}
 }

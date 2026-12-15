@@ -78,6 +78,8 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	// Every copy stays searchable (their contents can differ); the page
 	// keeps the first matching copy of each session (see onePerCopy).
 	importCopies := map[string][]string{}
+	importable := map[string]struct{}{}
+	archivedCopies := map[string]string{}
 	for rows.Next() {
 		var sessionID, tool, path, kind, title, project string
 		var archived bool
@@ -88,16 +90,24 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 		if nativeID, ok := brokksessionwiki.NativeIDOf(path); ok {
 			nativeIDs[sessionID] = nativeID
 		}
+		row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived}
+		if tab == client.WikiSearchTabArchived && tabAdmitsSession(client.WikiSearchTabImport, sessionID, tool, path, project, kind, archived, live, active, ownership) && !tabChild(visibility, &row, mtime, size) {
+			if key, ok := tabNativeKey(tool, path); ok {
+				importable[key] = struct{}{}
+			}
+		}
 		if tabAdmitsSession(tab, sessionID, tool, path, project, kind, archived, live, active, ownership) {
-			row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived}
 			if tabChild(visibility, &row, mtime, size) {
 				excluded[sessionID] = struct{}{}
 				continue
 			}
 			if tab == client.WikiSearchTabImport {
-				if harness, importID, ok := brokksessionwiki.ResolveWikiNative(tool, path, nil, nil); ok {
-					key := string(harness) + "\x00" + importID
+				if key, ok := tabNativeKey(tool, path); ok {
 					importCopies[key] = append(importCopies[key], sessionID)
+				}
+			} else if tab == client.WikiSearchTabArchived {
+				if key, ok := tabNativeKey(tool, path); ok {
+					archivedCopies[sessionID] = key
 				}
 			}
 			included[sessionID] = struct{}{}
@@ -110,6 +120,13 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	}
 	if err := rows.Err(); err != nil {
 		return tabSearchFilter{}, err
+	}
+	for id, key := range archivedCopies {
+		if _, ok := importable[key]; ok {
+			delete(included, id)
+			delete(titled, id)
+			excluded[id] = struct{}{}
+		}
 	}
 	titledIDs, err := jsonIDs(titled)
 	if err != nil {
@@ -134,6 +151,11 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	}
 	ids, err := jsonIDs(excluded)
 	return tabSearchFilter{where: "f.session_id NOT IN (SELECT value FROM json_each(?))", args: []any{ids}, nativeIDs: nativeIDs, titled: titledIDs, copyOf: copyOf, surplus: surplus}, err
+}
+
+func tabNativeKey(tool, path string) (string, bool) {
+	harness, id, ok := brokksessionwiki.ResolveWikiNative(tool, path, nil, nil)
+	return string(harness) + "\x00" + id, ok
 }
 
 func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, kind string, archived bool, live, active map[string]struct{}, ownership *topLevelSnapshot) bool {
@@ -227,6 +249,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 
 	var candidates []searchCandidate
 	found := map[string]struct{}{}
+	idMatches := map[string]struct{}{}
 	remaining := func() int { return limit - len(candidates) }
 	if !userOnly && idLikeQuery(query) {
 		nativeMatches := map[string]struct{}{}
@@ -253,6 +276,7 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 		candidates = append(candidates, ids...)
 		for _, hit := range ids {
 			found[hit.row.SessionID] = struct{}{}
+			idMatches[hit.row.SessionID] = struct{}{}
 		}
 	}
 
@@ -286,6 +310,33 @@ func queryRowsTabbedFrom(conn store.Queryer, query string, limit int, live, acti
 		}
 	}
 	candidates = filter.onePerCopy(candidates, pageLimit)
+	if fts != nil && len(idMatches) > 0 {
+		selected := map[string]struct{}{}
+		for _, candidate := range candidates {
+			if _, ok := idMatches[candidate.row.SessionID]; ok {
+				selected[candidate.row.SessionID] = struct{}{}
+			}
+		}
+		if len(selected) > 0 {
+			ids, err := jsonIDs(selected)
+			if err != nil {
+				return nil, err
+			}
+			matches, err := rankedTabCandidates(conn, *fts, userOnly, tabSearchFilter{where: "f.session_id IN (SELECT value FROM json_each(?))", args: []any{ids}}, nil, len(selected))
+			if err != nil {
+				return nil, err
+			}
+			messageOf := make(map[string]int64, len(matches))
+			for _, match := range matches {
+				messageOf[match.row.SessionID] = match.messageID
+			}
+			for index := range candidates {
+				if messageID, ok := messageOf[candidates[index].row.SessionID]; ok {
+					candidates[index].messageID = messageID
+				}
+			}
+		}
+	}
 	if err := fillTabCandidateRows(conn, candidates); err != nil {
 		return nil, err
 	}
