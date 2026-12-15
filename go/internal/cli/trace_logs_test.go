@@ -212,6 +212,10 @@ type traceFailingLogWriter struct {
 	fail bool
 }
 
+type traceWarningWriter func([]byte) (int, error)
+
+func (w traceWarningWriter) Write(p []byte) (int, error) { return w(p) }
+
 func (w *traceFailingLogWriter) Write(p []byte) (int, error) {
 	if w.fail {
 		n, _ := w.Buffer.Write(p[:min(2, len(p))])
@@ -261,6 +265,25 @@ func TestTraceLogsDroppedLineNotice(t *testing.T) {
 			t.Errorf("worker=%v: lost retained records", worker)
 		}
 		if !worker {
+			logs = nil
+			var appendErr error
+			warning := traceWarningWriter(func(p []byte) (int, error) {
+				var f *os.File
+				f, appendErr = os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+				if appendErr == nil {
+					_, appendErr = f.WriteString(strings.SplitN(sink.String(), "\n", 2)[0] + "\n")
+					if err := f.Close(); appendErr == nil {
+						appendErr = err
+					}
+				}
+				return len(p), appendErr
+			})
+			if err := traceReadLog(path, "logs/example.log", "abc", false, &logs, warning); err != nil {
+				t.Fatal(err)
+			}
+			if appendErr != nil || len(logs) != 1 {
+				t.Fatalf("append during read: records %+v, error %v", logs, appendErr)
+			}
 			logs = nil
 			warnings.Reset()
 			if err := traceReadLog(path, "logs/example.log", "missing", false, &logs, &warnings); err != nil {

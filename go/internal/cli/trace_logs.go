@@ -89,7 +89,11 @@ func traceReadLog(path, name, sessionID string, worker bool, logs *[]traceLog, w
 		return err
 	}
 	defer func() { _ = file.Close() }()
-	reader := bufio.NewReader(file)
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	reader := bufio.NewReader(io.LimitReader(file, info.Size()))
 	dropped := false
 	noticeDropped := func(text string) bool {
 		if !core.IsDroppedLogSummary(text) {
