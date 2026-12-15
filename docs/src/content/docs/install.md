@@ -81,8 +81,9 @@ installed files, including a running `mj.exe`.
 The preview bundle carries only Linux session workers, so sessions run on
 container or SSH targets. Local bare sessions are unavailable. The built-in
 `podman` target works with a Podman machine, for example from Podman Desktop;
-see [Native Windows](/podman/#native-windows). Containers through Docker
-Desktop's Linux engine have not been verified end to end yet.
+see [Native Windows](/podman/#native-windows). The built-in `docker` target
+works with Docker Desktop's Linux engine; see
+[Native Windows](/docker/#native-windows).
 
 ## Homebrew
 

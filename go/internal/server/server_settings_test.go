@@ -870,8 +870,13 @@ func TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot(t *tes
 	const detectedWant = "Every usable runtime found is already listed.\n\nLeft out:\n" +
 		"Podman on builder: Podman is not installed.\n" +
 		"refuser: `ssh refuser true` failed: Permission denied (publickey). Fix: Install your public key on the host with `ssh-copy-id refuser`."
-	if got := answer(detected, "notice"); got != detectedWant {
-		t.Fatalf("notice = %q\nwant      %q", got, detectedWant)
+	// A run that left runtimes out warns; confirming it green would say
+	// the left-out runtimes are dealt with when they are not.
+	if got := answer(detected, "warning"); got != detectedWant {
+		t.Fatalf("warning = %q\nwant      %q", got, detectedWant)
+	}
+	if got := answer(detected, "notice"); got != "" {
+		t.Fatalf("notice = %q, want none", got)
 	}
 }
 

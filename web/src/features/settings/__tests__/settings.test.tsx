@@ -431,7 +431,8 @@ describe('SettingsView', () => {
 
   // Detect runtimes chosen on Targets opens Runtimes and runs there, once
   // that page is the one showing and only once. Its answer keeps a line for
-  // each runtime left out, and saving offers the way back to Targets.
+  // each runtime left out, warns instead of confirming (something was left
+  // out), and saving offers the way back to Targets.
   it('runs Detect runtimes asked for from Targets once Runtimes shows, then offers the way back', async () => {
     const runtimesPage = (): SettingsPage => ({
       ...childPage(),
@@ -451,7 +452,7 @@ describe('SettingsView', () => {
           answerDetect = () => resolve(jsonResponse({
             draft: withPodman,
             page: runtimesPage(),
-            notice: 'Added runtimes: podman. Review them, then Save.\n\nLeft out:\ndocker: Docker is not installed on this host.',
+            warning: 'Added runtimes: podman. Review them, then Save.\n\nLeft out:\ndocker: Docker is not installed on this host.',
           }));
         });
       },
@@ -475,6 +476,7 @@ describe('SettingsView', () => {
     const notice = await screen.findByText(/Added runtimes: podman/);
     expect(notice.textContent).toBe('Added runtimes: podman. Review them, then Save.\n\nLeft out:\ndocker: Docker is not installed on this host.');
     expect(notice).toHaveClass('whitespace-pre-line');
+    expect(notice.parentElement).toHaveClass('bg-warn/10');
     expect(edits).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));

@@ -123,10 +123,11 @@ func (r *settingsEditRequest) UnmarshalJSON(data []byte) error {
 // comes back unchanged with the reason, which the page shows beside the
 // setting.
 type settingsEditResponse struct {
-	Draft  json.RawMessage     `json:"draft"`
-	Page   client.SettingsPage `json:"page"`
-	Notice *string             `json:"notice,omitempty"`
-	Error  *string             `json:"error,omitempty"`
+	Draft   json.RawMessage     `json:"draft"`
+	Page    client.SettingsPage `json:"page"`
+	Notice  *string             `json:"notice,omitempty"`
+	Warning *string             `json:"warning,omitempty"`
+	Error   *string             `json:"error,omitempty"`
 }
 
 // settingsSaveRequest is the body of a save. Rust: deny_unknown_fields.
@@ -771,7 +772,8 @@ func detectRuntimesSettings(ctx context.Context, state *serverState, settings cl
 		return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().Reason(err))
 	}
 	text := settings.DetectionNotice(client.DetectScopeRuntimes, merge, nil, "")
-	if lines := settings.RejectedRuntimeLines(merge.Rejected); len(lines) > 0 {
+	lines := settings.RejectedRuntimeLines(merge.Rejected)
+	if len(lines) > 0 {
 		text += settings.Localizer().F("\n\nLeft out:\n%s", strings.Join(lines, "\n"))
 	}
 	unreachable := discover(settings, &draft, capabilities, nil)
@@ -785,10 +787,15 @@ func detectRuntimesSettings(ctx context.Context, state *serverState, settings cl
 	}
 	response := settingsEditResponse{Draft: draftRaw, Page: rendered}
 	// Nothing anywhere can run a session: that is the page's problem to
-	// show, not a confirmation.
-	if !merge.FoundAny {
+	// show, not a confirmation. A run that left runtimes out is only half
+	// a success, so it warns instead of confirming: green would say the
+	// left-out runtime is dealt with when it is not.
+	switch {
+	case !merge.FoundAny:
 		response.Error = &text
-	} else {
+	case len(lines) > 0:
+		response.Warning = &text
+	default:
 		response.Notice = &text
 	}
 	return response, nil
