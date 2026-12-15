@@ -13,7 +13,7 @@ A controller with AWS credentials and OpenSSH should be able to run mj ec2, repl
 - [x] (2026-12-15 04:10Z) Migrate EC2 operations, recovery, grants, both S3 clients and metadata.
 - [x] (2026-12-15 04:10Z) Exercise SDK calls against isolated services and update documentation.
 - [x] (2026-12-15 04:16Z) Finish integrated race, build, and lint checks.
-- [ ] Review and publish.
+- [x] (2026-12-15 15:42Z) Review and publish. The full migration passed review and reached origin/master at 87c00aecd.
 
 ## Surprises & Discoveries
 
@@ -58,6 +58,8 @@ The pinned EC2 SDK preserves an explicitly empty inventory as a non-nil slice. A
 On 2026-12-15 Codex moved the 15-second Move grant cleanup deadline into the two SDK client operations that inspect and remove rules. Previously the live transfer installed a wrapper and startup reconciliation missed it. Recovery inherits daemon cancellation and live cleanup keeps its shutdown-only executor. Independent groups now reconcile concurrently so an unavailable profile cannot strand the other groups on every retry. One group still verifies each rule before revoking it. Startup prunes stale users once before admission and uses the same live reconciliation during retries.
 
 ## Outcomes & Retrospective
+
+The final build and focused controller, daemon, CLI and Nitro checks passed, including race tests for parallel security group recovery, cancellation during rollback, S3 retries and cleanup ownership. Lint, sumcheck, localization checks and cross-platform vet passed. GitHub queued the macOS, Linux and Windows runs for the published commit. No live installation or AWS drill was performed.
 
 The daemon Move cleanup and stopped-session purge tests now use local SDK endpoints. Cancellation during prepared destination rollback passed under the race detector, as did the replacement and superseded Move scenarios. A separate isolated Nitro test let credentials expire, failed the metadata refresh and observed an S3 ExpiredToken error. A later read succeeded with new credentials after SDK backoff. The run took 77 seconds.
 
