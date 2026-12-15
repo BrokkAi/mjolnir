@@ -25,6 +25,7 @@ A reader can press Cmd+F on a Mac or Ctrl+F elsewhere to find words in the loade
 - [x] (2026-12-15 16:07Z) Refresh saved offsets when a live match moves. Check the source text before using a result from a scan that yielded while messages were changing.
 - [x] (2026-12-15 16:10Z) Validate and apply each requested selection in the search loop. A stale candidate leaves the action pending for the next scan. Appended text outside a hit no longer invalidates it.
 - [x] (2026-12-15 17:35Z) Exclude sidebar relative timestamps and recheck visibility before consuming a Find action.
+- [x] (2026-12-15 17:38Z) Account for sticky bars when revealing a match. A scrolled sidebar could hide a whole title behind the group header even though its text was inside the scroll container.
 
 
 ## Surprises & Discoveries

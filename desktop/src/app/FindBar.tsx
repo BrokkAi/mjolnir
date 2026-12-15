@@ -52,9 +52,21 @@ function restoreEllipsis(this: Element) {
   this.removeEventListener('scroll', restoreEllipsis);
 }
 
+// Sidebar groups, diffs and Priority pin their first child to the top.
+// Settings pins its footer to the bottom. Reserve their actual heights even
+// before scrolling brings them into view, unless the match is in the bar.
+function stickyHeight(bar: Element | null, edge: 'top' | 'bottom', range: Range): number {
+  if (!bar?.matches(`.sticky.${edge}-0`) || bar.contains(range.startContainer)) return 0;
+  return bar.getBoundingClientRect().height;
+}
+
 /** Scroll inside out, including clipped previews. Leave the page at the result. */
 function revealMatch(range: Range): void {
+  let header = 0;
+  let footer = 0;
   for (let element = range.startContainer.parentElement; element; element = element.parentElement) {
+    header += stickyHeight(element.firstElementChild, 'top', range);
+    footer += stickyHeight(element.lastElementChild, 'bottom', range);
     const css = getComputedStyle(element);
     const horizontal = SCROLLABLE.test(css.overflowX) && element.scrollWidth > element.clientWidth;
     const vertical = SCROLLABLE.test(css.overflowY) && element.scrollHeight > element.clientHeight;
@@ -62,7 +74,6 @@ function revealMatch(range: Range): void {
     const hit = range.getBoundingClientRect();
     const box = element.getBoundingClientRect();
     const left = box.left + element.clientLeft;
-    const top = box.top + element.clientTop;
     // Chromium stops painting text past an ellipsis even after scrolling.
     const ellipsis = css.textOverflow === 'ellipsis' || element.hasAttribute('data-find-clip');
     if (horizontal && (ellipsis || hit.left < left || hit.right > left + element.clientWidth)) {
@@ -72,8 +83,13 @@ function revealMatch(range: Range): void {
         element.addEventListener('scroll', restoreEllipsis);
       }
     }
-    if (vertical && (hit.top < top || hit.bottom > top + element.clientHeight)) {
-      element.scrollTop += hit.top - top - Math.max(0, (element.clientHeight - hit.height) / 2);
+    if (vertical) {
+      const top = box.top + element.clientTop + header;
+      const height = element.clientHeight - header - footer;
+      if (hit.top < top || hit.bottom > top + height) {
+        element.scrollTop += hit.top - top - Math.max(0, (height - hit.height) / 2);
+      }
+      header = footer = 0;
     }
   }
 }
