@@ -42,6 +42,7 @@ You will be able to see it working end-to-end in an isolated daemon (`--instance
 - [x] (2026-12-15 02:12Z) Round 12 chose recorded start time and session ID for listings. Changing last activity leaves the listing position unchanged. Native rewrites can still change the recorded start. Full-text ranking remains unchanged. History and usage now check exact checkout paths before matching a managed clone to its parent project.
 - [x] (2026-12-15 02:24Z) Shared read argument encoding keeps omitted legacy fields out of Go HTTP and relay requests. Upstream commit `cc63d2a88` assigned protocol 120 to S3 keep operations. Protocol 121 adds history slices and actions. Earlier controllers retain supported reads without receiving slice fields.
 - [x] (2026-12-15 02:30Z) Round 13 distinguished an exact managed checkout from a repository-wide project filter. Catalog identity can cover several checkouts and cannot establish which one a session used. Only the retained directory can establish an exact match.
+- [x] (2026-12-15 02:34Z) The isolated CLI rejected both single-session pagination flags in rollup mode before connecting. Round 14 extends the history request deadline to child transcript queries and applies the existing project redactor when rendering session listings. Matching still uses the stored path.
 
 ## Surprises & Discoveries
 

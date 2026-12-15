@@ -502,17 +502,14 @@ func historyActionValue(a historyAction) jsonvalue.Object {
 func historyActionsSubagents(ctx context.Context, actions []historyAction, scope []string, files map[string]*searchHistoryFileMeta) ([]historyAction, []any, error) {
 	omitted := []any{}
 	seenOmitted := map[string]bool{}
-	path := store.DatabasePath()
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return actions, omitted, nil
-	} else if err != nil {
-		return nil, nil, err
-	}
-	db, err := store.OpenConnectionReadOnly(path)
+	db, release, err := historyActionOpenQuery(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer db.Close()
+	if db == nil {
+		return actions, omitted, nil
+	}
+	defer release()
 	for _, root := range scope {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -531,6 +528,10 @@ func historyActionsSubagents(ctx context.Context, actions []historyAction, scope
 		}
 		children := []childInfo{}
 		for rows.Next() {
+			if e = ctx.Err(); e != nil {
+				rows.Close()
+				return nil, nil, e
+			}
 			var c childInfo
 			if e = rows.Scan(&c.id, &c.parent, &c.task); e != nil {
 				rows.Close()
@@ -573,6 +574,10 @@ func historyActionsSubagents(ctx context.Context, actions []historyAction, scope
 				return nil, nil, e
 			}
 			for rows.Next() {
+				if e = ctx.Err(); e != nil {
+					rows.Close()
+					return nil, nil, e
+				}
 				var stable, bodyJSON string
 				var created int64
 				if e = rows.Scan(&stable, &created, &bodyJSON); e != nil {
@@ -609,6 +614,10 @@ func historyActionsSubagents(ctx context.Context, actions []historyAction, scope
 				return nil, nil, e
 			}
 			for rows.Next() {
+				if e = ctx.Err(); e != nil {
+					rows.Close()
+					return nil, nil, e
+				}
 				var child, stable, raw string
 				if e = rows.Scan(&child, &stable, &raw); e != nil {
 					rows.Close()
@@ -799,14 +808,24 @@ func historyActionOwner(conn store.Queryer, db store.Queryer, visibility *queryV
 	return nil, errHistoryActionNotFound
 }
 
-func historyActionOpenStore() (*store.Connection, error) {
+func historyActionOpenQuery(ctx context.Context) (store.Queryer, func(), error) {
 	path := store.DatabasePath()
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	} else if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return store.OpenConnectionReadOnly(path)
+	db, err := store.OpenConnectionReadOnly(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	budget := historyQueryBudget{ctx: ctx}
+	query, release, err := budget.install(db)
+	if err != nil {
+		db.Close()
+		return nil, nil, err
+	}
+	return query, func() { release(); db.Close() }, nil
 }
 
 func historyActionIndexed(conn store.Queryer, row *brokksessionwiki.SessionRow, id historyActionID) (*historyAction, error) {
@@ -865,13 +884,8 @@ func historyActionIndexed(conn store.Queryer, row *brokksessionwiki.SessionRow, 
 	return &a, nil
 }
 
-func historyActionDetail(ctx context.Context, conn store.Queryer, deps *HistoryDeps, visibility *queryVisibility, q *core.HistoryQueryQueryActions) (any, error) {
-	id, err := decodeHistoryActionID(*q.ActionID)
-	if err != nil {
-		return nil, err
-	}
+func historyLookupAction(ctx context.Context, conn store.Queryer, visibility *queryVisibility, id historyActionID) (*historyAction, error) {
 	var a *historyAction
-	var db *store.Connection
 	if id.Kind == "w" {
 		files, e := searchHistoryFiles(conn)
 		if e != nil {
@@ -892,22 +906,18 @@ func historyActionDetail(ctx context.Context, conn store.Queryer, deps *HistoryD
 			return nil, errors.New("action_id no longer matches the indexed action")
 		}
 	} else {
-		db, err = historyActionOpenStore()
+		db, release, err := historyActionOpenQuery(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if db != nil {
-			defer db.Close()
+		if release != nil {
+			defer release()
 		}
 		session := id.Session
 		if id.Kind == "n" {
 			session = id.Owner
 		}
-		var dbQuery store.Queryer
-		if db != nil {
-			dbQuery = db
-		}
-		root, e := historyActionOwner(conn, dbQuery, visibility, session)
+		root, e := historyActionOwner(conn, db, visibility, session)
 		if e != nil {
 			return nil, e
 		}
@@ -974,6 +984,18 @@ func historyActionDetail(ctx context.Context, conn store.Queryer, deps *HistoryD
 			a.sessionTitle = root.Title
 			a.project = root.Project
 		}
+	}
+	return a, nil
+}
+
+func historyActionDetail(ctx context.Context, conn store.Queryer, deps *HistoryDeps, visibility *queryVisibility, q *core.HistoryQueryQueryActions) (any, error) {
+	id, err := decodeHistoryActionID(*q.ActionID)
+	if err != nil {
+		return nil, err
+	}
+	a, err := historyLookupAction(ctx, conn, visibility, id)
+	if err != nil {
+		return nil, err
 	}
 	a.actionID = *q.ActionID
 	result := historyActionValue(*a)

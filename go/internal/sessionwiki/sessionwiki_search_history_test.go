@@ -527,3 +527,22 @@ func TestSearchHistoryDialogueRoleMatchesUserAndAssistantButNotTools(t *testing.
 		t.Errorf("%d hits on the global path, want 2", got)
 	}
 }
+
+func TestSearchHistoryListingRedactsProjectAfterMatching(t *testing.T) {
+	TagsTestingLock(t)
+	db := TagsTestingIsolatedIndex(t)
+	searchTestAdd(t, db, "session", "hello")
+	secret := "sk-abcdef012345678901234567890123"
+	project := "/work/" + secret + "/repo"
+	historyExec(t, db, "UPDATE files SET project=?1 WHERE session_id='session'", project)
+	p := searchTestParams("")
+	p.project = &project
+	result := searchTestRun(t, db, &p, nil)
+	if ids := searchTestSessionIDs(t, result); !slices.Equal(ids, []string{"session"}) {
+		t.Fatalf("matching original project: %v", ids)
+	}
+	shown := testJSONString(t, testJSONAt(result, "sessions", 0, "project"))
+	if strings.Contains(shown, secret) || !strings.Contains(shown, "[redacted:openai]") {
+		t.Fatalf("project output %q", shown)
+	}
+}

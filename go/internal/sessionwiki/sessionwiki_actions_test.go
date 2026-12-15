@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -229,6 +230,43 @@ func TestHistoryActionsWikiListAndCursor(t *testing.T) {
 	value = testJSONOf(t, v)
 	if actions = testJSONArray(t, testJSONAt(value, "actions")); len(actions) != 0 || testJSONAt(value, "next_cursor") != nil {
 		t.Fatalf("expected empty suffix: %#v", value)
+	}
+}
+
+func TestHistoryActionsStoreQueryCancellation(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	path := store.DatabasePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenConnection(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	historyExec(t, db, `CREATE TABLE fixture(id INTEGER); INSERT INTO fixture VALUES (1)`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	query, release, err := historyActionOpenQuery(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	rows, err := query.Query(`WITH RECURSIVE seq(n) AS (SELECT id FROM fixture UNION ALL SELECT n+1 FROM seq WHERE n<1000000) SELECT n FROM seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatalf("first row: %v", rows.Err())
+	}
+	cancel()
+	for rows.Next() {
+	}
+	if !errors.Is(rows.Err(), context.Canceled) {
+		t.Fatalf("query was not canceled: %v", rows.Err())
 	}
 }
 

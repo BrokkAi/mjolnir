@@ -1075,7 +1075,7 @@ func searchHistoryList(files map[string]*searchHistoryFileMeta, scope []string, 
 	for _, session := range sessions {
 		id := session.id
 		r := &files[id].row
-		item := jsonvalue.Object{{Key: "session_id", Value: id}, {Key: "title", Value: brokksessionwiki.Redact(r.Title)}, {Key: "tool", Value: r.Tool}, {Key: "project", Value: r.Project}, {Key: "started", Value: searchHistoryOptionalString(r.Started)}, {Key: "ended", Value: searchHistoryOptionalString(r.LastActive)}, {Key: "indexed_at", Value: searchHistoryOptionalString(r.IndexedAt)}, {Key: "total_messages", Value: r.MsgCount}, {Key: "archived", Value: r.Archived}}
+		item := jsonvalue.Object{{Key: "session_id", Value: id}, {Key: "title", Value: brokksessionwiki.Redact(r.Title)}, {Key: "tool", Value: r.Tool}, {Key: "project", Value: brokksessionwiki.Redact(r.Project)}, {Key: "started", Value: searchHistoryOptionalString(r.Started)}, {Key: "ended", Value: searchHistoryOptionalString(r.LastActive)}, {Key: "indexed_at", Value: searchHistoryOptionalString(r.IndexedAt)}, {Key: "total_messages", Value: r.MsgCount}, {Key: "archived", Value: r.Archived}}
 		if active, known := historyResponseActive(visibility.ownershipSnapshot(), r); known {
 			item.Set("active", active)
 		}
