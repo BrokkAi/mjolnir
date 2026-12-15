@@ -590,6 +590,8 @@ function syncPendingDecisionListeners(): void {
     const cancel = () => useUiStore.getState().setPendingDecisionId(null);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Shift' || event.key === 'Control' || event.key === 'Alt' || event.key === 'Meta') return;
+      // Send & Next can still be held while the Decisions page loads.
+      if (event.repeat && event.key === 'Enter') return;
       cancel();
     };
     window.addEventListener('wheel', cancel, { capture: true, passive: true });

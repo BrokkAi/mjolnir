@@ -20,6 +20,7 @@ A person supervising several sessions can switch back to a recent session, work 
 - [x] (2026-12-15 04:29Z) Verified held-key behavior, attachment protection, Resume and stored history in Electron. Preserved the Priority return route and restored keyboard focus when no item opens.
 - [x] (2026-12-15 04:42Z) Preserved the full split destination and applied the same rule to direct links and Activity when the main pane opens the split session.
 - [x] (2026-12-15 04:45Z) Verified both ways of opening a Priority conversation in the split, moving focus with F6, and reopening from Activity. Protected unsent files in either pane on return to Priority.
+- [x] (2026-12-15 14:04Z) Reproduced two timing issues in Electron. Kept the decision target through repeated Enter events and retried focus when session details make the composer writable, provided the pane still owns focus.
 
 ## Surprises & Discoveries
 

@@ -155,13 +155,13 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   useRetainedSessionDetail(sessionId);
   useRetainedSessionDetail(session?.subagent_parent_id);
 
-  // On a cold switch the pane can receive keyboard focus before the composer
-  // mounts. Pass it along only if the reader has left focus on that pane.
+  // The composer can mount disabled during a transition. On detail updates
+  // let the enabled input take focus only if the pane itself still has it.
   useEffect(() => {
     const section = document.activeElement;
     if (detail?.capabilities.open && focused && section instanceof HTMLElement &&
         section.dataset.pane === pane && canNavigate()) focusComposer(section);
-  }, [detail?.capabilities.open, focused, pane]);
+  }, [detail, focused, pane]);
 
   // A prompt the session accepted into its queue is shown in the queue; its
   // optimistic transcript row must not linger as "Sending…".
