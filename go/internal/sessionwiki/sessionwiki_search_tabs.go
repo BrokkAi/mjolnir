@@ -167,6 +167,13 @@ func newTabSearchFilter(ctx context.Context, conn contextQueryer, tab client.Wik
 			}
 		}
 	}
+	// A hidden row must not suppress a prefix match on the current tab.
+	for sessionID := range nativeIDs {
+		if _, ok := included[sessionID]; !ok {
+			delete(nativeIDs, sessionID)
+		}
+	}
+
 	titledIDs, err := jsonIDs(titled)
 	if err != nil {
 		return tabSearchFilter{}, err

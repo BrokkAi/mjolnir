@@ -1346,6 +1346,31 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		}
 	}
 
+	// An exact native ID on another tab must not suppress this tab's prefix.
+	for _, item := range []struct {
+		row, native string
+		archived    bool
+	}{
+		{"hidden-upper-uuid", "ABCD0000-0000-4000-8000-000000000001", true},
+		{"import-lower-uuid", "abcd0000-0000-4000-8000-000000000001", false},
+		{"hidden-exact-hex", "abcd1234", true},
+		{"import-hex-prefix", "abcd1234-0000-4000-8000-000000000001", false},
+	} {
+		index(item.row, "codex", "/native/"+item.row+".jsonl", "main", "prefix candidate", "", "2026-01-01T00:00:00Z", item.archived)
+		if _, err := connection.Exec("UPDATE files SET native_id=? WHERE session_id=?", item.native, item.row); err != nil {
+			t.Fatal(err)
+		}
+		if !item.archived {
+			importable[core.NativeIdentityKey(core.HarnessKindCodex, item.native)] = struct{}{}
+		}
+	}
+	for query, want := range map[string]string{"ABCD0000-0000-4000-8000-000000000001": "import-lower-uuid", "abcd1234": "import-hex-prefix"} {
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, query, 1, live, active, false, false, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || len(rows) != 1 || rows[0].ID != want {
+			t.Fatalf("hidden exact %q: %+v %v", query, rows, err)
+		}
+	}
+
 	index("unlisted-claude", "claude-code", "/native/10000000-0000-4000-8000-000000000001.jsonl", "main", "unlisted", "unlistedmembershipword", "2026-01-01T00:00:00Z", false)
 	index("unlisted-retained", "claude-code", "/retained/10000000-0000-4000-8000-000000000001.jsonl", "main", "unlisted", "unlistedmembershipword", "2026-01-01T00:00:00Z", true)
 	delete(importable, core.NativeIdentity{Harness: core.HarnessKindClaude, NativeSessionID: "10000000-0000-4000-8000-000000000001"})

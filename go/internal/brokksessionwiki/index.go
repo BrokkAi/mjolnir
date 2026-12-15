@@ -518,7 +518,7 @@ func SetToolOutputMode(conn *store.Connection, mode ToolOutputMode) (bool, error
 			// Negative change tokens cannot match filesystem metadata or
 			// shared-store tokens, and sync treats them as forced work even
 			// for a bounded recent-session refresh.
-			if _, err := conn.Exec("UPDATE files SET mtime = -1, size = -1, native_id = NULL WHERE archived_at IS NULL"); err != nil {
+			if _, err := conn.Exec("UPDATE files SET mtime = -1, size = -1 WHERE archived_at IS NULL"); err != nil {
 				return false, err
 			}
 		case ToolOutputModeSummary:
@@ -1310,7 +1310,7 @@ func reparseCodexForMCPErrors(conn store.Queryer) error {
 		return nil
 	}
 	return applyWithoutWaiting(conn, key, reader, []fixupUpdate{{
-		sql: "UPDATE files SET mtime = -1, size = -1, native_id = NULL WHERE tool = 'codex' AND archived_at IS NULL",
+		sql: "UPDATE files SET mtime = -1, size = -1 WHERE tool = 'codex' AND archived_at IS NULL",
 	}})
 }
 
@@ -1339,7 +1339,7 @@ func reparseEnvelopeErrorSnippets(conn store.Queryer) error {
 		return nil
 	}
 	return applyWithoutWaiting(conn, key, revision, []fixupUpdate{{
-		sql: `UPDATE files SET mtime = -1, size = -1, native_id = NULL
+		sql: `UPDATE files SET mtime = -1, size = -1
              WHERE archived_at IS NULL AND EXISTS (
                SELECT 1 FROM messages
                WHERE session_id = files.session_id
@@ -1388,7 +1388,7 @@ func reparseAfterReaderFixes(conn store.Queryer) error {
 	if !anyStale {
 		return nil
 	}
-	mark := "UPDATE files SET mtime = -1, size = -1, native_id = NULL WHERE " + filter
+	mark := "UPDATE files SET mtime = -1, size = -1 WHERE " + filter
 	return applyWithoutWaiting(conn, "reader_fixes_marked", Reader, []fixupUpdate{{sql: mark}})
 }
 
@@ -1414,7 +1414,7 @@ func reparseLargeWindowedSessions(conn store.Queryer) error {
 		return nil
 	}
 	return applyWithoutWaiting(conn, key, reader, []fixupUpdate{{
-		sql: `UPDATE files SET mtime = -1, size = -1, native_id = NULL
+		sql: `UPDATE files SET mtime = -1, size = -1
              WHERE tool IN ('claude-code', 'codex') AND title LIKE '[large]%'
                AND archived_at IS NULL`,
 	}})

@@ -290,6 +290,36 @@ func (a *nativeIDFailureAdapter) NativeIDDefinitive(key string) (string, bool, b
 	return NativeIDDefinitive(a.Adapter, key)
 }
 
+func TestStaleMarkersKeepNativeIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mark func(*store.Connection) error
+	}{
+		{"tool output", func(c *store.Connection) error { _, err := SetToolOutputMode(c, ToolOutputModeFull); return err }},
+		{"codex MCP", func(c *store.Connection) error { return reparseCodexForMCPErrors(c) }},
+		{"error snippet", func(c *store.Connection) error { return reparseEnvelopeErrorSnippets(c) }},
+		{"reader fixes", func(c *store.Connection) error { return reparseAfterReaderFixes(c) }},
+		{"large sessions", func(c *store.Connection) error { return reparseLargeWindowedSessions(c) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := memoryIndex(t)
+			mustExec(t, c, `INSERT INTO files(path, session_id, tool, title, mtime, size, reader, native_id) VALUES ('/native', 'native', 'codex', '[large] transcript', 7, 9, 0, 'Header-ID');
+    INSERT INTO messages(session_id, role, text) VALUES ('native', 'tool', '⇒ error · failure — {');`)
+			if err := tc.mark(c); err != nil {
+				t.Fatal(err)
+			}
+			var mtime, size int64
+			var id *string
+			if err := c.QueryRow("SELECT mtime, size, native_id FROM files WHERE session_id='native'").Scan(&mtime, &size, &id); err != nil {
+				t.Fatal(err)
+			}
+			if mtime != -1 || size != -1 || id == nil || *id != "Header-ID" {
+				t.Fatalf("stale row: mtime=%d size=%d id=%v", mtime, size, id)
+			}
+		})
+	}
+}
+
 func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, "sessions/2026/01/01")
@@ -321,6 +351,13 @@ func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
 	if id == nil || *id != "UPPER-Header-ID" {
 		t.Fatalf("unchanged row identity: %v", id)
 	}
+	if _, err := SetToolOutputMode(conn, ToolOutputModeFull); err != nil {
+		t.Fatal(err)
+	}
+	read()
+	if id == nil || *id != "UPPER-Header-ID" {
+		t.Fatalf("stale row identity: %v", id)
+	}
 	if err := os.WriteFile(path, []byte(strings.Replace(body, "UPPER-Header-ID", "Second-Header-ID", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -328,6 +365,20 @@ func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
 	read()
 	if id == nil || *id != "Second-Header-ID" {
 		t.Fatalf("rewritten row identity: %v", id)
+	}
+	if _, err := SetToolOutputMode(conn, ToolOutputModeSummary); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetToolOutputMode(conn, ToolOutputModeFull); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "Second-Header-ID" || archivedAtOf(t, conn, path) == nil {
+		t.Fatalf("vanished stale row: id=%v archived=%v", id, archivedAtOf(t, conn, path))
 	}
 }
 
