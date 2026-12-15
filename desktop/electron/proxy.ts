@@ -10,7 +10,7 @@ import type { Fetch } from './daemon.ts';
 import { t, tf } from './l10n.ts';
 
 /** Request headers that describe the renderer's own origin and must not reach the daemon. */
-const DROPPED_REQUEST_HEADERS = ['host', 'origin', 'referer', 'cookie', 'connection', 'content-length'];
+const DROPPED_REQUEST_HEADERS = ['host', 'origin', 'referer', 'cookie', 'connection', 'content-length', 'x-mj-desktop-lock', 'x-mj-desktop-action'];
 /** Response headers the renderer must not see, or that no longer describe the body it gets. */
 const DROPPED_RESPONSE_HEADERS = ['set-cookie', 'content-encoding', 'content-length', 'transfer-encoding', 'connection'];
 
@@ -78,8 +78,16 @@ export function isDaemonPath(pathname: string): boolean {
   return pathname.startsWith('/api/') || pathname.startsWith('/auth/');
 }
 
-export async function forward(request: Request, connections: Connections, fetchImpl: Fetch): Promise<Response> {
+interface ForwardScope {
+  current(): boolean;
+}
+
+export async function forward(request: Request, connections: Connections, fetchImpl: Fetch, scope?: ForwardScope): Promise<Response> {
   const url = new URL(request.url);
+  // A lost response must not replay a presence toggle after a newer one.
+  if (!scope && request.method === 'PUT' && url.pathname === '/api/v1/operator/away') {
+    scope = { current: connections.selectionScope() };
+  }
   const headers = new Headers(request.headers);
   for (const name of DROPPED_REQUEST_HEADERS) headers.delete(name);
   // The body is read once so a refused request can be sent again unchanged.
@@ -89,6 +97,7 @@ export async function forward(request: Request, connections: Connections, fetchI
   let used: Target | null = null;
   const send = async (): Promise<Response | null> => {
     await connections.settled();
+    if (scope && !scope.current()) return failure(409, t('The selected daemon changed.'));
     const target = connections.target();
     used = target;
     if (!target) return null;
@@ -110,7 +119,7 @@ export async function forward(request: Request, connections: Connections, fetchI
    */
   const recover = async (): Promise<void> => {
     await connections.settled();
-    if (connections.target() === used) await connections.refreshLocal();
+    if ((!scope || scope.current()) && connections.target() === used) await connections.refreshLocal();
   };
 
   let response: Response | null;
@@ -126,7 +135,11 @@ export async function forward(request: Request, connections: Connections, fetchI
     }
   } catch (error) {
     if (request.signal.aborted) throw error;
-    if (!connections.activeIsLocal) return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
+    // The daemon may already have applied a scoped mutation. Only an explicit
+    // refusal (above) authorizes replay, even when setting a boolean.
+    if ((scope && request.method !== 'GET' && request.method !== 'HEAD') || !connections.activeIsLocal) {
+      return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
+    }
     // Nothing answered at the local address: the daemon stopped, or restarted
     // on another port. Find (and if needed start) it, then try once more. A
     // connection that was never made delivered nothing, so this is safe for

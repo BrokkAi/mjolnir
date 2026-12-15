@@ -1,17 +1,17 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
+import { isSummaryRow } from '@/api/types';
+import { configureApi } from '@/api/client';
 import { SessionActionModal } from '@/features/lifecycle/SessionActionModal';
 import { ToastContainer } from '@/components/shell/ToastContainer';
 import { UpgradeBanner } from '@/components/shell/UpgradeBanner';
 import { useConversationRoute } from '@/components/shell/useConversationRoute';
-import { useAttentionCount } from '@/components/shell/useSessionSelectors';
-import { attentionSessions, countsDecisionCard } from '@/stores/selectors';
 import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, usePendingDecisionInputGuard, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
 import { DICTATE_EVENT } from '@/features/conversation/dictation';
-import { operatorAwayShown, useOperatorActivity } from '@/features/notifications/operatorPresence';
+import { operatorAwayShown, setOperatorAway, useOperatorActivity } from '@/features/notifications/operatorPresence';
 import { AUTO, configureLanguage, t, tf, useLanguage } from '@/l10n';
 import { AwayScreen, goAfk } from './Away';
 import { bridge, type ConnectionState } from './bridge';
@@ -22,12 +22,24 @@ import { ConnectionsDialog, isPageRoute, Page } from './Pages';
 import { PhoneDialog } from './PhoneDialog';
 import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
 import { Sidebar, visibleSessionIds } from './Sidebar';
+import { screenLockHandler } from './screenLock';
 import { SidePanel } from './SidePanel';
 import { openPriority, useDesktop, useFocusedSessionId } from './store';
+import { useSystemAttention } from './systemAttention';
 import { TerminalDrawer } from './TerminalDrawer';
 import { Button, Divider, withElements } from './ui';
 
+// Presence requests share the same immutable document context as notifications.
+if (bridge) {
+  const { getAttentionContext } = bridge;
+  configureApi({ presenceEpoch: async () => (await getAttentionContext())?.epoch ?? null });
+}
+
 function runCommand(name: string): void {
+  if (name === 'end-afk') {
+    void setOperatorAway(false);
+    return;
+  }
   // The AFK screen owns the window: menu items and their accelerators, which
   // arrive here from the main process past its key handler, wait too.
   if (operatorAwayShown()) return;
@@ -69,7 +81,13 @@ function runCommand(name: string): void {
     case 'dictate': {
       // The composer of the pane the person is working in.
       const focusedId = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : mainId;
-      if (focusedId) window.dispatchEvent(new CustomEvent(DICTATE_EVENT, { detail: focusedId }));
+      const state = useSessionStore.getState();
+      const row = focusedId ? selectSessionRow(state, focusedId) : undefined;
+      if (state.auth === 'signed_in' && mainId && row && !isSummaryRow(row) && row.capabilities.open) {
+        window.dispatchEvent(new CustomEvent(DICTATE_EVENT, { detail: focusedId }));
+      } else {
+        ui.pushToast('info', t('Open a live session to dictate.'));
+      }
       break;
     }
     case 'settings':
@@ -145,75 +163,6 @@ function useShortcuts(): void {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('mj-command', onCommand);
       offMenu?.();
-    };
-  }, []);
-}
-
-/** Tell the operating system what needs the person: the dock badge and a notification per new request. */
-function useSystemAttention(): void {
-  const rows = useSessionStore(state => state.sessionsById);
-  const decisionCards = useSessionStore(state => state.decisionCards);
-  const attentionCount = useAttentionCount();
-  const loaded = useSessionStore(state => state.meta !== null);
-  const decisionCardsSynced = useSessionStore(state => state.decisionCardsCursor !== null);
-  const incarnation = useSessionStore(state => state.cursor?.incarnation ?? null);
-  const seenSessions = useRef<Set<string> | null>(null);
-  const seenDecisions = useRef<{ incarnation: string | null; ids: Set<string> } | null>(null);
-  useEffect(() => {
-    bridge?.setAttention(loaded ? attentionCount : 0);
-  }, [loaded, attentionCount]);
-  useEffect(() => {
-    if (!bridge) return;
-    if (!loaded) {
-      seenSessions.current = null;
-      return;
-    }
-    const waiting = attentionSessions(Object.values(rows));
-    const ids = new Set(waiting.map(row => row.id));
-    // The first snapshot is the state of the world, not news.
-    if (seenSessions.current) {
-      for (const row of waiting) {
-        if (seenSessions.current.has(row.id) || document.hasFocus()) continue;
-        const body =
-          row.question_message ||
-          row.notification_card?.form?.message ||
-          (row.attention === 'failed' ? t('The session failed.') : t('The session needs you.'));
-        bridge.notify({ title: row.title || 'Mjolnir', body, sessionId: row.id });
-      }
-    }
-    seenSessions.current = ids;
-  }, [rows, loaded]);
-  useEffect(() => {
-    if (!bridge) return;
-    if (!loaded) {
-      seenDecisions.current = null;
-      return;
-    }
-    // Keep the last synchronized baseline across a same-daemon `reset_required`
-    // catch-up so cards raised while disconnected still notify once synced.
-    if (!decisionCardsSynced) return;
-    const visible = decisionCards.filter(card => countsDecisionCard(card, rows[card.session_id]));
-    const ids = new Set(visible.map(card => card.decision_id));
-    if (seenDecisions.current && seenDecisions.current.incarnation === incarnation) {
-      for (const card of visible) {
-        if (seenDecisions.current.ids.has(card.decision_id) || document.hasFocus()) continue;
-        bridge.notify({ title: rows[card.session_id]?.title || 'Mjolnir', body: card.headline, sessionId: card.session_id, decisionId: card.decision_id });
-      }
-    }
-    seenDecisions.current = { incarnation, ids };
-  }, [rows, decisionCards, loaded, decisionCardsSynced, incarnation]);
-  useEffect(() => {
-    if (!bridge) return;
-    const offSession = bridge.onOpenSession(id => useDesktop.getState().open(id));
-    const offPriority = bridge.onOpenPriority(openPriority);
-    void bridge.takePendingTarget().then(target => {
-      if (!target) return;
-      if (target.kind === 'session') useDesktop.getState().open(target.sessionId);
-      else openPriority(target);
-    });
-    return () => {
-      offSession();
-      offPriority();
     };
   }, []);
 }
@@ -458,9 +407,22 @@ function useDesktopThemeSync(): void {
 function usePowerEvents(): void {
   useEffect(() => {
     if (!bridge) return;
-    return bridge.onResume(() => {
+    const offResume = bridge.onResume(() => {
       useSessionStore.getState().reconnectAfterResume();
     });
+    const lock = screenLockHandler({
+      eligible: () => {
+        const state = useSessionStore.getState();
+        return state.auth === 'signed_in' && state.meta !== null;
+      },
+      signedIn: () => useSessionStore.getState().auth === 'signed_in',
+      request: (lockId, signal) => setOperatorAway(true, {
+        signal, optimistic: false, headers: { 'x-mj-desktop-lock': lockId },
+      }),
+      report: error => useUiStore.getState().pushToast('error', tf('Could not go AFK: %s', error)),
+    });
+    const offLock = bridge.onScreenLock(lock.onLock);
+    return () => { offResume(); offLock(); lock.dispose(); };
   }, []);
 }
 
@@ -600,6 +562,7 @@ export function App() {
     return (
       <Fragment key={language}>
         <Boot onConnections={() => setConnectionsOpen(true)} />
+        <ToastContainer />
         {connections}
       </Fragment>
     );

@@ -90,12 +90,20 @@ export interface ApiHooks {
   onUnauthorized: () => void;
   /** An upgrade handoff started (`true`) or ended (`false`). */
   onUpgrade: (pending: boolean) => void;
+  /** The desktop daemon epoch; omitted in the web viewer. */
+  presenceEpoch?: () => Promise<string | null>;
 }
 
 let hooks: ApiHooks = { signIn: () => 0, onUnauthorized: () => {}, onUpgrade: () => {} };
+let upgradeWaits: { signIn: number; count: number } | undefined;
 
 export function configureApi(next: Partial<ApiHooks>): void {
   hooks = { ...hooks, ...next };
+  if (next.signIn) upgradeWaits = undefined;
+}
+
+export function currentApiSignIn(signIn = hooks.signIn()): () => boolean {
+  return () => hooks.signIn() === signIn;
 }
 
 export interface ApiRequest {
@@ -107,6 +115,8 @@ export interface ApiRequest {
   headers?: Record<string, string>;
   query?: Record<string, string | number | boolean | string[] | undefined | null>;
   signal?: AbortSignal;
+  /** Cancels only attempts not yet accepted, including upgrade waits. */
+  retrySignal?: AbortSignal;
 }
 
 const UPGRADE_POLL_MS = 250;
@@ -125,19 +135,11 @@ function withQuery(path: string, query: ApiRequest['query']): string {
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason);
-      return;
-    }
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer);
-        reject(signal.reason);
-      },
-      { once: true },
-    );
+    if (signal?.aborted) { reject(signal.reason); return; }
+    const done = () => { signal?.removeEventListener('abort', abort); resolve(); };
+    const timer = setTimeout(done, ms);
+    const abort = () => { clearTimeout(timer); reject(signal?.reason); };
+    signal?.addEventListener('abort', abort, { once: true });
   });
 }
 
@@ -147,9 +149,11 @@ async function drain(response: Response): Promise<void> {
 }
 
 /** Wait out an upgrade handoff; stops early once the request's sign-in ends. */
-async function waitForUpgrade(signal: AbortSignal | undefined, current: () => boolean): Promise<void> {
+async function waitForUpgrade(signal: AbortSignal | undefined, signIn: number, current: () => boolean): Promise<void> {
   if (!current()) return;
-  hooks.onUpgrade(true);
+  if (!upgradeWaits || upgradeWaits.signIn !== signIn) upgradeWaits = { signIn, count: 0 };
+  const waits = upgradeWaits;
+  if (waits.count++ === 0) hooks.onUpgrade(true);
   try {
     for (;;) {
       await sleep(UPGRADE_POLL_MS, signal);
@@ -164,7 +168,8 @@ async function waitForUpgrade(signal: AbortSignal | undefined, current: () => bo
       }
     }
   } finally {
-    if (current()) hooks.onUpgrade(false);
+    waits.count--;
+    if (upgradeWaits === waits && current() && waits.count === 0) hooks.onUpgrade(false);
   }
 }
 
@@ -191,16 +196,23 @@ async function send<T>(path: string, request: ApiRequest, read: (response: Respo
     signal: request.signal,
   };
   const signIn = hooks.signIn();
-  const current = () => hooks.signIn() === signIn;
+  const current = currentApiSignIn(signIn);
   for (;;) {
+    request.retrySignal?.throwIfAborted();
     const response = await fetch(url, init);
     // A request its owner cancelled while the body drained decides nothing,
     // and one whose sign-in has ended speaks for no one: neither raises the
     // upgrade banner or signs the viewer out.
     if (response.status === 503 && response.headers.get('x-mj-upgrade') === 'pending') {
-      await drain(response);
-      request.signal?.throwIfAborted();
-      await waitForUpgrade(request.signal, current);
+      if (request.retrySignal) {
+        // This response explicitly refused admission; its body cannot block cancellation.
+        void response.body?.cancel().catch(() => {});
+      } else {
+        await drain(response);
+      }
+      const retrySignal = request.retrySignal ?? request.signal;
+      retrySignal?.throwIfAborted();
+      await waitForUpgrade(retrySignal, signIn, current);
       // Never resend under a later sign-in; fail as that sign-in's requests do.
       if (!current()) throw new ApiError(t('unauthorized'), 401);
       continue;
@@ -442,12 +454,31 @@ export const getNotificationMessage = (
 /* Actions                                                                    */
 /* -------------------------------------------------------------------------- */
 
+export type ActionOptions = Pick<ApiRequest, 'headers' | 'signal'>;
+
+export async function putOperatorAway(away: boolean, options?: ActionOptions): Promise<void> {
+  const current = currentApiSignIn();
+  options?.signal?.throwIfAborted();
+  const epochProvider = hooks.presenceEpoch;
+  let epoch: string | null = null;
+  if (epochProvider) {
+    epoch = await epochProvider().catch(() => null);
+    options?.signal?.throwIfAborted();
+    if (!current()) throw new ApiError(t('unauthorized'), 401);
+    if (!epoch) throw new ApiError(t('The selected daemon changed.'), 409);
+  }
+  return apiFetch<void>('/api/v1/operator/away', {
+    method: 'PUT', json: { away }, headers: epoch ? { ...options?.headers, 'x-mj-desktop-action': epoch } : options?.headers,
+    retrySignal: options?.signal,
+  });
+}
+
 /**
  * `POST /api/v1/actions`. Accepted actions answer `202` with an empty body;
  * `set-container-settings` may answer a `ContainerUpgradePreview` instead.
  */
-export function dispatchAction(action: ControllerAction): Promise<ActionResult> {
-  return send('/api/v1/actions', { method: 'POST', json: action }, async (response): Promise<ActionResult> => {
+export function dispatchAction(action: ControllerAction, options?: ActionOptions): Promise<ActionResult> {
+  return send('/api/v1/actions', { method: 'POST', json: action, headers: options?.headers, signal: options?.signal }, async (response): Promise<ActionResult> => {
     if (!response.ok) throw await failure(response);
     if (response.status === 202 || response.status === 204) {
       await drain(response);

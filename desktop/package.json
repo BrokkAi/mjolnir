@@ -65,6 +65,9 @@
       "dist/**",
       "dist-electron/**",
       "build/icon.png",
+      "build/icons/32x32.png",
+      "build/trayTemplate.png",
+      "build/trayTemplate@2x.png",
       "package.json"
     ],
     "asar": true,
@@ -96,7 +99,8 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Mjolnir records from the microphone while you dictate a message."
+        "NSMicrophoneUsageDescription": "Mjolnir records from the microphone while you dictate a message.",
+        "NSUserNotificationAlertStyle": "alert"
       }
     },
     "win": {

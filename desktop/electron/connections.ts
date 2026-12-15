@@ -72,7 +72,17 @@ export interface ConnectionsOptions {
 
 export class Connections {
   private readonly options: ConnectionsOptions;
-  private activeId: string | null = null;
+  private selection: { id: string | null } = { id: null };
+  private get activeId(): string | null { return this.selection.id; }
+  private set activeId(id: string | null) {
+    if (id !== this.selection.id) this.selection = { id };
+  }
+
+  /** The selection cannot become current again after switching away and back. */
+  selectionScope(): () => boolean {
+    const selected = this.selection;
+    return () => this.selection === selected;
+  }
   private remotes: StoredConnection[] = [];
   private local: Target | null = null;
   private localError: string | null = null;
@@ -106,10 +116,8 @@ export class Connections {
   private async load(): Promise<void> {
     const persisted = await this.options.load();
     this.remotes = persisted.remotes;
-    this.activeId = persisted.activeId;
-    if (this.activeId !== LOCAL_ID && !this.remotes.some(remote => remote.id === this.activeId)) {
-      this.activeId = LOCAL_ID;
-    }
+    this.activeId = persisted.activeId === LOCAL_ID || this.remotes.some(remote => remote.id === persisted.activeId)
+      ? persisted.activeId : LOCAL_ID;
     // A window that asked before the saved connections were read learns
     // which daemon it is waiting for.
     this.options.onChange?.();
@@ -144,6 +152,18 @@ export class Connections {
 
   get activeIsLocal(): boolean {
     return this.activeId === LOCAL_ID;
+  }
+
+  /** A configured destination, including the local daemon while it is unreachable. */
+  destination(id: string): { name: string; local: boolean } | null {
+    if (id === LOCAL_ID) return { name: 'This computer', local: true };
+    const remote = this.remotes.find(item => item.id === id);
+    return remote ? { name: remote.name, local: false } : null;
+  }
+
+  /** The selected connection, including a local daemon still being discovered. */
+  get selectedId(): string | null {
+    return this.activeId;
   }
 
   /**

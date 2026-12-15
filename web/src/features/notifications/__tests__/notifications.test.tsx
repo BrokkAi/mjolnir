@@ -234,19 +234,21 @@ describe('Notifications inbox', () => {
     expect(screen.getByText('bold detail')).toBeInTheDocument();
   });
 
-  it('toggles Operator Away with set-operator-away', async () => {
+  it('toggles Operator Away', async () => {
     hydrate([liveRow('s1', { title: 'Needs a decision', attention: 'needs_input' })], {
       auto_afk_minutes: 0,
       operator_away: false,
     });
     const fetchMock = mockFetch({
-      '/api/v1/actions': () => new Response(null, { status: 202 }),
+      '/api/v1/operator/away': () => new Response(null, { status: 204 }),
     });
     render(<NotificationsView />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Go AFK' }));
-    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
-    expect(actionCalls(fetchMock.calls)[0]).toEqual({ action: 'set-operator-away', away: true });
+    await waitFor(() => expect(fetchMock.calls).toHaveLength(1));
+    expect(fetchMock.calls[0].url).toBe('/api/v1/operator/away');
+    expect(fetchMock.calls[0].init?.method).toBe('PUT');
+    expect(JSON.parse(String(fetchMock.calls[0].init?.body))).toEqual({ away: true });
   });
 
   it('shows the all-caught-up state when nothing is waiting', () => {
