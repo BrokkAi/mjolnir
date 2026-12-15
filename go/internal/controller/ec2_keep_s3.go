@@ -41,7 +41,7 @@ var ec2KeepS3Hooks = struct {
 	batchBytes         uint64
 	multipartThreshold uint64
 	partSize           uint64
-	loadConfig         func(context.Context, *string, string) (aws.Config, error)
+	loadConfig         func(context.Context, *string) (aws.Config, error)
 	restoreViaWorker   func(*core.TargetsTargetLocator, string, []byte, core.CommandExecutor) error
 	lookupEc2Host      func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool, error)
 }{
@@ -49,7 +49,7 @@ var ec2KeepS3Hooks = struct {
 	batchBytes:         ec2KeepS3BatchBytes,
 	multipartThreshold: ec2KeepS3MultipartThreshold,
 	partSize:           ec2KeepS3PartSize,
-	loadConfig:         targets.LoadAWSConfig,
+	loadConfig:         targets.LoadAWSProfileConfig,
 	restoreViaWorker:   targets.RestoreKeepS3ViaWorker,
 	lookupEc2Host:      core.LookupEc2HostForLocatorChecked,
 }
@@ -534,8 +534,8 @@ type keepS3CredSession struct {
 	initialized           bool
 }
 
-func loadKeepS3Config(ctx context.Context, profile *string, region string) (aws.Config, error) {
-	cfg, err := ec2KeepS3Hooks.loadConfig(ctx, profile, region)
+func loadKeepS3Config(ctx context.Context, profile *string) (aws.Config, error) {
+	cfg, err := ec2KeepS3Hooks.loadConfig(ctx, profile)
 	if err == nil {
 		return cfg, nil
 	}
@@ -550,7 +550,7 @@ func loadKeepS3Config(ctx context.Context, profile *string, region string) (aws.
 
 func (c *keepS3CredSession) client(ctx context.Context) (s3Client, error) {
 	if !c.initialized {
-		config, err := loadKeepS3Config(ctx, c.profile, c.region)
+		config, err := loadKeepS3Config(ctx, c.profile)
 		if err != nil {
 			return s3Client{}, err
 		}
@@ -1055,7 +1055,7 @@ func deleteKeepS3Destination(ctx context.Context, dest store.KeepS3Destination) 
 }
 
 func pruneKeepS3Destination(ctx context.Context, dest store.KeepS3Destination, keepHashes map[string]bool) error {
-	credentials, err := loadKeepS3Config(ctx, dest.AwsProfile, dest.Region)
+	credentials, err := loadKeepS3Config(ctx, dest.AwsProfile)
 	if err != nil {
 		return err
 	}

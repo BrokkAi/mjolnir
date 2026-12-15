@@ -30,9 +30,20 @@ var ErrAWSProfileMFA = l10n.NewError("This profile requires MFA. Mjolnir cannot 
 
 const awsHelperMFAExit = 21
 
+const awsDefaultSTSRegion = "us-east-1"
+
 // LoadAWSConfig loads the host credential chain, optionally selecting a profile and region.
 func LoadAWSConfig(ctx context.Context, profile *string, region string) (aws.Config, error) {
-	cfg, err := loadAWSConfig(ctx, profile, region)
+	return loadAWSServiceConfig(ctx, profile, region)
+}
+
+// LoadAWSProfileConfig resolves the profile's region, defaulting for STS when absent.
+func LoadAWSProfileConfig(ctx context.Context, profile *string) (aws.Config, error) {
+	return loadAWSServiceConfig(ctx, profile, "", config.WithDefaultRegion(awsDefaultSTSRegion))
+}
+
+func loadAWSServiceConfig(ctx context.Context, profile *string, region string, extra ...func(*config.LoadOptions) error) (aws.Config, error) {
+	cfg, err := loadAWSConfig(ctx, profile, region, extra...)
 	if err != nil {
 		return cfg, err
 	}
@@ -138,7 +149,7 @@ func RunAWSHelper(input io.Reader, output, stderr io.Writer) int {
 		return 1
 	}
 	ctx := context.Background()
-	cfg, err := loadAWSConfig(ctx, request.Profile, request.Region, config.WithDefaultRegion("us-east-1"))
+	cfg, err := loadAWSConfig(ctx, request.Profile, request.Region, config.WithDefaultRegion(awsDefaultSTSRegion))
 	if errors.Is(err, ErrAWSProfileMFA) {
 		return awsHelperMFAExit
 	}

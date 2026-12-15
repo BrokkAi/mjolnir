@@ -347,7 +347,7 @@ exit 0
 		requireNoError(t, store.SaveSessionKeepS3(&store.SessionKeepS3Record{SessionID: sessionID, Bucket: "bucket", Prefix: "prefix/", Region: "us-west-2", Manifest: store.KeepS3Manifest{Files: []store.KeepS3ManifestFile{{Path: "live", SHA256: "old"}}}}))
 		old := ec2KeepS3Hooks.loadConfig
 		oldRestore := ec2KeepS3Hooks.restoreViaWorker
-		ec2KeepS3Hooks.loadConfig = func(context.Context, *string, string) (aws.Config, error) {
+		ec2KeepS3Hooks.loadConfig = func(context.Context, *string) (aws.Config, error) {
 			return aws.Config{}, errors.New("unexpected S3 access")
 		}
 		ec2KeepS3Hooks.restoreViaWorker = func(*core.TargetsTargetLocator, string, []byte, core.CommandExecutor) error {

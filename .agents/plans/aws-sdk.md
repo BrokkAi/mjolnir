@@ -45,6 +45,8 @@ On 2026-12-15 the owner chose a fresh 15-second deadline for each ingress cleanu
 
 The controller can remove the SSH materials while EC2 releases the temporary rule between the two hosts. The transfer waits for both cleanup paths before returning. Ownership verification must finish before revocation, and the two SSH removals share an executor.
 
+On 2026-12-15 Codex separated the credential profile's region from the S3 bucket's region. Keep operations load the role chain with the profile and environment settings used by the credential helper. The S3 client applies the bucket region to its copy of the loaded config. Discovering a cross-region bucket therefore cannot change the STS endpoint on a later restore or cleanup.
+
 ## Outcomes & Retrospective
 
 The daemon Move cleanup and stopped-session purge tests now use local SDK endpoints. Cancellation during prepared destination rollback passed under the race detector, as did the replacement and superseded Move scenarios. A separate isolated Nitro test let credentials expire, failed the metadata refresh and observed an S3 ExpiredToken error. A later read succeeded with new credentials after SDK backoff. The run took 77 seconds.

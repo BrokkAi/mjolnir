@@ -768,7 +768,7 @@ func newEc2KeepS3TestFixture(t *testing.T) *ec2KeepS3TestFixture {
 	ec2KeepS3Hooks.now = func() time.Time { return time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC) }
 	ec2KeepS3Hooks.multipartThreshold = 64 * 1024
 	ec2KeepS3Hooks.partSize = 32 * 1024
-	ec2KeepS3Hooks.loadConfig = func(context.Context, *string, string) (aws.Config, error) {
+	ec2KeepS3Hooks.loadConfig = func(context.Context, *string) (aws.Config, error) {
 		fixture.credentialExports++
 		return aws.Config{Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(fakeKeepS3AccessKey, fakeKeepS3Secret, fakeKeepS3Token))}, nil
 	}
@@ -2396,7 +2396,7 @@ func TestEc2KeepS3BucketSetupSerializesConcurrentCallers(t *testing.T) {
 			close(f.fake.lifecycleRelease)
 		}
 	}()
-	ec2KeepS3Hooks.loadConfig = func(context.Context, *string, string) (aws.Config, error) {
+	ec2KeepS3Hooks.loadConfig = func(context.Context, *string) (aws.Config, error) {
 		return aws.Config{Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(fakeKeepS3AccessKey, fakeKeepS3Secret, fakeKeepS3Token))}, nil
 	}
 	secondSession := f.session
@@ -2567,7 +2567,7 @@ func TestEc2KeepS3UnchangedSnapshotRefreshesAWSProfile(t *testing.T) {
 		return ref, ok, err
 	}
 	var exports []string
-	ec2KeepS3Hooks.loadConfig = func(_ context.Context, profile *string, _ string) (aws.Config, error) {
+	ec2KeepS3Hooks.loadConfig = func(_ context.Context, profile *string) (aws.Config, error) {
 		if profile == nil {
 			exports = append(exports, "")
 		} else {
@@ -3080,7 +3080,7 @@ func TestEc2KeepS3PagedScanRejectsRootReplacement(t *testing.T) {
 func TestKeepS3ConfigReportsMFAWithoutProviderDiagnostics(t *testing.T) {
 	old := ec2KeepS3Hooks.loadConfig
 	defer func() { ec2KeepS3Hooks.loadConfig = old }()
-	ec2KeepS3Hooks.loadConfig = func(context.Context, *string, string) (aws.Config, error) {
+	ec2KeepS3Hooks.loadConfig = func(context.Context, *string) (aws.Config, error) {
 		return aws.Config{}, fmt.Errorf("private details: %w", targets.ErrAWSProfileMFA)
 	}
 	if _, err := new(keepS3CredSession).client(t.Context()); err != targets.ErrAWSProfileMFA {
@@ -3103,7 +3103,7 @@ func TestEc2KeepS3CredentialErrorsRetainCleanupRecord(t *testing.T) {
 				t.Fatal(err)
 			}
 			provider := tc.provider(t)
-			ec2KeepS3Hooks.loadConfig = func(context.Context, *string, string) (aws.Config, error) {
+			ec2KeepS3Hooks.loadConfig = func(context.Context, *string) (aws.Config, error) {
 				return aws.Config{Credentials: provider}, nil
 			}
 			if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err == nil {
@@ -3114,5 +3114,124 @@ func TestEc2KeepS3CredentialErrorsRetainCleanupRecord(t *testing.T) {
 				t.Fatalf("cleanup row lost: %+v %v", saved, err)
 			}
 		})
+	}
+}
+
+// A custom bucket can be in a different region from the profile's AssumeRole endpoint.
+func TestEc2KeepS3AssumeRoleUsesProfileRegionForAllOperations(t *testing.T) {
+	f := newEc2KeepS3TestFixture(t)
+	if f == nil {
+		return
+	}
+	const profileRegion = "eu-west-1"
+	const bucketRegion = "eu-central-1"
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "config")
+	credentialsFile := filepath.Join(dir, "credentials")
+	config := `[profile keep-role]
+region = eu-west-1
+role_arn = arn:aws:iam::123456789012:role/test
+source_profile = source
+`
+	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(credentialsFile, []byte("[source]\naws_access_key_id = sourcekey\naws_secret_access_key = sourcesecret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stsMu sync.Mutex
+	var stsAuth []string
+	stsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stsMu.Lock()
+		stsAuth = append(stsAuth, r.Header.Get("Authorization"))
+		stsMu.Unlock()
+		if err := r.ParseForm(); err != nil || r.Form.Get("Action") != "AssumeRole" {
+			t.Errorf("invalid STS request: %v %v", r.Form, err)
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = fmt.Fprintf(w, `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>%s</AccessKeyId><SecretAccessKey>%s</SecretAccessKey><SessionToken>%s</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`, fakeKeepS3AccessKey, fakeKeepS3Secret, fakeKeepS3Token)
+	}))
+	defer stsServer.Close()
+	for k, v := range map[string]string{"AWS_CONFIG_FILE": configFile, "AWS_SHARED_CREDENTIALS_FILE": credentialsFile, "AWS_EC2_METADATA_DISABLED": "true", "AWS_ENDPOINT_URL_STS": stsServer.URL, "AWS_REGION": "", "AWS_DEFAULT_REGION": "", "AWS_PROFILE": "", "AWS_DEFAULT_PROFILE": "", "AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": "", "AWS_SESSION_TOKEN": "", "AWS_WEB_IDENTITY_TOKEN_FILE": "", "AWS_ROLE_ARN": "", "AWS_CONTAINER_CREDENTIALS_FULL_URI": "", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "false"} {
+		t.Setenv(k, v)
+	}
+	ec2KeepS3Hooks.loadConfig = targets.LoadAWSProfileConfig
+	profile := "keep-role"
+	lookup := ec2KeepS3Hooks.lookupEc2Host
+	ec2KeepS3Hooks.lookupEc2Host = func(locator *core.TargetsTargetLocator) (core.Ec2InstanceRef, bool, error) {
+		ref, ok, err := lookup(locator)
+		ref.AwsProfile = &profile
+		return ref, ok, err
+	}
+	f.fake.region = bucketRegion
+	location := "s3://custom/prefix/"
+	f.template.ContainerTemplate.KeepBucket = &location
+	f.controller.Config.Targets["spot"] = f.template
+	f.fake.createBucket("custom")
+	f.relay.data["a"] = []byte("contents")
+	if err := f.sync(t); err != nil {
+		t.Fatal(err)
+	}
+	stsMu.Lock()
+	afterSync := len(stsAuth)
+	stsMu.Unlock()
+	if afterSync == 0 {
+		t.Fatal("sync did not assume role")
+	}
+	for _, request := range f.relay.uploads {
+		for _, item := range request.Uploads {
+			u, err := url.Parse(item.URL)
+			if err != nil || !strings.Contains(u.Query().Get("X-Amz-Credential"), "/"+bucketRegion+"/s3/") {
+				t.Fatalf("upload S3 region: %v %v", u, err)
+			}
+		}
+	}
+	saved, err := store.LoadSessionKeepS3(f.session.ID)
+	if err != nil || saved == nil || saved.Region != bucketRegion {
+		t.Fatalf("saved destination: %+v %v", saved, err)
+	}
+	dest := filepath.ToSlash(filepath.Join(dir, "restored"))
+	ec2KeepS3Hooks.restoreViaWorker = func(_ *core.TargetsTargetLocator, _ string, body []byte, _ core.CommandExecutor) error {
+		var spec checkpoint.KeepS3RestoreSpec
+		if err := json.Unmarshal(body, &spec); err != nil {
+			return err
+		}
+		for _, file := range spec.Files {
+			u, err := url.Parse(file.URL)
+			if err != nil || !strings.Contains(u.Query().Get("X-Amz-Credential"), "/"+bucketRegion+"/s3/") {
+				return fmt.Errorf("restore S3 region: %v %v", u, err)
+			}
+		}
+		return checkpoint.RestoreKeepS3(t.Context(), &spec, f.fake.server.Client())
+	}
+	if err := f.controller.RestoreSessionKeepFromS3(t.Context(), f.session.ID, &f.locator, dest, nil); err != nil {
+		t.Fatal(err)
+	}
+	stsMu.Lock()
+	afterRestore := len(stsAuth)
+	stsMu.Unlock()
+	if afterRestore <= afterSync {
+		t.Fatal("restore did not assume role")
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "a"))
+	if err != nil || string(got) != "contents" {
+		t.Fatalf("restore %q: %v", got, err)
+	}
+	beforeDelete := f.fake.callCount()
+	if err := f.controller.DeleteSessionKeepFromS3(t.Context(), f.session.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.callCount() <= beforeDelete || len(f.fake.snapshotBucket("custom").objects) != 0 || f.fake.authFailures != 0 {
+		t.Fatalf("cleanup calls=%d auth failures=%d", f.fake.callCount()-beforeDelete, f.fake.authFailures)
+	}
+	stsMu.Lock()
+	defer stsMu.Unlock()
+	if len(stsAuth) <= afterRestore {
+		t.Fatal("cleanup did not assume role")
+	}
+	for _, auth := range stsAuth {
+		if !strings.Contains(auth, "Credential=sourcekey/") || !strings.Contains(auth, "/"+profileRegion+"/sts/") {
+			t.Fatalf("incorrect STS signing region or identity: %s", auth)
+		}
 	}
 }

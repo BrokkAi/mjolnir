@@ -551,3 +551,80 @@ func TestAWSCredentialProcessCancelledWait(t *testing.T) {
 		t.Fatalf("refresh repopulated invalidated cache: %v", err)
 	}
 }
+
+func TestAWSProfileConfigUsesProfileRegionForRole(t *testing.T) {
+	for _, tc := range []struct{ name, profileRegion, envRegion, want string }{
+		{"default", "", "", "us-east-1"},
+		{"profile", "eu-west-2", "", "eu-west-2"},
+		{"environment", "eu-west-2", "ap-south-1", "ap-south-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			configPath, credentialsPath := filepath.Join(dir, "config"), filepath.Join(dir, "credentials")
+			ini := "[profile selected]\nrole_arn = arn:aws:iam::123456789012:role/example\nsource_profile = source\n"
+			if tc.profileRegion != "" {
+				ini += "region = " + tc.profileRegion + "\n"
+			}
+			if err := os.WriteFile(configPath, []byte(ini), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(credentialsPath, []byte("[source]\naws_access_key_id = sourcekey\naws_secret_access_key = sourcesecret\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if !strings.Contains(r.Header.Get("Authorization"), "/"+tc.want+"/sts/aws4_request") {
+					t.Errorf("wrong signing scope: %s", r.Header.Get("Authorization"))
+				}
+				if err := r.ParseForm(); err != nil {
+					t.Error(err)
+				}
+				if r.Form.Get("Action") != "AssumeRole" {
+					t.Errorf("unexpected request: %v", r.Form)
+				}
+				w.Header().Set("Content-Type", "text/xml")
+				_, _ = io.WriteString(w, `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>rolekey</AccessKeyId><SecretAccessKey>rolesecret</SecretAccessKey><SessionToken>token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`)
+			}))
+			defer server.Close()
+			for key, value := range map[string]string{"AWS_CONFIG_FILE": configPath, "AWS_SHARED_CREDENTIALS_FILE": credentialsPath, "AWS_REGION": tc.envRegion, "AWS_DEFAULT_REGION": "", "AWS_EC2_METADATA_DISABLED": "true", "AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": "", "AWS_SESSION_TOKEN": "", "AWS_ENDPOINT_URL_STS": server.URL} {
+				t.Setenv(key, value)
+			}
+			profile := "selected"
+			cfg, err := LoadAWSProfileConfig(context.Background(), &profile)
+			if err != nil || cfg.Region != tc.want {
+				t.Fatalf("region = %q, error = %v", cfg.Region, err)
+			}
+			c, err := cfg.Credentials.Retrieve(context.Background())
+			if err != nil || c.AccessKeyID != "rolekey" {
+				t.Fatalf("role credentials error = %v", err)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("STS calls = %d", calls.Load())
+			}
+		})
+	}
+}
+
+func TestAWSProfileConfigIsolatesCredentialProcess(t *testing.T) {
+	configPath, credentialsPath := awsProcessFixtureConfig(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	for key, value := range map[string]string{"AWS_CONFIG_FILE": configPath, "AWS_SHARED_CREDENTIALS_FILE": credentialsPath, "AWS_REGION": "", "AWS_DEFAULT_REGION": "", "AWS_EC2_METADATA_DISABLED": "true", "AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": "", "AWS_SESSION_TOKEN": "", "MJ_TEST_MALFORMED_AWS_PROCESS": marker, "MJ_TEST_AWS_PROCESS_SUCCESS": "1"} {
+		t.Setenv(key, value)
+	}
+	profile := "process"
+	cfg, err := LoadAWSProfileConfig(context.Background(), &profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Credentials.(*awsProcessProvider); !ok {
+		t.Fatalf("credential_process not isolated: %T", cfg.Credentials)
+	}
+	c, err := cfg.Credentials.Retrieve(context.Background())
+	if err != nil || c.AccessKeyID != "sourcekey" {
+		t.Fatalf("credentials error = %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("credential process did not run: %v", err)
+	}
+}
