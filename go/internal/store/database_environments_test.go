@@ -559,3 +559,54 @@ func TestSupersededMoveRestoresExactSourceReport(t *testing.T) {
 	must(SettleSupersededMoveSourceWithCloseKind(&sourceRecord, &source.ID, move.OperationID, false, core.CloseKindClose))
 	check(source.ID, "/source/active")
 }
+
+func TestRetirementWorkerOrderFollowsOnlyTheirAncestry(t *testing.T) {
+	connection, err := openWriter(filepath.Join(t.TempDir(), "store.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	// Historical leases and ancestry may outlive their session records.
+	if _, err := connection.Exec("PRAGMA foreign_keys=OFF"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := connection.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, relation := range [][2]string{
+		{"parent", "owner"}, {"middle", "parent"}, {"a-child", "middle"},
+		{"b-child", "middle"}, {"a-orphan-child", "orphan"},
+		{"unrelated-a", "unrelated-b"}, {"unrelated-b", "unrelated-a"},
+	} {
+		if _, err := tx.Exec(`INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json)
+			VALUES (?1,?2,?1,'{}')`, relation[0], relation[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workers := []EnvironmentWorker{
+		{SessionID: "a-child", leaseID: "lease"},
+		{SessionID: "parent", leaseID: "z"},
+		{SessionID: "owner", leaseID: "lease"},
+		{SessionID: "b-child", leaseID: "lease"},
+		{SessionID: "a-orphan-child", leaseID: "lease"},
+		{SessionID: "orphan", leaseID: "lease"},
+		{SessionID: "parent", leaseID: "a"},
+	}
+	if err := orderRetirementWorkers(tx, "owner", workers); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, worker := range workers {
+		got = append(got, worker.SessionID+":"+worker.leaseID)
+	}
+	want := []string{"owner:lease", "orphan:lease", "parent:a", "parent:z", "a-orphan-child:lease", "a-child:lease", "b-child:lease"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("retirement order = %v, want %v", got, want)
+	}
+	err = orderRetirementWorkers(tx, "owner", []EnvironmentWorker{{SessionID: "unrelated-a"}})
+	if err == nil || !strings.Contains(err.Error(), "cyclic sub-agent ancestry during environment retirement: unrelated-a") {
+		t.Fatalf("retirement cycle error = %v", err)
+	}
+}

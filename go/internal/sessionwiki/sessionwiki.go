@@ -2619,13 +2619,13 @@ func migrateTokenizer(conn store.Queryer) error {
 
 // QueryRows is one page of the index, newest first or best match first.
 //
-// live is the set of session ids this daemon still holds, which is what
+// hasSession reports whether this daemon still holds a session id, which is what
 // decides whether a Mjolnir row names a session the user can simply resume.
 // Only top-level sessions are answered. includeToolMatches keeps tool-only
 // hits for agent history; the resume list requires conversational matches.
 // userOnly restricts message matches to the user's own messages.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
-func QueryRows(query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool) ([]client.WikiRow, error) {
+func QueryRows(query string, limit int, hasSession func(string) bool, includeToolMatches bool, userOnly bool) ([]client.WikiRow, error) {
 	limit = min(max(limit, 1), MaxWikiLimit)
 	connection, err := readableIndex()
 	if err != nil {
@@ -2645,7 +2645,7 @@ func QueryRows(query string, limit int, live map[string]struct{}, includeToolMat
 	cache := mjimport.NativeScanCacheShared()
 	// Rows skipped as unclassifiable are logged by the visibility; the
 	// listing itself has no place to carry notices.
-	return queryRowsFrom(connection, query, limit, live, includeToolMatches, userOnly, newQueryVisibility(&ownership, cache))
+	return queryRowsFrom(connection, query, limit, hasSession, includeToolMatches, userOnly, newQueryVisibility(&ownership, cache))
 }
 
 // MjolnirSessionIDs is the session ids SessionWiki has indexed under
@@ -2705,7 +2705,7 @@ func readSnapshot(conn store.Queryer) (store.Queryer, func(), error) {
 	}, nil
 }
 
-func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool, visibility *queryVisibility) ([]client.WikiRow, error) {
+func queryRowsFrom(conn store.Queryer, query string, limit int, hasSession func(string) bool, includeToolMatches bool, userOnly bool, visibility *queryVisibility) ([]client.WikiRow, error) {
 	conn, release, err := readSnapshot(conn)
 	if err != nil {
 		return nil, err
@@ -2726,7 +2726,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 			if visibility.isChildLenient(&row) {
 				continue
 			}
-			visible = append(visible, wikiRow(row, nil, live))
+			visible = append(visible, wikiRow(row, nil, hasSession))
 		}
 		if err := fillSessionTags(conn, visible); err != nil {
 			return nil, err
@@ -2776,7 +2776,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 			continue
 		}
 		found[row.SessionID] = struct{}{}
-		rows = append(rows, wikiRow(row, nil, live))
+		rows = append(rows, wikiRow(row, nil, hasSession))
 	}
 	if matchExpression != nil {
 		snippetOf, err := conn.Prepare("SELECT snippet(msgs, 0, char(2), char(3), char(8230), 18) FROM msgs WHERE msgs.rowid = ?1 AND msgs MATCH ?2")
@@ -2800,7 +2800,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 				snippet = redacted
 			}
 			found[hit.row.SessionID] = struct{}{}
-			rows = append(rows, wikiRow(hit.row, &snippet, live))
+			rows = append(rows, wikiRow(hit.row, &snippet, hasSession))
 		}
 	}
 	// SessionWiki searches message text alone, so a session known by a title
@@ -2819,7 +2819,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 				continue
 			}
 			found[row.SessionID] = struct{}{}
-			rows = append(rows, wikiRow(row, nil, live))
+			rows = append(rows, wikiRow(row, nil, hasSession))
 		}
 	}
 	if err := fillSessionTags(conn, rows); err != nil {
@@ -2883,12 +2883,12 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, u
 // dialog's own search.
 const textSearchMessageLimit int64 = 20_000
 
-// SessionTextMatches is the live Mjolnir sessions whose user or agent
+// SessionTextMatches is the known Mjolnir sessions whose user or agent
 // messages contain every query term, ignoring case; quotes group phrases.
 // User matches take precedence over agent matches. Tool messages never
 // match. Runs SQLite work, so callers on an event loop run it as blocking
 // work.
-func SessionTextMatches(query string, live map[string]struct{}, userOnly bool) ([]client.SessionTextMatch, error) {
+func SessionTextMatches(query string, hasSession func(string) bool, userOnly bool) ([]client.SessionTextMatch, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return []client.SessionTextMatch{}, nil
@@ -2905,10 +2905,10 @@ func SessionTextMatches(query string, live map[string]struct{}, userOnly bool) (
 	if err != nil {
 		return nil, err
 	}
-	return textMatchesIn(connection, query, live, userOnly, &ownership)
+	return textMatchesIn(connection, query, hasSession, userOnly, &ownership)
 }
 
-func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, userOnly bool, ownership *topLevelSnapshot) ([]client.SessionTextMatch, error) {
+func textMatchesIn(conn store.Queryer, query string, hasSession func(string) bool, userOnly bool, ownership *topLevelSnapshot) ([]client.SessionTextMatch, error) {
 	if err := ensureSearchTokenizer(conn); err != nil {
 		return nil, err
 	}
@@ -2943,7 +2943,7 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, u
 	}
 	found := map[string]client.SessionTextMatchKind{}
 	for _, row := range rows {
-		if _, isLive := live[row.sessionID]; !isLive || ownership.ownsIndexedChild(row.sessionID, row.path, mjolnirTool, row.kind) {
+		if !hasSession(row.sessionID) || ownership.ownsIndexedChild(row.sessionID, row.path, mjolnirTool, row.kind) {
 			continue
 		}
 		kind := client.SessionTextMatchKindAgent
@@ -3764,13 +3764,13 @@ func visibleRowByID(conn store.Queryer, id string, ownership *topLevelSnapshot, 
 	return row, nil
 }
 
-func wikiRow(row brokksessionwiki.SessionRow, snippet *string, live map[string]struct{}) client.WikiRow {
-	// Only this daemon's own sessions can be live here, and only under the key
+func wikiRow(row brokksessionwiki.SessionRow, snippet *string, hasSession func(string) bool) client.WikiRow {
+	// Only this daemon's own sessions can be known here, and only under the key
 	// shape the adapter writes: the checkpoint directory and the session id.
 	var helSessionID *string
 	if row.Tool == mjolnirTool {
 		sessionID := row.Path[strings.LastIndex(row.Path, "/")+1:]
-		if _, isLive := live[sessionID]; isLive {
+		if hasSession(sessionID) {
 			helSessionID = &sessionID
 		}
 	}
@@ -3995,7 +3995,7 @@ func WikiContinuationOf(wikiID string, tool string, path string, hasRecord bool)
 // concerned, or nil when the id names none. The daemon serves it for `mj
 // resume --wiki` and for `mj sessions --session` when the id names no
 // Mjolnir session.
-func WikiSession(wikiID string, knownSessions map[string]struct{}) (*client.WikiSessionInfo, error) {
+func WikiSession(wikiID string, knownSessions func(string) bool) (*client.WikiSessionInfo, error) {
 	connection, err := readableIndex()
 	if err != nil {
 		return nil, err
@@ -4011,7 +4011,7 @@ func WikiSession(wikiID string, knownSessions map[string]struct{}) (*client.Wiki
 	return wikiSessionFrom(connection, wikiID, knownSessions, &ownership, mjimport.NativeScanCacheShared())
 }
 
-func wikiSessionFrom(conn store.Queryer, wikiID string, knownSessions map[string]struct{}, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) (*client.WikiSessionInfo, error) {
+func wikiSessionFrom(conn store.Queryer, wikiID string, knownSessions func(string) bool, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) (*client.WikiSessionInfo, error) {
 	row, err := visibleRowByID(conn, wikiID, ownership, cache)
 	if err != nil || row == nil {
 		return nil, err
@@ -4022,7 +4022,7 @@ func wikiSessionFrom(conn store.Queryer, wikiID string, knownSessions map[string
 	if isMjolnir {
 		sessionID := row.SessionID
 		mjolnirSessionID = &sessionID
-		_, hasRecord = knownSessions[sessionID]
+		hasRecord = knownSessions(sessionID)
 	}
 	var status client.WikiSessionStatus
 	switch {

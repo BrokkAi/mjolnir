@@ -595,8 +595,8 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	if err != nil {
 		return err
 	}
-	loadedConfig := core.DeepClone(loaded.Config)
-	manager.Control.UpdateModelPolicies(&loadedConfig, &loaded.State)
+	// The target refresher publishes policies before it publishes the first
+	// targets, so each actor has a policy before it can be started.
 	managerTargets := manager.Targets
 	managerUpdates := manager.Updates
 	managerControl := manager.Control
@@ -604,7 +604,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	sessionGate := managerControl.SessionGate
 	// Worker upgrades share admission with foreground lifecycle operations.
 	workerUpgrades := WorkerUpgradeCoordinatorSpawn(managerControl, sessionGate)
-	state := newRuntimeState(
+	state, startupActive := newRuntimeState(
 		managerControl,
 		controller.Controller{Config: core.DeepClone(loaded.Config), State: loaded.State},
 		sessionGate,
@@ -627,6 +627,17 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			return controller.Controller{Config: core.DeepClone(source.Config), State: source.State}
 		})
 		return synced.LiveSyncInputs(id, core.ProcessExecutor{}, repositories)
+	})
+	managerControl.InstallKeepS3SyncProvider(func(ctx context.Context, id string, client *sessionruntime.RelayClient) error {
+		runtime := syncRuntime.Value()
+		if runtime == nil {
+			return errors.New("daemon stopped before EC2 keep S3 sync")
+		}
+		synced := withOwner(runtime, func(owner *runtimeStateOwner) controller.Controller {
+			source := owner.controller()
+			return controller.Controller{Config: core.DeepClone(source.Config), State: source.State}
+		})
+		return synced.SyncSessionKeepToS3(ctx, id, client)
 	})
 	failureRuntime := weak.Make(state)
 	managerControl.InstallHarnessFailureHandler(func(ctx context.Context, id string, failure sessionruntime.HarnessStartupFailure) (bool, error) {
@@ -732,16 +743,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		maps.Copy(lifecycleOwned, created)
 		type cleanupCounts struct{ retained, startup int }
 		counts := withOwner(state, func(owner *runtimeStateOwner) cleanupCounts {
-			var counts cleanupCounts
-			for session := range owner.controller().State.Sessions.Values() {
-				if session.State == core.SessionStateStopped && session.Target != nil {
-					counts.retained++
-				}
-				if session.State == core.SessionStateStartupCleanup {
-					counts.startup++
-				}
-			}
-			return counts
+			return cleanupCounts{retained: owner.indexes.retainedCleanup.Len(), startup: owner.indexes.startupCleanup.Len()}
 		})
 		state.resumeRetainedCleanups(ctx)
 		state.resumeStartupCleanups(ctx, cancellation, true)
@@ -1050,7 +1052,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	interruptedClose := async.NewUnbounded[LifecycleUpdate]()
 	var interruptedCloseTasks []*core.JoinHandle[struct{}]
 	interruptedCloseIDs := map[string]struct{}{}
-	for _, id := range InterruptedSuspendSessionIDs(&loaded) {
+	for _, id := range interruptedSuspendSessionIDs(startupActive) {
 		interruptedCloseIDs[id] = struct{}{}
 	}
 	maps.Copy(interruptedCloseIDs, moveCloses)
@@ -1106,7 +1108,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// present; it is finished the way `mj destroy` finishes it. The branch is
 	// kept, because whether to delete it was that command's choice and is not
 	// recorded.
-	for _, sessionID := range InterruptedDestroySessionIDs(&loaded) {
+	for _, sessionID := range interruptedDestroySessionIDs(startupActive) {
 		recoveryState := state
 		recoveryShutdown := cancellation
 		updates := interruptedClose
@@ -1155,7 +1157,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	{
 		owned := maps.Clone(moveOwned)
 		maps.Copy(owned, moveSessions)
-		unowned := UnownedInterruptedLifecycles(&loaded, owned)
+		unowned := unownedInterruptedLifecycles(startupActive, owned)
 		slog.Info("daemon startup: interrupted lifecycles to mark failed", "sessions", len(unowned))
 		if len(unowned) > 0 {
 			reconciliationConfig := core.DeepClone(loaded.Config)

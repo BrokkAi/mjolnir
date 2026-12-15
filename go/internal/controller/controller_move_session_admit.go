@@ -33,6 +33,7 @@ import (
 func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) error {
 	switch operation.Phase {
 	case core.MovePhaseSourceRetired, core.MovePhaseQueueAdmitted, core.MovePhaseCompleted:
+		c.cleanupSettledMoveKeepS3(ctx, operation.Selection.SessionID, executor)
 		return nil
 	default:
 	}
@@ -62,7 +63,11 @@ func (c *Controller) retireMoveSourceIfNeeded(ctx context.Context, operation *co
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindSourceRetired})
 	operation.UpdatedAt = now()
-	return store.CommitMoveSourceRetired(operation)
+	if err := store.CommitMoveSourceRetired(operation); err != nil {
+		return err
+	}
+	c.cleanupSettledMoveKeepS3(ctx, id, executor)
+	return nil
 }
 
 // Recover a pre-149 `LegacyMoveOperation` BEFORE deleting its durable row:

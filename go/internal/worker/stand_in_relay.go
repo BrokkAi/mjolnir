@@ -884,7 +884,7 @@ func connectionOnlyRefusal(request *core.RelayRequestEnvelope) *core.RelayRespon
 	switch request.Request.(type) {
 	case core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer,
 		core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestReplaceProjectMemoryTree,
-		core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
+		core.RelayRequestKeepS3Scan, core.RelayRequestKeepS3Upload, core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
 	default:
 		return nil
 	}

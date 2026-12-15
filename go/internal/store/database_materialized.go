@@ -4514,26 +4514,31 @@ func ChildReportViewFrom(path, sessionID string) (*ChildReportView, error) {
 	return LoadChildReportView(tx, sessionID)
 }
 
-// ChildProgressSnapshot is one child's turn, report, and mailbox facts, all
-// read from one snapshot.
+// ChildProgressSnapshot is one child's turn, startup, report, and mailbox
+// facts from one SQLite snapshot.
 type ChildProgressSnapshot struct {
 	// TurnState is nil when the session has no materialized projection row.
 	TurnState         *MaterializedTurnState
 	Subagent          *core.SubagentRecord
 	Report            core.SubagentReport
 	Session           *core.SessionRecord
+	StartupStatus     *StartupGroupStatus
 	ReportView        *ChildReportView
 	MailboxDeliveries []ProjectedMailboxDelivery
 }
 
-// LoadChildProgressSnapshots reads every child's turn, progress, report, and
-// delivery facts from one snapshot, so a turn completing between two reads
-// cannot pair an older finish identity with a newer report.
+// LoadChildProgressSnapshots reads child facts from one SQLite snapshot, so a
+// turn completing between two reads cannot pair an older finish identity with
+// a newer report. Published startup statuses only cache immutable step decoding.
 func LoadChildProgressSnapshots(ids []string) (map[string]ChildProgressSnapshot, error) {
-	return loadChildProgressSnapshotsFrom(DatabasePath(), ids)
+	committed, err := WriterCommittedState()
+	if err != nil {
+		return nil, err
+	}
+	return loadChildProgressSnapshotsFrom(DatabasePath(), ids, committed)
 }
 
-func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]ChildProgressSnapshot, error) {
+func loadChildProgressSnapshotsFrom(path string, ids []string, committed *CommittedState) (map[string]ChildProgressSnapshot, error) {
 	reader, err := openReader(path)
 	if err != nil {
 		return nil, err
@@ -4544,6 +4549,11 @@ func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]Child
 		return nil, err
 	}
 	defer connection.Rollback()
+	startupStatement, err := connection.Prepare(startupStatusQuery)
+	if err != nil {
+		return nil, err
+	}
+	defer startupStatement.Close()
 	sessionsRoot := configuredSessionsRoot()
 	snapshots := make(map[string]ChildProgressSnapshot, len(ids))
 	for _, id := range ids {
@@ -4566,6 +4576,14 @@ func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]Child
 		if err != nil {
 			return nil, err
 		}
+		var startupStatus *StartupGroupStatus
+		if session != nil {
+			hint, _ := committed.StartupStatus(id)
+			startupStatus, err = loadStartupStatusWith(connection, startupStatement, id, hint)
+			if err != nil {
+				return nil, err
+			}
+		}
 		turns, err := projectedTurnSummaries(connection, id)
 		if err != nil {
 			return nil, err
@@ -4587,6 +4605,7 @@ func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]Child
 			Subagent:          subagent,
 			Report:            *report,
 			Session:           session,
+			StartupStatus:     startupStatus,
 			ReportView:        reportView,
 			MailboxDeliveries: mailboxDeliveries,
 		}

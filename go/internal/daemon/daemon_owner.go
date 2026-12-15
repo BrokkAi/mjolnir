@@ -296,8 +296,9 @@ type runtimeStateOwner struct {
 	// machineGained is signalled when an installed configuration has a
 	// machine the one it replaced did not (installConfig); the availability
 	// runner then asks what it runs.
-	machineGained    *async.Notify
-	ec2ImdsReconcile *async.Notify
+	machineGained     *async.Notify
+	ec2ImdsReconcile  *async.Notify
+	keepS3CleanupWake *async.Notify
 }
 
 type roleSyncRequest struct {
@@ -713,6 +714,7 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 		quotaReserveRefresh: async.NewNotify(),
 		machineGained:       async.NewNotify(),
 		ec2ImdsReconcile:    async.NewNotify(),
+		keepS3CleanupWake:   async.NewNotify(),
 	}
 }
 

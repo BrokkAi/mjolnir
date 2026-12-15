@@ -8,6 +8,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -140,4 +141,138 @@ func TestAFailedTurnReadsItsReasonFromTheProjectedReportView(t *testing.T) {
 	if !ok || state.state != "failed" || state.reason != "the provider refused this request" || state.providerFailure {
 		t.Fatalf("state = %#v", progress.state)
 	}
+}
+
+func TestStartupContextAndChildProgressReadHistoricalGroups(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "retained")
+	relation, err := store.LoadSubagent("retained")
+	if err != nil || relation == nil {
+		t.Fatalf("load retained relation: %#v, %v", relation, err)
+	}
+	listingWorkerChild(t, *relation, "parked", core.SessionStateParked, "podman", nil)
+	listingWorkerChild(t, *relation, "stopped", core.SessionStateStopped, "podman", nil)
+
+	step, err := core.SerdeJSON(store.StartupStepApiPrompt{Text: "first prompt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"retained", "parked", "stopped"} {
+		groupID := "group-" + id
+		if _, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{
+			SessionID: id,
+			CommandID: id + ":prompt",
+			StepJSON:  string(step),
+			GroupID:   &groupID,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetStartupDeliveryPhase("retained:prompt", "delivering", nil); err != nil {
+		t.Fatal(err)
+	}
+	ordinal := uint64(11)
+	if err := store.SetStartupDeliveryAccepted("retained:prompt", &ordinal); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetStartupDeliveryPhase("retained:prompt", "done", nil); err != nil {
+		t.Fatal(err)
+	}
+	failure := "parked launch refused"
+	if err := store.SetStartupDeliveryPhase("parked:prompt", "failed", &failure); err != nil {
+		t.Fatal(err)
+	}
+
+	// A missing session's malformed orphan must not be read by either the
+	// direct lookup or the batch, much less become a startup result.
+	connection, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(`INSERT INTO startup_steps(session_id,group_id,command_id,step_json,phase)
+	     VALUES ('missing','group-missing','missing:prompt','not-json','done')`); err != nil {
+		t.Fatal(err)
+	}
+	// The writer has already published this retained group's status. A raw
+	// SQLite change proves the batch reuses the decoded prompt for that step.
+	if _, err := connection.Exec(`UPDATE startup_steps SET step_json='not-json' WHERE command_id='retained:prompt'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	expected := []struct {
+		id     string
+		status sessionruntime.StartStatus
+	}{
+		{"retained", sessionruntime.StartStatusSubmitted{TurnID: 11}},
+		{"parked", sessionruntime.StartStatusFailed{Message: failure}},
+		{"stopped", sessionruntime.StartStatusPending{}},
+	}
+	for _, check := range expected {
+		groupID, status, err := loadStartupContext(t.Context(), check.id)
+		if err != nil {
+			t.Fatalf("%s startup context: %v", check.id, err)
+		}
+		wantGroup := "group-" + check.id
+		if groupID == nil || *groupID != wantGroup {
+			t.Errorf("%s startup group = %#v, want %q", check.id, groupID, wantGroup)
+		}
+		startupStatusIs(t, status, check.status)
+	}
+	groupID, status, err := loadStartupContext(t.Context(), "missing")
+	if err != nil || groupID != nil || status != nil {
+		t.Fatalf("missing startup context = %#v, %#v, %v", groupID, status, err)
+	}
+
+	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, listingExports{projection: listingProjection(t, 1)})
+	_, starts, err := backend.childSnapshots(t.Context(), []string{"retained", "parked", "stopped", "missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(starts) != len(expected) {
+		t.Fatalf("batch startup statuses = %#v", starts)
+	}
+	for _, check := range expected {
+		startupStatusIs(t, starts[check.id], check.status)
+	}
+	if _, found := starts["missing"]; found {
+		t.Fatalf("missing session gained a startup status: %#v", starts["missing"])
+	}
+
+	// A newer group and phase in SQLite must win over the older publication.
+	connection, err = store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(`INSERT INTO startup_steps(session_id,group_id,command_id,step_json,phase)
+	     VALUES ('retained','new-group','new-prompt','{}','pending')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, starts, err = backend.childSnapshots(t.Context(), []string{"retained"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startupStatusIs(t, starts["retained"], sessionruntime.StartStatusPending{})
+	connection, err = store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error='new failure' WHERE command_id='new-prompt'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, starts, err = backend.childSnapshots(t.Context(), []string{"retained"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startupStatusIs(t, starts["retained"], sessionruntime.StartStatusFailed{Message: "new failure"})
 }

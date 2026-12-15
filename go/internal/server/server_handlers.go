@@ -1484,14 +1484,7 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 	}
 	recordRequestSession(ctx, request.SessionID)
 	snapshot := state.snapshotRx.Borrow()
-	known := false
-	for session := range snapshot.Sessions.Iter() {
-		if session.ID == request.SessionID {
-			known = true
-			break
-		}
-	}
-	if !known {
+	if _, known := snapshot.Sessions.Get(request.SessionID); !known {
 		return nil, apiErrorNotFoundf("unknown session")
 	}
 	backend, err := viewerBackend(state)

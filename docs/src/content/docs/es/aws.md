@@ -1,7 +1,7 @@
 ---
 title: "Máquinas AWS EC2"
 description: "Crear, listar y destruir hosts Podman persistentes de EC2 para las sesiones de Mjolnir con mj ec2."
-sourceHash: "6d6c7a7de719"
+sourceHash: "2bdda3dc3b92"
 ---
 
 Mjolnir aprovisiona hosts EC2 persistentes con Podman. Las sesiones comparten el
@@ -42,10 +42,17 @@ solicitadas. Un precio máximo inferior al precio Spot, en cambio, detiene la
 búsqueda, porque AWS mantiene abierta esa solicitud y aún puede atenderla;
 ejecuta `mj ec2 destroy` sobre la operación para cancelarla. Los hosts Spot no
 se pueden detener ni iniciar. AWS puede recuperarlos con un aviso de
-aproximadamente dos minutos, sin garantía; las sesiones pierden el trabajo
-realizado desde su último punto de control. `mj ec2 destroy` también cancela una
+aproximadamente dos minutos, sin garantía. Un vigilante IMDSv2 del daemon en cada host Spot Podman activo envía el espejo del punto de control en vivo y, si está habilitado, `.mj/keep` a S3. Agrega `--auto-replace` junto con `--spot` para provisionar un reemplazo y reanudar automáticamente las sesiones interrumpidas. `mj ec2 destroy` también cancela una
 solicitud Spot pendiente. Etiquetar la solicitud requiere los permisos
 RunInstances y CreateTags de EC2 para el recurso `spot-instances-request`.
+
+Las sesiones en ejecución publican puntos de control incrementales en vivo en el almacén local `session-mirrors/` del daemon al conectar el worker, terminar un turno, cambiar una referencia o commit de Git, recibir un aviso de interrupción de EC2 Spot y suspender explícitamente. El trabajo posterior al último espejo publicado todavía puede perderse si desaparece el destino.
+
+`$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`) contiene archivos temporales grandes, evidencias y recibos. Está excluido de Git y de los espejos de puntos de control del daemon. Mover a otra máquina lo transfiere directamente; Suspender lo descarta después de la confirmación para descartar keep.
+
+En destinos EC2 Spot, `.mj/keep` se sincroniza con S3 de forma predeterminada; en otros destinos EC2, actívala con `keep_s3 = true` (la opción de configuración del destino EC2; Automático la activa en Spot) o `mj ec2 create --keep-s3`. El bucket predeterminado, `mj-keep-<account-id>-<region>`, se crea cuando se necesita, con acceso público bloqueado, cifrado predeterminado AES-256, versionado desactivado y una regla que cancela las cargas multiparte incompletas tras un día. Cámbialo con `keep_bucket = "s3://bucket[/prefix]"` o `--keep-bucket s3://bucket[/prefix]`; usa `keep_bucket = "off"` o `--keep-bucket off` para desactivar la sincronización, incluso en Spot.
+
+El daemon firma previamente URL de corta duración con sus credenciales de AWS y las envía por el relay SSH; no se requiere un rol de IAM para la instancia. El worker carga los archivos modificados directamente a S3 al conectar el worker, terminar un turno, cambiar una referencia o commit de Git y recibir un aviso de interrupción Spot, con cargas multiparte por encima de 16 MiB; el daemon completa esas cargas y elimina las claves borradas. Tras la pérdida del host EC2, el reemplazo automático o `mj resume` en cualquier destino descarga los archivos guardados y verifica su SHA-256 antes de iniciar el worker. Si falla la descarga o la verificación, Reanudar se interrumpe antes de iniciar el worker, impidiendo que un directorio vacío sobrescriba S3. La barrera por pérdida de Spot conserva el prefijo; Suspender o Destruir intencionalmente, o Mover a un destino sin la misma configuración de keep en S3, elimina el prefijo de la sesión y las cargas multiparte incompletas.
 
 La creación también eleva los límites del kernel del host para muchos
 contenedores a la vez (`/etc/sysctl.d/90-mj-limits.conf`: instancias y

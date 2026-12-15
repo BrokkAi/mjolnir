@@ -353,6 +353,9 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 				"session_id", sessionID, "error", alternateErrorText(err))
 		}
 	}
+	if moveDestination == nil {
+		c.cleanupSettledKeepS3(ctx, sessionID, &backend, executor)
+	}
 	return snapshot.Materialized, nil
 }
 
@@ -491,6 +494,23 @@ type restoreFreshWorker struct {
 	spec               *checkpoint.CheckpointRestoreSpec
 }
 
+func (c *Controller) resolveRestoreKeepDir(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID string, restore *restoreIntoTarget, workspaceRoot string) (string, error) {
+	var repoRoot string
+	if restore.ResumedProjectDirectory != nil {
+		repoRoot = *restore.ResumedProjectDirectory
+	} else if session := c.State.Sessions.GetShared(sessionID); session != nil {
+		repoRoot = workspaceRoot
+		if bundle := session.ProjectBundle(&c.Config); bundle != nil {
+			if primary := bundle.Primary(); primary != nil {
+				repoRoot = core.JoinForSSH(backend.HostOS(), workspaceRoot, primary.Destination)
+			}
+		}
+	} else {
+		return "", fmt.Errorf("unknown session %s", sessionID)
+	}
+	return resolveMoveKeepDir(executor, backend, sessionID, repoRoot)
+}
+
 // Install the worker, restore the checkpoint into the target and install
 // attached resources. Returns the profile and settings staged for the worker.
 func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, fresh restoreFreshWorker, resumeNotices *[]l10n.Message, executor core.CommandExecutor) (*workerlaunch.StagedWorkerProfile, error) {
@@ -504,20 +524,7 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 			path := *moveTransfer.DestKeepDir
 			computedDestKeep = &path
 		} else {
-			var repoRoot string
-			if restore.ResumedProjectDirectory != nil {
-				repoRoot = *restore.ResumedProjectDirectory
-			} else if session := c.State.Sessions.GetShared(sessionID); session != nil {
-				repoRoot = fresh.workspaceRoot
-				if bundle := session.ProjectBundle(&c.Config); bundle != nil {
-					if primary := bundle.Primary(); primary != nil {
-						repoRoot = core.JoinForSSH(backend.HostOS(), fresh.workspaceRoot, primary.Destination)
-					}
-				}
-			} else {
-				return nil, fmt.Errorf("unknown session %s", sessionID)
-			}
-			keepDir, err := resolveMoveKeepDir(executor, backend, sessionID, repoRoot)
+			keepDir, err := c.resolveRestoreKeepDir(executor, backend, sessionID, restore, fresh.workspaceRoot)
 			if err != nil {
 				return nil, err
 			}
@@ -642,6 +649,21 @@ func (c *Controller) restoreCheckpointIntoFreshWorker(ctx context.Context, sessi
 	fresh.spec.DestinationMemory = destinationMemory
 	if err := c.runRestoreCommand(sessionID, backend, fresh, resumeNotices, executor); err != nil {
 		return nil, err
+	}
+	if restore.RestoreKeepFromS3 && moveTransfer == nil {
+		saved, err := store.LoadSessionKeepS3(sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if saved != nil && !saved.Manifest.Retired && len(saved.Manifest.Files) > 0 {
+			keepDir, err := c.resolveRestoreKeepDir(executor, backend, sessionID, restore, fresh.workspaceRoot)
+			if err != nil {
+				return nil, err
+			}
+			if err := c.RestoreSessionKeepFromS3(ctx, sessionID, backend, keepDir, executor); err != nil {
+				return nil, fmt.Errorf("restore EC2 keep files from S3: %w", err)
+			}
+		}
 	}
 	if moveTransfer != nil {
 		core.MoveMachineStep(moveTransfer.Operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDestinationStarting})

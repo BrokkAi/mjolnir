@@ -148,6 +148,10 @@ func configFromDraft(draft any, resolve bool) (core.Config, error) {
 	}
 	if targets, ok := settingsObject(settingsGet(draft, "targets")); ok {
 		for index := range targets {
+			if fields, ok := settingsObject(targets[index].Value); ok {
+				fields.SwapDelete("_keep_s3_ec2")
+				targets[index].Value = fields
+			}
 			kind, ok := settingsString(settingsGet(targets[index].Value, "kind"))
 			if !ok {
 				continue
@@ -219,4 +223,60 @@ func EnsureLocalMachine(draft *any) {
 	}
 	root.Set("machines", machines)
 	*draft = root
+}
+
+func refreshAllKeepS3Targets(draft *any) {
+	targets, ok := settingsObject(settingsGet(*draft, "targets"))
+	if !ok {
+		return
+	}
+	for _, target := range targets {
+		refreshKeepS3Target(draft, target.Key)
+	}
+}
+
+// refreshKeepS3Target derives settings visibility from the managed key path.
+// It interprets the draft only and never reads the record or filesystem.
+func refreshKeepS3Target(draft *any, id string) {
+	target, ok := settingsObject(settingsPath(*draft, "targets", id))
+	if !ok {
+		return
+	}
+	kind, _ := settingsString(settingsGet(target, "kind"))
+	machineID, _ := settingsString(settingsGet(target, "machine"))
+	machine := settingsPath(*draft, "machines", machineID)
+	machineKind, _ := settingsString(settingsGet(machine, "kind"))
+	managed := false
+	if (kind == "podman" || kind == "nitro") && machineKind == "ssh" {
+		var args []string
+		if values, ok := settingsArray(settingsGet(machine, "extra_args")); ok {
+			for _, v := range values {
+				if arg, ok := settingsString(v); ok {
+					args = append(args, arg)
+				}
+			}
+		}
+		if identity, ok := settingsString(settingsGet(machine, "identity_file")); ok && identity != "" {
+			args = append(args, "-i", identity)
+		}
+		ssh := core.SshTarget{SSHArgs: args}
+		for _, identity := range core.SSHIdentityFiles(&ssh) {
+			if core.IsEc2ManagedIdentityPath(identity, core.Ec2RecordsDir()) {
+				managed = true
+				break
+			}
+		}
+	}
+	if managed {
+		target.Set("_keep_s3_ec2", true)
+		if _, ok := target.Get("keep_s3"); !ok {
+			target.Set("keep_s3", nil)
+		}
+		if _, ok := target.Get("keep_bucket"); !ok {
+			target.Set("keep_bucket", nil)
+		}
+	} else {
+		target.SwapDelete("_keep_s3_ec2")
+	}
+	settingsSet(draft, target, "targets", id)
 }
