@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -77,6 +78,40 @@ func TestOperationsPOSIXDirectoryAndNotice(t *testing.T) {
 	}
 }
 
+func TestOperationsRemotePOSIXReportRemovalUsesWorkerWalk(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	root := "/work/" + id + "/.mj/agents"
+	locator := &core.TargetsTargetLocator{
+		Kind:      core.TargetsTargetLocatorSshBare,
+		SSH:       &core.SshTarget{Destination: "dev@example.invalid", SSHArgs: []string{}},
+		Workspace: "/work/" + id,
+	}
+	var command core.CommandSpec
+	executor := &testExecutor{execute: func(spec *core.CommandSpec) (core.CommandOutput, error) {
+		command = *spec
+		return core.CommandOutput{}, nil
+	}}
+	err := OperationsFor(locator, nil).RemoveSubagentReports(executor, id, root, root, []string{"aa"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command.Purpose != "remove sub-agent report directories" {
+		t.Fatalf("purpose = %q", command.Purpose)
+	}
+	joined := command.Program + " " + strings.Join(command.Args, " ")
+	for _, want := range []string{"sh", "worker", "remove-subagent-reports", "--root", root, "--expected-root", root, "--child", "aa"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("remote report removal command lacks %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "rm -rf") {
+		t.Fatalf("remote report removal still deletes by path: %s", joined)
+	}
+}
+
 func TestOperationsWindowsNoticeUsesPinnedStore(t *testing.T) {
 	locator := windowsLocator()
 	fixture := &windowsCleanupFixture{}
@@ -109,9 +144,8 @@ func TestOperationsPOSIXReportRemoval(t *testing.T) {
 	if err := ops.RemoveSubagentReports(executor, id, root, "", []string{"aa"}); err != nil {
 		t.Fatal(err)
 	}
-	expected, err := core.CommandOnLocator(core.SshTrafficClassControl, locator, id, []string{"sh", "-c", removeReportDirsScript, "mj-remove-reports", root, "aa"}, "remove sub-agent report directories")
-	if err != nil || !reflect.DeepEqual(executor.command, expected) {
-		t.Fatalf("command = %#v, want %#v: %v", executor.command, expected, err)
+	if executor.command.Program != "" {
+		t.Fatalf("local POSIX report removal ran a command: %#v", executor.command)
 	}
 	if _, err := os.Stat(filepath.Join(root, "aa")); !os.IsNotExist(err) {
 		t.Fatalf("removed child: %v", err)

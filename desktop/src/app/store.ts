@@ -4,38 +4,37 @@
 
 import { create } from 'zustand';
 import type { SessionRow } from '@/api/types';
-import { useUiStore } from '@/stores/useUiStore';
+import { type Route, useUiStore } from '@/stores/useUiStore';
 
 export type GroupBy = 'attention' | 'project' | 'target';
 export type PanelMode = 'changes' | 'review' | 'agents' | 'info';
-
-export function openPriority(target?: { tab?: 'activity' | 'decisions' | null; decisionId?: string | null }): void {
-  const desktop = useDesktop.getState();
-  if (desktop.paletteOpen || desktop.shortcutsOpen) desktop.set({ paletteOpen: false, shortcutsOpen: false });
-  const ui = useUiStore.getState();
-  const decisionId = target?.decisionId ?? null;
-  if (decisionId) ui.setPriorityTab('decisions');
-  else if (target?.tab) ui.setPriorityTab(target.tab);
-  ui.setPendingDecisionId(decisionId);
-  ui.navigate({ name: 'priority' });
-}
+export type ConversationTarget = string | Extract<Route, { name: 'conversation' }>;
 
 interface Saved {
   groupBy: GroupBy;
   sidebarOpen: boolean;
   panel: PanelMode | null;
   sidebarWidth: number;
+  splitPercent: number;
   panelWidth: number;
   /** Height of the terminal drawer, in pixels. */
   terminalHeight: number;
 }
 
 const KEY = 'mj-desktop-layout';
-const DEFAULTS: Saved = { groupBy: 'attention', sidebarOpen: true, panel: null, sidebarWidth: 320, panelWidth: 520, terminalHeight: 280 };
+const DEFAULTS: Saved = { groupBy: 'attention', sidebarOpen: true, panel: null, sidebarWidth: 320, splitPercent: 50, panelWidth: 520, terminalHeight: 280 };
+
+// Keep both panes reachable even when the window changes size.
+export const SPLIT_MIN = 20;
+export const SPLIT_MAX = 100 - SPLIT_MIN;
+export function splitPosition(percent: number): number {
+  return Number.isFinite(percent) ? Math.max(SPLIT_MIN, Math.min(SPLIT_MAX, Math.round(percent))) : DEFAULTS.splitPercent;
+}
 
 function load(): Saved {
   try {
-    return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Saved>) };
+    const saved = { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Saved>) };
+    return { ...saved, splitPercent: splitPosition(saved.splitPercent) };
   } catch {
     return DEFAULTS;
   }
@@ -54,8 +53,8 @@ export interface SessionMenuAnchor {
 }
 
 interface DesktopState extends Saved {
-  /** The session in the second pane, when the view is split. */
-  splitId: string | null;
+  /** The conversation route in the second pane, when the view is split. */
+  splitRoute: Extract<Route, { name: 'conversation' }> | null;
   focused: 'main' | 'split';
   filter: string;
   /** Explicit fold choices; absent means "use the default for this row". */
@@ -72,7 +71,7 @@ interface DesktopState extends Saved {
   /** The session whose Push branch dialog is open. It outlives the menu that opened it. */
   pushBranchFor: string | null;
 
-  open: (id: string, inSplit?: boolean) => void;
+  open: (target: ConversationTarget, inSplit?: boolean) => void;
   closeSplit: () => void;
   focus: (pane: 'main' | 'split') => void;
   set: (patch: Partial<DesktopState>) => void;
@@ -85,7 +84,7 @@ interface DesktopState extends Saved {
 
 export const useDesktop = create<DesktopState>((set, get) => ({
   ...load(),
-  splitId: null,
+  splitRoute: null,
   focused: 'main',
   filter: '',
   collapsed: {},
@@ -97,33 +96,33 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   sessionMenu: null,
   pushBranchFor: null,
 
-  open(id, inSplit) {
-    const { focused, splitId } = get();
+  open(target, inSplit) {
+    const destination = typeof target === 'string' ? { name: 'conversation' as const, sessionId: target } : target;
+    const id = destination.sessionId;
+    const { focused, splitRoute } = get();
     const route = useUiStore.getState().route;
     const mainId = route.name === 'conversation' ? route.sessionId : null;
     if (inSplit && mainId && mainId !== id) {
-      set({ splitId: id, focused: 'split' });
+      set({ splitRoute: destination, focused: 'split' });
       return;
     }
-    if (!inSplit && focused === 'split' && splitId && mainId) {
-      if (id !== mainId) set({ splitId: id });
+    if (!inSplit && focused === 'split' && splitRoute && mainId) {
+      if (id !== mainId) set({ splitRoute: destination });
       return;
     }
-    if (id === splitId) set({ splitId: null });
-    set({ focused: 'main' });
-    useUiStore.getState().navigate({ name: 'conversation', sessionId: id });
+    useUiStore.getState().navigate(destination);
   },
   closeSplit() {
-    set({ splitId: null, focused: 'main' });
+    set({ splitRoute: null, focused: 'main' });
   },
   focus(pane) {
     if (get().focused !== pane) set({ focused: pane });
   },
   set(patch) {
     set(patch);
-    const { groupBy, sidebarOpen, panel, sidebarWidth, panelWidth, terminalHeight } = get();
+    const { groupBy, sidebarOpen, panel, sidebarWidth, splitPercent, panelWidth, terminalHeight } = get();
     try {
-      localStorage.setItem(KEY, JSON.stringify({ groupBy, sidebarOpen, panel, sidebarWidth, panelWidth, terminalHeight } satisfies Saved));
+      localStorage.setItem(KEY, JSON.stringify({ groupBy, sidebarOpen, panel, sidebarWidth, splitPercent, panelWidth, terminalHeight } satisfies Saved));
     } catch {
       // Layout is a convenience; a full or disabled store only loses it.
     }
@@ -142,7 +141,7 @@ export const useDesktop = create<DesktopState>((set, get) => ({
 /** The session the side panel and the terminal drawer describe: the focused pane's. */
 export function useFocusedSessionId(): string | null {
   const mainId = useUiStore(state => (state.route.name === 'conversation' ? state.route.sessionId : null));
-  const splitId = useDesktop(state => state.splitId);
+  const splitId = useDesktop(state => state.splitRoute?.sessionId ?? null);
   const focused = useDesktop(state => state.focused);
   return focused === 'split' && splitId ? splitId : mainId;
 }

@@ -48,6 +48,7 @@ import {
 import { elicitationSubmissionKey, parseRoute, useUiStore } from './useUiStore';
 import { useTranscriptStore } from './useTranscriptStore';
 import { clearAllDraftState } from '../features/conversation/draftQueue';
+import { acceptedMatches, dismissalTarget, publishedDismissal, type AcceptedDismissal } from '../features/notifications/notificationsLogic';
 import {
   clearAllElicitationDrafts,
   hasElicitationDrafts,
@@ -82,6 +83,7 @@ interface SessionState {
   decisionCards: DecisionCard[];
   decisionCardsCursor: RuntimeCursor | null;
   sessionsById: Record<string, SessionRow>;
+  acceptedDismissals: Record<string, AcceptedDismissal>;
   details: Record<string, SessionDetail>;
   missingSessions: Record<string, true>;
   onDemandOrder: string[];
@@ -115,6 +117,7 @@ interface SessionState {
   /** Fetch detail for a summary row or a stale detail row; resolves with the fresh row. */
   ensureSessionDetail: (id: string, options?: { force?: boolean }) => Promise<SessionRow | undefined>;
   dispatchAction: (action: ControllerAction) => Promise<ActionResult>;
+  dismissNotification: (row: SessionRow) => Promise<void>;
   dismissLaunchFailure: (id: string) => void;
   noteDestroyRequested: (id: string) => void;
   /** Record a conversation version seen outside the stream; never lowers a known `latest_seq`. */
@@ -123,6 +126,12 @@ interface SessionState {
 }
 
 let decisionCardBatch: { mode: 'replace' | 'patch'; entries: Map<string, DecisionCard | null> } | null = null;
+
+function pruneAcceptedDismissals(accepted: Record<string, AcceptedDismissal>, rows: Record<string, SessionRow>): Record<string, AcceptedDismissal> {
+  const entries = Object.entries(accepted);
+  const kept = entries.filter(([id, seen]) => rows[id] && acceptedMatches(rows[id], { [id]: seen }));
+  return kept.length === entries.length ? accepted : Object.fromEntries(kept);
+}
 
 function compareDecisionCards(a: DecisionCard, b: DecisionCard): number {
   return b.created_at_ms - a.created_at_ms || (a.decision_id < b.decision_id ? -1 : a.decision_id > b.decision_id ? 1 : 0);
@@ -379,11 +388,29 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   decisionCards: [],
   decisionCardsCursor: null,
   sessionsById: {},
+  acceptedDismissals: {},
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
   attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0,
   interned: {},
   cursor: null,
   conversationVersions: {},
+
+  dismissNotification: async row => {
+    const target = dismissalTarget(row);
+    if (!target) throw new Error(t('This notification cannot be dismissed.'));
+    const generation = bootGeneration;
+    const incarnation = get().snapshotIncarnation;
+    await get().dispatchAction({ action: 'dismiss-notification', session_id: row.id, target });
+    const entry: AcceptedDismissal = {
+      target: JSON.stringify(publishedDismissal(row)),
+      card: Boolean(row.notification_card),
+    };
+    set(state => {
+      const latest = state.sessionsById[row.id];
+      if (generation !== bootGeneration || incarnation !== state.snapshotIncarnation || !latest || !acceptedMatches(latest, { [row.id]: entry })) return state;
+      return { acceptedDismissals: { ...state.acceptedDismissals, [row.id]: entry } };
+    });
+  },
 
   reconnectAfterResume: () => {
     if (get().auth !== 'signed_in' || !stream) return;
@@ -471,6 +498,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCards: [],
       decisionCardsCursor: null,
       sessionsById: {},
+      acceptedDismissals: {},
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
   attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0,
       interned: {},
@@ -514,6 +542,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCards: snapshot.decision_cards !== undefined ? sortDecisionCards(snapshot.decision_cards) : state.decisionCards,
       decisionCardsCursor: snapshot.decision_cards !== undefined ? snapshot.cursor : null,
       sessionsById: rows,
+      acceptedDismissals: sameIncarnation ? pruneAcceptedDismissals(state.acceptedDismissals, rows) : {},
       sessionRemovalEpoch: state.sessionRemovalEpoch + (Object.keys(state.sessionsById).some(id => !rows[id]) ? 1 : 0),
       dismissedLaunchFailureIds,
       snapshotIncarnation: incarnation,
@@ -706,6 +735,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         : current.dismissedLaunchFailureIds;
       return {
         sessionsById, details, onDemandOrder, sessionRemovalEpoch, dismissedLaunchFailureIds,
+        acceptedDismissals: pruneAcceptedDismissals(current.acceptedDismissals, sessionsById),
         ...catalogEpochs(current, membershipChanges, frame.suspended_sessions_changed === true, frame.children_changed_parents ?? []),
         ...(needsDerived
           ? derived(current, sessionsById, changes.map(([id]) => id), frame.metadata.decision_cards ?? current.decisionCards, visibleLaunchFailures(nextFailures, dismissedLaunchFailureIds))
@@ -778,7 +808,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             const rows = { ...state.sessionsById, [id]: changed ? overlaySummary(row, held as SessionSummary) : row };
             if (changed) detail.stale = true; else delete detail.stale;
             details[id] = detail;
-            return { sessionsById: rows, details, ...withoutMissing(state, [id]), ...derived(state, rows, [id], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)) };
+            return { sessionsById: rows, acceptedDismissals: pruneAcceptedDismissals(state.acceptedDismissals, rows), details, ...withoutMissing(state, [id]), ...derived(state, rows, [id], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)) };
           }
           details[id] = detail;
           return { details, ...withoutMissing(state, [id]) };

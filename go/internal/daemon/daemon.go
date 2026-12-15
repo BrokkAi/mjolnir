@@ -296,7 +296,7 @@ type RuntimeState struct {
 	apiCredential              async.OnceLock[string]
 	everAttached               atomic.Bool
 	revisions                  runtimeRevisions
-	workspacesTx               *async.WatchSender[[]core.WorkspaceRecord]
+	workspacesTx               *async.WatchSender[store.WorkspaceListing]
 	workspaceRefresh           async.Mutex[struct{}]
 	sessionManager             sessionruntime.SessionManagerControl
 	// Shared with the role-assignment sync task, which invalidates the

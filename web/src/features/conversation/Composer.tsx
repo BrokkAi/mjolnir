@@ -14,6 +14,7 @@ import {
   AlertTriangle,
   History,
   ImagePlus,
+  ListEnd,
   LoaderCircle,
   Map as MapIcon,
   Mic,
@@ -33,17 +34,21 @@ import type {
   ViewerSession,
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
+import { listenForNavigationInput } from '../../stores/useUiStore';
 import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { CommandPalette, paletteMatches, type PaletteItem } from './CommandPalette';
 import { PromptHistoryModal } from './PromptHistoryModal';
 import {
   flushDraftSave,
+  beginDraftRead,
+  clearSentDraft,
+  draftRevision,
+  editDraft,
+  finishDraftRead,
   getDraftSaveError,
   getPendingDraft,
-  noteServerDraft,
-  scheduleDraftSave,
+  subscribeDraftClear,
   subscribeDraftSaveError,
-  writeDraftNow,
 } from './draftQueue';
 import { dictationSupported, useDictation, type DictationPhase } from './dictation';
 import { describeError } from './format';
@@ -162,9 +167,11 @@ export interface ComposerProps {
   onFollowBottom?: () => void;
   /** Show the microphone button. Only the desktop app offers dictation; the web viewer does not. */
   offerDictation?: boolean;
+  /** After acceptance, return false to keep typing here. Otherwise the desktop owns focus. */
+  onSendAndNext?: () => boolean | void;
 }
 
-export function Composer({ session, onFollowBottom, offerDictation = false }: ComposerProps) {
+export function Composer({ session, onFollowBottom, offerDictation = false, onSendAndNext }: ComposerProps) {
   const capabilities = session.capabilities;
   const transitioning = Boolean(session.transitioning || session.verdict.transition);
   const canPrompt = capabilities.open && capabilities.prompt && !transitioning;
@@ -175,13 +182,12 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
   // Text the reader left unsent survives leaving and re-entering the session.
   const [text, setTextState] = useState(() => getPendingDraft(session.id) ?? '');
   const textRef = useRef(text);
-  // True once the reader (not the server draft) has changed the text.
-  const userEdited = useRef(false);
+  const edits = useRef(0);
   const setText = useCallback((next: string, fromUser = true) => {
     textRef.current = next;
-    if (fromUser) userEdited.current = true;
+    if (fromUser) { edits.current++; editDraft(session.id, next); }
     setTextState(next);
-  }, []);
+  }, [session.id]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -199,48 +205,34 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
     useCallback(listener => subscribeDraftSaveError(session.id, listener), [session.id]),
     () => getDraftSaveError(session.id) !== null,
   );
-
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const draftLoaded = useRef(false);
 
   // Load the server draft once per session open. Text typed while the request
   // is in flight wins: the draft must never overwrite the reader's words.
   // Cleanup flushes unsaved text so leaving the session never loses an edit.
   useEffect(() => {
     const id = session.id;
-    draftLoaded.current = false;
-    userEdited.current = false;
     setText(getPendingDraft(id) ?? '', false);
+    const unsubscribe = subscribeDraftClear(id, () => setText('', false));
     let cancelled = false;
-    getClientState(id)
+    const readToken = beginDraftRead(id);
+    if (readToken) void getClientState(id)
       .then(state => {
         if (cancelled) return;
         const serverDraft = state.draft ?? '';
-        draftLoaded.current = true;
-        noteServerDraft(id, serverDraft);
-        if (userEdited.current) {
-          // The reader typed while the draft was loading; their text is newer.
-          if (textRef.current !== serverDraft) writeDraftNow(id, textRef.current);
-        } else if (getPendingDraft(id) === null && serverDraft && !textRef.current) {
-          setText(serverDraft, false);
-        }
+        if (finishDraftRead(id, readToken, serverDraft)) setText(serverDraft, false);
       })
       .catch(() => {
         // A missing draft is not worth an error; typing will save a new one.
-        if (!cancelled) draftLoaded.current = true;
       });
     return () => {
       cancelled = true;
+      unsubscribe();
       flushDraftSave(id);
     };
   }, [session.id, setText]);
-
-  useEffect(() => {
-    if (!draftLoaded.current && !userEdited.current) return;
-    scheduleDraftSave(session.id, text);
-  }, [text, session.id]);
 
   // Grow the textarea in place. CSSOM assignment is allowed under the strict
   // `style-src 'self'` policy; a style attribute never appears in the HTML.
@@ -300,6 +292,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
   const pickFiles = useCallback(
     async (list: ArrayLike<File> | null, kind: 'image' | 'file') => {
       if (!list || list.length === 0) return;
+      edits.current++;
       for (const file of Array.from(list)) {
         if (kind === 'image' && !session.prompt_images_supported) continue;
         const id = newCommandId();
@@ -376,6 +369,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
   };
 
   const removeAttachment = useCallback((id: string) => {
+    edits.current++;
     setAttachments(current => {
       const target = current.find(item => item.id === id);
       if (!target) return current;
@@ -384,10 +378,13 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
     });
   }, []);
 
-  const submit = useCallback(async () => {
+  const submit = useCallback(async (advance = false) => {
     if (submittingRef.current) return;
     const value = textRef.current;
     const items = attachments;
+    const revision = edits.current;
+    const sentTextRevision = draftRevision(session.id);
+    const focused = document.activeElement;
     if (!value.trim() && items.length === 0) return;
     if (items.some(item => item.uploading)) {
       setError(t('Wait for every attachment to finish uploading.'));
@@ -417,6 +414,11 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
     }
 
     const commandId = newCommandId();
+    let moved = false;
+    const noteFocusChange = () => { moved = true; };
+    const stopInput = listenForNavigationInput(noteFocusChange);
+    document.addEventListener('focusin', noteFocusChange);
+    window.addEventListener('blur', noteFocusChange);
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -449,22 +451,23 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
       }
       // Clear only what was sent: words typed while the request was in
       // flight belong to the next message and must survive its response.
-      if (textRef.current === value) {
-        setText('');
-        writeDraftNow(session.id, '');
-      }
+      const mayRefocus = !moved && edits.current === revision && document.activeElement === focused;
+      clearSentDraft(session.id, sentTextRevision, value);
       setAttachments(current => current.filter(item => !items.includes(item)));
       revokePreviews(items);
       onFollowBottom?.();
-      textareaRef.current?.focus();
+      if (mayRefocus && (!advance || onSendAndNext?.() === false)) textareaRef.current?.focus();
     } catch (failure) {
       useTranscriptStore.getState().removePendingPrompt(session.id, commandId);
       setError(describeError(failure));
     } finally {
+      stopInput();
+      document.removeEventListener('focusin', noteFocusChange);
+      window.removeEventListener('blur', noteFocusChange);
       submittingRef.current = false;
       setSubmitting(false);
     }
-  }, [attachments, canPrompt, canShell, onFollowBottom, session.id, setText]);
+  }, [attachments, canPrompt, canShell, onFollowBottom, onSendAndNext, session.id, setText]);
 
   const togglePlanMode = useCallback(async () => {
     if (planPending) return;
@@ -522,6 +525,8 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
   );
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Tab' && (event.ctrlKey || event.metaKey)) return;
     if (matches.length > 0) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -535,6 +540,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
       }
       if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey)) {
         event.preventDefault();
+        if (event.key === 'Enter' && event.repeat) { event.stopPropagation(); return; }
         acceptPalette(matches[selectedPaletteIndex]);
         return;
       }
@@ -545,17 +551,20 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
       }
     }
     if (event.key !== 'Enter') return;
-    // Cmd/Ctrl+Enter sends on every device, including phones.
-    if (event.metaKey || event.ctrlKey) {
-      event.preventDefault();
-      void submit();
-      return;
-    }
-    if (event.shiftKey) return; // newline
-    // A touch keyboard's Enter inserts a newline; the Send button submits.
-    if (coarsePointer) return;
+    // Leave newlines native. Cmd/Ctrl+Enter sends even on a touch device.
+    const modified = event.metaKey || event.ctrlKey;
+    if (!modified && (event.shiftKey || coarsePointer)) return;
     event.preventDefault();
-    void submit();
+    // A held shortcut can outlive this composer and reach the next one.
+    if (event.repeat) { event.stopPropagation(); return; }
+    void submit(Boolean(event.shiftKey && onSendAndNext));
+  };
+
+  const onSendButtonKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === 'Enter' && event.repeat && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
   };
 
   const policyKeys = useMemo(() => new Set(session.policy_config_keys ?? []), [session.policy_config_keys]);
@@ -595,7 +604,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
           : t('This session cannot take messages.');
 
   return (
-    <div className="shrink-0 border-t border-line bg-surface pb-keyboard" data-testid="composer">
+    <div className="shrink-0 border-t border-line bg-surface pb-keyboard" data-testid="composer" data-has-attachments={attachments.length > 0}>
       <div className="mx-auto w-full max-w-3xl px-3 py-2">
         {error && (
           <div
@@ -923,12 +932,27 @@ export function Composer({ session, onFollowBottom, offerDictation = false }: Co
                 </button>
               </div>
             )}
+            {onSendAndNext && <button
+              type="button"
+              onClick={() => void submit(true)}
+              onKeyDown={onSendButtonKeyDown}
+              aria-label={t('Send & Next')}
+              title={t('Send & Next')}
+              disabled={sendDisabled && !submitting}
+              aria-disabled={sendDisabled}
+              aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"
+              className="grid size-9 shrink-0 self-end place-items-center rounded-lg border border-line text-fg aria-disabled:text-muted"
+            >
+              <ListEnd className="size-4" aria-hidden />
+            </button>}
             <button
               type="button"
               aria-label={t('Send')}
               onClick={() => void submit()}
-              disabled={sendDisabled}
-              className="grid size-9 shrink-0 self-end place-items-center rounded-lg bg-accent text-accent-fg disabled:bg-raised disabled:text-muted"
+              onKeyDown={onSendButtonKeyDown}
+              disabled={sendDisabled && !submitting}
+              aria-disabled={sendDisabled}
+              className="grid size-9 shrink-0 self-end place-items-center rounded-lg bg-accent text-accent-fg aria-disabled:bg-raised aria-disabled:text-muted"
             >
               {submitting ? (
                 <LoaderCircle className="size-4 animate-spin" aria-hidden />

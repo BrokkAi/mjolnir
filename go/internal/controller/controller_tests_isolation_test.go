@@ -14,6 +14,13 @@ import (
 // cannot write into the instance a developer's shell inherits. Isolated
 // children already have the fixture paths their parent gave them.
 func TestMain(m *testing.M) {
+	// Fixtures use this test binary as MJ_WORKER_BINARY when they only need
+	// a stamped worker for preflight. On Windows, cleanup control runs the
+	// staged hel.exe directly; a worker that never started answers stop with
+	// success instead of letting the test binary run its whole suite.
+	if len(os.Args) >= 3 && os.Args[1] == "worker" && os.Args[2] == "stop" {
+		os.Exit(0)
+	}
 	if os.Getenv(targets.IsolatedTestChildEnv) != "" {
 		os.Exit(m.Run())
 	}
