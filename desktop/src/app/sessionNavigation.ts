@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { operatorAwayShown } from '@/features/notifications/operatorPresence';
@@ -6,7 +7,6 @@ import { type ConversationTarget, useDesktop } from './store';
 import { RecentSessions } from './sessionNavigationState';
 
 const recent = new RecentSessions();
-let focusRequest = 0;
 
 type Pane = 'main' | 'split';
 
@@ -62,29 +62,26 @@ export function focusComposer(section: HTMLElement): void {
   (composer ?? section).focus();
 }
 
-function focusPane(pane: Pane, id: string): void {
-  const request = ++focusRequest;
-  requestAnimationFrame(() => {
-    if (request !== focusRequest || currentSession() !== id) return;
-    if (!canNavigate()) return;
-    const section = document.querySelector<HTMLElement>(`section[data-pane="${pane}"]`);
-    if (section) focusComposer(section);
-  });
-}
-
 /** Select an already visible pane, or open the session in the focused pane. */
 export function activateSession(target: ConversationTarget): void {
   const id = typeof target === 'string' ? target : target.sessionId;
-  const route = useUiStore.getState().route;
-  const desktop = useDesktop.getState();
-  if (route.name === 'conversation' && route.sessionId === id) {
-    desktop.focus('main');
-    if (typeof target !== 'string') useUiStore.getState().navigate(target);
-  } else if (route.name === 'conversation' && desktop.splitRoute?.sessionId === id) {
-    if (typeof target === 'string') desktop.focus('split');
-    else desktop.open(target, true);
-  } else desktop.open(target);
-  focusPane(useDesktop.getState().focused, id);
+  // Commit the destination before focusing it. A later frame could steal
+  // focus from the next click or send the next keystroke to the old pane.
+  flushSync(() => {
+    const route = useUiStore.getState().route;
+    const desktop = useDesktop.getState();
+    if (route.name === 'conversation' && route.sessionId === id) {
+      desktop.focus('main');
+      if (typeof target !== 'string') useUiStore.getState().navigate(target);
+    } else if (route.name === 'conversation' && desktop.splitRoute?.sessionId === id) {
+      if (typeof target === 'string') desktop.focus('split');
+      else desktop.open(target, true);
+    } else desktop.open(target);
+  });
+  if (currentSession() !== id || !canNavigate()) return;
+  const pane = useDesktop.getState().focused;
+  const section = document.querySelector<HTMLElement>(`section[data-pane="${pane}"]`);
+  if (section) focusComposer(section);
 }
 
 /** Focus the other visible conversation. */
@@ -125,6 +122,5 @@ export function recordFocusedSession(id: string | null): void {
 
 /** Forget visits when this window changes or loses its signed-in identity. */
 export function clearRecentSessions(): void {
-  focusRequest++;
   recent.clear();
 }

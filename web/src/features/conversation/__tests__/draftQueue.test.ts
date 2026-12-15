@@ -75,8 +75,17 @@ describe("draft state across sign-out", () => {
     const sent = draftRevision('s1');
     clearAllDraftState();
     editDraft('s1', 'new');
-    clearSentDraft('s1', sent);
+    clearSentDraft('s1', sent, sent.text);
     expect(getPendingDraft('s1')).toBe('new');
+    expect(putDraft).not.toHaveBeenCalled();
+  });
+
+  it('does not clear a draft for an empty or mismatched submitted value', () => {
+    editDraft('s1', 'saved draft');
+    const revision = draftRevision('s1');
+    clearSentDraft('s1', revision, '');
+    clearSentDraft('s1', revision, 'different');
+    expect(getPendingDraft('s1')).toBe('saved draft');
     expect(putDraft).not.toHaveBeenCalled();
   });
 
@@ -108,7 +117,7 @@ describe("draft state across sign-out", () => {
     const replay = beginDraftRead('s1');
     expect(replay).not.toBeNull();
     expect(finishDraftRead('s1', replay!, 'remote')).toBe(true);
-    clearSentDraft('s1', sent);
+    clearSentDraft('s1', sent, sent.text);
     expect(vi.mocked(putDraft).mock.calls.map(call => call[1])).toEqual(['sent']);
     expect(getPendingDraft('s1')).toBeNull();
   });

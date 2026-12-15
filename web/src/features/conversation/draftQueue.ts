@@ -126,9 +126,9 @@ export function editDraft(sessionId: string, text: string): void {
 }
 
 /** Clear only the edit that was sent, including across unmount and sign-out. */
-export function clearSentDraft(sessionId: string, revision: Readonly<{ text: string }>): void {
+export function clearSentDraft(sessionId: string, revision: Readonly<{ text: string }>, text: string): void {
   const draft = drafts.get(sessionId);
-  if (!draft || draft.revision !== revision) return;
+  if (!text.length || text !== revision.text || !draft || draft.revision !== revision) return;
   draft.revision = { text: '' };
   writeDraftNow(sessionId, '');
   for (const listener of clearListeners.get(sessionId) ?? []) listener();

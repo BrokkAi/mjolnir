@@ -416,12 +416,9 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
     const commandId = newCommandId();
     let moved = false;
     const noteFocusChange = () => { moved = true; };
-    let stopInput = () => {};
-    if (advance) {
-      stopInput = listenForNavigationInput(noteFocusChange);
-      document.addEventListener('focusin', noteFocusChange);
-      window.addEventListener('blur', noteFocusChange);
-    }
+    const stopInput = listenForNavigationInput(noteFocusChange);
+    document.addEventListener('focusin', noteFocusChange);
+    window.addEventListener('blur', noteFocusChange);
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -454,21 +451,19 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
       }
       // Clear only what was sent: words typed while the request was in
       // flight belong to the next message and must survive its response.
-      const mayAdvance = advance && !moved && edits.current === revision && document.activeElement === focused;
-      clearSentDraft(session.id, sentTextRevision);
+      const mayRefocus = !moved && edits.current === revision && document.activeElement === focused;
+      clearSentDraft(session.id, sentTextRevision, value);
       setAttachments(current => current.filter(item => !items.includes(item)));
       revokePreviews(items);
       onFollowBottom?.();
-      if (!advance || (mayAdvance && onSendAndNext?.() === false)) textareaRef.current?.focus();
+      if (mayRefocus && (!advance || onSendAndNext?.() === false)) textareaRef.current?.focus();
     } catch (failure) {
       useTranscriptStore.getState().removePendingPrompt(session.id, commandId);
       setError(describeError(failure));
     } finally {
-      if (advance) {
-        stopInput();
-        document.removeEventListener('focusin', noteFocusChange);
-        window.removeEventListener('blur', noteFocusChange);
-      }
+      stopInput();
+      document.removeEventListener('focusin', noteFocusChange);
+      window.removeEventListener('blur', noteFocusChange);
       submittingRef.current = false;
       setSubmitting(false);
     }
@@ -563,6 +558,13 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
     // A held shortcut can outlive this composer and reach the next one.
     if (event.repeat) { event.stopPropagation(); return; }
     void submit(Boolean(event.shiftKey && onSendAndNext));
+  };
+
+  const onSendButtonKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === 'Enter' && event.repeat && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
   };
 
   const policyKeys = useMemo(() => new Set(session.policy_config_keys ?? []), [session.policy_config_keys]);
@@ -933,12 +935,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
             {onSendAndNext && <button
               type="button"
               onClick={() => void submit(true)}
-              onKeyDown={event => {
-                if (event.key === 'Enter' && event.repeat && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                }
-              }}
+              onKeyDown={onSendButtonKeyDown}
               aria-label={t('Send & Next')}
               title={t('Send & Next')}
               disabled={sendDisabled && !submitting}
@@ -952,8 +949,10 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
               type="button"
               aria-label={t('Send')}
               onClick={() => void submit()}
-              disabled={sendDisabled}
-              className="grid size-9 shrink-0 self-end place-items-center rounded-lg bg-accent text-accent-fg disabled:bg-raised disabled:text-muted"
+              onKeyDown={onSendButtonKeyDown}
+              disabled={sendDisabled && !submitting}
+              aria-disabled={sendDisabled}
+              className="grid size-9 shrink-0 self-end place-items-center rounded-lg bg-accent text-accent-fg aria-disabled:bg-raised aria-disabled:text-muted"
             >
               {submitting ? (
                 <LoaderCircle className="size-4 animate-spin" aria-hidden />

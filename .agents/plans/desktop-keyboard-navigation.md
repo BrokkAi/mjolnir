@@ -23,6 +23,7 @@ A person supervising several sessions can switch back to a recent session, work 
 - [x] (2026-12-15 14:04Z) Reproduced two timing issues in Electron. Kept the decision target through repeated Enter events and retried focus when session details make the composer writable, provided the pane still owns focus.
 - [x] (2026-12-15 14:11Z) Reproduced Escape failing to cancel navigation during a delayed send. Shared the same input listener across the wait for acceptance and the wait for a decision. A fresh key cancels only the jump. The daemon can still accept the message.
 - [x] (2026-12-15 14:17Z) Reproduced an old send overwriting a saved follow-up after a round trip with Ctrl+Tab. Moved the edit identity to the draft queue. The 50 composer and queue tests passed, including repeated text, sign-out and delayed reads.
+- [x] (2026-12-15 14:24Z) Confirmed both follow-up preservation and unchanged draft clearing in Electron. Removed delayed pane focus, shared the focus rules between both send buttons, and checked that sending only a file leaves saved text intact. All 55 composer and draft queue tests passed.
 
 ## Surprises & Discoveries
 
@@ -47,6 +48,8 @@ The owner chose the same return behavior for the second pane. Store its conversa
 Returning to Priority removes both message boxes. Keep the conversations open if either has local attachments. When the daemon accepts Send & Next, only the sending pane's files have been delivered, so check the other pane before replacing the page.
 
 A composer can disappear and reopen while a send is pending. Its old local state cannot tell whether the reader typed a new draft, even one with identical text. Put the edit identity and the decision to clear the sent draft in the existing per-session draft queue. The active composer must reflect an accepted clear when the draft is unchanged. An edit in the reopened composer must survive both the response and another reopen.
+
+Only clear nonempty text that matches the submitted message and its edit identity. A file sent while a saved draft is loading cannot clear that draft. Commit the pane switch before moving focus, removing the delayed focus request that could override a later click. Both Send and Send & Next must respect focus changes during a delayed response.
 
 ## Outcomes & Retrospective
 

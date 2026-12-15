@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
 import { useAttentionCount } from '@/components/shell/useSessionSelectors';
@@ -253,8 +254,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       { id: 'split', label: t('Toggle split view'), hint: shortcutKeys('toggle-split'), run: () => emit('toggle-split') },
       ...SHORTCUTS.filter(item => ['recent', 'focus-pane'].includes(item.command)).map(item => ({
         id: item.command, label: item.label(), hint: shortcutKeys(item.command),
-        // The palette must release its keyboard focus first.
-        run: () => requestAnimationFrame(() => emit(item.command)),
+        run: () => emit(item.command),
       })),
       { id: 'terminal', label: t('Toggle terminal'), hint: shortcutKeys('toggle-terminal'), run: () => emit('toggle-terminal') },
       { id: 'dictate', label: t('Start or stop dictation'), hint: shortcutKeys('dictate'), run: () => emit('dictate') },
@@ -316,7 +316,8 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
   }, [activeId, selectedId]);
   const run = (command?: Command) => {
     if (!command) return;
-    close();
+    // Release the dialog's focus before a command checks for open dialogs.
+    flushSync(close);
     command.run();
   };
   return (

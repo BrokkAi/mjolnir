@@ -231,6 +231,9 @@ describe('Composer', () => {
     const repeatButton = createEvent.keyDown(button, { key: 'Enter', repeat: true });
     fireEvent(button, repeatButton);
     expect(repeatButton.defaultPrevented).toBe(true);
+    const repeatSend = createEvent.keyDown(screen.getByRole('button', { name: 'Send' }), { key: 'Enter', repeat: true });
+    fireEvent(screen.getByRole('button', { name: 'Send' }), repeatSend);
+    expect(repeatSend.defaultPrevented).toBe(true);
   });
 
   it('leaves repeated plain Enter as a newline for touch keyboards', () => {
@@ -399,8 +402,41 @@ describe('Composer', () => {
     fireEvent.change(textarea, { target: { value: 'second' } });
     release();
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toHaveAttribute('aria-disabled', 'false'));
     expect(textarea.value).toBe('second');
+  });
+
+  it('does not steal focus after ordinary send when the person uses F6', async () => {
+    let accept!: (response: Response) => void;
+    installRoutes({ '/api/v1/actions': () => new Promise(resolve => { accept = resolve; }) });
+    render(<><Composer session={session()} /><button>Other pane</button></>);
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    fireEvent.change(message, { target: { value: 'Answer' } });
+    fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(accept).toBeDefined());
+    fireEvent.keyDown(message, { key: 'F6' });
+    const other = screen.getByRole('button', { name: 'Other pane' });
+    other.focus();
+    accept(new Response(null, { status: 202 }));
+    await waitFor(() => expect(message).toHaveValue(''));
+    expect(other).toHaveFocus();
+  });
+
+  it('refocuses the message after clicking Send when no later input occurs', async () => {
+    let accept!: (response: Response) => void;
+    installRoutes({ '/api/v1/actions': () => new Promise(resolve => { accept = resolve; }) });
+    render(<Composer session={session()} />);
+    const message = screen.getByLabelText('Message');
+    fireEvent.change(message, { target: { value: 'Answer' } });
+    const button = screen.getByRole('button', { name: 'Send' });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(accept).toBeDefined());
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    accept(new Response(null, { status: 202 }));
+    await waitFor(() => expect(message).toHaveFocus());
   });
 
   describe('draft persistence', () => {
@@ -428,6 +464,44 @@ describe('Composer', () => {
       return { handler, gates, maxActive: () => maxActive };
     }
     const ok = () => new Response(null, { status: 202 });
+
+    it.each(['before', 'after'] as const)('keeps the same saved draft when an attachment-only send is accepted %s its delayed read', async timing => {
+      let accept!: (response: Response) => void;
+      let finishRead!: (response: Response) => void;
+      let reads = 0;
+      const fetchMock = installRoutes({
+        '/api/v1/actions': () => new Promise(resolve => { accept = resolve; }),
+        '/api/v1/sessions/s1/client-state': () => ++reads === 1
+          ? jsonResponse({ draft: '', through_event_ordinal: 0 })
+          : new Promise(resolve => { finishRead = resolve; }),
+        '/api/v1/sessions/s1/attachments': () => jsonResponse({ file: { filename: 'note.txt' } }),
+      });
+      const first = render(<Composer session={session()} />);
+      fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Saved draft' } });
+      first.unmount();
+      await waitFor(() => expect(draftBodies(fetchMock.calls)).toEqual(['Saved draft']));
+      await flushPromises();
+      const second = render(<Composer session={session()} />);
+      await waitFor(() => expect(finishRead).toBeDefined());
+      const input = second.container.querySelector('input[type="file"]') as HTMLInputElement;
+      fireEvent.change(input, { target: { files: [new File(['file'], 'note.txt')] } });
+      await waitFor(() => expect(screen.getByText('note.txt')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(accept).toBeDefined());
+      if (timing === 'before') {
+        finishRead(jsonResponse({ draft: 'Saved draft', through_event_ordinal: 0 }));
+        await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('Saved draft'));
+        accept(ok());
+      } else {
+        accept(ok());
+        await waitFor(() => expect(screen.queryByText('note.txt')).not.toBeInTheDocument());
+        finishRead(jsonResponse({ draft: 'Saved draft', through_event_ordinal: 0 }));
+      }
+      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('Saved draft'));
+      await waitFor(() => expect(screen.queryByText('note.txt')).not.toBeInTheDocument());
+      expect(draftBodies(fetchMock.calls)).toEqual(['Saved draft']);
+    });
 
     it('clears an untouched remount and ignores a stale draft read after acceptance', async () => {
       let accept!: (response: Response) => void;
