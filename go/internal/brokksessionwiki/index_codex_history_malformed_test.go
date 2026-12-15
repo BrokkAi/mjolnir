@@ -83,8 +83,11 @@ func TestCodexHistoryMalformedFirstImport(t *testing.T) {
 			c := codexHistoryIndex(t)
 			mustSync(t, c, codexHistoryAdapters(home), nil)
 			id := syncTestString(t, c, "SELECT session_id FROM files WHERE tool='codex'")
-			if got := syncTestInt(t, c, "SELECT actions_partial FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 1 {
+			if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 1 {
 				t.Fatalf("partial=%d", got)
+			}
+			if got := syncTestInt(t, c, "SELECT actions_partial FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 0 {
+				t.Fatalf("window partial=%d", got)
 			}
 			if got := syncTestInt(t, c, "SELECT count(*) FROM messages WHERE session_id=?1", id); got < 2 {
 				t.Fatalf("readable messages=%d", got)
@@ -92,11 +95,15 @@ func TestCodexHistoryMalformedFirstImport(t *testing.T) {
 			if got := actionCount(t, c, id); got != 1 {
 				t.Fatalf("readable actions=%d", got)
 			}
+			token := syncTestInt(t, c, "SELECT mtime FROM files WHERE session_id=?1", id)
 			mustExec(t, db, "UPDATE thread_items SET item_json='42' WHERE item_id='i3'")
 			mustSync(t, c, codexHistoryAdapters(home), nil)
-			// Change the token to trigger a refresh after an initial partial import.
-			mustExec(t, db, "UPDATE thread_items SET created_at_ms=created_at_ms+100000 WHERE item_id='i3'")
-			mustSync(t, c, codexHistoryAdapters(home), nil)
+			if got := syncTestInt(t, c, "SELECT mtime FROM files WHERE session_id=?1", id); got != token {
+				t.Fatalf("repair token=%d want %d", got, token)
+			}
+			if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 0 {
+				t.Fatalf("same-token repair failure=%d", got)
+			}
 			if got := syncTestInt(t, c, "SELECT actions_partial FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 0 {
 				t.Fatalf("valid unknown type partial=%d", got)
 			}

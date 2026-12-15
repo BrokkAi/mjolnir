@@ -354,7 +354,7 @@ func indexSharedPending(
 		session, resume, err := ParseSessionKeyResuming(adapter, item.key, committed)
 		if err != nil {
 			failed++
-			if err := recordParseFailure(tx, tool, item.key, item.old, known); err != nil {
+			if err := recordSourceFailure(tx, tool, item.key, item.old, known); err != nil {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, item.key, err)
@@ -371,7 +371,7 @@ func indexSharedPending(
 			session, resume, err = ParseSessionKeyResuming(adapter, item.key, nil)
 			if err != nil {
 				failed++
-				if err := recordParseFailure(tx, tool, item.key, item.old, known); err != nil {
+				if err := recordSourceFailure(tx, tool, item.key, item.old, known); err != nil {
 					return err
 				}
 				fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, item.key, err)

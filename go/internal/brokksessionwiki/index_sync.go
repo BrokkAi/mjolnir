@@ -396,7 +396,7 @@ func preserveMovedSnapshot(tx store.Queryer, key string, known map[string]existi
 	return preserved, nil
 }
 
-func recordParseFailure(tx store.Queryer, tool, key string, old existingKey, known map[string]existingKey) error {
+func recordSourceFailure(tx store.Queryer, tool, key string, old existingKey, known map[string]existingKey) error {
 	if err := markRefreshFailure(tx, old); err != nil {
 		return err
 	}
@@ -405,6 +405,18 @@ func recordParseFailure(tx store.Queryer, tool, key string, old existingKey, kno
 		return err
 	}
 	return nil
+}
+
+func recordStatFailure(conn *store.Connection, tool, key string, known map[string]existingKey) error {
+	tx, err := conn.BeginWith(store.TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := recordSourceFailure(tx, tool, key, known[key], known); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // foldMovedCopy moves curation to a complete Codex replacement when its
@@ -716,10 +728,8 @@ func syncAdapter(
 			// The file was just discovered, so it exists: a failed stat must
 			// keep it in `seen` (dropping it would let reconciliation archive
 			// a live session) and mark its witness unverified.
-			if old, found := known[file]; found {
-				if err := markRefreshFailure(conn, old); err != nil {
-					return 0, err
-				}
+			if err := recordStatFailure(conn, tool, file, known); err != nil {
+				return 0, err
 			}
 			fmt.Fprintf(os.Stderr, "\r[%s] failed to stat %s: %v\n", tool, file, err)
 			seen = append(seen, file)
@@ -809,7 +819,7 @@ func indexPendingFiles(
 		session, err := ParseSession(adapter, file.path)
 		if err != nil {
 			failed++
-			if err := recordParseFailure(tx, tool, file.path, file.old, known); err != nil {
+			if err := recordSourceFailure(tx, tool, file.path, file.old, known); err != nil {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, file.path, err)

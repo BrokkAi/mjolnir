@@ -3,7 +3,9 @@ package brokksessionwiki
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestMalformedIndexFirstAndReplacement(t *testing.T) {
@@ -84,8 +86,11 @@ func TestMalformedIndexFirstAndReplacement(t *testing.T) {
 		c := memoryIndex(t)
 		mustSync(t, c, []Adapter{CodexInHome(home)}, nil)
 		id := syncTestString(t, c, "SELECT session_id FROM files WHERE path=?1", path)
-		if got := syncTestInt(t, c, "SELECT actions_partial FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 1 {
+		if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 1 {
 			t.Fatalf("partial=%d", got)
+		}
+		if got := syncTestInt(t, c, "SELECT actions_partial FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 0 {
+			t.Fatalf("window partial=%d", got)
 		}
 		if got := syncTestInt(t, c, "SELECT count(*) FROM messages WHERE session_id=?1 AND text='readable'", id); got != 1 {
 			t.Fatalf("readable=%d", got)
@@ -156,7 +161,7 @@ func TestMalformedIndexWithoutWitness(t *testing.T) {
 	if got := syncTestInt(t, c, "SELECT count(*) FROM messages WHERE session_id='a'"); got != 2 {
 		t.Fatalf("published messages=%d", got)
 	}
-	if got := syncTestInt(t, c, "SELECT actions_partial FROM mj_tool_actions_sessions WHERE session_id='a'"); got != 1 {
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id='a'"); got != 1 {
 		t.Fatalf("partial=%d", got)
 	}
 }
@@ -245,5 +250,63 @@ func TestMalformedIndexForcedSameMetadata(t *testing.T) {
 	mustSync(t, c, []Adapter{&forcedMalformedResumeStore{a}}, nil)
 	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id='a'"); got != 1 {
 		t.Fatalf("failed forced parse cleared status=%d", got)
+	}
+}
+
+func TestMalformedIndexFirstImportSameMetadataRepair(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "sessions/2026/01/01/rollout-2026-01-01T10-00-00-abc.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	clean := `{"type":"session_meta","payload":{"cwd":"/repo"}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"user_message","message":"first"}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"user_message","message":"repaired"}}` + "\n"
+	broken := []byte(clean)
+	i := strings.LastIndex(clean, "\n{")
+	if i < 0 {
+		t.Fatal("missing row")
+	}
+	broken[i+1] = '!'
+	stamp := time.Unix(1700000000, 0)
+	if err := os.WriteFile(path, broken, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := memoryIndex(t)
+	adapter := CodexInHome(home)
+	mustSync(t, c, []Adapter{adapter}, nil)
+	id := syncTestString(t, c, "SELECT session_id FROM files WHERE path=?1", path)
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 1 {
+		t.Fatalf("initial failure=%d", got)
+	}
+	if got := syncTestInt(t, c, "SELECT count(*) FROM messages WHERE session_id=?1 AND text='first'", id); got != 1 {
+		t.Fatalf("readable=%d", got)
+	}
+	if err := os.WriteFile(path, []byte(clean), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repaired.Size() != initial.Size() || repaired.ModTime().Unix() != initial.ModTime().Unix() {
+		t.Fatal("repair changed the indexed metadata")
+	}
+	mustSync(t, c, []Adapter{adapter}, nil)
+	if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != 0 {
+		t.Fatalf("repair failure=%d", got)
+	}
+	if got := syncTestInt(t, c, "SELECT count(*) FROM messages WHERE session_id=?1 AND text='repaired'", id); got != 1 {
+		t.Fatalf("repaired=%d", got)
 	}
 }

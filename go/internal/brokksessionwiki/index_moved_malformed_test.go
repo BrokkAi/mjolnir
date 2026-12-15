@@ -151,7 +151,7 @@ func TestMalformedCodexSecondLiveCopyDoesNotReplaceOriginal(t *testing.T) {
 	if got := syncTestInt(t, c, "SELECT count(*) FROM files WHERE path=?1", after); got != 1 {
 		t.Fatalf("independent partial copy=%d", got)
 	}
-	if got := syncTestInt(t, c, "SELECT w.actions_partial FROM mj_tool_actions_sessions w JOIN files f ON f.session_id=w.session_id WHERE f.path=?1", after); got != 1 {
+	if got := syncTestInt(t, c, "SELECT w.refresh_failed FROM mj_tool_actions_sessions w JOIN files f ON f.session_id=w.session_id WHERE f.path=?1", after); got != 1 {
 		t.Fatalf("copy partial=%d", got)
 	}
 }
@@ -241,5 +241,57 @@ func TestMalformedMovedCodexStaleGuard(t *testing.T) {
 	}
 	if got := syncTestInt(t, c, "SELECT count(*) FROM mj_tool_actions WHERE session_id=?1 AND tool_name='cargo'", id); got != 1 {
 		t.Fatalf("newer action=%d", got)
+	}
+}
+
+func TestMovedCodexStatFailureRetainsAndRepairs(t *testing.T) {
+	for _, liveCopy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("live_copy=%t", liveCopy), func(t *testing.T) {
+			home, before, after, _ := movedActionFixture(t)
+			c := codexHistoryIndex(t)
+			mustSync(t, c, []Adapter{CodexInHome(home)}, nil)
+			id := syncTestString(t, c, "SELECT session_id FROM files WHERE path=?1", before)
+			tool := syncTestString(t, c, "SELECT tool_name FROM mj_tool_actions WHERE session_id=?1", id)
+			stable := syncTestString(t, c, "SELECT stable_id FROM mj_tool_actions WHERE session_id=?1", id)
+			hidden := after + ".hidden"
+			if !liveCopy {
+				if err := os.MkdirAll(filepath.Dir(after), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(before, hidden); err != nil {
+					t.Fatal(err)
+				}
+			}
+			archived := &refreshPartialFiles{Adapter: CodexArchivedIn(home), paths: []string{after}}
+			adapters := []Adapter{CodexInHome(home), archived}
+			mustSync(t, c, adapters, nil)
+			want := int64(1)
+			if liveCopy {
+				want = 0
+			}
+			if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", id); got != want {
+				t.Fatalf("failure=%d want %d", got, want)
+			}
+			if got := syncTestInt(t, c, "SELECT count(*) FROM mj_tool_actions WHERE session_id=?1 AND tool_name=?2 AND stable_id=?3", id, tool, stable); got != 1 {
+				t.Fatalf("original action=%d", got)
+			}
+			if liveCopy {
+				return
+			}
+			if got := syncTestInt(t, c, "SELECT count(*) FROM archive WHERE session_id=?1", id); got != 1 {
+				t.Fatalf("archive=%d", got)
+			}
+			if err := os.Rename(hidden, after); err != nil {
+				t.Fatal(err)
+			}
+			mustSync(t, c, adapters, int64Ptr(math.MaxInt64))
+			newID := syncTestString(t, c, "SELECT session_id FROM files WHERE path=?1", after)
+			if got := syncTestInt(t, c, "SELECT refresh_failed FROM mj_tool_actions_sessions WHERE session_id=?1", newID); got != 0 {
+				t.Fatalf("repair failure=%d", got)
+			}
+			if got := syncTestInt(t, c, "SELECT count(*) FROM mj_tool_actions WHERE session_id=?1 AND tool_name=?2 AND stable_id=?3", newID, tool, stable); got != 1 {
+				t.Fatalf("repaired action=%d", got)
+			}
+		})
 	}
 }

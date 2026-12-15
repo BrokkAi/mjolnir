@@ -680,11 +680,12 @@ On a first import, Mjolnir can index the readable records of a damaged
 JSONL transcript or Codex history database with `partial` coverage.
 Once a snapshot exists, a malformed record can delay newer messages and
 actions until the source is repaired. This also applies when Codex moves
-a conversation into its archive directory or history database. Incremental
-sync retries changed indexed sources regardless of age. After a failed
-refresh, Mjolnir reads the affected source again from the beginning,
-even if its size and timestamp match the original. The warning clears
-when Mjolnir successfully saves the new results.
+a conversation into its archive directory or history database.
+
+After a damaged first import or a failed refresh, the next sync reads the
+affected source from the beginning, even if its size and timestamp are
+unchanged. The warning clears when Mjolnir successfully saves the new
+results. Incremental sync retries changed indexed sources regardless of age.
 
 For very large native transcripts, Mjolnir may read tool calls only from
 the beginning and end of the file. Dialogue from the middle can still
