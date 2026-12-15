@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
+import { canNavigate } from './sessionNavigation';
 import './findBar.css';
 
 const OPEN_FIND = 'mj-open-find';
@@ -31,6 +32,10 @@ async function findRenderedText(query: string, bar: HTMLElement, cancelled: () =
     let block: Element | null = null;
     for (let element = node.parentElement; element; element = element.parentElement) {
       if (element === bar || element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement || element.hasAttribute('hidden') || element.classList.contains('sr-only')) return null;
+      if (element instanceof HTMLDetailsElement && !element.open) {
+        const summary = Array.from(element.children).find(child => child instanceof HTMLElement && child.tagName === 'SUMMARY');
+        if (!summary?.contains(node)) return null;
+      }
       const computed = style(element);
       if (computed.display === 'none' || computed.visibility === 'hidden' || computed.visibility === 'collapse' || computed.contentVisibility === 'hidden') return null;
       if (!block && computed.display !== 'inline' && computed.display !== 'contents') block = element;
@@ -121,6 +126,7 @@ export function FindBar() {
   const { matches, active } = selection;
   const [searching, setSearching] = useState(false);
   const route = useUiStore(state => state.route);
+  const layers = useUiStore(state => state.layers.length);
   const { away } = useOperatorAway();
   const openedRoute = useRef(route);
   const bar = useRef<HTMLDivElement>(null);
@@ -139,6 +145,7 @@ export function FindBar() {
 
   useEffect(() => {
     const show = () => {
+      if (!canNavigate()) return;
       if (open) {
         input.current?.focus();
         input.current?.select();
@@ -155,18 +162,18 @@ export function FindBar() {
 
   useLayoutEffect(() => {
     if (!open) return;
-    if (away || route !== openedRoute.current) { close(false); return; }
+    if (away || route !== openedRoute.current || !canNavigate()) { close(false); return; }
     input.current?.focus();
     input.current?.select();
-  }, [open, route, away, close]);
+  }, [open, route, away, layers, close]);
 
   useEffect(() => {
     let cancelled = false;
     setSelection({ matches: [], active: 0, reveal: false });
     const currentBar = bar.current;
-    if (!open || !query || !currentBar || away || route !== openedRoute.current) return;
+    if (!open || !currentBar || away || route !== openedRoute.current) return;
 
-    setSearching(true);
+    setSearching(Boolean(query));
     // Finish the current scan even while text streams in. Queue only one
     // refresh for all changes since it started. Query edits cancel this loop.
     let running = false;
@@ -208,16 +215,17 @@ export function FindBar() {
       }
     };
     const observer = new MutationObserver(records => {
-      if (records.some(record => !currentBar.contains(record.target))) void schedule();
+      if (!canNavigate()) { close(false); return; }
+      if (query && records.some(record => !currentBar.contains(record.target))) void schedule();
     });
-    observer.observe(document.body, { childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'], subtree: true });
-    void schedule();
+    observer.observe(document.body, { childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open'], subtree: true });
+    if (query) void schedule();
     return () => {
       cancelled = true;
       observer.disconnect();
       clearHighlights();
     };
-  }, [open, query, route, away]);
+  }, [open, query, route, away, close]);
 
   useEffect(() => {
     if (!matches.length) return;
@@ -240,7 +248,7 @@ export function FindBar() {
     setSelection(current => current.matches.length ? { ...current, active: (current.active + (forward ? 1 : -1) + current.matches.length) % current.matches.length, reveal: true } : current);
   };
   return (
-    <div ref={bar} role="search" aria-label={t('Find in page')} className="fixed right-4 top-12 z-[100] flex items-center gap-1 rounded-lg border border-line bg-surface p-2 shadow-xl" onKeyDown={event => {
+    <div ref={bar} role="search" aria-label={t('Find in page')} className="fixed right-4 top-12 z-30 flex items-center gap-1 rounded-lg border border-line bg-surface p-2 shadow-xl" onKeyDown={event => {
       if (event.nativeEvent.isComposing) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
       else if (event.key === 'Enter' && event.target === input.current) { event.preventDefault(); event.stopPropagation(); step(!event.shiftKey); }

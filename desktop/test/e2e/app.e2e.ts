@@ -112,7 +112,8 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.evaluate(() => {
       const fixture = document.createElement('div');
       fixture.id = 'e2e-find-fixture';
-      fixture.innerHTML = '<span>session</span><span class="sr-only">session</span>';
+      fixture.innerHTML = '<span>session</span><span class="sr-only">session</span>' +
+        '<details><summary>Details</summary><span>session</span></details>';
       document.body.prepend(fixture);
     });
     const waitForMatches = (count: number) => page.waitForFunction(expected => {
@@ -124,6 +125,11 @@ test('the app signs in to the local daemon and follows it across a restart', { s
       const range = Array.from(CSS.highlights.get('mj-find-active') ?? [])[0];
       return range?.startContainer === previous.node && range.startOffset === previous.offset;
     }, anchor);
+    const summary = page.locator('#e2e-find-fixture summary');
+    await summary.click();
+    await waitForMatches(initialCount + 2);
+    await summary.click();
+    await waitForMatches(initialCount + 1);
     await page.locator('#e2e-find-fixture span').first().evaluate(element => { element.textContent = 'session session'; });
     await waitForMatches(initialCount + 2);
     await page.locator('#e2e-find-fixture span').first().evaluate(element => { element.textContent = 'other'; });
@@ -131,6 +137,7 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.locator('#e2e-find-fixture').evaluate(element => element.remove());
     await waitForMatches(initialCount);
     await anchor.dispose();
+    await find.focus();
     await page.keyboard.press('Enter');
     await page.waitForFunction(previous => {
       const current = document.querySelector('[role="search"] [role="status"]')?.getAttribute('aria-label');
@@ -141,6 +148,16 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.keyboard.press('Escape');
     await find.waitFor({ state: 'detached' });
     assert.equal(await newSession.evaluate(element => element === document.activeElement), true);
+    // A dialog takes precedence over an open, empty Find bar.
+    await page.keyboard.press('ControlOrMeta+f');
+    await find.waitFor();
+    assert.equal(await find.inputValue(), '');
+    await page.keyboard.press('ControlOrMeta+/');
+    const shortcuts = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+    await shortcuts.waitFor();
+    await find.waitFor({ state: 'detached' });
+    await page.keyboard.press('Escape');
+    await shortcuts.waitFor({ state: 'detached' });
 
     // Hard-won: 1cb207db7: New session on a fresh install only showed a toast telling the person to run `mj workspaces create`.
     // This daemon has no workspace yet, and a new session belongs to one. New

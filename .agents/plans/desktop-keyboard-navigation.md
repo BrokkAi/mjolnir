@@ -13,7 +13,8 @@ A person supervising several sessions can find a line in a loaded conversation o
 - [x] (2026-12-15 04:08Z) Replaced native Find. Verified that typing shortcut letters after the first match keeps them in the search box. Matched Go phrases spanning syntax colors in an expanded diff.
 - [x] (2026-12-15 04:03Z) Connected Send & Next to accepted sends and Priority. Verified a refused send, delayed acceptance, routing to a decision and routing to another conversation.
 - [x] (2026-12-15 04:08Z) Verified the integrated build with simulated sessions under a virtual Linux display and submitted it for review.
-- [ ] Recheck search during page updates and on initial focus with an isolated daemon. Complete review and publish.
+- [x] (2026-12-15 04:11Z) Rechecked search during page updates and on initial focus. Two independent Electron runs passed with an isolated daemon.
+- [ ] Check native disclosure controls and dialogs. Complete review and publish.
 
 ## Surprises & Discoveries
 
@@ -28,6 +29,8 @@ The first real-daemon test with renderer search timed out on the first letter on
 On 2026-12-15 the desktop team chose Ctrl+Tab for recent sessions on every platform, leaving numbered shortcuts to decision cards. F6 moves between split conversations. Keep terminal control keys in the shell.
 
 After the live typing failure, keep page search in the renderer with DOM ranges and CSS highlights. A normal search box can keep keyboard focus while the document highlights matches. The Edit menu still uses the shared shortcut command. No search requests need to cross the Electron process boundary.
+
+Keep the results current while Find is open. One observer groups changes to the page, including text that arrives during a scan, and ignores changes to the search bar itself. A background refresh should preserve the selected text when earlier matches appear and should leave the user's scroll position alone. Closed disclosures only show the summary, and opening a dialog gives it control of the keyboard.
 
 Use the same newest-first ordering as Priority for Send & Next. Advance only on acceptance, skipping the sending session. An existing split target should get keyboard focus and retain its draft. Leave ordinary web and desktop Send behavior in place.
 
