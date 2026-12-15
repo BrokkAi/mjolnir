@@ -360,27 +360,24 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 		raw string
 	}
 	var items []threadItem
+	var scan recordScan
+	defer rows.Close()
 	for rows.Next() {
-		var ms, raw any
-		if err := rows.Scan(&ms, &raw); err != nil {
-			continue
+		var item threadItem
+		if err := rows.Scan(&item.ms, &item.raw); err != nil {
+			return nil, err
 		}
-		number, numberOK := ms.(int64)
-		text, textOK := raw.(string)
-		if numberOK && textOK {
-			items = append(items, threadItem{ms: number, raw: text})
-		}
+		items = append(items, item)
 	}
-	// A row that fails to convert, or the end of a failed read, only drops
-	// what follows, as Rust's `filter_map(Result::ok)` does.
-	_ = rows.Close()
-
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	var messages []Message
 	var touched []string
 	var firstCwd *string
 	var started, ended *time.Time
 	for _, item := range items {
-		value, ok := jsParse(item.raw)
+		value, ok := scan.readRecord(item.raw)
 		if !ok {
 			continue
 		}
@@ -416,6 +413,7 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 		rawCwd = firstCwd
 	}
 	return &Session{
+		Incomplete:             scan.incomplete,
 		ID:                     ShortID(key),
 		Tool:                   a.Name(),
 		Path:                   key,

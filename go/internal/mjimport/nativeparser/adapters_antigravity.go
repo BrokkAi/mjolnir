@@ -886,9 +886,10 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	var scan recordScan
 	var retained []any
 	for _, line := range lines {
-		if v, ok := jsParse(line); ok {
+		if v, ok := scan.readRecord(line); ok {
 			retained = append(retained, v)
 		}
 	}
@@ -909,7 +910,7 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 	// outside a conversation window. Pending input is reduced to bounded
 	// edits.
 	err = ForEachLine(path, func(line string) {
-		v, ok := jsParse(line)
+		v, ok := scan.readRecord(line)
 		if !ok {
 			return
 		}
@@ -1033,6 +1034,7 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 		project = *toolCwd
 	}
 	return &Session{
+		Incomplete:             scan.incomplete,
 		ID:                     ShortID(key),
 		Tool:                   "antigravity",
 		Path:                   key,

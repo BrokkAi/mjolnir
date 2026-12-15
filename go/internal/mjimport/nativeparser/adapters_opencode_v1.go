@@ -62,6 +62,7 @@ func ocParseV1SQL(tool string, conn *ocDB, sid, key string) (*Session, error) {
 		created *int64
 		data    any
 	}
+	var scan recordScan
 	var messagesMeta []messageMeta
 	mrows, err := conn.queryRows(
 		`SELECT id, time_created, data FROM message
@@ -77,20 +78,26 @@ func ocParseV1SQL(tool string, conn *ocDB, sid, key string) (*Session, error) {
 		// A row that cannot be read is dropped, as `filter_map(|x| x.ok())`.
 		id, err := r.text(0)
 		if err != nil {
+			scan.incomplete = true
 			continue
 		}
 		created, err := r.optInt(1)
 		if err != nil {
+			scan.incomplete = true
 			continue
 		}
 		data, err := r.text(2)
 		if err != nil {
+			scan.incomplete = true
 			continue
 		}
-		parsed, _ := jsParse(data)
+		parsed, _ := scan.readRecord(data)
 		messagesMeta = append(messagesMeta, messageMeta{id: id, created: created, data: parsed})
 	}
 	mrows.close()
+	if mrows.err != nil {
+		return nil, mrows.err
+	}
 
 	// content parts, grouped per message in order.
 	prows, err := conn.queryRows(
@@ -107,17 +114,22 @@ func ocParseV1SQL(tool string, conn *ocDB, sid, key string) (*Session, error) {
 		}
 		mid, err := r.text(0)
 		if err != nil {
+			scan.incomplete = true
 			continue
 		}
 		data, err := r.text(1)
 		if err != nil {
+			scan.incomplete = true
 			continue
 		}
-		if value, ok := jsParse(data); ok {
+		if value, ok := scan.readRecord(data); ok {
 			parts[mid] = append(parts[mid], value)
 		}
 	}
 	prows.close()
+	if prows.err != nil {
+		return nil, prows.err
+	}
 
 	var messages []Message
 	var touched []string
@@ -158,6 +170,7 @@ func ocParseV1SQL(tool string, conn *ocDB, sid, key string) (*Session, error) {
 		project = *rawCwd
 	}
 	return &Session{
+		Incomplete:             scan.incomplete,
 		ID:                     ShortID(key),
 		Tool:                   tool,
 		Path:                   ocDisplayPath(key),
@@ -234,6 +247,7 @@ func ocParseJSON(tool string, path string) (*Session, error) {
 		sessionTitle = &truncated
 	}
 
+	var scan recordScan
 	var storeDir string
 	haveStore := false
 	if parent, ok := rustParentPath(path); ok {
@@ -247,12 +261,13 @@ func ocParseJSON(tool string, path string) (*Session, error) {
 	var messages []Message
 	var touched []string
 	if haveStore {
-		for _, msgPath := range ocSortedJSON(filepath.Join(storeDir, "message", sessionID)) {
+		for _, msgPath := range scan.ocSortedJSON(filepath.Join(storeDir, "message", sessionID)) {
 			mraw, err := ReadToStringCapped(msgPath)
 			if err != nil {
+				scan.incomplete = true
 				continue
 			}
-			m, ok := jsParse(mraw)
+			m, ok := scan.readRecord(mraw)
 			if !ok {
 				continue
 			}
@@ -271,12 +286,13 @@ func ocParseJSON(tool string, path string) (*Session, error) {
 			}
 			ts := ocEpochMS(ocPointer(m, "time", "created"))
 
-			for _, partPath := range ocSortedJSON(filepath.Join(storeDir, "part", mid)) {
+			for _, partPath := range scan.ocSortedJSON(filepath.Join(storeDir, "part", mid)) {
 				praw, err := ReadToStringCapped(partPath)
 				if err != nil {
+					scan.incomplete = true
 					continue
 				}
-				p, ok := jsParse(praw)
+				p, ok := scan.readRecord(praw)
 				if !ok {
 					continue
 				}
@@ -296,6 +312,7 @@ func ocParseJSON(tool string, path string) (*Session, error) {
 		project = *rawCwd
 	}
 	return &Session{
+		Incomplete:             scan.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   tool,
 		Path:                   path,
@@ -381,9 +398,10 @@ func ocNonEmptyString(value any) *string {
 	return nil
 }
 
-func ocSortedJSON(dir string) []string {
+func (scan *recordScan) ocSortedJSON(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		scan.incomplete = true
 		return nil
 	}
 	var paths []string

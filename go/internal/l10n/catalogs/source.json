@@ -21610,6 +21610,11 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "invalid transcript highlight": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "invalid type for `%s`: expected a string": {
       "in": [
         "internal/core/codex_provider.go"

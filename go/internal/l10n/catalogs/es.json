@@ -4687,6 +4687,7 @@
     "invalid project_directory: %v": "project_directory no válido: %v",
     "invalid since": "since no válido",
     "invalid top": "top no válido",
+    "invalid transcript highlight": "resaltado de transcripción no válido",
     "invalid type for `%s`: expected a string": "tipo no válido para `%s`: se esperaba una cadena",
     "invalid type for `model_providers.%s`: expected a table": "tipo no válido para `model_providers.%s`: se esperaba una tabla",
     "invalid type for `model_providers`: expected a table": "tipo no válido para `model_providers`: se esperaba una tabla",

@@ -128,7 +128,7 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 	var started, ended *time.Time
 
 	for _, line := range lines {
-		v, ok := jsParse(line)
+		v, ok := native.readRecord(line)
 		if !ok {
 			continue
 		}
@@ -274,6 +274,7 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 		title = "[large] " + baseTitle
 	}
 	return &Session{
+		Incomplete:             native.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,
@@ -364,6 +365,7 @@ type claudeCandidate struct {
 // directory, whether it starts from compacted history, and the edits it
 // completed.
 type claudeEvidence struct {
+	recordScan
 	cwd             *string
 	compactedPrefix bool
 	sawPrompt       bool
@@ -453,7 +455,7 @@ func (e *claudeEvidence) takePaths() []string {
 func claudeScanNative(path string) (*claudeEvidence, error) {
 	evidence := &claudeEvidence{}
 	err := ForEachLine(path, func(line string) {
-		if record, ok := jsParse(line); ok {
+		if record, ok := evidence.readRecord(line); ok {
 			evidence.observe(record)
 		}
 	})

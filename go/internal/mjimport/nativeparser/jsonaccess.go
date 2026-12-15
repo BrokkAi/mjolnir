@@ -11,6 +11,18 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 )
 
+// recordScan tracks damage to source records separately from optional
+// nested fields (such as tool arguments that may be plain text).
+type recordScan struct{ incomplete bool }
+
+func (s *recordScan) readRecord(line string) (any, bool) {
+	v, ok := jsParse(line)
+	if !ok && strings.TrimSpace(line) != "" {
+		s.incomplete = true
+	}
+	return v, ok
+}
+
 // jsParse is `serde_json::from_str::<Value>(text).ok()`.
 func jsParse(text string) (any, bool) {
 	value, err := jsonvalue.Parse([]byte(text))

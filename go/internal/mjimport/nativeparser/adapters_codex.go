@@ -440,7 +440,7 @@ func (a *Codex) Parse(path string) (*Session, error) {
 			observeTimestamp(message.Ts)
 			messages = append(messages, message)
 		}
-		v, ok := jsParse(line)
+		v, ok := evidence.readRecord(line)
 		if !ok {
 			continue
 		}
@@ -641,6 +641,7 @@ func (a *Codex) Parse(path string) (*Session, error) {
 	operationalEditedPaths := evidence.operationalPaths()
 
 	return &Session{
+		Incomplete:             evidence.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,
@@ -1052,6 +1053,7 @@ type codexStreamedMessage struct {
 // codexEvidence is what the rollout says about its session: the working
 // directory, sub-agent and paginated flags, compaction, and the files edited.
 type codexEvidence struct {
+	recordScan
 	cwd             *string
 	subagent        bool
 	paginated       bool
@@ -1072,7 +1074,7 @@ func (e *codexEvidence) scan(path string, rawWindow []NumberedLine) ([]codexStre
 	err := ForEachLine(path, func(line string) {
 		position := ordinal
 		ordinal++
-		value, ok := jsParse(line)
+		value, ok := e.readRecord(line)
 		if !ok {
 			return
 		}

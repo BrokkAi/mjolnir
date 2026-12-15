@@ -208,7 +208,7 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	adapter := nativeparser.CodexInHome(home)
 	run := func() {
 		t.Helper()
-		if err := pollAdapter(t.Context(), adapter, nil); err != nil {
+		if err := pollAdapters(t.Context(), []nativeparser.Adapter{adapter}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -224,6 +224,23 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	var count int
 	if err := db.QueryRow("SELECT count(*) FROM history_actions WHERE action_key=? OR command_preview LIKE '%cargo test%'", key).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("native search count %d: %v", count, err)
+	}
+	// A partial last line is a failed refresh, not evidence that the
+	// previous action vanished. Losing the root is not a successful scan.
+	if err := os.WriteFile(path, raw[:len(raw)-4], 0600); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	root := filepath.Join(home, "sessions")
+	if err := os.Rename(root, root+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("lost last complete action %d: %v", count, err)
+	}
+	if err := os.Rename(root+"-offline", root); err != nil {
+		t.Fatal(err)
 	}
 	child := strings.Replace(string(raw), `"payload": {`, `"payload": {"source":{"subagent":{}},`, 1)
 	if err := os.WriteFile(path, []byte(child), 0600); err != nil {
@@ -265,5 +282,51 @@ func TestHistoryResumeOrderAndNativeID(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].ID != c.want {
 			t.Fatalf("%+v: rows=%+v error=%v", c, rows, err)
 		}
+	}
+}
+
+// A shared store supersedes its legacy files. Tests use a real history
+// database so a single failing write cannot mask the other source.
+type historySharedReader struct {
+	nativeparser.AdapterDefaults
+	root, name, key string
+	parsed          int
+}
+
+func (r *historySharedReader) Name() string         { return r.name }
+func (r *historySharedReader) Root() (string, bool) { return r.root, true }
+func (r *historySharedReader) Store() *nativeparser.Store {
+	return &nativeparser.Store{Keys: []nativeparser.StoreKey{{Key: r.key, Token: 1}}}
+}
+func (r *historySharedReader) NativeID(key string) (string, bool) { return key, true }
+func (r *historySharedReader) Discover() nativeparser.Discovered {
+	panic("legacy files consulted despite shared store")
+}
+func (r *historySharedReader) Parse(string) (*nativeparser.Session, error) {
+	panic("legacy file parsed despite shared store")
+}
+func (r *historySharedReader) ParseKey(key string) (*nativeparser.Session, error) {
+	r.parsed++
+	return &nativeparser.Session{Messages: []nativeparser.Message{{Role: nativeparser.RoleUser, Text: key}}}, nil
+}
+
+func TestHistoryPollSkipsOwnedSourcesAndIsolatesWriteFailures(t *testing.T) {
+	db := isolatedHistory(t)
+	_, err := db.Exec(`INSERT INTO history_native_ownership VALUES('muse','managed','parent');
+        CREATE TRIGGER bad_source BEFORE INSERT ON history_sessions WHEN new.native_id='broken'
+        BEGIN SELECT RAISE(FAIL,'failed source'); END;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned := &historySharedReader{root: t.TempDir(), name: "muse", key: "managed"}
+	broken := &historySharedReader{root: t.TempDir(), name: "dsh", key: "broken"}
+	good := &historySharedReader{root: t.TempDir(), name: "opencode", key: "external"}
+	err = pollAdapters(t.Context(), []nativeparser.Adapter{owned, broken, good})
+	if err == nil || !strings.Contains(err.Error(), "failed source") || owned.parsed != 0 || broken.parsed != 1 || good.parsed != 1 {
+		t.Fatalf("parses = %d,%d,%d, errors = %v", owned.parsed, broken.parsed, good.parsed, err)
+	}
+	var text string
+	if err := db.QueryRow("SELECT text FROM history_messages").Scan(&text); err != nil || text != "external" {
+		t.Fatalf("history = %q: %v", text, err)
 	}
 }

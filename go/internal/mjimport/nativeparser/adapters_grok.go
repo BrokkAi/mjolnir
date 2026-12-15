@@ -194,8 +194,9 @@ func (a *GrokBuild) Parse(path string) (*Session, error) {
 	}
 	var messages []Message
 	var evidence grokHistoryEvidence
+	var scan recordScan
 	for _, line := range lines {
-		record, ok := jsParse(line)
+		record, ok := scan.readRecord(line)
 		if !ok {
 			continue
 		}
@@ -301,7 +302,7 @@ func (a *GrokBuild) Parse(path string) (*Session, error) {
 	}
 	if windowed {
 		if err := ForEachLine(history, func(line string) {
-			if record, ok := jsParse(line); ok {
+			if record, ok := scan.readRecord(line); ok {
 				evidence.observe(record)
 			}
 		}); err != nil {
@@ -313,6 +314,7 @@ func (a *GrokBuild) Parse(path string) (*Session, error) {
 		title = "[windowed] " + title
 	}
 	session := &Session{
+		Incomplete:             scan.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,

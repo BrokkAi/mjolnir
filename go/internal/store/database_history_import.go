@@ -52,11 +52,34 @@ func NativeHistoryID(harness, nativeID string) string {
 	return "native-" + harness + "-" + base64.RawURLEncoding.EncodeToString([]byte(nativeID))
 }
 
+// One source of managed identities for the poll snapshot and the final
+// writer check. An adoption can commit between discovery and parsing.
+const historyOwners = `SELECT CASE WHEN harness='muse-native' THEN 'muse' ELSE harness END AS kind,native_id FROM (
+ SELECT harness,native_id FROM history_native_ownership
+ UNION ALL SELECT harness_kind,native_session_id FROM sessions WHERE native_session_id IS NOT NULL
+ UNION ALL SELECT harness_kind,native_session_id FROM session_native_conversations
+)`
+
+func NativeHistoryOwners(q Queryer) (map[string]bool, error) {
+	rows, err := q.Query(historyOwners)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	owned := map[string]bool{}
+	for rows.Next() {
+		var harness, native string
+		if err := rows.Scan(&harness, &native); err != nil {
+			return nil, err
+		}
+		owned[NativeHistoryID(harness, native)] = true
+	}
+	return owned, rows.Err()
+}
+
 func nativeOwned(q Queryer, s *HistorySource) (bool, error) {
 	var owned bool
-	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM history_native_ownership WHERE harness=?1 AND native_id=?2)
- OR EXISTS(SELECT 1 FROM sessions WHERE (harness_kind=?1 OR (?1='muse' AND harness_kind='muse-native')) AND native_session_id=?2)
- OR EXISTS(SELECT 1 FROM session_native_conversations WHERE (harness_kind=?1 OR (?1='muse' AND harness_kind='muse-native')) AND native_session_id=?2)`, s.Harness, s.Native).Scan(&owned)
+	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM ("+historyOwners+") WHERE kind=? AND native_id=?)", s.Harness, s.Native).Scan(&owned)
 	return owned, err
 }
 
@@ -83,22 +106,22 @@ func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
 	})
 }
 
-// ReconcileNativeSources removes sessions reclassified as children even on
+// ReconcileNativeSources removes newly owned sessions and children even on
 // an incomplete scan. Only a complete inventory establishes absence.
-func ReconcileNativeSources(ctx context.Context, root string, seen, children []string, incomplete bool) error {
-	if incomplete && len(children) == 0 {
+func ReconcileNativeSources(ctx context.Context, root string, seen, ignored []string, incomplete bool) error {
+	if incomplete && len(ignored) == 0 {
 		return nil
 	}
 	paths, err := json.Marshal(seen)
 	if err != nil {
 		return err
 	}
-	excluded, err := json.Marshal(children)
+	excluded, err := json.Marshal(ignored)
 	if err != nil {
 		return err
 	}
 	return historyWrite(ctx, func(q Queryer) error {
-		if len(children) > 0 {
+		if len(ignored) > 0 {
 			if _, err := q.Exec(`DELETE FROM history_sessions WHERE source='native' AND root_key=? AND source_key IN (SELECT value FROM json_each(?))`, root, string(excluded)); err != nil {
 				return err
 			}

@@ -314,6 +314,7 @@ func (a *Muse) Parse(path string) (*Session, error) {
 		if err := ForEachLine(path, func(line string) { provenance.line(line, stream) }); err != nil {
 			return nil, err
 		}
+		projection.incomplete = projection.incomplete || provenance.incomplete
 		projection.cwd = provenance.cwd
 		projection.rawPaths = provenance.rawPaths
 	}
@@ -328,6 +329,7 @@ func (a *Muse) Parse(path string) (*Session, error) {
 		project = *projection.cwd
 	}
 	return &Session{
+		Incomplete:             projection.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   "muse",
 		Path:                   path,
@@ -510,6 +512,7 @@ func museFrameChildren(children any, depth int, budget *museFrameBudget, emit fu
 }
 
 type museProjection struct {
+	recordScan
 	provenanceOnly bool
 	cwd            *string
 	title          *string
@@ -536,7 +539,7 @@ func newMuseProjection(provenanceOnly bool) *museProjection {
 }
 
 func (p *museProjection) line(line string, stream *string) {
-	value, ok := jsParse(line)
+	value, ok := p.readRecord(line)
 	if !ok {
 		return
 	}

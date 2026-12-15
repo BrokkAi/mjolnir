@@ -72,6 +72,9 @@ You will be able to observe this working end-to-end in an isolated daemon (`go/b
 
 ## Decision Log
 
+- 2026-12-15. The user selected reader-reported completeness. Readers can return recoverable messages for inspection while flagging malformed source records. Polling keeps the previous transcript and change token until a complete read succeeds. Shared stores supersede stale files. An inaccessible root cannot establish that a conversation disappeared.
+- 2026-12-15. The source migration now finishes the read-only legacy import under the controller guard. The destination receives history inside the main database. The SSH tests cover a locked destination index and restarting interrupted publication.
+
 - Decision: Store durable session history directly inside `mj.sqlite3` (next free schema revision) instead of a second SQLite database, and drop ongoing wire compatibility with standalone `brokk-sessionwiki 0.34.30`.
   Rationale: Eliminates the entire dual-database sync stack (`MjolnirAdapter`, `WikiIndexer` generations/epochs/watch, `sessionwiki_resume.go`, `IndexBeforeDestroy`, `sessionwiki_tags.go`, witness tables, disposable cache rebuilds, duplicate `archive.transcript` JSON blobs, and cross-DB snapshot skew). `mj history` replaces the standalone CLI, and a one-time read-only background importer migrates existing `index.db` archives safely.
   Date/Author: 2026-12-15 / User + Parent (endorsed by Oracle 1 & Oracle 2).
@@ -115,7 +118,7 @@ You will be able to observe this working end-to-end in an isolated daemon (`go/b
 
 ## Outcomes & Retrospective
 
-The implementation uses store revision 205 and relay 122. The retained watch protocol still exposes progress for native polling. Native readers and fixtures live in `mjimport/nativeparser`, shared by import, history and the resume dialog. The old packages have been removed. The parser and format fixtures account for much of the retained code, so the original 90% estimate does not hold for the entire subsystem. Validation and review are in progress.
+The implementation uses store revision 205 and relay 122. The retained watch protocol still exposes progress for native polling. Native readers and fixtures live in `mjimport/nativeparser`, shared by import, history and the resume dialog. The old packages have been removed. The parser and format fixtures account for much of the retained code, so the original 90% estimate does not hold for the entire subsystem. The isolated daemon retained redacted spawn input across restart. Synthetic usage totals for the root, its descendants together with the root, and both projects were 10, 60 and 100 tokens. The build, switch checks, linter, documentation, focused race tests and SSH migration checks passed. Review and final validation are in progress.
 
 
 ## Context and Orientation
@@ -231,9 +234,9 @@ Work:
 Proof: Targeted tests in `store` and `transcript` verify: (a) interleaved pending tool at pos 10 / settled msg at pos 11 / later settle of 10; (b) `TranscriptMutationRemove` + remove-before-upsert; (c) bulk restore to a lower frontier; (d) `/clear` boundary hiding old FTS/actions/reads; (e) live page racing backfill on a multi-turn pre-upgrade session; (f) stopped checkpoint-only session preserved before `.hel.zip` unlink; (g) repeated idempotent destroy and savepoint rollback isolation; (h) `history_native_ownership` preserving released `/clear` and child native IDs; and (i) scaled writer-latency/WAL measurement recorded.
 
 
-### Milestone 3: Unified `go/internal/history/` Engine, Best-Effort Native Poller (Zero Gap), Relay 121 / MCP v3, `mj history` CLI, and `/api/v1/wiki/*` Backend Swap (~1,500 prod LOC)
+### Milestone 3: Unified `go/internal/history/` Engine, Best-Effort Native Poller (Zero Gap), Relay 122 / MCP v3, `mj history` CLI, and `/api/v1/wiki/*` Backend Swap (~1,500 prod LOC)
 
-Goal: Build the complete query, slice, aggregate, action, archive, and native-polling engine in `go/internal/history/`, ship Relay Protocol 121 + `mj-memory` MCP v3 + `/api/v1/history/*` + `mj history` CLI, and swap the daemon's existing `/api/v1/wiki/*` and `/api/v1/sessions/text-search` handlers onto `go/internal/history/` — with native polling ALREADY active (initially invoking the existing `brokksessionwiki` adapters so there is zero release window without native indexing!).
+Goal: Build the complete query, slice, aggregate, action, archive, and native-polling engine in `go/internal/history/`, ship Relay Protocol 122 + `mj-memory` MCP v3 + `/api/v1/history/*` + `mj history` CLI, and swap the daemon's existing `/api/v1/wiki/*` and `/api/v1/sessions/text-search` handlers onto `go/internal/history/` — with native polling ALREADY active (initially invoking the existing `brokksessionwiki` adapters so there is zero release window without native indexing!).
 
 Work:
 
@@ -272,8 +275,8 @@ Work:
      - For growing native sessions, upserts/updates changed rows by `item_key` rather than deleting and re-inserting thousands of unchanged FTS rows on every poll.
 
 2. **Relay Protocol 122, `mj-memory` MCP v3, and harness guidance (`core/`, `worker/`, `workermcp/`):**
-   - Bump `RelayProtocolVersion` to next free protocol version (`RelayHistoryV3Protocol = 121` or next free at landing) in `go/internal/core/relay.go:362-367`.
-   - In `core/history.go`: capture explicit JSON field presence BEFORE applying legacy `limit = 20` default; omit new fields on legacy wire; reject mixing legacy `start`/`before`/`limit`/`tail` with `slice_begin`/`slice_end`/`aggregate`; check protocol-121 requirement before existing dialogue/self checks; distinguish an explicit v3 read with omitted bounds from a legacy v2 read cleanly (e.g., via explicit slice mode flag or wire shape); keep all legacy protocol-1 variants (`SearchSessions`, `GetSessionBrief`, `SearchSession`, legacy `ReadSession`) decoded and translated cleanly in `history.Execute`.
+   - Bump `RelayProtocolVersion` to next free protocol version (`RelayHistoryV3Protocol = 122` or next free at landing) in `go/internal/core/relay.go:362-367`.
+   - In `core/history.go`: capture explicit JSON field presence BEFORE applying legacy `limit = 20` default; omit new fields on legacy wire; reject mixing legacy `start`/`before`/`limit`/`tail` with `slice_begin`/`slice_end`/`aggregate`; check protocol-122 requirement before existing dialogue/self checks; distinguish an explicit v3 read with omitted bounds from a legacy v2 read cleanly (e.g., via explicit slice mode flag or wire shape); keep all legacy protocol-1 variants (`SearchSessions`, `GetSessionBrief`, `SearchSession`, legacy `ReadSession`) decoded and translated cleanly in `history.Execute`.
    - In `workermcp/memory_mcp_history.go`: advertise `search_history`, `read_session` (Python slices + `aggregate`), and `query_actions` (with `readOnlyHint: true`, updated MCP allow-lists where applicable, and updated `core/session_instructions.go:252` `HistoryGuidance`).
 
 3. **Daemon, HTTP API, Client, `mj history` CLI, and zero-churn UI backend swap:**
@@ -404,8 +407,8 @@ Acceptance is defined by concrete falsifiers and observable behavior (following 
    - Live page racing background backfill on an upgraded pre-205 multi-turn session -> both historical prefix and new turn survive intact with zero missing messages.
    - Stopped checkpoint-only session (no `materialized_transcript_items`) destroyed -> pre-destroy checkpoint read seeds `history_sessions` before `.hel.zip` removal; repeated delete is idempotent and never clears retained history; forced savepoint error rolls back history write without failing `DeleteSession` or `ProjectionPage.Flush`.
    - Scaled benchmark on a multi-GB store with a 7,500-message session records writer queue latency, commit p95/p99, peak RSS, and WAL drain time within acceptable bounds.
-3. **Unified queries, Relay 121, MCP v3, CLI, and UI parity (Milestone 3):**
-   - Raw protocol-120 worker envelopes (`start`/`tail`/`before`/`limit`, `get_session_brief`, `search_sessions`, `search_session`) succeed against the new daemon; protocol-121 slices (`(-1, null)`, `(-1, null, role="dialogue")` after 20 trailing tools, right-packed tail overflow with direction-preserving continuations, single-message `offset`, `aggregate=true` with exact selected-message action join and `session_total_usage`, rejection of `role` + `aggregate` and mixed legacy + slice fields) all behave as specified within the 1 MiB response bound.
+3. **Unified queries, Relay 122, MCP v3, CLI, and UI parity (Milestone 3):**
+   - Raw protocol-120 worker envelopes (`start`/`tail`/`before`/`limit`, `get_session_brief`, `search_sessions`, `search_session`) succeed against the new daemon; protocol-122 slices (`(-1, null)`, `(-1, null, role="dialogue")` after 20 trailing tools, right-packed tail overflow with direction-preserving continuations, single-message `offset`, `aggregate=true` with exact selected-message action join and `session_total_usage`, rejection of `role` + `aggregate` and mixed legacy + slice fields) all behave as specified within the 1 MiB response bound.
    - `action_id` remains identical before and after `mj destroy`; warm `.mjtd` drill-down returns redacted, UTF-8-bounded output before destroy and `"detail_available": false` after destroy; stale/deleted action IDs never resolve to a recycled row.
    - TUI Resume (`Live`/`Suspended`/`Import`/`Archived`, title/project/FTS search), TUI Sessions filter (all held sessions including suspended), Web `WikiPanel` (UTF-16 highlights and colon-free `useUiStore` routes), Desktop `Pages.tsx`, `mj resume --history` (full restore, never 20-message truncated), and `archive_after_days` (preserving checkout/child/`ResumeWithParent` protections) all pass.
 4. **Usage rollup & valuation (Milestone 1):** `mj usage --project <dir> --top 5` includes destroyed roots and child-only in-window turns, never double-ranks children, keeps `TopN` separate from overall totals, distinguishes `$0` known vs unknown vs partial provider cost vs mixed currencies, classifies billing via `ProfileQuotaBillingFor`, and rejects mixed single-session pagination flags before connecting.

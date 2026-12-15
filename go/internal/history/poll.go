@@ -159,37 +159,50 @@ func pollNative(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return pollAdapters(ctx, nativeAdapters(&config))
+}
+
+func pollAdapters(ctx context.Context, adapters []nativeparser.Adapter) error {
 	known := map[string]string{}
-	err = store.WithHistoryReadTx(ctx, func(q store.Queryer) error {
-		rows, err := q.Query("SELECT root_key,source_key,change_token FROM history_sessions WHERE source='native' AND archived_at_ms IS NULL")
+	var owned map[string]bool
+	err := store.WithHistoryReadTx(ctx, func(q store.Queryer) error {
+		var err error
+		owned, err = store.NativeHistoryOwners(q)
+		if err != nil {
+			return err
+		}
+		rows, err := q.Query("SELECT root_key,source_key,change_token,session_id FROM history_sessions WHERE source='native' AND archived_at_ms IS NULL")
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var root, key, token string
-			if err := rows.Scan(&root, &key, &token); err != nil {
+			var root, key, token, id string
+			if err := rows.Scan(&root, &key, &token, &id); err != nil {
 				return err
 			}
-			known[root+"\x00"+key] = token
+			if !owned[id] {
+				known[root+"\x00"+key] = token
+			}
 		}
 		return rows.Err()
 	})
 	if err != nil {
 		return err
 	}
-	for _, a := range nativeAdapters(&config) {
+	var failures []error
+	for _, a := range adapters {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := pollAdapter(ctx, a, known); err != nil {
-			return err
+		if err := pollAdapter(ctx, a, known, owned); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", a.Name(), err))
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
-func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]string) error {
+func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]string, owned map[string]bool) error {
 	kind, ok := harnessForTool(a.Name())
 	if !ok {
 		return nil
@@ -198,30 +211,33 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 	if !ok {
 		return nil
 	}
+	_, rootErr := os.Stat(root)
 	root = fmt.Sprintf("%T/%s", a, root)
 	type entry struct {
 		path, token string
 		db          bool
 	}
 	var entries []entry
-	incomplete := false
+	incomplete := rootErr != nil
 	if shared := a.Store(); shared != nil {
-		incomplete = shared.HadError
+		incomplete = incomplete || shared.HadError
 		for _, k := range shared.Keys {
 			entries = append(entries, entry{k.Key, strconv.FormatInt(k.Token, 10), true})
 		}
-	}
-	files := a.Discover()
-	incomplete = incomplete || files.HadError
-	for _, path := range files.Files {
-		info, err := os.Stat(path)
-		if err != nil {
-			incomplete = true
-			continue
+	} else {
+		// A shared store supersedes files left behind by a native migration.
+		files := a.Discover()
+		incomplete = incomplete || files.HadError
+		for _, path := range files.Files {
+			info, err := os.Stat(path)
+			if err != nil {
+				incomplete = true
+				continue
+			}
+			entries = append(entries, entry{path, fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size()), false})
 		}
-		entries = append(entries, entry{path, fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size()), false})
 	}
-	var children []string
+	var ignored []string
 	seen := make([]string, 0, len(entries))
 	for _, e := range entries {
 		if ctx.Err() != nil {
@@ -231,19 +247,24 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 		if known[root+"\x00"+e.path] == e.token {
 			continue
 		}
+		native, ok, definitive := nativeparser.NativeIDDefinitive(a, e.path)
+		if !ok || !definitive || native == "" {
+			continue
+		}
+		id := store.NativeHistoryID(kind.ID(), native)
+		if owned[id] {
+			ignored = append(ignored, e.path)
+			continue
+		}
 		if !e.db && (kind == core.HarnessKindClaude || kind == core.HarnessKindCodex) {
 			eligible, err := mjimport.NativeScanCacheShared().IndexEligible(kind, e.path)
 			if err != nil {
 				continue
 			}
 			if !eligible {
-				children = append(children, e.path)
+				ignored = append(ignored, e.path)
 				continue
 			}
-		}
-		native, ok, definitive := nativeparser.NativeIDDefinitive(a, e.path)
-		if !ok || !definitive || native == "" {
-			continue
 		}
 		parse := nativeparser.ParseSession
 		if e.db {
@@ -254,13 +275,12 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 			continue
 		}
 		if session.Subagent {
-			children = append(children, e.path)
+			ignored = append(ignored, e.path)
 			continue
 		}
-		if len(session.Messages) == 0 {
+		if session.Incomplete || len(session.Messages) == 0 {
 			continue
 		}
-		id := store.NativeHistoryID(kind.ID(), native)
 		source := store.HistorySource{ID: id, Native: native, Harness: kind.ID(), Tool: a.Name(), Project: session.Project, Title: session.Title, Root: root, Path: e.path, Token: e.token, Start: millis(session.Started), End: millis(session.Ended)}
 		for i, m := range session.Messages {
 			row := store.HistoryMessage{Key: strconv.Itoa(i), Position: uint64(i + 1), Text: m.Text, Role: string(m.Role), Created: millis(m.Ts)}
@@ -281,7 +301,7 @@ func pollAdapter(ctx context.Context, a nativeparser.Adapter, known map[string]s
 			return err
 		}
 	}
-	return store.ReconcileNativeSources(ctx, root, seen, children, incomplete)
+	return store.ReconcileNativeSources(ctx, root, seen, ignored, incomplete)
 }
 func millis(t *time.Time) *int64 {
 	if t == nil {

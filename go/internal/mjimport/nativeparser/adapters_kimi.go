@@ -381,7 +381,7 @@ func (a *KimiCode) Parse(path string) (*Session, error) {
 	started, hasStarted := kgTimestamp(jsIndex(state, "createdAt"))
 	ended, hasEnded := kgTimestamp(jsIndex(state, "updatedAt"))
 	for _, line := range lines {
-		record, ok := jsParse(line)
+		record, ok := evidence.readRecord(line)
 		if !ok {
 			continue
 		}
@@ -496,6 +496,7 @@ func (a *KimiCode) Parse(path string) (*Session, error) {
 		title = "[windowed] " + title
 	}
 	return &Session{
+		Incomplete:             evidence.incomplete,
 		ID:                     ShortID(path),
 		Tool:                   a.Name(),
 		Path:                   path,
@@ -516,6 +517,7 @@ type kimiCall struct {
 }
 
 type kimiWireEvidence struct {
+	recordScan
 	calls           []kimiCall
 	completed       map[string]bool
 	sawPrompt       bool
@@ -581,7 +583,7 @@ func (e *kimiWireEvidence) applied() []string {
 func kimiWireEvidenceOf(path string) (kimiWireEvidence, error) {
 	var evidence kimiWireEvidence
 	err := ForEachLine(path, func(line string) {
-		if record, ok := jsParse(line); ok {
+		if record, ok := evidence.readRecord(line); ok {
 			evidence.observe(record)
 		}
 	})

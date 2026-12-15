@@ -4687,6 +4687,7 @@
     "invalid project_directory: %v": "project_directory inválido: %v",
     "invalid since": "since inválido",
     "invalid top": "top inválido",
+    "invalid transcript highlight": "realce de transcrição inválido",
     "invalid type for `%s`: expected a string": "tipo inválido para `%s`: esperava uma string",
     "invalid type for `model_providers.%s`: expected a table": "tipo inválido para `model_providers.%s`: esperava uma tabela",
     "invalid type for `model_providers`: expected a table": "tipo inválido para `model_providers`: esperava uma tabela",
