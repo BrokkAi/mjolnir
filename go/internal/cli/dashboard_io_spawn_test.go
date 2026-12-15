@@ -225,6 +225,68 @@ func TestWikiSyncEpisodeStopsOnWatchLossRefusalOrEpochChange(t *testing.T) {
 	}
 }
 
+// The follower remains subscribed after sync completion so a later backfill
+// publication reaches the same dashboard refresh path.
+func TestWikiSyncEpisodeFollowsBackfillPublication(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	check(t, err)
+	defer listener.Close()
+	api, err := client.NewHttpDaemonClient("http://"+listener.Addr().String(), "wiki-sync-test")
+	check(t, err)
+	served := make(chan error, 1)
+	go func() {
+		for step := range 2 {
+			conn, err := listener.Accept()
+			if err != nil {
+				served <- err
+				return
+			}
+			line, err := readHTTPRequest(bufio.NewReader(conn))
+			if err != nil {
+				conn.Close()
+				served <- err
+				return
+			}
+			want := "POST /api/v1/wiki/sync HTTP/1.1"
+			if step == 1 {
+				want = "GET /api/v1/wiki/sync/watch?epoch=original&after=1 HTTP/1.1"
+			}
+			if line != want {
+				conn.Close()
+				served <- fmt.Errorf("request %q, want %q", line, want)
+				return
+			}
+			target := uint64(1)
+			body, err := json.Marshal(client.WikiSyncStatus{Epoch: "original", Version: uint64(step + 1), Requested: 1, Started: 1, Finished: 1, Successful: 1, Target: &target})
+			if err == nil {
+				err = writeHTTPJSON(conn, "200 OK", string(body))
+			}
+			conn.Close()
+			if err != nil {
+				served <- err
+				return
+			}
+		}
+		served <- nil
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var states []client.WikiSyncStatus
+	err = followWikiSync(ctx, api, func(status client.WikiSyncStatus) {
+		states = append(states, status)
+		if status.Version == 2 {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("follower: %v", err)
+	}
+	if len(states) != 2 || states[1].Version != 2 {
+		t.Fatalf("statuses: %+v", states)
+	}
+	check(t, <-served)
+}
+
 // createWaitServe is a fake daemon that serves one scripted answer per
 // connection: a nil entry reads the request and drops the connection. The
 // returned function waits for the script to finish.

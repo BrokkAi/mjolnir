@@ -1517,7 +1517,6 @@ func (i *indexer) runWarm(ctx context.Context, pass func(context.Context)) {
 }
 
 func (i *indexer) postSyncWork(ctx context.Context) {
-	i.warmChildren(ctx)
 	if ctx.Err() != nil || core.UpgradeIsDraining() {
 		return
 	}
@@ -1526,13 +1525,20 @@ func (i *indexer) postSyncWork(ctx context.Context) {
 		return
 	}
 	connection, err := store.OpenConnectionReadWrite(path)
+	count := 0
 	if err == nil {
-		defer connection.Close()
-		err = backfillNativeIDs(ctx, connection)
+		count, err = backfillNativeIDs(ctx, connection)
+		connection.Close()
+	}
+	if count > 0 {
+		state := i.lock()
+		i.publish(state)
+		i.mu.Unlock()
 	}
 	if err != nil {
 		slog.Debug("SessionWiki native identity backfill failed; the next sync tries again", "error", err)
 	}
+	i.warmChildren(ctx)
 }
 
 func (i *indexer) warmChildren(ctx context.Context) {

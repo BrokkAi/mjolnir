@@ -666,11 +666,35 @@ func TestLostAndDestroyedRowsAreMarkedAndRefuseToResume(t *testing.T) {
 		// Sync completion must refresh the dialog even while its destroy
 		// confirmation temporarily covers it.
 		completed := resumeSyncProgressStatus()
+		completed.Running = nil
 		completed.Finished = 1
 		completed.Successful = 1
 		completed.Outcome = client.WikiSyncOutcomeSucceeded{}
 		if !dashboard.ApplyWikiSync(true, 1, completed, nil) {
 			t.Fatal("the sync completion applies")
+		}
+		// Progress of a new sync does not itself trigger searches, but a
+		// backfill publication during that sync still does.
+		running := resumeSyncProgressStatus()
+		running.Version = completed.Version + 1
+		running.Finished, running.Successful, running.Requested = 1, 1, 2
+		if dashboard.ApplyWikiSync(true, 1, running, nil) {
+			t.Fatal("sync progress refreshed the query")
+		}
+		running.Version++
+		if !dashboard.ApplyWikiSync(true, 1, running, nil) {
+			t.Fatal("backfill during sync did not refresh")
+		}
+		running.Version += 2
+		running.Running.Done++
+		if !dashboard.ApplyWikiSync(true, 1, running, nil) {
+			t.Fatal("coalesced publication did not refresh")
+		}
+		completed.Version = running.Version
+		// A later publication for native-ID backfill uses the same refresh.
+		completed.Version++
+		if !dashboard.ApplyWikiSync(true, 1, completed, nil) {
+			t.Fatal("backfill publication did not request a refresh")
 		}
 		refresh, _, _, _, ok := dashboard.RefreshWikiSearch()
 		if !ok {

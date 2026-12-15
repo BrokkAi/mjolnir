@@ -161,6 +161,8 @@ The column repair is idempotent: it adds `native_id` only when missing. The back
 
 ## Artifacts and Notes
 
+Review round 1: the post-sync native-ID pass now runs before child-cache warming and publishes the existing sync status when it writes IDs. The dashboard keeps that same watch open after sync completion; backfill publications refresh searches, including when status updates coalesce during a later sync. One-row `BEGIN IMMEDIATE` transactions eliminate read-to-write snapshot upgrades; SQLite busy/locked rows are deferred while later rows are attempted. Tests use an isolated index and mock HTTP only; no daemon or instance was started.
+
 Milestone 5 remains incomplete. Repeated warm read-only whole-query timings on the specified measurement index, using an index-derived approximation of the Import set, have median `review` 597.6 ms before / 571.5 ms after and `the` 1.962 s before / 1.887 s after (three warm samples each). Logs: worker report directory `mj2152-before-repeat.log` and `mj2152-after-repeat.log`. The fixture dashboard was opened, but the search and source-access trace were not completed after the isolation failure described above; its daemon PID 3866074 exited and its tmux server was stopped.
 
 Milestone 4: build; full index and SessionWiki suites; TUI Resume/Golden, importer, client/server Wiki/SessionText and CLI Wiki/Resume tests passed. The daemon Wiki fixture needed the newly required Import set and passed on rerun. Linux/macOS/Windows vet, gofmt and lint passed; added route/body, Muse join, membership and retained-copy cases passed. The dashboard derives membership in its background row build and refreshes the active search when the set changes. Evidence: worker report directory (`mj2152-m4-*.log`).
@@ -169,7 +171,7 @@ Milestone 3: full build and `brokksessionwiki` tests, TUI Resume/Golden, `mjimpo
 
 Before Milestone 3, real index read-only Import search baseline (empty ownership fixture, limit 50): `review` cold 5.984 s, warm 566.6 ms; `the` first 4.985 s, warm 1.919 s. These measure the whole query, not just classification. Evidence: `.mj/agents/0d71c753c1561d9b35057073e38d8383/mj2152-baseline.log`.
 
-Milestone 2: `scripts/go-dev build ./...`, full `brokksessionwiki` and `sessionwiki` tests, Linux/macOS/Windows vet, Go 1.27 gofmt, and golangci-lint passed. The focused sync test covers literal IDs, a missing source and retry. The backfill uses a deferred SQLite snapshot per source so a concurrent index write makes its attempted snapshot upgrade fail instead of storing an old decision. An unused helper found by lint was removed and lint passed on rerun.
+Milestone 2: `scripts/go-dev build ./...`, full `brokksessionwiki` and `sessionwiki` tests, Linux/macOS/Windows vet, Go 1.27 gofmt, and golangci-lint passed. The focused sync test covers literal IDs, a missing source and retry. The first version used a deferred SQLite snapshot per source; review replaced it with a one-row immediate transaction, so a concurrent writer cannot invalidate a read before the update and busy rows are deferred to the next pass. An unused helper found by lint was removed and lint passed on rerun.
 
 Milestone 1: `scripts/go-dev build ./...`, the full `brokksessionwiki` and `sessionwiki` suites, Linux/macOS/Windows vet, the Go 1.27 `gofmt -l internal`, and the listed golangci-lint packages passed. The focused schema repair and append/rewrite tests also passed.
 

@@ -7,6 +7,7 @@ package tui
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -192,8 +193,23 @@ func (d *DashboardState) ApplyWikiSync(dialog bool, episode uint64, status clien
 		result = client.DaemonErr[client.WikiSyncStatus](err.Error())
 	} else {
 		result = client.DaemonOk(status)
-		finished = status.Target != nil && status.Finished >= *status.Target &&
-			status.Successful >= *status.Target
+		if status.Target != nil && status.Finished >= *status.Target && status.Successful >= *status.Target {
+			// A publication with unchanged sync fields is a completed
+			// backfill. A version gap can hide one among coalesced updates.
+			idle := status.Running == nil && status.Requested <= status.Finished
+			newlyCovered := sync.Status == nil || sync.Status.Err != nil || sync.Status.Ok.Successful < *status.Target
+			changedWithoutProgress := false
+			if sync.Status != nil && sync.Status.Err == nil {
+				previous := sync.Status.Ok
+				if status.Version > previous.Version {
+					changedWithoutProgress = status.Version-previous.Version > 1 ||
+						previous.Requested == status.Requested && previous.Started == status.Started &&
+							previous.Finished == status.Finished && previous.Successful == status.Successful &&
+							reflect.DeepEqual(previous.Running, status.Running)
+				}
+			}
+			finished = idle || newlyCovered || changedWithoutProgress
+		}
 	}
 	sync.Status = &result
 	return finished

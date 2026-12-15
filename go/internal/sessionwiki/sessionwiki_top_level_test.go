@@ -603,6 +603,7 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count) VALUES (?, 'dsh', ?, '', '', 1, 10, 0)`, missing, missing); err != nil {
 		t.Fatal(err)
 	}
+	beforeWarm := wiki.State()
 	close(release)
 	for range 2 {
 		select {
@@ -610,6 +611,14 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+	}
+	afterWarm, err := wiki.WatchAfter(ctx, beforeWarm.Epoch, beforeWarm.Version, func(time.Duration) {})
+	if err != nil || afterWarm.Version <= beforeWarm.Version {
+		t.Fatalf("backfill did not publish: %+v %v", afterWarm, err)
+	}
+	owner.postSyncWork(ctx)
+	if got := wiki.State().Version; got != afterWarm.Version {
+		t.Fatalf("empty backfill published version %d, want %d", got, afterWarm.Version)
 	}
 	for _, f := range fixtures {
 		var got *string
@@ -622,11 +631,69 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		t.Fatalf("missing source = %v, %v", missingID, err)
 	}
 	topLevelTestWrite(t, missing, `{"id":"now-readable"}`)
-	if err := backfillNativeIDs(ctx, connection); err != nil {
+	if _, err := backfillNativeIDs(ctx, connection); err != nil {
 		t.Fatal(err)
 	}
 	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path = ?`, missing).Scan(&missingID); err != nil || missingID == nil || *missingID != "now-readable" {
 		t.Fatalf("retried source = %v, %v", missingID, err)
+	}
+	// Another writer holds the lock at the first row, then commits during
+	// this pass. The first row is deferred; the second must still be filled.
+	var candidates []nativeBackfillRow
+	for _, name := range []string{"busy-one.json", "busy-two.json"} {
+		path := filepath.Join(root, name)
+		topLevelTestWrite(t, path, `{"id":"`+name+`"}`)
+		if _, err := connection.Exec(`INSERT INTO files(path,tool,session_id,mtime,size) VALUES (?, 'dsh', ?, 1, 1)`, path, path); err != nil {
+			t.Fatal(err)
+		}
+		var rowid int64
+		if err := connection.QueryRow(`SELECT rowid FROM files WHERE path = ?`, path).Scan(&rowid); err != nil {
+			t.Fatal(err)
+		}
+		candidates = append(candidates, nativeBackfillRow{rowid: rowid, path: path, tool: "dsh"})
+	}
+	indexPath, ok := brokksessionwiki.ExistingDBPath()
+	if !ok {
+		t.Fatal("isolated index missing")
+	}
+	other, err := store.OpenConnectionReadWrite(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	blocker, err := other.BeginWith(store.TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	if _, err := blocker.Exec(`UPDATE files SET title='concurrent' WHERE path=?`, candidates[0].path); err != nil {
+		t.Fatal(err)
+	}
+	visits := 0
+	count, err := backfillNativeRows(ctx, connection, candidates, func(c *store.Connection, row nativeBackfillRow) (bool, error) {
+		visits++
+		if visits == 2 {
+			if err := blocker.Commit(); err != nil {
+				return false, err
+			}
+		}
+		return backfillNativeID(c, row)
+	})
+	if err != nil || count != 1 {
+		t.Fatalf("busy pass: count=%d err=%v", count, err)
+	}
+	var first, second *string
+	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path=?`, candidates[0].path).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path=?`, candidates[1].path).Scan(&second); err != nil {
+		t.Fatal(err)
+	}
+	if first != nil || second == nil {
+		t.Fatalf("busy row %v, later row %v", first, second)
+	}
+	if count, err := backfillNativeIDs(ctx, connection); err != nil || count != 1 {
+		t.Fatalf("deferred retry: count=%d err=%v", count, err)
 	}
 	tabChildMemo.Lock()
 	retained, found := tabChildMemo.entries[tabChildKey{retainedPath, retainedPath}]

@@ -18,56 +18,69 @@ type nativeBackfillRow struct {
 }
 
 // backfillNativeIDs processes one snapshot and write transaction per row.
-func backfillNativeIDs(ctx context.Context, conn *store.Connection) error {
+func backfillNativeIDs(ctx context.Context, conn *store.Connection) (int, error) {
 	started := time.Now()
 	rows, err := conn.Query(`SELECT rowid, path, tool FROM files WHERE archived_at IS NULL AND native_id IS NULL`)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var candidates []nativeBackfillRow
 	for rows.Next() {
 		var row nativeBackfillRow
 		if err := rows.Scan(&row.rowid, &row.path, &row.tool); err != nil {
 			rows.Close()
-			return err
+			return 0, err
 		}
 		candidates = append(candidates, row)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return err
+		return 0, err
 	}
-	updated := 0
-	for _, row := range candidates {
-		if ctx.Err() != nil || core.UpgradeIsDraining() {
-			return nil
-		}
-		worked, err := backfillNativeID(conn, row)
-		if err != nil {
-			return err
-		}
-		if worked {
-			updated++
-		}
+	updated, err := backfillNativeRows(ctx, conn, candidates, backfillNativeID)
+	if err != nil {
+		return updated, err
+	}
+	if ctx.Err() != nil || core.UpgradeIsDraining() {
+		return updated, nil
 	}
 	level := slog.LevelDebug
 	if updated > 0 {
 		level = slog.LevelInfo
 	}
 	slog.Log(context.Background(), level, "SessionWiki native identity backfill finished", "count", updated, "duration_ms", time.Since(started).Milliseconds())
-	return nil
+	return updated, nil
 }
 
-// A deferred snapshot prevents an identity computed from an old row from
-// being written after a sync replaces it: SQLite refuses the snapshot upgrade
-// if a writer committed in between. It holds no writer lock while reading.
+func backfillNativeRows(ctx context.Context, conn *store.Connection, candidates []nativeBackfillRow, fill func(*store.Connection, nativeBackfillRow) (bool, error)) (int, error) {
+	updated := 0
+	for _, row := range candidates {
+		if ctx.Err() != nil || core.UpgradeIsDraining() {
+			return updated, nil
+		}
+		worked, err := fill(conn, row)
+		if store.IsBusyError(err) {
+			continue // A later sync retries this row.
+		}
+		if err != nil {
+			return updated, err
+		}
+		if worked {
+			updated++
+		}
+	}
+	return updated, nil
+}
+
+// Taking the writer lock before inspecting a candidate prevents a sync from
+// invalidating the read before the update. Each transaction covers one row.
 func backfillNativeID(conn *store.Connection, row nativeBackfillRow) (bool, error) {
 	harness, ok := harnessForTool(row.tool)
 	if !ok {
 		return false, nil
 	}
-	tx, err := conn.BeginWith(store.TransactionDeferred)
+	tx, err := conn.BeginWith(store.TransactionImmediate)
 	if err != nil {
 		return false, err
 	}
