@@ -29,8 +29,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-const mbxX8664SHA256 = "b523a9324d50fd434e355fc7a5af5f7155d62854dd6a5a74173d52655f168d45"
-const mbxAarch64SHA256 = "900844b980f9e3daf778d38a19046281cc35e07108a9c821befef6130846df1f"
+const mbxX8664SHA256 = "e6aae938e4774173ae49cb37d3f45e5002d2294317b8219ed72698feb20deb9b"
+const mbxAarch64SHA256 = "cf5754e9c8fb33559490cca4d05426568002e1416ac6a3233646bc7fe89fde64"
 
 const profileScript = `set -eu
 login_shell=
@@ -789,8 +789,9 @@ func setExecutable(path string) error {
 }
 
 func runSetup(host CacheHost, program string, executor core.CommandExecutor) error {
-	// Pre-existing mbx 1.30.0 defect: setup.rs:275–278 calls util.rs:125–141
-	// to rename the cargo launcher before setting its executable bit. Daemon
+	// Pre-existing mbx defect (in 1.30.0 and still in 2.1.0): setup.rs:275–278
+	// calls util.rs write_atomic to rename the cargo launcher before setting
+	// its executable bit. Daemon
 	// handoff and disconnect add ways to interrupt this existing window.
 	// Interruption can leave it non-executable until Install runs again. The
 	// structural fix belongs in mbx: set the temporary file's mode before

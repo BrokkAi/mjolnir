@@ -1,9 +1,10 @@
 {
-  "version": "2.2.7",
+  "version": "2.5.1",
   "platforms": {
-    "linux-x86_64": {"target":"linux-x64","sha256":"d65935464f93f07913633f977cb99723af64eeff6ae7a822722ce89bedabdd45"},
-    "linux-aarch64": {"target":"linux-arm64","sha256":"7e74ceb64fe5704ff2fdef3dee45866efcb580d71f182a6cae29606cad1f8b52"},
-    "macos-x86_64": {"target":"darwin-x64","sha256":"a2f1bd02c36e180d43999a70126212511ef67686345d600724dd93ea74de7601"},
-    "macos-aarch64": {"target":"darwin-arm64","sha256":"8d4f90c5b23faa724ba1c877d8358072bbb6565c33b8d8b5dca7c7644c4de0bf"}
+    "linux-x86_64": {"target":"linux-x64","sha256":"1619d2272a1431b2fe3404a630d916b358979af24de908b1edf01048f849e308"},
+    "linux-aarch64": {"target":"linux-arm64","sha256":"c9d41425539eb25d55270ef97ab8ea24275f533d34d2eb08ce7101fb41207b14"},
+    "macos-x86_64": {"target":"darwin-x64","sha256":"923c53f35fdad4338743ebe688d6d32e6e1483d41d6f92c7d2d35916446fc86d"},
+    "macos-aarch64": {"target":"darwin-arm64","sha256":"fec6baef922b37ce0e6f9b8bc01fa15a745091ac4ca780d2edde19173070ea47"},
+    "windows-x86_64": {"target":"windows-x64","sha256":"ebc2a0355029c800ebff92fa7233c214540d55e5b3ddfa9197411fc107d63e39"}
   }
 }

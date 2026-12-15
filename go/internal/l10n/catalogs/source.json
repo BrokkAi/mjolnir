@@ -17038,6 +17038,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The drafts were discarded, but the list could not be refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "The existing composer draft is kept; copy the unsent text from this notice.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -17101,6 +17106,11 @@
     "The lifecycle operation could not finish. Retry the action; if the runtime is unavailable, Resume the session to repair it first.": {
       "in": [
         "internal/server/server_actions.go"
+      ]
+    },
+    "The list could not be refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "The login user on %s holds %d of its %d kernel keyring quota, and `kernel.keys.maxkeys` is %d.": {
@@ -17455,6 +17465,21 @@
     "The workspace no longer exists.": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "The workspace was created, but the list could not be refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The workspace was deleted, but the list could not be refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The workspace was renamed, but the list could not be refreshed.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Theme": {

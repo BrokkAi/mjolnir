@@ -1931,6 +1931,7 @@ export interface SettingsEditResponse {
   draft: JsonValue;
   page: SettingsPage;
   notice?: string;
+  warning?: string;
   error?: string;
 }
 

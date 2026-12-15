@@ -185,6 +185,43 @@ func TestCancellingAnInstallStopsNpmAndLeavesACacheTheNextInstallCompletesWindow
 	install.Release()
 }
 
+func TestWindowsOpenCodeArtifactAndLaunchAreDirect(t *testing.T) {
+	artifact, err := runtimeArtifact("opencode", "windows-x86_64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if artifact.Target != "windows-x64" || artifact.Filename != "cli-windows-x64-"+core.OpencodeVersion+".tgz" ||
+		!strings.HasSuffix(artifact.URL, "/@opencode/cli-windows-x64/-/cli-windows-x64-"+core.OpencodeVersion+".tgz") {
+		t.Fatalf("Windows OpenCode artifact: %+v", artifact)
+	}
+	install := t.TempDir()
+	provider := windowsManagedProvider(install, core.HarnessKindOpenCode)
+	if provider != filepath.Join(install, "opencode.exe") {
+		t.Fatalf("OpenCode provider = %q", provider)
+	}
+	if err := os.WriteFile(provider, []byte("verified OpenCode fixture"), 0777); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateEntrypoint(install, core.Pin(core.HarnessKindOpenCode), core.HarnessKindOpenCode); err != nil {
+		t.Fatal(err)
+	}
+	managed, err := buildManagedHarness(install, core.HarnessKindOpenCode, core.ExecutionPolicyConfiguredApprovals,
+		map[string]string{"Path": install}, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer managed.Release()
+	if managed.Command != provider || managed.Entrypoint != provider || managed.CLIEntrypoint != provider {
+		t.Fatalf("OpenCode launch: command=%q entrypoint=%q cli=%q", managed.Command, managed.Entrypoint, managed.CLIEntrypoint)
+	}
+	if len(managed.Args) == 0 || managed.Args[0] != "acp" {
+		t.Fatalf("OpenCode args = %q", managed.Args)
+	}
+	if managed.Environment["OPENCODE_DISABLE_AUTOUPDATE"] != "1" {
+		t.Fatalf("OpenCode environment = %v", managed.Environment)
+	}
+}
+
 func TestWindowsMuseBridgeUsesVerifiedNativeProvider(t *testing.T) {
 	artifact, err := runtimeArtifact("muse", "windows-x86_64")
 	if err != nil || artifact.Filename != "muse-x86-windows.exe" || !strings.HasSuffix(artifact.URL, "file=muse-x86-windows.exe") {

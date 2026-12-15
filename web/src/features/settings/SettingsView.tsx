@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   ChevronRight,
@@ -488,6 +489,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadNonce, setLoadNonce] = useState(0);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -686,6 +688,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
     setAsking(askingWhat);
     setError(null);
     setNotice(null);
+    setWarning(null);
     pollSuppressedRef.current = false;
     setPollGeneration(value => value + 1);
     let outcome: EditOutcome = 'failed';
@@ -714,6 +717,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
           setFieldErrors(next);
         }
         if (!result.error && result.notice) setNotice(result.notice);
+        if (!result.error && result.warning) setWarning(result.warning);
         // A machine is only useful through what it can run, so a new one is
         // asked at once, as the terminal asks it.
         if (!result.error && edit.kind === 'add' && editPageKey === JSON.stringify(['machines']) && pageAction(result.page, MACHINE_TEST_ACTION)) {
@@ -778,6 +782,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setWarning(null);
     pollSuppressedRef.current = false;
     setPollGeneration(value => value + 1);
     let failureText: string | null = null;
@@ -818,6 +823,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setWarning(null);
     fieldErrorsRef.current = {};
     setFieldErrors({});
     pollSuppressedRef.current = true;
@@ -855,6 +861,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setWarning(null);
     void enqueue(async valid => {
       try {
         if (Object.keys(fieldErrorsRef.current).length) {
@@ -1001,6 +1008,12 @@ export default function SettingsView({ path }: SettingsViewProps) {
       {profileStatusError && (
         <p role="alert" className="rounded-lg bg-danger/10 p-2.5 text-xs text-danger">
           {tf('Could not read profile sign-in status: %s', profileStatusError)}
+        </p>
+      )}
+      {warning && (
+        <p role="status" className="flex items-start gap-1.5 rounded-lg bg-warn/10 p-2.5 text-sm text-warn">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <span className="min-w-0 whitespace-pre-line break-words">{warning}</span>
         </p>
       )}
 

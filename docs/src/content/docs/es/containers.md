@@ -1,14 +1,15 @@
 ---
 title: Destinos de contenedor
 description: Configurar un destino de contenedor desechable para Mjolnir e iniciar tu primera sesión aislada.
-sourceHash: "712c3a0d6979"
+sourceHash: "665e81e745a0"
 ---
 
 ## Qué ofrecen los destinos de contenedor
 
 Cada sesión en un destino de contenedor se ejecuta en su propio contenedor
-desechable y etiquetado con uno de estos entornos de ejecución: Podman en Linux
-o WSL2, Docker con un daemon Linux accesible (incluida una VM en macOS) o el
+desechable y etiquetado con uno de estos entornos de ejecución: Podman en Linux,
+WSL2 o Windows nativo con una máquina Podman, Docker con un daemon Linux accesible
+(incluida una VM en macOS o Docker Desktop en Windows nativo) o el
 entorno de ejecución `container` de Apple en macOS 26 o posterior con Apple
 silicon. Estos entornos de ejecución pueden funcionar en el host controlador o
 en un host compatible por SSH. El aislamiento en contenedor siempre selecciona
@@ -89,8 +90,12 @@ Instala cada entorno de ejecución que quieras usar como destino:
 
 - **Podman sin root 4.0 o posterior** en Linux o WSL2. Consulta
   [Podman para Mjolnir](/es/podman/) para los pasos de instalación y verificación.
-- **Docker con un daemon Linux accesible**, incluido Colima en macOS. Consulta
-  [Docker para Mjolnir](/es/docker/) para su contrato de OverlayFS y de ciclo de vida.
+- **Una máquina Podman** en Windows nativo, por ejemplo desde Podman Desktop. Consulta
+  [Windows nativo](/es/podman/#windows-nativo).
+- **Docker con un daemon Linux accesible**, incluidos Colima en macOS y
+  Docker Desktop en Windows nativo. Consulta [Docker para Mjolnir](/es/docker/)
+  para su contrato de OverlayFS y de ciclo de vida, y
+  [Windows nativo](/es/docker/#windows-nativo).
 - **La CLI `container` de Apple** en macOS 26 o posterior con Apple silicon.
 
 Las versiones del controlador para Linux requieren glibc 2.28 o posterior. Los

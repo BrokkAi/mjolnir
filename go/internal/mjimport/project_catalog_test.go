@@ -343,12 +343,12 @@ func TestDiscoverySeedsTenSessionsOnceAndRefreshesOnlyMjolnirChanges(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	mentionsMissing := false
+	// The missing-claude profile has no local home, so it seeds nothing
+	// instead of failing every refresh until someone creates the folder.
 	for _, message := range errs {
-		mentionsMissing = mentionsMissing || strings.Contains(message, "missing")
-	}
-	if !mentionsMissing {
-		t.Fatalf("errors = %q", errs)
+		if strings.Contains(message, "missing") {
+			t.Fatalf("absent profile home must seed empty, errors = %q", errs)
+		}
 	}
 	view, err := store.ReadProjectCatalog()
 	if err != nil {

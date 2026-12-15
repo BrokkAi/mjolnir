@@ -82,6 +82,12 @@ func RecentProjectDirectories(
 	executor core.CommandExecutor,
 ) (NativeProjectSeed, error) {
 	if !importIsDir(home) {
+		// Seeding is best-effort: a profile used only by workers, or
+		// added but never signed in, may have no local home at all.
+		// That seeds nothing; a file in its place still fails below.
+		if _, err := os.Lstat(home); importIsNotFound(err) {
+			return NativeProjectSeed{Directories: []string{}, Errors: [][2]string{}}, nil
+		}
 		return NativeProjectSeed{}, fmt.Errorf("profile home is missing: %s", home)
 	}
 	var files []fileScanCandidate

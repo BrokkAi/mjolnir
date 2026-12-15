@@ -1,7 +1,7 @@
 ---
 title: Instalar o Mjolnir
 description: Instalar o controlador do Mjolnir 2 e os workers incluídos no Linux, no macOS, no WSL2 ou no Windows nativo.
-sourceHash: "37dd05573664"
+sourceHash: "e0ded980c920"
 ---
 
 O controlador do Mjolnir é executado no Linux e no macOS. No Windows, use uma distribuição Linux no WSL2; um build nativo para Windows também é publicado como prévia (consulte [Windows nativo](#windows-nativo-prévia)).
@@ -83,8 +83,11 @@ definida. `MJOLNIR_INSTALL_DIR` e `MJOLNIR_VERSION` funcionam como no
 
 O pacote da prévia traz apenas workers de sessão Linux, portanto as sessões são
 executadas em destinos de contêiner ou SSH. As sessões bare locais não estão
-disponíveis. Os contêineres pelo mecanismo Linux do Docker Desktop ainda não
-foram verificados de ponta a ponta.
+disponíveis. O destino `podman` integrado funciona com uma máquina Podman, por
+exemplo a partir do Podman Desktop; consulte
+[Windows nativo](/pt-br/podman/#windows-nativo). O destino `docker` integrado
+funciona com o mecanismo Linux do Docker Desktop; consulte
+[Windows nativo](/pt-br/docker/#windows-nativo).
 
 ## Homebrew
 
@@ -109,6 +112,8 @@ Um `mj` de uma versão em Rust (v3.1.0 ou anterior) chega ao build em Go por ess
 Quando o `mj` encontra o daemon executando um build diferente, ele só substitui o daemon se o próprio build for mais recente: uma versão posterior ou, dentro de uma mesma versão, um build de um commit posterior ou, para o mesmo commit, aquele cujo executável foi instalado por último. Um `mj` mais antigo, como uma cópia desatualizada que aparece antes no `PATH`, usa o daemon mais recente e avisa isso. Quando o `mj` não consegue determinar qual build é mais recente, ele também mantém o daemon em execução e avisa isso; nesse caso, `mj daemon restart` o substitui.
 
 A verificação contata o endpoint do próprio canal — GitHub Releases, o registro do npm ou o tap do Homebrew no GitHub — e é totalmente ignorada para comandos não interativos, builds de desenvolvimento ou quando `MJOLNIR_NO_UPDATE_CHECK` está definida. Defina essa variável para desativar por completo as verificações automáticas de atualização.
+
+O `mj update` executa o mesmo upgrade sem perguntar, para um script ou outro programa: ele instala a versão mais recente para o seu método de instalação e termina, sem reiniciar nada. O próximo comando `mj` que se conectar substitui o daemon em execução. Em uma execução com `npx`, ele imprime o comando a executar, e em um build de desenvolvimento não altera nada. O `mj update --json` imprime um único objeto JSON em vez de uma frase: `outcome` (`up_to_date`, `updated`, `manual` ou `development_build`), `current` e, quando há uma versão mais recente, `latest` e, para `manual`, o `command`. O [aplicativo para desktop](/pt-br/desktop/) o executa a cada hora, de modo que um `mj` usado apenas pelo aplicativo continue atualizado. Como você o pede pelo nome, o `mj update` é executado mesmo quando `MJOLNIR_NO_UPDATE_CHECK` está definida.
 
 ## npm ou npx
 
@@ -179,9 +184,11 @@ O Mjolnir executa um agente de código e pode instalar a própria cópia dele, e
 uma versão fixada, quando você entra. Escolha **Configurar um agente gerenciado**
 na tela de boas-vindas ou em Configurações → Perfis de agente; o Mjolnir cria o
 perfil e abre o login. Se você já tem um agente instalado e conectado,
-**Detectar perfis** o encontra. O DSH não precisa de login no Mjolnir: ele usa a
-chave de API salva no DSH, ou `DEEPSEEK_API_KEY` exportada antes de iniciar o
-`mj`, e a descoberta o oferece. Depois, vá para um diretório de projeto e execute `mj`:
+**Detectar perfis** o encontra. O DSH e o MiniMax Code não têm login no Mjolnir,
+então cada um precisa da própria chave de API: `DEEPSEEK_API_KEY` ou
+`MINIMAX_API_KEY`. Exporte-a antes de iniciar o `mj` ou deixe-a sem definir, e a
+configuração gerenciada pede a chave e a salva em `secrets.toml`, ao lado de
+`config.toml`. Depois, vá para um diretório de projeto e execute `mj`:
 
 ```sh
 cd path/to/your/repository

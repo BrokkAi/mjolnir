@@ -19,11 +19,12 @@ const usageScopeKey = "mjolnir.dev/usage-scope"
 
 // wholeTurnVersions are the OpenCode versions whose prompt responses were
 // checked live to report the whole turn (every model step of the prompt):
-// the pinned version, and the older one that containers built from an older
-// image still run. Another version, for example one found on PATH, may
+// the pinned version, and the older ones that containers built from an older
+// image still run (2.5.1 against a stand-in provider reporting known
+// per-step counts). Another version, for example one found on PATH, may
 // report only the last step, so its report keeps the adapter's undeclared
 // scope.
-var wholeTurnVersions = [3]string{"2.2.1", "2.2.6", "2.2.7"}
+var wholeTurnVersions = [4]string{"2.2.1", "2.2.6", "2.2.7", "2.5.1"}
 
 // ReportsWholeTurns reports whether this OpenCode, as it named itself in
 // `initialize`, reports whole turns. A nil agentVersion is no version.
@@ -34,7 +35,7 @@ func ReportsWholeTurns(agentVersion *string) bool {
 // OpencodeUsageNormalize folds OpenCode's counts into the full input and
 // output mj totals use.
 //
-// OpenCode 2.2.1, 2.2.6, and 2.2.7 sum their model steps into one per-prompt
+// OpenCode 2.2.1, 2.2.6, 2.2.7, and 2.5.1 sum their model steps into one per-prompt
 // figure but do not declare a scope, and it counts differently from the rest
 // of mj: `input` excludes cache reads and writes, and `output` excludes
 // reasoning. Fold both back in so input and output are the full counts, then

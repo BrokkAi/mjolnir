@@ -6,6 +6,7 @@ import type { DecisionCard, SessionAttention, SessionRow, SnapshotMetadata } fro
 import { sessionActivityLabel } from '@/features/dashboard/SessionCard';
 import { t, tf } from '@/l10n';
 import { countsDecisionCard } from '@/stores/selectors';
+import { compareSessionCreation } from './sessionOrder';
 
 const RANK: Record<SessionAttention, number> = {
   needs_input: 0,
@@ -77,8 +78,7 @@ export function buildTree(rows: Record<string, SessionRow>, decisionCounts?: Rea
       roots.push(row);
     }
   }
-  const byCreation = (a: SessionRow, b: SessionRow) => a.created_at.localeCompare(b.created_at);
-  for (const list of children.values()) list.sort(byCreation);
+  for (const list of children.values()) list.sort(compareSessionCreation);
   const childrenOf = (id: string) => children.get(id) ?? [];
   const treeAttention = (row: SessionRow): SessionAttention => {
     let best = effectiveAttention(row, decisionCounts);
