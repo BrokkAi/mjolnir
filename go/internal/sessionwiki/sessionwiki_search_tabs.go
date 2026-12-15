@@ -80,6 +80,7 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	importCopies := map[string][]string{}
 	importable := map[string]struct{}{}
 	archivedCopies := map[string]string{}
+	archivedTitled := map[string]bool{}
 	for rows.Next() {
 		var sessionID, tool, path, kind, title, project string
 		var archived bool
@@ -91,13 +92,29 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 			nativeIDs[sessionID] = core.ASCIILowercase(nativeID)
 		}
 		row := brokksessionwiki.SessionRow{SessionID: sessionID, Tool: tool, Path: path, Project: project, Title: title, Kind: kind, Archived: archived}
-		if tab == client.WikiSearchTabArchived && tabAdmitsSession(client.WikiSearchTabImport, sessionID, tool, path, project, kind, archived, live, active, ownership) && !tabChild(visibility, &row, mtime, size) {
+		childChecked, child := false, false
+		isChild := func() bool {
+			if !childChecked {
+				child = tabChild(visibility, &row, mtime, size)
+				childChecked = true
+			}
+			return child
+		}
+		if (tab == client.WikiSearchTabArchived || tab == client.WikiSearchTabImport) && tabAdmitsSession(client.WikiSearchTabImport, sessionID, tool, path, project, kind, archived, live, active, ownership) && !isChild() {
 			if key, ok := tabNativeKey(tool, path); ok {
 				importable[key] = struct{}{}
 			}
 		}
+		// On Import, retained copies become candidates only if a live copy
+		// of the same conversation passes the actual Import rule.
+		if tab == client.WikiSearchTabImport && archived && tabAdmitsSession(client.WikiSearchTabArchived, sessionID, tool, path, project, kind, archived, live, active, ownership) && !isChild() {
+			if key, ok := tabNativeKey(tool, path); ok {
+				archivedCopies[sessionID] = key
+				archivedTitled[sessionID] = strings.Contains(strToLowercase(title), needle) || strings.Contains(strToLowercase(project), needle)
+			}
+		}
 		if tabAdmitsSession(tab, sessionID, tool, path, project, kind, archived, live, active, ownership) {
-			if tabChild(visibility, &row, mtime, size) {
+			if isChild() {
 				excluded[sessionID] = struct{}{}
 				continue
 			}
@@ -123,9 +140,18 @@ func newTabSearchFilter(conn store.Queryer, tab client.WikiSearchTab, query stri
 	}
 	for id, key := range archivedCopies {
 		if _, ok := importable[key]; ok {
-			delete(included, id)
-			delete(titled, id)
-			excluded[id] = struct{}{}
+			if tab == client.WikiSearchTabImport {
+				delete(excluded, id)
+				included[id] = struct{}{}
+				if archivedTitled[id] {
+					titled[id] = struct{}{}
+				}
+				importCopies[key] = append(importCopies[key], id)
+			} else {
+				delete(included, id)
+				delete(titled, id)
+				excluded[id] = struct{}{}
+			}
 		}
 	}
 	titledIDs, err := jsonIDs(titled)

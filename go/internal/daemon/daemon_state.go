@@ -415,12 +415,23 @@ func (r *RuntimeState) Wiki() *sessionwiki.WikiIndexer {
 func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab) (client.WikiSearchPage, error) {
 	records := r.sessionRecords()
 	var live, active map[string]struct{}
+	var adopted map[store.NativeConversationKey]struct{}
 	if tab != "" {
 		live, active = wikiSessionIDs(records)
+		if tab == client.WikiSearchTabImport || tab == client.WikiSearchTabArchived {
+			projected := withOwner(r, func(owner *runtimeStateOwner) core.SnapshotMap[string, core.SessionRecord] {
+				return owner.projectedRecords()
+			})
+			var err error
+			adopted, err = adoptedNativeSessions(ctx, projected)
+			if err != nil {
+				return client.WikiSearchPage{}, err
+			}
+		}
 	}
 	status := r.wiki.Status()
 	rows, err := blocking(ctx, func() ([]client.WikiRow, error) {
-		return sessionwiki.QueryRows(query, limit, records.ContainsKey, live, active, false, userOnly, recent, tab)
+		return sessionwiki.QueryRows(query, limit, records.ContainsKey, live, active, false, userOnly, recent, tab, adopted)
 	})
 	if err != nil {
 		return client.WikiSearchPage{}, err

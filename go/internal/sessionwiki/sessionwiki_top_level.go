@@ -79,17 +79,6 @@ type childPointer struct {
 // from that one decision, so the maps cannot disagree about who owns a
 // conversation.
 func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConversations) topLevelSnapshot {
-	adoptedNative := map[store.NativeConversationKey]struct{}{}
-	for _, conversations := range logged {
-		for key := range conversations {
-			adoptedNative[key] = struct{}{}
-		}
-	}
-	for _, record := range state.Sessions.All() {
-		if record.NativeSessionID != nil {
-			adoptedNative[store.NativeConversationKey{Harness: record.HarnessKind, NativeSessionID: *record.NativeSessionID}] = struct{}{}
-		}
-	}
 	childSessionIDs := map[string]struct{}{}
 	for id := range state.Subagents.Keys() {
 		childSessionIDs[id] = struct{}{}
@@ -183,7 +172,6 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		activeSessionIDs:   activeSessionIDs,
 		childPointers:      childPointers,
 		nativeToSession:    nativeToSession,
-		adoptedNative:      adoptedNative,
 		localCheckoutRoots: core.LocalCheckoutRoots(state, state.Sessions),
 	}
 }

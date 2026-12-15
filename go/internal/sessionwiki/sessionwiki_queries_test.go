@@ -1057,7 +1057,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	index("archived-message", "codex", "/native/archived-message.jsonl", "main", "archive", "restic archive", "2026-03-01T00:00:00Z", true)
 	index("archived-title", "codex", "/native/archived-title.jsonl", "main", "restic archive title", "unrelated", "2026-04-01T00:00:00Z", true)
 	index("import-message", "codex", "/native/0a000000-0000-4000-8000-000000000003.jsonl", "main", "import", "restic import", "2026-05-01T00:00:00Z", false)
-	index("archived-import-copy", "codex", "/retained/0a000000-0000-4000-8000-000000000003.jsonl", "main", "restic copied", "restic", "2028-05-01T00:00:00Z", true)
+	index("archived-import-copy", "codex", "/retained/0a000000-0000-4000-8000-000000000003.jsonl", "main", "copied", "archiveduniqueterm", "2028-05-01T00:00:00Z", true)
 	index("archived-other-harness", "claude-code", "/retained/claude/0a000000-0000-4000-8000-000000000003.jsonl", "main", "different harness", "", "2028-05-01T00:00:00Z", true)
 	index("archived-owned-copy", "codex", "/retained/"+ownedNative+".jsonl", "main", "owned archive", "", "2028-05-01T00:00:00Z", true)
 	index("import-title", "codex", "/native/0a000000-0000-4000-8000-000000000004.jsonl", "main", "restic import title", "unrelated", "2026-06-01T00:00:00Z", false)
@@ -1083,17 +1083,11 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		"suspended-message": {}, "suspended-title": {}, "active-held": {}, "child-held": {}, "archived-active": {},
 	}
 	active := map[string]struct{}{"active-held": {}, "archived-active": {}}
-	state := core.NewStateState()
-	ownedID, sharedID := ownedNative, sharedNative
-	owned := store.TestSession("suspended-message", "project")
-	owned.NativeSessionID = &ownedID
-	state.Sessions.Insert(owned.ID, owned)
-	claude := store.TestSession("held-claude", "project")
-	claude.HarnessKind = core.HarnessKindClaude
-	claude.NativeSessionID = &sharedID
-	state.Sessions.Insert(claude.ID, claude)
-	snapshot := topLevelSnapshotFromState(&state, nil)
-	ownership := &snapshot
+	ownership := &topLevelSnapshot{}
+	ownership.adoptedNative = map[store.NativeConversationKey]struct{}{
+		{Harness: core.HarnessKindCodex, NativeSessionID: ownedNative}:   {},
+		{Harness: core.HarnessKindClaude, NativeSessionID: sharedNative}: {},
+	}
 	ownership.childSessionIDs = map[string]struct{}{"child-held": {}}
 	ownership.childNativeIDs = map[string]struct{}{childNative: {}}
 	ownership.localCheckoutRoots = []string{"/managed/checkout"}
@@ -1128,6 +1122,13 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		})
 	}
 	for _, recent := range []bool{false, true} {
+		importRows, err := queryRowsTabbedFrom(connection, "archiveduniqueterm", 1, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(importRows) != 1 || importRows[0].ID != "archived-import-copy" {
+			t.Fatalf("recent=%v archived-only Import search = %+v", recent, importRows)
+		}
 		copies, err := queryRowsTabbedFrom(connection, "copied", 1, live, active, false, recent, client.WikiSearchTabArchived, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
 		if err != nil {
 			t.Fatal(err)
@@ -1193,6 +1194,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	// still finds it.
 	index("copy-old", "codex", "/native/a/0a000000-0000-4000-8000-000000000009.jsonl", "main", "copy", "duplicated copy with an earlier turn", "2027-02-01T00:00:00Z", false)
 	index("copy-new", "codex", "/native/b/0a000000-0000-4000-8000-000000000009.jsonl", "main", "copy", "duplicated copy", "2027-02-01T00:00:00Z", false)
+	index("copy-archived", "codex", "/native/c/0a000000-0000-4000-8000-000000000009.jsonl", "main", "copy", "duplicated copy", "2028-02-01T00:00:00Z", true)
 	if _, err := connection.Exec("UPDATE files SET mtime = CASE session_id WHEN 'copy-old' THEN 100 ELSE 200 END WHERE session_id IN ('copy-old', 'copy-new')"); err != nil {
 		t.Fatal(err)
 	}
@@ -1201,7 +1203,7 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(copies) != 1 || (copies[0].ID != "copy-old" && copies[0].ID != "copy-new") {
+		if len(copies) != 1 || (copies[0].ID != "copy-old" && copies[0].ID != "copy-new" && copies[0].ID != "copy-archived") {
 			t.Fatalf("recent=%v copies = %+v, want the session once", recent, copies)
 		}
 		older, err := queryRowsTabbedFrom(connection, "earlier", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
@@ -1210,6 +1212,16 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		}
 		if len(older) != 1 || older[0].ID != "copy-old" {
 			t.Fatalf("recent=%v older-copy match = %+v, want copy-old", recent, older)
+		}
+	}
+	index("copy-other", "codex", "/native/0a000000-0000-4000-8000-000000000012.jsonl", "main", "copy", "duplicated copy", "2026-01-01T00:00:00Z", false)
+	for _, recent := range []bool{false, true} {
+		copies, err := queryRowsTabbedFrom(connection, "duplicated", 2, live, active, false, recent, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(copies) != 2 || (copies[0].ID != "copy-other" && copies[1].ID != "copy-other") {
+			t.Fatalf("recent=%v duplicate copies left the page unfilled: %+v", recent, copies)
 		}
 	}
 

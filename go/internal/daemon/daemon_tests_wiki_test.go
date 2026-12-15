@@ -202,6 +202,45 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	if len(hitIDs) != 2 || !reflect.DeepEqual(map[string]bool{hitIDs[0]: true, hitIDs[1]: true}, map[string]bool{id: true, stoppedID: true}) {
 		t.Fatalf("held matches = %v, want both sessions", hitIDs)
 	}
+	projectedNative := "0a000000-0000-4000-8000-000000000010"
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		record := owner.controllerField.State.Sessions.GetMut(id)
+		record.HarnessKind = core.HarnessKindCodex
+		record.NativeSessionID = &projectedNative
+		return struct{}{}
+	})
+	persisted, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record := persisted.Sessions.GetShared(id); record == nil || record.NativeSessionID != nil {
+		t.Fatalf("native identity should exist only in the projection: %+v", record)
+	}
+	index, err = brokksessionwiki.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ id, native, ended string }{
+		{"projected-adopted", projectedNative, "2028-01-01"},
+		{"still-importable", "0a000000-0000-4000-8000-000000000011", "2027-01-01"},
+	} {
+		if _, err := index.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count, ended)
+			VALUES (?, 'codex', ?, '/native', 'projectionunique', 0, 0, 0, ?)`, "/native/"+row.native+".jsonl", row.id, row.ended); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := index.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, recent := range []bool{false, true} {
+		result, err := state.WikiSearch(ctx, "projectionunique", 1, false, recent, client.WikiSearchTabImport)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Rows) != 1 || result.Rows[0].ID != "still-importable" {
+			t.Fatalf("recent=%v projected adopted search = %+v", recent, result.Rows)
+		}
+	}
 }
 
 // A wiki restore with no explicit allocation resolves its size in the

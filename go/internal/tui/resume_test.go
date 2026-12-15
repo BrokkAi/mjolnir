@@ -2957,8 +2957,11 @@ func TestImportHistoryJoinsOpenCodeNativeRow(t *testing.T) {
 	hit := resumeWikiRow("indexed-opencode", false)
 	hit.Tool = "opencode"
 	hit.NativeID = &id
-	rows := mergedResumeRows(&cfg, &state, HistoryLoadLoaded{Value: &history}, []ImportProfileOption{profile}, []client.WikiRow{hit}, ResumeTabImport, true, false)
-	if len(rows) != 1 || rows[0].wikiMatch == nil || *rows[0].wikiMatch != hit.ID {
-		t.Fatalf("OpenCode join: %+v", rows)
+	for _, archived := range []bool{false, true} {
+		hit.Archived = archived
+		rows := mergedResumeRows(&cfg, &state, HistoryLoadLoaded{Value: &history}, []ImportProfileOption{profile}, []client.WikiRow{hit}, ResumeTabImport, true, false)
+		if len(rows) != 1 || rows[0].wikiMatch == nil || *rows[0].wikiMatch != hit.ID {
+			t.Fatalf("OpenCode join archived=%v: %+v", archived, rows)
+		}
 	}
 }
