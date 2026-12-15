@@ -393,7 +393,8 @@ func refreshQuotaTelemetry(state *RuntimeState, reports *async.Mutex[map[string]
 	held := withOwner(state, func(owner *runtimeStateOwner) owned {
 		current := owner.controller()
 		pinned := map[string]accounts.PinnedSession{}
-		for id, record := range current.State.Sessions.All() {
+		for record := range owner.activeRecords() {
+			id := record.ID
 			// Active top-level and orchestrator sessions keep
 			// burning their current profile even after their role's
 			// configured provider changed.

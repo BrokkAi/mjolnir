@@ -3,6 +3,8 @@
 package daemon
 
 import (
+	"iter"
+
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -23,9 +25,9 @@ func IsInterruptedClose(session *core.SessionRecord) bool {
 		session.Target != nil
 }
 
-func InterruptedSuspendSessionIDs(controllerArg *controller.Controller) []string {
+func interruptedSuspendSessionIDs(sessions iter.Seq[*core.SessionRecord]) []string {
 	ids := []string{}
-	for _, session := range controllerArg.State.Sessions.All() {
+	for session := range sessions {
 		if IsInterruptedClose(session) {
 			ids = append(ids, session.ID)
 		}
@@ -37,9 +39,9 @@ func InterruptedSuspendSessionIDs(controllerArg *controller.Controller) []string
 // their target, with the destruction failure recorded by
 // `record_lifecycle_failure`. The person asked for them to be destroyed, so
 // startup finishes the removal (the next `mj destroy` does the same).
-func InterruptedDestroySessionIDs(controllerArg *controller.Controller) []string {
+func interruptedDestroySessionIDs(sessions iter.Seq[*core.SessionRecord]) []string {
 	ids := []string{}
-	for _, session := range controllerArg.State.Sessions.All() {
+	for session := range sessions {
 		if session.State == core.SessionStateError &&
 			session.Target != nil &&
 			session.FailureKind() == core.SessionFailureDestruction {
@@ -52,7 +54,7 @@ func InterruptedDestroySessionIDs(controllerArg *controller.Controller) []string
 // Every session whose in-flight lifecycle state has no owner, with the cause
 // to record against it. `owned` names the sessions a durable move intent or
 // another startup recovery has already claimed.
-func UnownedInterruptedLifecycles(controllerArg *controller.Controller, owned map[string]struct{}) []struct {
+func unownedInterruptedLifecycles(sessions iter.Seq[*core.SessionRecord], owned map[string]struct{}) []struct {
 	V0 string
 	V1 string
 } {
@@ -60,7 +62,7 @@ func UnownedInterruptedLifecycles(controllerArg *controller.Controller, owned ma
 		V0 string
 		V1 string
 	}{}
-	for _, session := range controllerArg.State.Sessions.All() {
+	for session := range sessions {
 		if _, claimed := owned[session.ID]; claimed || IsInterruptedClose(session) {
 			continue
 		}

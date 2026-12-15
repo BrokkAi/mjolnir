@@ -726,23 +726,18 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 		}
 	}
 	capacity, err := blocking(ctx, func() (core.HostContainerCapacity, error) {
-		var state core.StateState
-		var retired store.RetiredContainerAllocations
-		committed, err := store.WriterCommittedState()
+		if r.committed == nil {
+			return core.HostContainerCapacity{}, errors.New("committed state is unavailable")
+		}
+		captured, err := r.indexedState()
 		if err != nil {
 			return core.HostContainerCapacity{}, err
 		}
-		if committed != nil {
-			state, retired = committed.State, committed.RetiredContainerAllocations
-		} else {
-			if state, err = store.LoadState(); err != nil {
-				return core.HostContainerCapacity{}, err
-			}
-			if retired, err = store.LoadRetiredContainerAllocations(); err != nil {
-				return core.HostContainerCapacity{}, err
-			}
+		if captured.committed == nil {
+			return core.HostContainerCapacity{}, errors.New("committed state is unavailable")
 		}
-		return capacityWithReservationsAfter(&input, slices.Collect(state.Sessions.Values()), r.containerCapacityReservations(), replaced, retired), nil
+		sessions := slices.Collect(captured.records(captured.indexes.active))
+		return capacityWithReservationsAfter(&input, sessions, r.containerCapacityReservations(), replaced, captured.committed.RetiredContainerAllocations), nil
 	})
 	if err != nil {
 		return containerAdmission{}, nil, err

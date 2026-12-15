@@ -284,6 +284,11 @@ func environmentOptionalString(connection Queryer, query string, args ...any) (*
 	return value, err
 }
 
+func environmentParent(connection Queryer, sessionID string) (*string, error) {
+	return environmentOptionalString(connection,
+		"SELECT parent_session_id FROM subagent_sessions WHERE child_session_id=?1", sessionID)
+}
+
 func SessionEnvironment(sessionID string) (*EnvironmentRecord, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
@@ -623,8 +628,7 @@ func captureSessionEnvironment(transaction *Transaction, session *core.SessionRe
 		}
 	} else {
 		if parent == nil {
-			if parent, err = environmentOptionalString(transaction,
-				"SELECT parent_session_id FROM subagent_sessions WHERE child_session_id=?1", session.ID); err != nil {
+			if parent, err = environmentParent(transaction, session.ID); err != nil {
 				return err
 			}
 		}
@@ -737,8 +741,7 @@ func captureSessionEnvironment(transaction *Transaction, session *core.SessionRe
 }
 
 func rebindBorrower(transaction *Transaction, sessionID, boundID string) (string, error) {
-	parent, err := environmentOptionalString(transaction,
-		"SELECT parent_session_id FROM subagent_sessions WHERE child_session_id=?1", sessionID)
+	parent, err := environmentParent(transaction, sessionID)
 	if err != nil {
 		return "", err
 	}
@@ -815,44 +818,9 @@ func BeginEnvironmentRetirement(environmentID string) (EnvironmentRecord, []Envi
 		if err != nil {
 			return retirement{}, err
 		}
-		parents, err := environmentParents(transaction)
-		if err != nil {
+		if err := orderRetirementWorkers(transaction, environment.OwnerSessionID, workers); err != nil {
 			return retirement{}, err
 		}
-		depths := map[string]int{}
-		for _, worker := range workers {
-			current := worker.SessionID
-			seen := map[string]struct{}{}
-			depth := 0
-			for current != environment.OwnerSessionID {
-				if _, repeated := seen[current]; repeated {
-					return retirement{}, fmt.Errorf("cyclic sub-agent ancestry during environment retirement: %s", worker.SessionID)
-				}
-				seen[current] = struct{}{}
-				depth++
-				parent, ok := parents[current]
-				if !ok {
-					// Historical rows outlive relations. Attach an orphan
-					// directly under this root, keeping known descendants
-					// below it.
-					break
-				}
-				current = parent
-			}
-			depths[worker.SessionID] = depth
-		}
-		// Reviewers can nest under workers; Suspend/ForceDestroy acquire
-		// parent then child. Taking a lower-ID descendant first could
-		// deadlock against its parent's close.
-		slices.SortStableFunc(workers, func(a, b EnvironmentWorker) int {
-			if order := cmp.Compare(depths[a.SessionID], depths[b.SessionID]); order != 0 {
-				return order
-			}
-			if order := strings.Compare(a.SessionID, b.SessionID); order != 0 {
-				return order
-			}
-			return strings.Compare(a.leaseID, b.leaseID)
-		})
 		if err := transaction.Commit(); err != nil {
 			return retirement{}, err
 		}
@@ -860,6 +828,54 @@ func BeginEnvironmentRetirement(environmentID string) (EnvironmentRecord, []Envi
 		return retirement{environment: *environment, workers: workers}, nil
 	})
 	return result.environment, result.workers, err
+}
+
+func orderRetirementWorkers(connection Queryer, ownerID string, workers []EnvironmentWorker) error {
+	depths := map[string]int{ownerID: 0}
+	for _, worker := range workers {
+		current := worker.SessionID
+		var path []string
+		depth := 0
+		for {
+			if known, ok := depths[current]; ok {
+				if known < 0 {
+					return fmt.Errorf("cyclic sub-agent ancestry during environment retirement: %s", worker.SessionID)
+				}
+				depth = known
+				break
+			}
+			depths[current] = -1
+			path = append(path, current)
+			parent, err := environmentParent(connection, current)
+			if err != nil {
+				return err
+			}
+			if parent == nil {
+				// Historical rows outlive relations. Attach an orphan
+				// directly under this root, keeping known descendants
+				// below it.
+				break
+			}
+			current = *parent
+		}
+		for i := len(path) - 1; i >= 0; i-- {
+			depth++
+			depths[path[i]] = depth
+		}
+	}
+	// Reviewers can nest under workers; Suspend/ForceDestroy acquire
+	// parent then child. Taking a lower-ID descendant first could
+	// deadlock against its parent's close.
+	slices.SortStableFunc(workers, func(a, b EnvironmentWorker) int {
+		if order := cmp.Compare(depths[a.SessionID], depths[b.SessionID]); order != 0 {
+			return order
+		}
+		if order := strings.Compare(a.SessionID, b.SessionID); order != 0 {
+			return order
+		}
+		return strings.Compare(a.leaseID, b.leaseID)
+	})
+	return nil
 }
 
 func FinishEnvironmentRetirement(environmentID string) error {

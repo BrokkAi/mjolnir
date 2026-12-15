@@ -58,7 +58,7 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 	return withOwner(r, func(owner *runtimeStateOwner) []removedHostObservation {
 		ctrl := owner.controller()
 		var observed []removedHostObservation
-		for session := range ctrl.State.Sessions.Values() {
+		for session := range owner.activeRecords() {
 			if session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected {
 				continue
 			}

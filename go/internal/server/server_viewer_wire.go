@@ -167,6 +167,18 @@ func (s browserFeedScope) includes(id string) bool {
 	_, direct := s.direct[id]
 	return (direct || s.holderCounts[id] > 0) && s.snapshot.Sessions.getShared(id) != nil
 }
+
+func (s browserFeedScope) ids() []string {
+	ids := make(map[string]struct{}, len(s.direct)+len(s.holderCounts))
+	for id := range s.direct {
+		ids[id] = struct{}{}
+	}
+	for id := range s.holderCounts {
+		ids[id] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(ids))
+}
+
 func isDirectlyIncludedInBrowserFeed(s *ViewerSession, decisions, launchFailures map[string]int) bool {
 	decision := decisions[s.ID] > 0 || launchFailures[s.ID] > 0
 	exceptional := s.Operation != nil || s.Transitioning || s.MoveRecovery != nil || len(s.PendingElicitations) > 0 || s.NotificationCard != nil || decision || (s.Verdict.NeedsPerson && (s.Attention == core.SessionAttentionNeedsInput || s.Attention == core.SessionAttentionImportant || s.Attention == core.SessionAttentionFailed || s.Attention == core.SessionAttentionUnreachable))
@@ -255,12 +267,23 @@ func browserFeedScopeOf(snapshot *ViewerSnapshot) browserFeedScope {
 			scope.launchFailureCounts[*failure.SessionID]++
 		}
 	}
-	for session := range snapshot.Sessions.Iter() {
-		if !isDirectlyIncludedInBrowserFeed(session, scope.openDecisionCounts, scope.launchFailureCounts) {
-			continue
+	sessions := snapshot.Sessions
+	sessions.IndexBrowserFeed()
+	for id := range sessions.feedRows.Keys() {
+		scope.direct[id] = struct{}{}
+	}
+	for id := range scope.openDecisionCounts {
+		if sessions.getShared(id) != nil {
+			scope.direct[id] = struct{}{}
 		}
-		scope.direct[session.ID] = struct{}{}
-		scope.addHolders(session.ID, browserFeedHolders(snapshot, session))
+	}
+	for id := range scope.launchFailureCounts {
+		if sessions.getShared(id) != nil {
+			scope.direct[id] = struct{}{}
+		}
+	}
+	for id := range scope.direct {
+		scope.addHolders(id, browserFeedHolders(snapshot, sessions.getShared(id)))
 	}
 	return scope
 }
@@ -424,8 +447,9 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 	}
 	rows := make([]any, 0, len(scope.direct)+len(scope.holderCounts))
 	interned := map[string]any{}
-	for session := range snapshot.Sessions.Iter() {
-		if !scope.includes(session.ID) {
+	for _, id := range scope.ids() {
+		session := snapshot.Sessions.getShared(id)
+		if session == nil {
 			continue
 		}
 		wire, err := WireRowOf(session, language)
@@ -568,8 +592,9 @@ func wireDetailRow(session *ViewerSession, language l10n.Localizer) (jsonvalue.O
 
 func internedKeysFromSnapshot(snapshot *ViewerSnapshot, scope browserFeedScope) (map[string]struct{}, error) {
 	keys := map[string]struct{}{}
-	for session := range snapshot.Sessions.Iter() {
-		if !scope.includes(session.ID) {
+	for _, id := range scope.ids() {
+		session := snapshot.Sessions.getShared(id)
+		if session == nil {
 			continue
 		}
 		values := []any{session.AvailableCommands, session.Capabilities, session.ConfigOptions, session.CompatibleResumeTargets, session.IncompatibleResumeTargets}
