@@ -27,6 +27,26 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+type testRevisionAdapter struct {
+	brokksessionwiki.AdapterDefaults
+	tool   string
+	files  []string
+	shared []brokksessionwiki.StoreKey
+}
+
+func (a *testRevisionAdapter) Name() string         { return a.tool }
+func (a *testRevisionAdapter) Root() (string, bool) { return "", false }
+func (a *testRevisionAdapter) Discover() brokksessionwiki.Discovered {
+	return brokksessionwiki.Discovered{Files: a.files}
+}
+func (a *testRevisionAdapter) Parse(string) (*brokksessionwiki.Session, error) { return nil, nil }
+func (a *testRevisionAdapter) Store() *brokksessionwiki.Store {
+	if a.shared == nil {
+		return nil
+	}
+	return &brokksessionwiki.Store{Keys: a.shared}
+}
+
 func topLevelTestWrite(t testing.TB, path string, text string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -519,6 +539,24 @@ func TestTabChildMemoUsesIndexChangeToken(t *testing.T) {
 	}
 }
 
+func TestTopLevelPruneUsesStoredNativeID(t *testing.T) {
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	TagsTestingIndexRow(t, connection, "header-child", "codex")
+	if _, err := connection.Exec(`UPDATE files SET path='/tmp/11111111-1111-4111-8111-111111111111.jsonl', native_id='22222222-2222-4222-8222-222222222222' WHERE session_id='header-child'`); err != nil {
+		t.Fatal(err)
+	}
+	ownership := topLevelSnapshot{childNativeIDs: map[store.NativeConversationKey]struct{}{{Harness: core.HarnessKindCodex, NativeSessionID: "22222222-2222-4222-8222-222222222222"}: {}}}
+	count, err := topLevelPrune(connection, nil, &ownership)
+	if err != nil || count != 1 {
+		t.Fatalf("prune stored native identity: count=%d err=%v", count, err)
+	}
+	var exists int
+	if err := connection.QueryRow(`SELECT COUNT(*) FROM files WHERE session_id='header-child'`).Scan(&exists); err != nil || exists != 0 {
+		t.Fatalf("pruned child remains: %d %v", exists, err)
+	}
+}
+
 func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	const child = "MJ_TEST_WIKI_WARM_SYNC"
 	if os.Getenv(child) == "" {
@@ -591,11 +629,29 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		{"codex", filepath.Join(root, "rollout-019a0000-0000-7000-8000-000000000001.jsonl"), `{"type":"session_meta","payload":{"id":"CODEX-Real"}}` + "\n", "CODEX-Real"},
 		{"opencode", filepath.Join(root, "opencode.db") + "\x1fses_db", "", "ses_db"},
 	}
+	byTool := map[string]*testRevisionAdapter{}
+	for _, tool := range []string{"dsh", "muse", "opencode", "codex"} {
+		byTool[tool] = &testRevisionAdapter{tool: tool}
+	}
+	shared := &testRevisionAdapter{tool: "opencode", shared: []brokksessionwiki.StoreKey{}}
+	adapters := []brokksessionwiki.Adapter{byTool["dsh"], byTool["muse"], byTool["opencode"], byTool["codex"], shared}
 	for _, f := range fixtures {
 		if f.body != "" {
 			topLevelTestWrite(t, f.path, f.body)
 		}
-		if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count) VALUES (?, ?, ?, '', '', 1, 10, 0)`, f.path, f.tool, f.path); err != nil {
+		var mtime, size int64
+		if f.body != "" {
+			var err error
+			mtime, size, err = brokksessionwiki.FileChangeToken(f.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			byTool[f.tool].files = append(byTool[f.tool].files, f.path)
+		} else {
+			mtime = 42
+			shared.shared = append(shared.shared, brokksessionwiki.StoreKey{Key: f.path, Token: mtime})
+		}
+		if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count) VALUES (?, ?, ?, '', '', ?, ?, 0)`, f.path, f.tool, f.path, mtime, size); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -603,6 +659,10 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	if _, err := connection.Exec(`INSERT INTO files(path, tool, session_id, project, title, mtime, size, msg_count) VALUES (?, 'dsh', ?, '', '', 1, 10, 0)`, missing, missing); err != nil {
 		t.Fatal(err)
 	}
+	byTool["dsh"].files = append(byTool["dsh"].files, missing)
+	owner.mu.Lock()
+	owner.nativeTokenAdapters = adapters
+	owner.mu.Unlock()
 	beforeWarm := wiki.State()
 	close(release)
 	for range 2 {
@@ -631,7 +691,14 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 		t.Fatalf("missing source = %v, %v", missingID, err)
 	}
 	topLevelTestWrite(t, missing, `{"id":"now-readable"}`)
-	if _, err := backfillNativeIDs(ctx, connection); err != nil {
+	missingMtime, missingSize, err := brokksessionwiki.FileChangeToken(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(`UPDATE files SET mtime=?, size=? WHERE path=?`, missingMtime, missingSize, missing); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backfillNativeIDs(ctx, connection, adapters); err != nil {
 		t.Fatal(err)
 	}
 	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path = ?`, missing).Scan(&missingID); err != nil || missingID == nil || *missingID != "now-readable" {
@@ -677,7 +744,7 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 				return false, err
 			}
 		}
-		return backfillNativeID(ctx, c, row)
+		return commitNativeID(ctx, c, row, "busy-id")
 	})
 	if err != nil || count != 1 {
 		t.Fatalf("busy pass: count=%d err=%v", count, err)
@@ -692,50 +759,65 @@ func TestIndexerSyncWarmsTabChildMemo(t *testing.T) {
 	if first != nil || second == nil {
 		t.Fatalf("busy row %v, later row %v", first, second)
 	}
-	if count, err := backfillNativeIDs(ctx, connection); err != nil || count != 1 {
-		t.Fatalf("deferred retry: count=%d err=%v", count, err)
+	if worked, err := commitNativeID(ctx, connection, candidates[0], "busy-id"); err != nil || !worked {
+		t.Fatalf("deferred retry: worked=%v err=%v", worked, err)
 	}
-	// The competing writer can commit while a source is being read. If it
-	// rewrites the row, the old identity must not be installed afterwards.
-	var changed []nativeBackfillRow
-	for _, name := range []string{"rewritten.json", "unchanged.json"} {
-		path := filepath.Join(root, name)
-		topLevelTestWrite(t, path, `{"id":"old-`+name+`"}`)
-		if _, err := connection.Exec(`INSERT INTO files(path,tool,session_id,mtime,size) VALUES (?, 'dsh', ?, 1, 1)`, path, path); err != nil {
-			t.Fatal(err)
-		}
-		var rowid int64
-		if err := connection.QueryRow(`SELECT rowid FROM files WHERE path=?`, path).Scan(&rowid); err != nil {
-			t.Fatal(err)
-		}
-		changed = append(changed, nativeBackfillRow{rowid: rowid, sessionID: path, path: path, tool: "dsh", mtime: 1, size: 1})
-	}
-	count, err = backfillNativeRows(ctx, connection, changed, func(ctx context.Context, c *store.Connection, row nativeBackfillRow) (bool, error) {
-		return backfillNativeIDWith(ctx, c, row, func(kind core.HarnessKind, path string) (string, bool, bool) {
-			id, ok, definitive := mjimport.NativeSessionIDFromPathDefinitive(kind, path)
-			if path == changed[0].path {
-				if _, err := other.Exec(`UPDATE files SET mtime=2, size=3 WHERE path=?`, path); err != nil {
-					t.Fatalf("concurrent commit during source read: %v", err)
-				}
-				topLevelTestWrite(t, path, `{"id":"new-id"}`)
-			}
-			return id, ok, definitive
-		})
-	})
-	if err != nil || count != 1 {
-		t.Fatalf("rewrite pass: count=%d err=%v", count, err)
-	}
-	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path=?`, changed[0].path).Scan(&first); err != nil {
+	// A changed source must not acquire a new identity against an old token.
+	stale := filepath.Join(root, "stale.json")
+	topLevelTestWrite(t, stale, `{"id":"old"}`)
+	mt, sz, err := brokksessionwiki.FileChangeToken(stale)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if first != nil {
-		t.Fatalf("rewritten row retained stale identity %q", *first)
+	if _, err := connection.Exec(`INSERT INTO files(path,tool,session_id,mtime,size) VALUES (?, 'dsh', ?, ?, ?)`, stale, stale, mt, sz); err != nil {
+		t.Fatal(err)
 	}
-	if count, err := backfillNativeIDs(ctx, connection); err != nil || count != 1 {
-		t.Fatalf("rewrite retry: count=%d err=%v", count, err)
+	byTool["dsh"].files = append(byTool["dsh"].files, stale)
+	count, err = backfillNativeIDsWith(ctx, connection, adapters, func(kind core.HarnessKind, path string) (string, bool, bool) {
+		id, ok, definitive := mjimport.NativeSessionIDFromPathDefinitive(kind, path)
+		if path == stale {
+			topLevelTestWrite(t, path, `{"id":"replacement-longer"}`)
+		}
+		return id, ok, definitive
+	})
+	if err != nil || count != 0 {
+		t.Fatalf("source replaced during read: count=%d err=%v", count, err)
 	}
-	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path=?`, changed[0].path).Scan(&first); err != nil || first == nil || *first != "new-id" {
-		t.Fatalf("rewritten identity = %v, %v", first, err)
+	var staleID *string
+	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path=?`, stale).Scan(&staleID); err != nil || staleID != nil {
+		t.Fatalf("stale identity %v: %v", staleID, err)
+	}
+	if count, err = backfillNativeIDs(ctx, connection, adapters); err != nil || count != 0 {
+		t.Fatalf("changed before pass: count=%d err=%v", count, err)
+	}
+
+	// Muse's real shared-store token is millisecond mtime, not file size.
+	museRoot := filepath.Join(root, "muse-shared")
+	musePath := filepath.Join(museRoot, "2026", "01", "01", "muse-stream", "session.jsonl")
+	topLevelTestWrite(t, musePath, `{"schema_version":1,"stream":{"kind":"session","id":"muse-stream"},"payload_type":"runtime.session.metadata","payload_schema_version":1,"payload":{"record":{}}}`+"\n")
+	museAdapter := brokksessionwiki.MuseInSessionsRoot(museRoot).KeepConfiguredPaths()
+	museStore := museAdapter.Store()
+	if len(museStore.Keys) != 1 {
+		t.Fatalf("Muse store: %+v", museStore)
+	}
+	museToken := museStore.Keys[0].Token
+	if _, err := connection.Exec(`INSERT INTO files(path,tool,session_id,mtime,size) VALUES (?, 'muse', ?, ?, 0)`, musePath, musePath, museToken); err != nil {
+		t.Fatal(err)
+	}
+	count, err = backfillNativeIDsWith(ctx, connection, []brokksessionwiki.Adapter{museAdapter}, func(kind core.HarnessKind, path string) (string, bool, bool) {
+		id, ok, definitive := mjimport.NativeSessionIDFromPathDefinitive(kind, path)
+		changed := time.UnixMilli(museToken + 5000)
+		if err := os.Chtimes(path, changed, changed); err != nil {
+			t.Fatal(err)
+		}
+		return id, ok, definitive
+	})
+	if err != nil || count != 0 {
+		t.Fatalf("changed Muse token: count=%d err=%v", count, err)
+	}
+	var museID *string
+	if err := connection.QueryRow(`SELECT native_id FROM files WHERE path=?`, musePath).Scan(&museID); err != nil || museID != nil {
+		t.Fatalf("changed Muse identity %v: %v", museID, err)
 	}
 	tabChildMemo.Lock()
 	retained, found := tabChildMemo.entries[tabChildKey{retainedPath, retainedPath}]

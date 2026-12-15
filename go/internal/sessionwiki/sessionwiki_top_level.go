@@ -563,17 +563,20 @@ func topLevelPrune(conn *store.Connection, excluded map[string]struct{}, ownersh
 		return 0, err
 	}
 	defer transaction.Rollback()
-	type indexedRow struct{ id, path, kind, tool string }
+	type indexedRow struct {
+		id, path, kind, tool string
+		nativeID             *string
+	}
 	rows, err := transaction.Query(
-		`SELECT session_id, path, kind, tool FROM files
-             UNION SELECT session_id, path, kind, tool FROM archive`)
+		`SELECT session_id, path, kind, tool, native_id FROM files
+             UNION SELECT a.session_id, a.path, a.kind, a.tool, f.native_id FROM archive a LEFT JOIN files f ON f.session_id = a.session_id`)
 	if err != nil {
 		return 0, err
 	}
 	var indexed []indexedRow
 	for rows.Next() {
 		var row indexedRow
-		if err := rows.Scan(&row.id, &row.path, &row.kind, &row.tool); err != nil {
+		if err := rows.Scan(&row.id, &row.path, &row.kind, &row.tool, &row.nativeID); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -585,7 +588,7 @@ func topLevelPrune(conn *store.Connection, excluded map[string]struct{}, ownersh
 	idSet := map[string]struct{}{}
 	for _, row := range indexed {
 		_, excludedPath := excluded[row.path]
-		if excludedPath || ownership.ownsIndexedChild(row.id, row.path, row.tool, row.kind, nil) {
+		if excludedPath || ownership.ownsIndexedChild(row.id, row.path, row.tool, row.kind, row.nativeID) {
 			idSet[row.id] = struct{}{}
 		}
 	}

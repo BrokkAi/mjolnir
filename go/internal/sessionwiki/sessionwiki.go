@@ -1220,10 +1220,11 @@ type indexer struct {
 	state   syncState
 	updates *async.WatchCell[WikiSyncState]
 	// notify is tokio's Notify: one stored permit wakes run.
-	notify          chan struct{}
-	warmNotify      chan struct{}
-	nativeScanCache *mjimport.NativeScanCache
-	completed       *async.WatchCell[uint64]
+	notify              chan struct{}
+	warmNotify          chan struct{}
+	nativeScanCache     *mjimport.NativeScanCache
+	nativeTokenAdapters []brokksessionwiki.Adapter
+	completed           *async.WatchCell[uint64]
 }
 
 // syncCountKey is a phase and adapter index, the key of syncState.counts.
@@ -1527,7 +1528,10 @@ func (i *indexer) postSyncWork(ctx context.Context) {
 	connection, err := store.OpenConnectionReadWrite(path)
 	count := 0
 	if err == nil {
-		count, err = backfillNativeIDs(ctx, connection)
+		i.mu.Lock()
+		adapters := slices.Clone(i.nativeTokenAdapters)
+		i.mu.Unlock()
+		count, err = backfillNativeIDs(ctx, connection, adapters)
 		connection.Close()
 	}
 	if count > 0 {
@@ -1757,6 +1761,9 @@ func syncBlocking(since *int64, cache *mjimport.NativeScanCache, owner *indexer)
 			recordFullPass(marker, generation)
 		}
 	}
+	owner.mu.Lock()
+	owner.nativeTokenAdapters = slices.Clone(adapters)
+	owner.mu.Unlock()
 	return nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -18,11 +19,19 @@ type nativeBackfillRow struct {
 }
 
 // backfillNativeIDs processes one snapshot and write transaction per row.
-func backfillNativeIDs(ctx context.Context, conn *store.Connection) (int, error) {
+func backfillNativeIDs(ctx context.Context, conn *store.Connection, adapters []brokksessionwiki.Adapter) (int, error) {
+	return backfillNativeIDsWith(ctx, conn, adapters, mjimport.NativeSessionIDFromPathDefinitive)
+}
+
+func backfillNativeIDsWith(ctx context.Context, conn *store.Connection, adapters []brokksessionwiki.Adapter, resolve func(core.HarnessKind, string) (string, bool, bool)) (int, error) {
 	started := time.Now()
 	rows, err := conn.Query(`SELECT rowid, session_id, path, tool, mtime, size, indexed_at FROM files WHERE archived_at IS NULL AND native_id IS NULL`)
 	if err != nil {
 		return 0, err
+	}
+	tools := map[string]struct{}{}
+	for _, adapter := range adapters {
+		tools[adapter.Name()] = struct{}{}
 	}
 	var candidates []nativeBackfillRow
 	for rows.Next() {
@@ -31,26 +40,78 @@ func backfillNativeIDs(ctx context.Context, conn *store.Connection) (int, error)
 			rows.Close()
 			return 0, err
 		}
-		candidates = append(candidates, row)
+		if _, known := tools[row.tool]; known {
+			if _, ok := harnessForTool(row.tool); ok {
+				candidates = append(candidates, row)
+			}
+		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return 0, err
 	}
-	updated, err := backfillNativeRows(ctx, conn, candidates, backfillNativeID)
+	if len(candidates) == 0 {
+		logNativeBackfill(started, 0)
+		return 0, nil
+	}
+	before, err := brokksessionwiki.SourceRevisions(ctx, conn, adapters)
+	if err != nil {
+		return 0, err
+	}
+	resolved := map[int64]string{}
+	for _, row := range candidates {
+		if ctx.Err() != nil || core.UpgradeIsDraining() {
+			return 0, nil
+		}
+		revision := brokksessionwiki.SourceRevision{Tool: row.tool, Path: row.path, Mtime: row.mtime, Size: row.size}
+		if _, ok := before[revision]; !ok {
+			continue
+		}
+		kind, ok := harnessForTool(row.tool)
+		if !ok {
+			continue
+		}
+		id, ok, definitive := resolve(kind, row.path)
+		if ok && definitive && id != "" {
+			resolved[row.rowid] = id
+		}
+	}
+	if len(resolved) == 0 {
+		logNativeBackfill(started, 0)
+		return 0, nil
+	}
+	after, err := brokksessionwiki.SourceRevisions(ctx, conn, adapters)
+	if err != nil {
+		return 0, err
+	}
+	updated, err := backfillNativeRows(ctx, conn, candidates, func(ctx context.Context, conn *store.Connection, row nativeBackfillRow) (bool, error) {
+		id, ok := resolved[row.rowid]
+		if !ok {
+			return false, nil
+		}
+		revision := brokksessionwiki.SourceRevision{Tool: row.tool, Path: row.path, Mtime: row.mtime, Size: row.size}
+		if _, ok := after[revision]; !ok {
+			return false, nil
+		}
+		return commitNativeID(ctx, conn, row, id)
+	})
 	if err != nil {
 		return updated, err
 	}
 	if ctx.Err() != nil || core.UpgradeIsDraining() {
 		return updated, nil
 	}
+	logNativeBackfill(started, updated)
+	return updated, nil
+}
+
+func logNativeBackfill(started time.Time, updated int) {
 	level := slog.LevelDebug
 	if updated > 0 {
 		level = slog.LevelInfo
 	}
 	slog.Log(context.Background(), level, "SessionWiki native identity backfill finished", "count", updated, "duration_ms", time.Since(started).Milliseconds())
-	return updated, nil
 }
 
 func backfillNativeRows(ctx context.Context, conn *store.Connection, candidates []nativeBackfillRow, fill func(context.Context, *store.Connection, nativeBackfillRow) (bool, error)) (int, error) {
@@ -73,19 +134,9 @@ func backfillNativeRows(ctx context.Context, conn *store.Connection, candidates 
 	return updated, nil
 }
 
-// Source reads run without a database transaction. The conditional update
-// rejects a row the indexer replaced or changed during that read.
-func backfillNativeID(ctx context.Context, conn *store.Connection, row nativeBackfillRow) (bool, error) {
-	return backfillNativeIDWith(ctx, conn, row, mjimport.NativeSessionIDFromPathDefinitive)
-}
-
-func backfillNativeIDWith(ctx context.Context, conn *store.Connection, row nativeBackfillRow, resolve func(core.HarnessKind, string) (string, bool, bool)) (bool, error) {
-	harness, ok := harnessForTool(row.tool)
-	if !ok {
-		return false, nil
-	}
-	id, ok, definitive := resolve(harness, row.path)
-	if !ok || !definitive || id == "" || ctx.Err() != nil || core.UpgradeIsDraining() {
+// commitNativeID writes only the row that was observed around the source read.
+func commitNativeID(ctx context.Context, conn *store.Connection, row nativeBackfillRow, id string) (bool, error) {
+	if ctx.Err() != nil || core.UpgradeIsDraining() {
 		return false, nil
 	}
 	tx, err := conn.BeginWith(store.TransactionImmediate)

@@ -6,14 +6,64 @@
 package brokksessionwiki
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+// SourceRevision is the key and change token used by an index sync.
+type SourceRevision struct {
+	Tool, Path  string
+	Mtime, Size int64
+}
+
+// SourceRevisions inventories the same adapters and alias mapping as sync.
+// Only listed, readable sources are returned. Callers compare two inventories
+// around their source reads so shared-store watermarks are checked too.
+func SourceRevisions(ctx context.Context, conn store.Queryer, adapters []Adapter) (map[SourceRevision]struct{}, error) {
+	result := map[SourceRevision]struct{}{}
+	for _, adapter := range adapters {
+		if ctx.Err() != nil || core.UpgradeIsDraining() {
+			return nil, context.Canceled
+		}
+		aliases, err := newPathKeys(conn, adapter)
+		if err != nil {
+			return nil, err
+		}
+		shared := adapter.Store()
+		if shared != nil {
+			for _, entry := range shared.Keys {
+				if ctx.Err() != nil || core.UpgradeIsDraining() {
+					return nil, context.Canceled
+				}
+				key := entry.Key
+				if aliases != nil {
+					if old, ok := aliases.observe(key); ok {
+						key = old.key
+					}
+				}
+				result[SourceRevision{Tool: adapter.Name(), Path: key, Mtime: entry.Token}] = struct{}{}
+			}
+			continue
+		}
+		for _, path := range adapter.Discover().Files {
+			if ctx.Err() != nil || core.UpgradeIsDraining() {
+				return nil, context.Canceled
+			}
+			mtime, size, err := FileChangeToken(path)
+			if err == nil {
+				result[SourceRevision{Tool: adapter.Name(), Path: path, Mtime: mtime, Size: size}] = struct{}{}
+			}
+		}
+	}
+	return result, nil
+}
 
 // sharedStoreOptions is Rust's shared_store `Options`.
 type sharedStoreOptions struct {

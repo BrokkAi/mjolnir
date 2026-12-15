@@ -2060,6 +2060,49 @@ func TestBatchedScanUpdatesKeepSelectionOnTheSameSession(t *testing.T) {
 	}
 }
 
+func TestResumeMembershipReusesBuildAcrossSearches(t *testing.T) {
+	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{resumeNative("native-a", "A", 1)})})
+	_ = resumeTestRows(t, dashboard)
+	dialog := resumeOpenDialog(t, dashboard)
+	previous := dialog.importCache
+	if previous == nil || len(previous.keys) != 1 {
+		t.Fatalf("initial membership: %+v", previous)
+	}
+	dashboard.resumeBuildAuto = false
+	dashboard.SetResumeFilter("different query", nil)
+	build := dashboard.TakeResumeRowsBuild()
+	if build == nil {
+		t.Fatal("missing build")
+	}
+	answer := build.Build()
+	if answer.importable != previous {
+		t.Fatal("unchanged inputs rebuilt Import membership")
+	}
+	dashboard.ApplyResumeRowsBuild(build.generation, answer, nil)
+	progress := resumeCodexProfile([]ImportSessionOption{resumeNative("native-a", "A", 1)})
+	progress.Scan = ImportScanRunning{Scanned: 1, Total: 2}
+	dashboard.ApplyResumeProfile(1, progress)
+	build = dashboard.TakeResumeRowsBuild()
+	if build == nil {
+		t.Fatal("missing progress build")
+	}
+	answer = build.Build()
+	if answer.importable != previous {
+		t.Fatal("scan progress rebuilt Import membership")
+	}
+	dashboard.ApplyResumeRowsBuild(build.generation, answer, nil)
+	dashboard.ApplyResumeProfile(1, resumeCodexProfile([]ImportSessionOption{resumeNative("native-a", "A", 1), resumeNative("native-b", "B", 2)}))
+	build = dashboard.TakeResumeRowsBuild()
+	if build == nil {
+		t.Fatal("missing profile build")
+	}
+	answer = build.Build()
+	if answer.importable == previous || len(answer.importable.keys) != 2 {
+		t.Fatalf("changed membership: %+v", answer.importable)
+	}
+}
+
 func TestStaleResumeBuildCannotReplaceNewerRowsOrSelection(t *testing.T) {
 	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
 	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{

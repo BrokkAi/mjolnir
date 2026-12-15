@@ -350,8 +350,10 @@ func (r *ResumeRow) wikiID() (string, bool) {
 
 // ResumeDialog is the open resume dialog.
 type ResumeDialog struct {
-	discoveryID uint64
-	sync        SyncEpisode
+	importRevision uint64
+	importCache    *resumeImportCache
+	discoveryID    uint64
+	sync           SyncEpisode
 	// profiles holds the native scan results, one entry per configured
 	// profile. Entries appear immediately as placeholders and fill in as
 	// background scans report.
@@ -1409,28 +1411,37 @@ func (d *ResumeDialog) rowsAnswerCurrent() bool {
 // resumeRowsQuery is the dialog's side of a build: what was typed, the tab,
 // and the answers it holds. Every part is replaced rather than edited, so a
 // build can read its copy while the dashboard goes on.
+type resumeImportCache struct {
+	revision, stateRevision uint64
+	keys                    []client.WikiNativeKey
+}
+
 type resumeRowsQuery struct {
-	inputs     resumeRowsInputs
-	search     string
-	tab        ResumeTab
-	liveState  *SessionStateFilter
-	liveSearch LiveSearchState
-	history    HistoryLoad
-	profiles   []ImportProfileOption
-	wiki       []client.WikiRow
+	importRevision uint64
+	importCache    *resumeImportCache
+	inputs         resumeRowsInputs
+	search         string
+	tab            ResumeTab
+	liveState      *SessionStateFilter
+	liveSearch     LiveSearchState
+	history        HistoryLoad
+	profiles       []ImportProfileOption
+	wiki           []client.WikiRow
 }
 
 // newResumeRowsQuery is Rust's From<&ResumeDialog> for ResumeRowsQuery.
 func newResumeRowsQuery(dialog *ResumeDialog) resumeRowsQuery {
 	return resumeRowsQuery{
-		inputs:     newResumeRowsInputs(dialog),
-		search:     dialog.search.String(),
-		tab:        dialog.tab,
-		liveState:  dialog.liveState,
-		liveSearch: dialog.liveSearch,
-		history:    dialog.history,
-		profiles:   dialog.profiles,
-		wiki:       dialog.wiki,
+		importRevision: dialog.importRevision,
+		importCache:    dialog.importCache,
+		inputs:         newResumeRowsInputs(dialog),
+		search:         dialog.search.String(),
+		tab:            dialog.tab,
+		liveState:      dialog.liveState,
+		liveSearch:     dialog.liveSearch,
+		history:        dialog.history,
+		profiles:       dialog.profiles,
+		wiki:           dialog.wiki,
 	}
 }
 
@@ -1438,24 +1449,25 @@ func newResumeRowsQuery(dialog *ResumeDialog) resumeRowsQuery {
 // cheap to take: every input is a persistent map or a value the dashboard
 // replaces instead of editing.
 type ResumeRowsBuild struct {
-	generation uint64
-	config     core.Config
-	state      core.StateState
-	dialog     resumeRowsQuery
-	sizes      core.SharedSnapshot[map[string]*uint64]
-	operations core.SnapshotMap[string, SessionOperationDisplay]
-	moves      core.SnapshotMap[string, core.MoveOperation]
-	verdicts   core.SnapshotMap[string, wiretypes.SessionVerdict]
-	stopped    core.SnapshotMap[string, client.SessionRecordWithVerdict]
-	sources    core.SnapshotMap[string, core.ProjectSourceIdentity]
-	attention  map[string]AttentionLevel
-	activity   map[string]uint64
-	workspaces map[string]string
+	stateRevision uint64
+	generation    uint64
+	config        core.Config
+	state         core.StateState
+	dialog        resumeRowsQuery
+	sizes         core.SharedSnapshot[map[string]*uint64]
+	operations    core.SnapshotMap[string, SessionOperationDisplay]
+	moves         core.SnapshotMap[string, core.MoveOperation]
+	verdicts      core.SnapshotMap[string, wiretypes.SessionVerdict]
+	stopped       core.SnapshotMap[string, client.SessionRecordWithVerdict]
+	sources       core.SnapshotMap[string, core.ProjectSourceIdentity]
+	attention     map[string]AttentionLevel
+	activity      map[string]uint64
+	workspaces    map[string]string
 }
 
 // ResumeRowsAnswer is what a build computed from its inputs.
 type ResumeRowsAnswer struct {
-	importable []client.WikiNativeKey
+	importable *resumeImportCache
 	inputs     resumeRowsInputs
 	rows       []ResumeRow
 	identity   string
@@ -1633,19 +1645,23 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 		keys[index] = rows[index].key.GoString()
 	}
 	identity := "[" + strings.Join(keys, ", ") + "]"
-	var importable []client.WikiNativeKey
-	all := mergedResumeRows(&b.config, &b.state, dialog.history, dialog.profiles, nil, ResumeTabImport, false, false)
-	for _, row := range all {
-		if row.key.Kind != ResumeRowKeyKindNative {
-			continue
+	membership := dialog.importCache
+	if membership == nil || membership.revision != dialog.importRevision || membership.stateRevision != b.stateRevision {
+		membership = &resumeImportCache{revision: dialog.importRevision, stateRevision: b.stateRevision}
+		all := mergedResumeRows(&b.config, &b.state, dialog.history, dialog.profiles, nil, ResumeTabImport, false, false)
+		for _, row := range all {
+			if row.key.Kind != ResumeRowKeyKindNative {
+				continue
+			}
+			harness := row.key.Harness
+			if harness == core.HarnessKindMuseNative {
+				harness = core.HarnessKindMuse
+			}
+			membership.keys = append(membership.keys, client.WikiNativeKey{Harness: harness, NativeID: row.key.ID})
 		}
-		harness := row.key.Harness
-		if harness == core.HarnessKindMuseNative {
-			harness = core.HarnessKindMuse
-		}
-		importable = append(importable, client.WikiNativeKey{Harness: harness, NativeID: row.key.ID})
 	}
-	return ResumeRowsAnswer{inputs: b.dialog.inputs, rows: rows, identity: identity, hits: hits, importable: importable}
+
+	return ResumeRowsAnswer{inputs: b.dialog.inputs, rows: rows, identity: identity, hits: hits, importable: membership}
 }
 
 // RebuildResumeRows marks the current derived answer obsolete. Every
@@ -1690,19 +1706,20 @@ func (d *DashboardState) TakeResumeRowsBuild() *ResumeRowsBuild {
 	factsInputs := d.sessionFactsInputs()
 	d.resumeFactsInputs = &factsInputs
 	build := &ResumeRowsBuild{
-		generation: d.resumeBuildGeneration,
-		config:     *d.config.Get(),
-		state:      *d.state.Get(),
-		dialog:     newResumeRowsQuery(dialog),
-		sizes:      d.checkpointArchiveSizes,
-		operations: *d.sessionOperations.Get(),
-		moves:      d.moveOperations,
-		verdicts:   *d.sessionVerdicts.Get(),
-		stopped:    d.stoppedRecords,
-		sources:    *d.projectSources.Get(),
-		attention:  attention,
-		activity:   activity,
-		workspaces: maps.Clone(d.workspaceNames),
+		generation:    d.resumeBuildGeneration,
+		stateRevision: d.state.Revision(),
+		config:        *d.config.Get(),
+		state:         *d.state.Get(),
+		dialog:        newResumeRowsQuery(dialog),
+		sizes:         d.checkpointArchiveSizes,
+		operations:    *d.sessionOperations.Get(),
+		moves:         d.moveOperations,
+		verdicts:      *d.sessionVerdicts.Get(),
+		stopped:       d.stoppedRecords,
+		sources:       *d.projectSources.Get(),
+		attention:     attention,
+		activity:      activity,
+		workspaces:    maps.Clone(d.workspaceNames),
 	}
 	d.resumeBuildDirty = false
 	generation := build.generation
@@ -1733,7 +1750,12 @@ func (d *DashboardState) ApplyResumeRowsBuild(generation uint64, answer ResumeRo
 		}
 		retire(d.resumeRowsField)
 		d.resumeRowsField = answer.rows
-		d.resumeImportable = answer.importable
+		if answer.importable != nil {
+			if dialog := resumeDialogMut(&d.mode); dialog != nil && dialog.importRevision == answer.importable.revision && d.state.Revision() == answer.importable.stateRevision {
+				dialog.importCache = answer.importable
+				d.resumeImportable = answer.importable.keys
+			}
+		}
 		d.resumeRowsIdentity = answer.identity
 		d.resumeHitCounts = answer.hits[:]
 		if dialog := resumeDialogMut(&d.mode); dialog != nil {
@@ -2004,6 +2026,7 @@ func (d *DashboardState) ApplyResumeCandidates(discoveryID uint64, candidates cl
 		history := resumeHistoryFrom(candidates)
 		dialog.history = HistoryLoadLoaded{Value: &history}
 	}
+	dialog.importRevision++
 	d.RebuildResumeRows()
 	d.resyncResumeSelection()
 	return true
@@ -2030,6 +2053,7 @@ func (d *DashboardState) ApplyResumeProfiles(discoveryID uint64, updates []Impor
 	// rather than changed in place (Rust's Arc::make_mut).
 	profiles := slices.Clone(dialog.profiles)
 	changed := false
+	membershipChanged := false
 	for _, profile := range updates {
 		index := slices.IndexFunc(profiles, func(candidate ImportProfileOption) bool {
 			return candidate.ProfileID == profile.ProfileID
@@ -2037,9 +2061,15 @@ func (d *DashboardState) ApplyResumeProfiles(discoveryID uint64, updates []Impor
 		switch {
 		case index >= 0 && importProfileOptionEqual(&profiles[index], &profile):
 		case index >= 0:
+			if !importProfileMembershipEqual(&profiles[index], &profile) {
+				membershipChanged = true
+			}
 			profiles[index] = profile
 			changed = true
 		default:
+			if len(profile.Sessions) > 0 {
+				membershipChanged = true
+			}
 			profiles = append(profiles, profile)
 			changed = true
 		}
@@ -2048,6 +2078,9 @@ func (d *DashboardState) ApplyResumeProfiles(discoveryID uint64, updates []Impor
 		return
 	}
 	dialog.profiles = profiles
+	if membershipChanged {
+		dialog.importRevision++
+	}
 	d.RebuildResumeRows()
 	d.resyncResumeSelection()
 }
@@ -3845,6 +3878,14 @@ func (d *DashboardState) resumeHitCount(tab ResumeTab) int {
 // importProfileOptionEqual is Rust's derived PartialEq for
 // ImportProfileOption, where an empty and an absent session list are the
 // same Vec.
+// Only identity and checkout determine whether a scanned row is on Import.
+func importProfileMembershipEqual(left, right *ImportProfileOption) bool {
+	if left.HarnessKind != right.HarnessKind {
+		return len(left.Sessions) == 0 && len(right.Sessions) == 0
+	}
+	return slices.EqualFunc(left.Sessions, right.Sessions, func(a, b ImportSessionOption) bool { return a.NativeSessionID == b.NativeSessionID && a.Cwd == b.Cwd })
+}
+
 func importProfileOptionEqual(left, right *ImportProfileOption) bool {
 	if left.ProfileID != right.ProfileID || left.HarnessKind != right.HarnessKind {
 		return false

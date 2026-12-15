@@ -427,6 +427,19 @@ func SyncWithProgress(conn *store.Connection, adapters []Adapter, since *int64, 
 	return nil
 }
 
+// FileChangeToken is the file-per-session indexer's change token.
+func FileChangeToken(path string) (int64, int64, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	var mtime int64
+	if modified := info.ModTime(); !modified.Before(time.Unix(0, 0)) {
+		mtime = modified.Unix()
+	}
+	return mtime, info.Size(), nil
+}
+
 // pendingFile is a discovered file whose change token differs from the
 // indexed one.
 type pendingFile struct {
@@ -474,7 +487,7 @@ func syncAdapter(
 	var pending []pendingFile
 	var restore []string
 	for _, file := range discovered.Files {
-		info, err := os.Stat(file)
+		mtime, size, err := FileChangeToken(file)
 		if err != nil {
 			// The file was just discovered, so it exists: a failed stat must
 			// keep it in `seen` (dropping it would let reconciliation archive
@@ -483,11 +496,6 @@ func syncAdapter(
 			seen = append(seen, file)
 			continue
 		}
-		var mtime int64
-		if modified := info.ModTime(); !modified.Before(time.Unix(0, 0)) {
-			mtime = modified.Unix()
-		}
-		size := info.Size()
 		key := file
 		old, found := known[key]
 		switch {
