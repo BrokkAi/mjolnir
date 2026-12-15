@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
 const failedAdoptionChild = "MJ_TEST_FAILED_ADOPTION_CHILD"
@@ -862,7 +863,17 @@ func TestRecoveryAwsScanUsesExactTaggedInstanceAndAddress(t *testing.T) {
 		},
 	}}}}})
 	requireNoError(t, err)
-	candidates, err := candidatesFromAwsJSON("aws", core.AwsAddressSourcePrivateIP, document)
+	var response struct {
+		Reservations []struct{ Instances []types.Instance }
+	}
+	if err := json.Unmarshal(document, &response); err != nil {
+		t.Fatal(err)
+	}
+	var instances []types.Instance
+	for _, reservation := range response.Reservations {
+		instances = append(instances, reservation.Instances...)
+	}
+	candidates, err := candidatesFromAwsInstances("aws", core.AwsAddressSourcePrivateIP, instances)
 	requireNoError(t, err)
 	if len(candidates) != 1 {
 		t.Fatalf("candidates = %+v", candidates)

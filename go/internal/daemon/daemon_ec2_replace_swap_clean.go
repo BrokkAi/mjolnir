@@ -197,14 +197,10 @@ func runEc2ReplacementCleanOldHostPhase(ctx context.Context, r *RuntimeState, ro
 			}
 			cloud = controller.NewEc2Cloud(&row.Region, row.AwsProfile, executor)
 		}
-		var answer any
-		answer, err = cloud.Call("sts", []string{"get-caller-identity"}, controller.Ec2Object())
-		if err == nil {
-			var account string
-			account, err = controller.RequiredString(controller.ValueMember(answer, "Account"), "AWS identity has no account ID")
-			if err == nil && account != row.Account {
-				err = fmt.Errorf("AWS account %s differs from recorded account %s", account, row.Account)
-			}
+		var account string
+		account, err = cloud.Account(lockCtx)
+		if err == nil && account != row.Account {
+			err = fmt.Errorf("AWS account %s differs from recorded account %s", account, row.Account)
 		}
 		if err == nil {
 			err = controller.Ec2CleanupReplacedRecordLocked(lockCtx, d.recordsRoot, d.configPath, cloud, old, input.ActionableReferences || input.PreSwapAdmissions)

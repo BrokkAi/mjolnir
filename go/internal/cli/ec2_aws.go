@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -14,29 +16,47 @@ const (
 )
 
 var (
-	ec2Object                    = controller.Ec2Object
-	valueMember                  = controller.ValueMember
-	valueString                  = controller.ValueString
-	valueArray                   = controller.ValueArray
-	valueIs                      = controller.ValueIs
-	requiredString               = controller.RequiredString
-	requiredArray                = controller.RequiredArray
 	ec2DefinitiveLaunchRejection = controller.Ec2DefinitiveLaunchRejection
 	ec2RefusalOf                 = controller.Ec2RefusalOf
 	ec2Checked                   = controller.Ec2Checked
 	ec2Tag                       = controller.Ec2Tag
 )
 
-type ec2Cloud struct{ options ec2AwsArgs }
+func newEc2Cloud(options ec2AwsArgs) *controller.Ec2Cloud {
+	return controller.NewEc2Cloud(options.region, options.awsProfile, core.ProcessExecutor{})
+}
 
-func newEc2Cloud(options ec2AwsArgs) *ec2Cloud { return &ec2Cloud{options: options} }
-func (c *ec2Cloud) cloud() *controller.Ec2Cloud {
-	return controller.NewEc2Cloud(c.options.region, c.options.awsProfile, core.ProcessExecutor{})
+// EC2 list and create retain the field order of the CLI JSON output.
+func ec2Object(pairs ...any) jsonvalue.Object {
+	if len(pairs)%2 != 0 {
+		panic("ec2Object takes key and value pairs")
+	}
+	object := make(jsonvalue.Object, 0, len(pairs)/2)
+	for index := 0; index < len(pairs); index += 2 {
+		object = append(object, jsonvalue.Member{Key: pairs[index].(string), Value: pairs[index+1]})
+	}
+	return object
 }
-func (c *ec2Cloud) call(service string, operation []string, request any) (any, error) {
-	return c.cloud().Call(service, operation, request)
+
+func valueMember(value any, key string) any {
+	if object, ok := value.(jsonvalue.Object); ok {
+		member, _ := object.Get(key)
+		return member
+	}
+	return nil
 }
-func (c *ec2Cloud) ec2(operation string, request any) (any, error) {
-	return c.cloud().Ec2(operation, request)
+
+func valueString(value any) (string, bool) {
+	text, ok := value.(string)
+	return text, ok
 }
-func (c *ec2Cloud) instances() ([]any, error) { return c.cloud().Instances() }
+
+func valueArray(value any) ([]any, bool) {
+	array, ok := value.([]any)
+	return array, ok
+}
+
+func valueIs(value any, text string) bool {
+	found, ok := value.(string)
+	return ok && found == text
+}

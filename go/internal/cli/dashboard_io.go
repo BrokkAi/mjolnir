@@ -1203,12 +1203,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		outcome := c.dashboard.FinishWorkspaceMutation(update.generation, result.mutation)
 		if result.mutation.Kind == tui.WorkspaceMutationClose {
-			// The runtime feed alone owns tab names, layouts and the active
-			// tab. A deletion owns only the composers, because the feed also
-			// hides an empty default it cannot tell apart from a deleted one.
+			// The runtime feed alone owns tab names, layouts, the active tab
+			// and composer disposal for every workspace, including the legacy
+			// default whose deletion is carried by the feed's snapshot fact.
 			workspaceID := result.mutation.WorkspaceID
 			c.dashboard.SetNotice(l10n.T("Workspace deleted."))
-			c.discardWorkspaceComposers(workspaceID)
 			if pending := c.pendingWorkspaceSelection; pending != nil && *pending == workspaceID {
 				c.pendingWorkspaceSelection = nil
 			}
@@ -1229,7 +1228,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if closing, ok := outcome.Action.(tui.DashboardActionCloseWorkspace); ok {
 			spawnWorkspaceClose(closing.Generation, closing.WorkspaceID, c.dashboardIoTx, c.criticalOperations)
 		}
-		if outcome.Foreground && c.dashboard.WorkspaceManagementIsCurrent(update.generation) && c.dashboardIoTx != nil {
+		if c.dashboard.WorkspaceManagementIsCurrent(update.generation) && c.dashboardIoTx != nil {
 			revision := c.dashboard.WorkspaceManagementRevision()
 			spawnWorkspaceRefresh(update.generation, revision, result.mutation.Kind, c.dashboardIoTx)
 		}

@@ -69,7 +69,11 @@ func sessionMessageTerminalReason(state *core.SessionState) (string, bool) {
 
 // Rust: `RuntimeState::new`.
 func newRuntimeState(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord) (*RuntimeState, iter.Seq[*core.SessionRecord]) {
-	state := runtimeStateNewWithControllerLoader(sessionManager, controllerArg, sessionGate, workerUpgradeObserver, workspaces, controller.ControllerLoad)
+	return newRuntimeStateWithWorkspaceListing(sessionManager, controllerArg, sessionGate, workerUpgradeObserver, store.WorkspaceListing{Workspaces: workspaces})
+}
+
+func newRuntimeStateWithWorkspaceListing(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces store.WorkspaceListing) (*RuntimeState, iter.Seq[*core.SessionRecord]) {
+	state := runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager, controllerArg, sessionGate, workerUpgradeObserver, workspaces, controller.ControllerLoad)
 	requests, task := spawnRoleSync(state.ownerField)
 	startupActive := withOwner(state, func(owner *runtimeStateOwner) iter.Seq[*core.SessionRecord] {
 		owner.setRoleSync(requests)
@@ -113,6 +117,10 @@ var spawnWikiIndexer = sessionwiki.SpawnWikiIndexer
 
 // Rust: `RuntimeState::new_with_controller_loader`.
 func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces []core.WorkspaceRecord, controllerLoader func() (controller.Controller, error)) *RuntimeState {
+	return runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager, controllerArg, sessionGate, workerUpgradeObserver, store.WorkspaceListing{Workspaces: workspaces}, controllerLoader)
+}
+
+func runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager sessionruntime.SessionManagerControl, controllerArg controller.Controller, sessionGate *core.RecoveryGate, workerUpgradeObserver *WorkerUpgradeObserver, workspaces store.WorkspaceListing, controllerLoader func() (controller.Controller, error)) *RuntimeState {
 	// Revisions are opaque cursors, so give every daemon incarnation a
 	// fresh high-water mark. Clients that survive a daemon restart must
 	// never wait on, or render, a cursor from the previous process as if
@@ -998,7 +1006,7 @@ func (r *RuntimeState) phoneStatus() client.WebViewerStatus {
 	return *status
 }
 
-func (r *RuntimeState) workspaces() *async.WatchReceiver[[]core.WorkspaceRecord] {
+func (r *RuntimeState) workspaces() *async.WatchReceiver[store.WorkspaceListing] {
 	return r.workspacesTx.Subscribe()
 }
 
@@ -1076,7 +1084,7 @@ func (r *RuntimeState) RemoveProject(ctx context.Context, bundleID string) error
 }
 
 // Hand a changed workspace list to the terminal clients and the web viewer.
-func (r *RuntimeState) publishWorkspaces(workspaces []core.WorkspaceRecord) {
+func (r *RuntimeState) publishWorkspaces(workspaces store.WorkspaceListing) {
 	r.workspacesTx.SendReplace(workspaces)
 	r.publishRevision()
 }
@@ -1086,7 +1094,7 @@ func (r *RuntimeState) refreshWorkspaces(ctx context.Context) error {
 	// publish an older list after a newer removal has been published.
 	r.workspaceRefresh.Lock()
 	defer r.workspaceRefresh.Unlock()
-	workspaces, err := store.ListWorkspaces()
+	workspaces, err := store.ListWorkspacesListing()
 	if err != nil {
 		return err
 	}

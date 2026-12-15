@@ -814,7 +814,7 @@ type Ec2IngressCheck struct {
 
 // Inspect ingress for B's IPv4, optionally authorizing one source group.
 // The caller must obtain the user's explicit choice before setting `authorize`.
-func CheckEC2Ingress(clientArg *AwsCliEc2Client, resource *Ec2Resource, destinationIP net.IP, authorize bool) (Ec2IngressCheck, error) {
+func CheckEC2Ingress(clientArg *AwsEc2Client, resource *Ec2Resource, destinationIP net.IP, authorize bool) (Ec2IngressCheck, error) {
 	network, err := clientArg.DescribeInstance(resource.InstanceID, &resource.Region, resource.AwsProfile)
 	if err != nil {
 		return Ec2IngressCheck{}, err
@@ -862,7 +862,7 @@ func CheckEC2Ingress(clientArg *AwsCliEc2Client, resource *Ec2Resource, destinat
 // (`Ec2ApiError::Duplicate`), which leaves the group admitted without this
 // call having granted anything.
 func ec2GrantDuplicate(err error) bool {
-	_, duplicate := any(err).(Ec2ApiErrorDuplicate)
+	_, duplicate := classifyEc2Error(err).(Ec2ApiErrorDuplicate)
 	return duplicate
 }
 

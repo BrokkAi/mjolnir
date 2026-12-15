@@ -1528,15 +1528,13 @@ func TestUnavailableAwsIngressCheckWarnsAndContinues(t *testing.T) {
 	ec2 := filepath.Join(w.a.path(), "config/ec2/fixture")
 	mustMkdirAll(t, ec2)
 	mustWrite(t, filepath.Join(ec2, "resources.json"), []byte(`{"state":"active","instance_id":"i-unavailable","region":"test-region"}`), 0o666)
-	toolsDir := filepath.Join(w.a.path(), "fake-tools")
-	if err := os.Mkdir(toolsDir, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	core.InstallFakeCommand(toolsDir, "aws", "printf 'fixture AWS unavailable\\n' >&2\nexit 1\n")
 	migration := func() *exec.Cmd {
 		command := w.migrationTo("203.0.113.10", []string{"--dry-run", "--no-aws-modify"}, "")
 		command.Args = append(command.Args, "--ssh-arg", "-o", "--ssh-arg", "HostName=127.0.0.1")
-		setEnv(command, "PATH", toolsDir+":/usr/bin:/bin:/usr/sbin:/sbin")
+		setEnv(command, "AWS_PROFILE", "fixture-profile-that-does-not-exist")
+		setEnv(command, "AWS_CONFIG_FILE", filepath.Join(w.a.path(), "missing-aws-config"))
+		setEnv(command, "AWS_SHARED_CREDENTIALS_FILE", filepath.Join(w.a.path(), "missing-aws-credentials"))
+		setEnv(command, "AWS_EC2_METADATA_DISABLED", "true")
 		return command
 	}
 	output := run(t, migration())

@@ -110,7 +110,7 @@ command exercises container creation and removal.
 
 | Runtime | Machine | Isolation boundary | New-session project | Supplemental directories | Resource choice | Target lifecycle |
 | --- | --- | --- | --- | --- | --- | --- |
-| `bare` | `local` (Linux or macOS controller machine) | none | Existing local directory, optionally an isolated Git clone | no | host-owned | Machine and user-selected directory persist; a managed clone is archived and retired on suspend. |
+| `bare` | `local` (Linux, macOS, or native Windows controller machine) | none | Existing local directory, optionally an isolated Git clone | no | host-owned | Machine and user-selected directory persist; a managed clone is archived and retired on suspend. |
 | `bare` | an `ssh` machine (named remote Linux host) | none beyond host/account | Existing remote Git directory, optionally an isolated clone | no | host-owned | Host and user-selected directory persist; the managed clone and staging areas are retired on suspend. |
 | `podman` | `local` (Linux, WSL2, or native Windows with a Podman machine) | rootless container | Bundle | copy-on-write or read-only mounts | CPU and memory | Container and workspace storage are removed after verified stop. |
 | `podman` | a Linux `ssh` machine | rootless container | Bundle | remote-host copy-on-write or read-only mounts | CPU and memory | Remote container and workspace storage are removed after verified stop. |
@@ -222,10 +222,13 @@ Uncommitted source changes stay in the source checkout.
 Uncheck it to use the selected directory directly. The choice survives stop
 and resume. Plain directories are used directly with the checkbox disabled.
 
-Local bare runs on a Linux or macOS controller. It uses the native
-`mj-worker` installed beside `mj`, so on macOS no Linux worker is needed for
-it. Container and remote targets still need a static Linux worker; see
-[Install](/install/).
+Local bare runs on a Linux, macOS, or native Windows controller. It uses the
+native `mj-worker` installed beside `mj` (`mj-worker.exe` on Windows), so no
+Linux worker is needed for it. Container and remote targets still need a static
+Linux worker; see [Install](/install/). A local bare session on a Windows
+controller can create, suspend, resume, and retire a managed clone under
+`.mj/clones/<session id>`; a Windows host reached over SSH still runs only in
+the selected checkout.
 
 There is no process, filesystem, or network isolation between the harness and
 your controller account. The harness runs from a staged copy of the configured

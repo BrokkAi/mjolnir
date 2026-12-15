@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -232,6 +234,49 @@ func (s *stubEc2) RevokeIngress(key *Ec2GrantKey, _ *Ec2GrantRoute) error {
 	}
 	s.rules = kept
 	return nil
+}
+
+type stalledGroupClient struct {
+	stubEc2
+	revoked chan struct{}
+}
+
+func (s *stalledGroupClient) DescribeIngressRules(groupID string, region, profile *string) ([]Ec2IngressRule, error) {
+	if groupID == "sg-a" {
+		select {
+		case <-s.revoked:
+			return nil, context.DeadlineExceeded
+		case <-time.After(moveSourceCleanupTimeout):
+			return nil, errors.New("other group was blocked")
+		}
+	}
+	return s.stubEc2.DescribeIngressRules(groupID, region, profile)
+}
+
+func (s *stalledGroupClient) RevokeIngress(key *Ec2GrantKey, route *Ec2GrantRoute) error {
+	err := s.stubEc2.RevokeIngress(key, route)
+	close(s.revoked)
+	return err
+}
+
+func TestReconcileMovesCleansOtherGroupsWhileOneLookupStalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &stalledGroupClient{revoked: make(chan struct{})}
+		store := NewInMemoryGrantStore()
+		for _, group := range []string{"sg-a", "sg-b"} {
+			key := Ec2GrantKeySSH(group, "192.0.2.1/32")
+			ec2Seed(t, &store, Ec2GrantRecord{Key: key, State: Ec2GrantStateInstalled, AttemptID: 1})
+			requireNoError(t, client.AuthorizeIngress(&key, &Ec2GrantRoute{}, GrantDescription("daemon")))
+		}
+		report, err := ReconcileEC2GrantsLive(&store, client, "daemon")
+		if err == nil || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) || report.RevokedRules != 1 {
+			t.Fatalf("report=%+v error=%v", report, err)
+		}
+		left := store.Snapshot()
+		if len(left) != 1 || left[Ec2GrantKeySSH("sg-a", "192.0.2.1/32")].State != Ec2GrantStateRemoving {
+			t.Fatalf("pending grants=%+v", left)
+		}
+	})
 }
 
 func TestStartupPruneAndLiveReconcilePreserveConcurrentNewMoves(t *testing.T) {

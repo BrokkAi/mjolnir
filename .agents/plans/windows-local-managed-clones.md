@@ -20,9 +20,9 @@ To see it working: on a Windows computer with Git for Windows installed, build `
 - [x] (2026-12-15) Plan revised after review: corrected the gate list, path-comparison design, removal-helper ownership, test count, clone-versus-worktree scope, and suspend/checkpoint coverage.
 - [x] (2026-12-15) Milestone 1: host path rules for managed checkouts (`ManagedWorktree.validate` and friends accept `C:\...` for a local target with target-aware comparison, and git's `C:/...` output is normalised in one place). Implemented with target-aware component comparison and local host safety predicate; Linux tests and cross-platform vet pending final run.
 - [x] (2026-12-15) Milestone 2: one owner for the file operations a managed checkout needs (`mkdir`, rename, copy, remove tree, remove empty directory) in `go/internal/targets`, done in Go for a local target and unchanged `sh` and POSIX tools for an SSH target; replace the call sites in `controller_worktree.go`. No new linked worktrees are created on Windows. Implemented with `core.RemoveDirAllChecked` on Unix, `removeLocalWindowsTree` on Windows, and purpose-preserving helpers; Linux focused tests pass, Windows lane pending.
-- [ ] Milestone 3: lift the `#1292` skips on Windows and fix what they find. Closes #1292. Implemented in commit 2c9ef8807 with all 11 skip sites removed and Linux focused tests passing; Windows lane validation pending.
-- [ ] Milestone 4: a local Windows session (and only a local one) may create a managed clone: lift the #1791 refusals for a local Windows template at every gate, offer the option, reword the session notice (all catalogs), and validate create, suspend/resume, checkpoint restore and destroy. Code and catalogs implemented; Linux focused tests pass; Windows validation pending.
-- [ ] Milestone 5: end-to-end proof on a real Windows computer and in the Windows CI lane, flip the default to match Unix after measuring clone cost, narrow issue #1791 to SSH Windows hosts, update docs.
+- [x] (2026-12-15) Milestone 3: lift the `#1292` skips on Windows and fix what they find. Closes #1292. Commits 2c9ef8807, 6200c165c and 73f76f608 removed all 11 skip sites and fixed the Windows fixtures and the two lifted tests; `grep -rn '#1292' go --include='*.go'` finds nothing. Windows CI run 49563558332 passes 19/19 jobs. `TestAFailedRawConversionPreservesBundleContextAndCheckpoint` now skips on Windows under #1957 because converting a local Windows session to the Linux podman target is a cross-OS resume refusal.
+- [x] (2026-12-15) Milestone 4: a local Windows session (and only a local one) may create a managed clone: lift the #1791 refusals for a local Windows template at every gate, offer the option, reword the session notice (all catalogs), and validate create, suspend/resume, checkpoint restore and destroy. Commits fdce43b03 and 339f09c55 implement the single capability predicate, notices and catalogs; Windows CI run 49563558332 validates create, edit, daemon restart, suspend/resume, checkpoint restore and destroy through the end-to-end test.
+- [ ] Milestone 5: end-to-end proof on a real Windows computer and in the Windows CI lane, flip the default to match Unix after measuring clone cost, narrow issue #1791 to SSH Windows hosts, update docs. Automated proof is complete: commit 339f09c55 flipped the default, unified the Windows preflight golden, updated docs and added `TestALocalWindowsSessionInAManagedCloneLeavesTheSelectedCheckoutAloneAndLeavesNothingWhenDestroyed`; Windows CI run 49563558332 is green (19/19 jobs). Issue comments were posted to #1791 (remaining scope is SSH Windows hosts) and #1292 (closed). The manual run on a real Windows computer and clone-time measurement on a representative large repository remain; this Linux container has no native Windows host, so they could not be performed here.
 
 
 ## Surprises & Discoveries
@@ -32,6 +32,18 @@ To see it working: on a Windows computer with Git for Windows installed, build `
 
 - Observation: the `test -d` near `controller_worktree.go:207` is inside the `TargetLocatorSshHostBare` branch, not a local managed-checkout path; local project validation already uses `os.Stat`/Git commands.
   Evidence: code inspection after Milestone 2, 2026-12-15.
+
+- Observation: Windows fixtures for local managed checkouts and store migrations need host paths (`core.LocalPathFixture` and `core.Join` or `filepath.Join`) and a `TargetRuntime` on test session records now that `ManagedWorktree.validate` applies host path rules. Leaving POSIX fixtures in place surfaced as assertion failures, not product failures.
+  Evidence: Windows CI run 49539742412 failed `TestRevision157ScrubsReviewerEnvironmentCatalogsPathlessCheckoutsAndRefusesRevision156`, `TestMigrationRewritesRetainedMovesLeasesAndHostHistory`, `TestClonePublicationEvidenceRoundTripsAndMigrationPreservesOldRows`, `TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLocator`, `TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBlockers`, `TestDiscoveryFindsAManagedCheckoutsSourceAfterItsSessionIsDeleted` and daemon resume fixtures; fixed in commits 6200c165c and bdedd6e23.
+
+- Observation: the lifted `#1292` tests exposed two Windows-only test claims rather than product defects. `TestAFailedRawConversionPreservesBundleContextAndCheckpoint` resumes from a local Windows session onto the Linux podman target, which `EnsureSupportedOnWindowsTarget` already refuses as a cross-OS resume tracked by #1957; it now skips on Windows with that reason. `TestFailedResumeRetiresACheckoutItRecreated` uses `core.TestWorkerExecutable()` as `MJ_WORKER_BINARY`; Windows cleanup control executes the staged `hel.exe` directly, so the test binary ran its own suite and timed out. `controller.TestMain` now answers `worker stop` with success for that fixture.
+  Evidence: Windows CI run 49560030860 failed both with `Resuming between Windows and another operating system is not supported ... (#1957)` and `timed out after 15 s while kill retired Mjolnir worker daemon`; fixed in commit 73f76f608, and Windows CI run 49563558332 passes.
+
+- Observation: the Windows managed-clone end-to-end test suspends with `--interrupt` because the stand-in Kimi harness writes no Kimi task journal; the worker therefore reports `BackgroundWorkKnown=false` and refuses ordinary suspend with 409 ("provider's background task inventory is not synchronized yet"). The sessions JSON view calls a suspended session `suspended`, not `stopped`.
+  Evidence: Windows CI run 49556994447 failed at suspend with the 409 refusal; run 49560030860 reached `state: "suspended"` but waited for `stopped`; fixed in commits bdedd6e23 and 62cdb68a0.
+
+- Observation: the Windows `rest` shard has load-sensitive failures unrelated to managed checkouts: `internal/telemetry.TestSpoolPersistence` (close of closed channel / file still open on cleanup), `internal/daemon.TestChildCreateKeepsProvisionFailureWhenParentReloadFails` (missing error log line under timing) and `internal/workerstaging.TestConcurrentPublicationOfTheSameDigestSucceeds` (Windows sharing violation). They failed in runs 49556994447 / 49560030860 and passed in the green run 49563558332.
+  Evidence: run logs for those runs; no managed-checkout code touches those packages.
 
 (Record further surprises here with evidence such as a test failure line. The risks the author expects are listed in `Context and Orientation`, "Windows behaviour that will bite".)
 
@@ -77,7 +89,11 @@ To see it working: on a Windows computer with Git for Windows installed, build `
 
 ## Outcomes & Retrospective
 
-(To be written at each milestone and at completion.)
+Local managed clones now work for sessions on a native Windows controller. `ManagedWorktree.validate` and `CheckoutDirectory` use host path rules for `ManagedWorktreeTargetLocal` and keep POSIX rules for SSH; `go/internal/core/managed_checkout_path.go` owns the target-aware comparison and `localHostPathIsSafe` is shared with local bare project validation. `go/internal/targets/targets_managed_target.go` owns the managed-checkout file operations in Go for local targets on every operating system and keeps the same POSIX commands for SSH. `core.ManagedCloneSupported` / `TargetsTargetTemplateManagedCloneSupported` is the single gate, allowing a local Windows controller and still refusing a Windows host reached over SSH. Local Windows sessions default to a managed clone for a primary checkout like Unix, and the clone and direct-checkout notices are translated in all catalogs.
+
+The 11 `#1292` skip sites are gone. On Windows, 35 of the 46 listed controller tests run and pass, 6 remain behind `skipLocalBareOnWindows` (#1291), 4 are wrapped in `skipWhenUnported`, and `TestAFailedRawConversionPreservesBundleContextAndCheckpoint` skips under #1957 because its destination is the Linux podman target. The new end-to-end test `TestALocalWindowsSessionInAManagedCloneLeavesTheSelectedCheckoutAloneAndLeavesNothingWhenDestroyed` proves create, agent edit in the clone, selected checkout cleanliness, worker survival across `daemon restart`, suspend/resume with checkpoint restoration, and destroy with no clone root left. Windows CI run 49563558332 is green across all 19 jobs; the full Linux `internal/controller` suite took 978.860s and passed, `golangci-lint run ./...` reports 0 issues, and `gofmt`, `GOOS=windows go vet ./...`, `GOOS=darwin go vet ./...` and `l10ncheck` are clean.
+
+What remains is the human-visible manual run on a real Windows computer and the clone-time measurement on a representative large repository from Milestone 5; neither was possible in this Linux container. The automated Windows lane covers the same lifecycle end to end, but a maintainer should still run the manual transcript and cost check before relying on the default for very large Windows repositories. The SSH Windows half of #1791 stays open for a separate worker-side file-operation protocol.
 
 
 ## Context and Orientation
@@ -209,7 +225,16 @@ Every step is safe to repeat. The file operations are written so that a half-fin
 
 ## Artifacts and Notes
 
-(Add the manual run's transcript, the Windows lane's run number, and short evidence for every entry in `Surprises & Discoveries` here.)
+- Plan revision commit: `a448a7729`.
+- Milestones 1 and 2 commit: `9d5130e8f` (merged in `0d9f19e2d`).
+- Milestone 3 skip removal commit: `2c9ef8807`.
+- Milestone 4 commit: `fdce43b03` (merged in `d6b78017b`).
+- Milestone 5 default/docs/E2E commit: `339f09c55` (merged in `ece65412f`).
+- Windows fixture and test fixes: `6200c165c`, `bdedd6e23`, `62cdb68a0`, `73f76f608`.
+- Green Windows CI run: https://github.com/BrokkAi/mjolnir/actions/runs/49563558332 (commit `07b5c685b`, 19/19 jobs passed, including `Go tests (cmd-mj 1/2)`, `Go tests (cmd-mj 2/2)` and `Go tests (rest)`).
+- Full Linux validation: `go/scripts/go-dev test ./internal/controller -count=1 -timeout 20m` passed in 978.860s; full `./internal/core`, `./internal/targets` and `./internal/cli` suites passed; `golangci-lint run ./...` reported 0 issues; `go -C go/scripts/l10ncheck run . ../..` reported nothing.
+- Manual Windows transcript and large-repository clone-time measurement: not performed (no native Windows host in this environment); the Windows CI end-to-end test is the automated evidence.
+- Issue hygiene: #1791 commented that its remaining scope is Windows hosts reached over SSH (left open); #1292 commented with the test triage and closed.
 
 
 ## Interfaces and Dependencies

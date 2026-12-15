@@ -117,7 +117,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
     // What the header of an open conversation already shows as buttons.
     row
       ? [
-          mainId !== null && mainId !== id && desktop.splitId !== id && { id: 'split', label: t('Open in split view'), icon: <Columns2 size={14} />, run: () => desktop.open(id, true) },
+          mainId !== null && mainId !== id && desktop.splitRoute?.sessionId !== id && { id: 'split', label: t('Open in split view'), icon: <Columns2 size={14} />, run: () => desktop.open(id, true) },
           {
             id: 'changes', label: t('Show changes'), icon: <FileDiff size={14} />,
             run: () => {

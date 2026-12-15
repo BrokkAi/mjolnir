@@ -11,24 +11,22 @@
 package controller
 
 import (
-	"bytes"
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
-	"os/exec"
 	"slices"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
 // Prefix for Mjolnir-owned EC2 security-group ingress rule descriptions.
@@ -231,6 +229,12 @@ func Ec2ApiErrorError(self Ec2ApiError) string {
 // three variants; a Go client returns `error`, and anything that is not
 // `Duplicate` or `NotFound` is the ambiguous `Other`.
 func classifyEc2Error(err error) Ec2ApiError {
+	if Ec2AwsErrorCode(err, "InvalidPermission.Duplicate") {
+		return Ec2ApiErrorDuplicate{}
+	}
+	if Ec2AwsErrorCode(err, "InvalidPermission.NotFound") {
+		return Ec2ApiErrorNotFound{}
+	}
 	var duplicate Ec2ApiErrorDuplicate
 	if errors.As(err, &duplicate) {
 		return duplicate
@@ -535,51 +539,86 @@ type Ec2InstanceNetwork struct {
 type Ec2SecurityGroupClient interface {
 	// Authorize `key.port` from `key.cidr_ip` on `key.security_group_id`.
 	AuthorizeIngress(key *Ec2GrantKey, route *Ec2GrantRoute, description string) error
+	DescribeInstance(instanceID string, region *string, awsProfile *string) (Ec2InstanceNetwork, error)
 	RevokeIngress(key *Ec2GrantKey, route *Ec2GrantRoute) error
 	DescribeIngressRules(groupID string, region *string, awsProfile *string) ([]Ec2IngressRule, error)
-	DescribeInstance(instanceID string, region *string, awsProfile *string) (Ec2InstanceNetwork, error)
 }
 
-// Real AWS CLI implementation patterned after `mj-cli/src/ec2.rs:295-345, 1145`.
-type AwsCliEc2Client struct {
-	Program    string
-	Region     *string
-	AwsProfile *string
+// ec2IngressAPI is the SDK surface used for move grants and migration checks.
+type ec2IngressAPI interface {
+	AuthorizeSecurityGroupIngress(context.Context, *ec2.AuthorizeSecurityGroupIngressInput, ...func(*ec2.Options)) (*ec2.AuthorizeSecurityGroupIngressOutput, error)
+	RevokeSecurityGroupIngress(context.Context, *ec2.RevokeSecurityGroupIngressInput, ...func(*ec2.Options)) (*ec2.RevokeSecurityGroupIngressOutput, error)
+	DescribeSecurityGroups(context.Context, *ec2.DescribeSecurityGroupsInput, ...func(*ec2.Options)) (*ec2.DescribeSecurityGroupsOutput, error)
+	DescribeInstances(context.Context, *ec2.DescribeInstancesInput, ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error)
 }
 
-// Rust: `Default::default` for `AwsCliEc2Client`.
-func DefaultAwsCliEc2Client() AwsCliEc2Client {
-	return AwsCliEc2Client{Program: "aws"}
+type AwsEc2Client struct {
+	ctx             context.Context
+	Region          *string
+	AwsProfile      *string
+	newClient       func(region *string, profile *string) (ec2IngressAPI, error)
+	cleanupExecutor core.CommandExecutor
 }
 
-// IPv4 networks admitting SSH, including wider port ranges and all-protocol rules.
-func (a *AwsCliEc2Client) DescribeSSHIngressCidrs(groupID string, region *string, awsProfile *string) ([]string, error) {
-	response, err := a.ec2("describe-security-groups", region, awsProfile, map[string]any{"GroupIds": []string{groupID}})
+func NewAwsEc2Client(ctx context.Context) AwsEc2Client { return AwsEc2Client{ctx: ctx} }
+
+// Live Move cleanup outlives request cancellation, but remains bounded and stops on shutdown.
+func newMoveGrantClient(ctx context.Context, executor core.CommandExecutor) AwsEc2Client {
+	return AwsEc2Client{ctx: ctx, cleanupExecutor: core.NewCleanupTimeout(core.NewShutdownOnly(executor), moveSourceCleanupTimeout)}
+}
+
+func (a AwsEc2Client) cleanup(purpose string) (AwsEc2Client, func(*error)) {
+	if a.cleanupExecutor != nil {
+		ctx, finish := core.CommandExecutorContext(context.WithoutCancel(a.ctx), a.cleanupExecutor, purpose)
+		a.ctx = ctx
+		return a, finish
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, moveSourceCleanupTimeout)
+	a.ctx = ctx
+	return a, func(*error) { cancel() }
+}
+
+func (a *AwsEc2Client) api(region, profile *string) (ec2IngressAPI, error) {
+	if region == nil {
+		region = a.Region
+	}
+	if profile == nil {
+		profile = a.AwsProfile
+	}
+	if a.newClient != nil {
+		return a.newClient(region, profile)
+	}
+	cfg, err := targets.LoadAWSConfig(a.ctx, profile, aws.ToString(region))
 	if err != nil {
 		return nil, err
 	}
-	groups, ok := awsValueArray(jsonField(response, "SecurityGroups"))
-	if !ok {
-		return nil, Ec2ApiErrorOther{Value: "describe-security-groups omitted SecurityGroups"}
+	return ec2.NewFromConfig(cfg), nil
+}
+
+func (a *AwsEc2Client) securityGroups(groupID string, region, profile *string) ([]types.SecurityGroup, error) {
+	api, err := a.api(region, profile)
+	if err != nil {
+		return nil, err
+	}
+	return ec2SecurityGroups(a.ctx, api, &ec2.DescribeSecurityGroupsInput{GroupIds: []string{groupID}})
+}
+
+// IPv4 networks admitting SSH, including wider port ranges and all-protocol rules.
+func (a *AwsEc2Client) DescribeSSHIngressCidrs(groupID string, region, profile *string) ([]string, error) {
+	groups, err := a.securityGroups(groupID, region, profile)
+	if err != nil {
+		return nil, err
 	}
 	cidrs := []string{}
 	for _, group := range groups {
-		permissions, _ := awsValueArray(jsonField(group, "IpPermissions"))
-		for _, permission := range permissions {
-			protocol, hasProtocol := jsonString(jsonField(permission, "IpProtocol"))
-			admits := hasProtocol && protocol == "-1"
-			if !admits && hasProtocol && (protocol == "tcp" || protocol == "6") {
-				from, fromOK := awsValueInt64(jsonField(permission, "FromPort"))
-				to, toOK := awsValueInt64(jsonField(permission, "ToPort"))
-				admits = fromOK && from <= 22 && toOK && to >= 22
-			}
-			if !admits {
-				continue
-			}
-			ranges, _ := awsValueArray(jsonField(permission, "IpRanges"))
-			for _, ipRange := range ranges {
-				if cidr, ok := jsonString(jsonField(ipRange, "CidrIp")); ok {
-					cidrs = append(cidrs, cidr)
+		for _, p := range group.IpPermissions {
+			protocol := aws.ToString(p.IpProtocol)
+			admits := protocol == "-1" || ((protocol == "tcp" || protocol == "6") && p.FromPort != nil && *p.FromPort <= 22 && p.ToPort != nil && *p.ToPort >= 22)
+			if admits {
+				for _, r := range p.IpRanges {
+					if r.CidrIp != nil {
+						cidrs = append(cidrs, *r.CidrIp)
+					}
 				}
 			}
 		}
@@ -587,223 +626,70 @@ func (a *AwsCliEc2Client) DescribeSSHIngressCidrs(groupID string, region *string
 	return cidrs, nil
 }
 
-func (a *AwsCliEc2Client) ec2(operation string, region *string, awsProfile *string, request any) (any, error) {
-	args := []string{"--no-cli-pager", "--output", "json", "--cli-binary-format", "base64"}
-	if region == nil {
-		region = a.Region
-	}
-	if region != nil {
-		args = append(args, "--region", *region)
-	}
-	if awsProfile == nil {
-		awsProfile = a.AwsProfile
-	}
-	if awsProfile != nil {
-		args = append(args, "--profile", *awsProfile)
-	}
-	// serde_json's `Value::to_string`: compact JSON. Go writes object keys in
-	// sorted order, as serde_json's default map does.
-	body, err := json.Marshal(request)
+func ec2IngressPermission(key *Ec2GrantKey, description *string) types.IpPermission {
+	port := int32(key.Port)
+	return types.IpPermission{IpProtocol: aws.String("tcp"), FromPort: &port, ToPort: &port, IpRanges: []types.IpRange{{CidrIp: aws.String(key.CidrIP), Description: description}}}
+}
+
+func (a *AwsEc2Client) AuthorizeIngress(key *Ec2GrantKey, route *Ec2GrantRoute, description string) error {
+	api, err := a.api(route.RegionField, route.AwsProfileField)
 	if err != nil {
-		return nil, Ec2ApiErrorOther{Value: fmt.Sprintf("aws ec2 %s: encode request: %v", operation, err)}
+		return err
 	}
-	args = append(args, "ec2", operation, "--cli-input-json", string(body))
-	output, err := core.RunWithInput(exec.Command(a.Program, args...), nil)
-	if err != nil {
-		return nil, Ec2ApiErrorOther{Value: fmt.Sprintf("aws ec2 %s: %v", operation, err)}
-	}
-	if !output.Status.Success() {
-		stderr := core.LossyUTF8(output.Stderr)
-		var code string
-		if _, rest, found := strings.Cut(stderr, "An error occurred ("); found {
-			if head, _, found := strings.Cut(rest, ") when calling "); found {
-				code = head
-			}
-		}
-		switch code {
-		case "InvalidPermission.Duplicate":
-			return nil, Ec2ApiErrorDuplicate{}
-		case "InvalidPermission.NotFound":
-			return nil, Ec2ApiErrorNotFound{}
-		}
-		stdout := core.LossyUTF8(output.Stdout)
-		return nil, Ec2ApiErrorOther{Value: fmt.Sprintf("%s: %s%s",
-			client.ExitStatusDisplay(output.Status), strings.TrimSpace(stdout), strings.TrimSpace(stderr))}
-	}
-	if !slices.ContainsFunc(output.Stdout, func(b byte) bool { return !isASCIIWhitespaceByte(b) }) {
-		return nil, nil
-	}
-	decoder := json.NewDecoder(bytes.NewReader(output.Stdout))
-	decoder.UseNumber()
-	var response any
-	if err := decoder.Decode(&response); err != nil {
-		return nil, Ec2ApiErrorOther{Value: fmt.Sprintf("decode AWS CLI JSON response: %v", err)}
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return nil, Ec2ApiErrorOther{Value: "decode AWS CLI JSON response: trailing characters"}
-	}
-	return response, nil
-}
-
-// isASCIIWhitespaceByte is `u8::is_ascii_whitespace`: space, tab, line feed,
-// form feed and carriage return (not vertical tab).
-func isASCIIWhitespaceByte(b byte) bool {
-	switch b {
-	case ' ', '\t', '\n', '\f', '\r':
-		return true
-	}
-	return false
-}
-
-// awsValueAt is `Value::index(usize)`.
-func awsValueAt(value any, index int) any {
-	array, ok := value.([]any)
-	if !ok || index >= len(array) {
-		return nil
-	}
-	return array[index]
-}
-
-// awsValueArray is `Value::as_array`.
-func awsValueArray(value any) ([]any, bool) {
-	array, ok := value.([]any)
-	return array, ok
-}
-
-// awsValueInt64 is `Value::as_i64`: only an integer number that fits.
-func awsValueInt64(value any) (int64, bool) {
-	number, ok := value.(json.Number)
-	if !ok {
-		return 0, false
-	}
-	parsed, err := strconv.ParseInt(number.String(), 10, 64)
-	return parsed, err == nil
-}
-
-// awsValueUint64 is `Value::as_u64`: only a non-negative integer number.
-func awsValueUint64(value any) (uint64, bool) {
-	number, ok := value.(json.Number)
-	if !ok {
-		return 0, false
-	}
-	parsed, err := strconv.ParseUint(number.String(), 10, 64)
-	return parsed, err == nil
-}
-
-// awsValueIsObject is `Value::is_object`.
-func awsValueIsObject(value any) bool {
-	_, ok := value.(map[string]any)
-	return ok
-}
-
-// ec2IngressPermission is the `IpPermissions` entry for one TCP port and CIDR.
-func ec2IngressPermission(key *Ec2GrantKey, description *string) map[string]any {
-	ipRange := map[string]any{"CidrIp": key.CidrIP}
-	if description != nil {
-		ipRange["Description"] = *description
-	}
-	return map[string]any{
-		"IpProtocol": "tcp",
-		"FromPort":   key.Port,
-		"ToPort":     key.Port,
-		"IpRanges":   []any{ipRange},
-	}
-}
-
-// Rust: `Ec2SecurityGroupClient::authorize_ingress`.
-func (a *AwsCliEc2Client) AuthorizeIngress(key *Ec2GrantKey, route *Ec2GrantRoute, description string) error {
-	_, err := a.ec2("authorize-security-group-ingress", route.RegionField, route.AwsProfileField, map[string]any{
-		"GroupId":       key.SecurityGroupID,
-		"IpPermissions": []any{ec2IngressPermission(key, &description)},
-	})
+	_, err = api.AuthorizeSecurityGroupIngress(a.ctx, &ec2.AuthorizeSecurityGroupIngressInput{GroupId: aws.String(key.SecurityGroupID), IpPermissions: []types.IpPermission{ec2IngressPermission(key, &description)}}, func(o *ec2.Options) { o.RetryMaxAttempts = 1 })
 	return err
 }
 
-// Rust: `Ec2SecurityGroupClient::revoke_ingress`.
-func (a *AwsCliEc2Client) RevokeIngress(key *Ec2GrantKey, route *Ec2GrantRoute) error {
-	_, err := a.ec2("revoke-security-group-ingress", route.RegionField, route.AwsProfileField, map[string]any{
-		"GroupId":       key.SecurityGroupID,
-		"IpPermissions": []any{ec2IngressPermission(key, nil)},
-	})
+func (a *AwsEc2Client) RevokeIngress(key *Ec2GrantKey, route *Ec2GrantRoute) (err error) {
+	client, finish := a.cleanup("EC2 grant cleanup revoke")
+	defer finish(&err)
+	api, err := client.api(route.RegionField, route.AwsProfileField)
+	if err != nil {
+		return err
+	}
+	_, err = api.RevokeSecurityGroupIngress(client.ctx, &ec2.RevokeSecurityGroupIngressInput{GroupId: aws.String(key.SecurityGroupID), IpPermissions: []types.IpPermission{ec2IngressPermission(key, nil)}}, func(o *ec2.Options) { o.RetryMaxAttempts = 1 })
 	return err
 }
 
-// Rust: `Ec2SecurityGroupClient::describe_instance`.
-func (a *AwsCliEc2Client) DescribeInstance(instanceID string, region *string, awsProfile *string) (Ec2InstanceNetwork, error) {
-	response, err := a.ec2("describe-instances", region, awsProfile, map[string]any{"InstanceIds": []string{instanceID}})
+func (a *AwsEc2Client) DescribeInstance(instanceID string, region, profile *string) (Ec2InstanceNetwork, error) {
+	api, err := a.api(region, profile)
 	if err != nil {
 		return Ec2InstanceNetwork{}, err
 	}
-	instance := awsValueAt(jsonField(awsValueAt(jsonField(response, "Reservations"), 0), "Instances"), 0)
-	if !awsValueIsObject(instance) {
+	result, err := api.DescribeInstances(a.ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{instanceID}})
+	if err != nil {
+		return Ec2InstanceNetwork{}, err
+	}
+	if len(result.Reservations) == 0 || len(result.Reservations[0].Instances) == 0 {
 		return Ec2InstanceNetwork{}, Ec2ApiErrorOther{Value: fmt.Sprintf("describe-instances returned no instance %s", instanceID)}
 	}
-	text := func(value any) *string {
-		if text, ok := jsonString(value); ok {
-			return &text
-		}
-		return nil
-	}
-	network := Ec2InstanceNetwork{
-		VpcID:            text(jsonField(instance, "VpcId")),
-		PrivateIP:        text(jsonField(instance, "PrivateIpAddress")),
-		PublicIP:         text(jsonField(instance, "PublicIpAddress")),
-		SecurityGroupIDs: []string{},
-	}
-	groups, _ := awsValueArray(jsonField(instance, "SecurityGroups"))
-	for _, group := range groups {
-		if id := text(jsonField(group, "GroupId")); id != nil {
-			network.SecurityGroupIDs = append(network.SecurityGroupIDs, *id)
+	instance := result.Reservations[0].Instances[0]
+	network := Ec2InstanceNetwork{VpcID: instance.VpcId, PrivateIP: instance.PrivateIpAddress, PublicIP: instance.PublicIpAddress, SecurityGroupIDs: []string{}}
+	for _, group := range instance.SecurityGroups {
+		if group.GroupId != nil {
+			network.SecurityGroupIDs = append(network.SecurityGroupIDs, *group.GroupId)
 		}
 	}
 	return network, nil
 }
 
-// Rust: `Ec2SecurityGroupClient::describe_ingress_rules`.
-func (a *AwsCliEc2Client) DescribeIngressRules(groupID string, region *string, awsProfile *string) ([]Ec2IngressRule, error) {
-	response, err := a.ec2("describe-security-groups", region, awsProfile, map[string]any{"GroupIds": []string{groupID}})
+func (a *AwsEc2Client) DescribeIngressRules(groupID string, region, profile *string) (_ []Ec2IngressRule, err error) {
+	client, finish := a.cleanup("EC2 grant cleanup lookup")
+	defer finish(&err)
+	groups, err := client.securityGroups(groupID, region, profile)
 	if err != nil {
 		return nil, err
 	}
 	rules := []Ec2IngressRule{}
-	groups, ok := awsValueArray(jsonField(response, "SecurityGroups"))
-	if !ok {
-		return rules, nil
-	}
 	for _, group := range groups {
-		permissions, ok := awsValueArray(jsonField(group, "IpPermissions"))
-		if !ok {
-			continue
-		}
-		for _, permission := range permissions {
-			if protocol, ok := jsonString(jsonField(permission, "IpProtocol")); !ok || protocol != "tcp" {
+		for _, p := range group.IpPermissions {
+			if aws.ToString(p.IpProtocol) != "tcp" || p.FromPort == nil || p.ToPort == nil || *p.FromPort != *p.ToPort || *p.FromPort < 0 || *p.FromPort > math.MaxUint16 {
 				continue
 			}
-			fromPort, ok := awsValueUint64(jsonField(permission, "FromPort"))
-			if !ok {
-				continue
-			}
-			toPort, ok := awsValueUint64(jsonField(permission, "ToPort"))
-			if !ok {
-				continue
-			}
-			if fromPort != toPort || fromPort > math.MaxUint16 {
-				continue
-			}
-			ranges, ok := awsValueArray(jsonField(permission, "IpRanges"))
-			if !ok {
-				continue
-			}
-			for _, ipRange := range ranges {
-				cidrIP, ok := jsonString(jsonField(ipRange, "CidrIp"))
-				if !ok {
-					continue
+			for _, r := range p.IpRanges {
+				if r.CidrIp != nil {
+					rules = append(rules, Ec2IngressRule{Port: uint16(*p.FromPort), CidrIP: *r.CidrIp, Description: r.Description})
 				}
-				var description *string
-				if text, ok := jsonString(jsonField(ipRange, "Description")); ok {
-					description = &text
-				}
-				rules = append(rules, Ec2IngressRule{Port: uint16(fromPort), CidrIP: cidrIP, Description: description})
 			}
 		}
 	}
@@ -1017,62 +903,26 @@ func (e *Ec2GrantManager[S, C]) runInstaller(target *Ec2GrantTarget, attemptID u
 	if err == nil {
 		return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateInstalled)
 	}
-	switch classifyEc2Error(err).(type) {
-	case Ec2ApiErrorDuplicate:
-		// Rule already existed; inspect description to distinguish
-		// Mjolnir's rule from an external user-managed rule.
-		rules, err := e.client.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
-		if err != nil {
-			if err := e.unregisterUserOnly(key, operationID); err != nil {
-				return AcquireOutcomeFallbackToDaemonStream, err
-			}
-			return AcquireOutcomeFallbackToDaemonStream, nil
-		}
-		matching := findMatchingRule(rules, key)
-		switch {
-		case matching != nil && ec2DescriptionIs(matching.Description, ourDesc):
-			return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateInstalled)
-		case matching != nil:
-			return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateExternal)
-		default:
-			// Eventual consistency: AWS reported Duplicate, so a
-			// pre-existing user-managed rule may exist. NEVER
-			// revoke a rule whose ownership is unknown; release
-			// this user, leave `Installing` for reconciliation, and
-			// fall back to daemon stream.
-			if err := e.unregisterUserOnly(key, operationID); err != nil {
-				return AcquireOutcomeFallbackToDaemonStream, err
-			}
-			return AcquireOutcomeFallbackToDaemonStream, nil
-		}
-	default:
-		// Ambiguous failure: query AWS before changing state.
-		rules, err := e.client.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
-		if err != nil {
-			// Query itself failed: leave record in `Installing` for
-			// background/startup reconciliation, release this user,
-			// and fall back to daemon stream.
-			if err := e.unregisterUserOnly(key, operationID); err != nil {
-				return AcquireOutcomeFallbackToDaemonStream, err
-			}
-			return AcquireOutcomeFallbackToDaemonStream, nil
-		}
-		if rule := findMatchingRule(rules, key); rule != nil {
-			if ec2DescriptionIs(rule.Description, ourDesc) {
-				return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateInstalled)
-			}
-			return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateExternal)
-		}
-		// Absent on first check: move to `Removing` with `absent_checks = 1`
-		// and NEVER call `revoke_ingress` without positively observing
-		// our own description. Reconciliation will either observe our
-		// description later and revoke it, or drop the record on a
-		// second separated absent check.
-		if err := e.transitionInstallingToRemovingWithoutRevoke(key, attemptID); err != nil {
-			return AcquireOutcomeFallbackToDaemonStream, err
-		}
-		return AcquireOutcomeFallbackToDaemonStream, nil
+	_, duplicate := classifyEc2Error(err).(Ec2ApiErrorDuplicate)
+	// Authorization may have succeeded even if Move cancellation hid its
+	// response. Resolve ownership before releasing it.
+	rules, err := e.client.DescribeIngressRules(key.SecurityGroupID, route.RegionField, route.AwsProfileField)
+	if err != nil {
+		return AcquireOutcomeFallbackToDaemonStream, e.unregisterUserOnly(key, operationID)
 	}
+	if rule := findMatchingRule(rules, key); rule != nil {
+		if ec2DescriptionIs(rule.Description, ourDesc) {
+			return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateInstalled)
+		}
+		return e.finishInstalledOrRevoke(key, attemptID, Ec2GrantStateExternal)
+	}
+	if duplicate {
+		// A pre-existing external rule may not be visible yet. Leave its
+		// unknown ownership for reconciliation; never revoke it blindly.
+		return AcquireOutcomeFallbackToDaemonStream, e.unregisterUserOnly(key, operationID)
+	}
+	// Record the first absent check without revoking; reconciliation checks again.
+	return AcquireOutcomeFallbackToDaemonStream, e.transitionInstallingToRemovingWithoutRevoke(key, attemptID)
 }
 
 // ec2DescriptionIs is `description.as_deref() == Some(expected)`.

@@ -4,6 +4,10 @@ import (
 	"context"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,6 +98,7 @@ func ec2ProvisionFixture(t *testing.T) (core.Ec2HostReplacementRecord, ec2Provis
 		t.Fatalf("claim: %v %v", ok, err)
 	}
 	executor := &ec2ProvisionTestExecutor{responses: map[string]string{"get-caller-identity": `{"Account":"123"}`, "describe-instances": `{"Reservations":[]}`, "describe-spot-instance-requests": `{"SpotInstanceRequests":[]}`, "describe-addresses": `{"Addresses":[]}`, "run-instances": "ERROR:InsufficientInstanceCapacity"}}
+	ec2ReplacementAWSFixture(t, executor)
 	d := ec2ProvisionDeps{recordsRoot: root, configPath: path, executorFactory: func(context.Context) core.CommandExecutor { return executor }}
 	return row, d, executor
 }
@@ -112,7 +117,8 @@ func TestEc2ReplacementUncertainLaunchNeverCreatesDuplicatePaidVm(t *testing.T) 
 			return controller.Ec2Record{}, err
 		}
 		if opts.Zone == "z1" {
-			_, err = cloud.Ec2("run-instances", controller.Ec2Object())
+			executor.calls = append(executor.calls, "run-instances")
+			err = &smithy.OperationError{ServiceID: "EC2", OperationName: "RunInstances", Err: &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}}, Err: &smithy.GenericAPIError{Code: "InsufficientInstanceCapacity", Message: "denied"}}}}
 			return *rec, err
 		}
 		rec.LaunchUncertain = true

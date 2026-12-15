@@ -30,10 +30,10 @@ ready Git on this machine: git version 2.43.0 meets the minimum required version
 fixable Git on dev@example.test: git version 2.25.1 is older than 2.39.5, the oldest Git version Mjolnir supports. Before-push review cannot review merged work with it.
   remediation: Install or upgrade to Git 2.39.5 or newer on dev@example.test, ensure it is the `git` found on PATH, then rerun `mj doctor`.
 ready Harness profile bedrock: Claude Code; Amazon Bedrock usage billing; sub-agents may use it. The AWS credential chain is available; model access is checked by the harness.
-fixable Harness profile bedrock: Claude Code; Amazon Bedrock usage billing; sub-agents may use it. The AWS credential chain failed (exit 1): Unable to locate credentials
+fixable Harness profile bedrock: Claude Code; Amazon Bedrock usage billing; sub-agents may use it. The AWS credential chain could not be verified.
   remediation: Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required.
-warning Harness profile bedrock: Claude Code; Amazon Bedrock usage billing; sub-agents may use it. The profile uses the AWS credential chain, but doctor could not probe it: aws executable is unavailable
-  remediation: Install the AWS CLI to let doctor verify the chain, or verify the profile's AWS credentials through the harness. Native harness login is not required.
+fixable Harness profile bedrock: Claude Code; Amazon Bedrock usage billing; sub-agents may use it. The AWS credential chain could not be verified.
+  remediation: Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required.
 fixable Runtimes for machine builder: Machine builder has no runtime, so no session can run there. It can run these runtimes: Bare, Docker.
   remediation: Start `mj` to add them.
 fixable Runtimes for machine laptop: Machine laptop has no runtime, so no session can run there, and its SSH check failed: `ssh dev@laptop.example.test true` failed: Host key verification failed.

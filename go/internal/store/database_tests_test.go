@@ -1074,13 +1074,14 @@ func TestClonePublicationEvidenceRoundTripsAndMigrationPreservesOldRows(t *testi
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), "old-session").Title, old.Title)
 
 	clone := session("clone-session", "project-1")
-	root := "/srv/project/.mj/clones/clone-session"
+	sourceRepository := core.LocalPathFixture("/srv/project")
+	root := core.Join(sourceRepository, ".mj/clones/clone-session")
 	clone.ProjectDirectory = dtPtr(root)
 	clone.Target = nil
 	clone.ManagedWorktree = &core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindClone,
-		SourceProjectDirectory: "/srv/project",
-		SourceRepository:       "/srv/project",
+		SourceProjectDirectory: sourceRepository,
+		SourceRepository:       sourceRepository,
 		WorktreeRoot:           root,
 		Branch:                 "main",
 		Target:                 core.ManagedWorktreeTargetLocal{},
