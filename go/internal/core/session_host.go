@@ -71,3 +71,32 @@ func ValidateLocalBareProjectPath(path string) error {
 	}
 	return nil
 }
+
+// managedCloneAllowedOnHost is the one answer to whether a managed clone may
+// run on hostOS. A Windows host reached over SSH is refused; a Windows host
+// that is this controller (a local bare target) is allowed.
+func managedCloneAllowedOnHost(hostOS SshHostOs, local bool) bool {
+	return !hostOS.IsWindows() || local
+}
+
+// ManagedCloneSupported reports whether a configured target template may have
+// a managed clone. Only a Windows host reached over SSH is refused; a local
+// bare Windows target runs on this controller.
+func ManagedCloneSupported(template TargetTemplate) bool {
+	_, local := template.(TargetTemplateLocalBare)
+	return managedCloneAllowedOnHost(template.HostOS(), local)
+}
+
+// TargetsTargetTemplateManagedCloneSupported is ManagedCloneSupported for the
+// execution-plan target template family.
+func TargetsTargetTemplateManagedCloneSupported(template *TargetsTargetTemplate) bool {
+	if template == nil {
+		return false
+	}
+	local := template.Kind == TargetsTargetTemplateLocalBare
+	hostOS := SshHostOsPosix
+	if template.SSH != nil {
+		hostOS = template.SSH.Os
+	}
+	return managedCloneAllowedOnHost(hostOS, local)
+}

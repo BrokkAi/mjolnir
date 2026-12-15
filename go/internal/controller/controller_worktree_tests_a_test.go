@@ -621,13 +621,8 @@ func TestWorktreeChoiceSurvivesReloadAndControlsCreation(t *testing.T) {
 }
 
 // plainDirectoryRefusal is what refuses a managed checkout in a plain
-// directory on the local bare target: a Git project is required, except
-// that a Windows target has no managed checkout at all (#1791), and says so
-// whatever the directory is.
+// directory on the local bare target: a Git project is required.
 func plainDirectoryRefusal(posix, windows string) string {
-	if (core.TargetTemplateLocalBare{}).HostOS().IsWindows() {
-		return windows
-	}
 	return posix
 }
 

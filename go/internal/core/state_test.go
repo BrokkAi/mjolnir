@@ -2584,3 +2584,23 @@ func TestAManagedCheckoutOnTheControllersMachineUsesItsOwnPathRules(t *testing.T
 		t.Fatalf("SSH managed checkout: %v", err)
 	}
 }
+
+func TestManagedCloneSupportRefusesOnlyWindowsOverSSH(t *testing.T) {
+	posixSSH := TargetTemplateSshBare{SSH: SshConnection{Host: "linux.test", Os: SshHostOsPosix}}
+	windowsSSH := TargetTemplateSshBare{SSH: SshConnection{Host: "win.test", Os: SshHostOsWindows}}
+	if !ManagedCloneSupported(posixSSH) || ManagedCloneSupported(windowsSSH) {
+		t.Fatalf("SSH support: posix=%v windows=%v", ManagedCloneSupported(posixSSH), ManagedCloneSupported(windowsSSH))
+	}
+	if !ManagedCloneSupported(TargetTemplateLocalBare{}) {
+		t.Fatal("a local bare target must support managed clones")
+	}
+	if !TargetsTargetTemplateManagedCloneSupported(&TargetsTargetTemplate{Kind: TargetsTargetTemplateLocalBare}) {
+		t.Fatal("a local bare execution target must support managed clones")
+	}
+	if TargetsTargetTemplateManagedCloneSupported(&TargetsTargetTemplate{
+		Kind: TargetsTargetTemplateSshBare,
+		SSH:  &SshTarget{Destination: "win.test", Os: SshHostOsWindows},
+	}) {
+		t.Fatal("a Windows SSH execution target must refuse managed clones")
+	}
+}

@@ -20,8 +20,8 @@ To see it working: on a Windows computer with Git for Windows installed, build `
 - [x] (2026-12-15) Plan revised after review: corrected the gate list, path-comparison design, removal-helper ownership, test count, clone-versus-worktree scope, and suspend/checkpoint coverage.
 - [x] (2026-12-15) Milestone 1: host path rules for managed checkouts (`ManagedWorktree.validate` and friends accept `C:\...` for a local target with target-aware comparison, and git's `C:/...` output is normalised in one place). Implemented with target-aware component comparison and local host safety predicate; Linux tests and cross-platform vet pending final run.
 - [x] (2026-12-15) Milestone 2: one owner for the file operations a managed checkout needs (`mkdir`, rename, copy, remove tree, remove empty directory) in `go/internal/targets`, done in Go for a local target and unchanged `sh` and POSIX tools for an SSH target; replace the call sites in `controller_worktree.go`. No new linked worktrees are created on Windows. Implemented with `core.RemoveDirAllChecked` on Unix, `removeLocalWindowsTree` on Windows, and purpose-preserving helpers; Linux focused tests pass, Windows lane pending.
-- [ ] Milestone 3: lift the `#1292` skips on Windows and fix what they find. Closes #1292.
-- [ ] Milestone 4: a local Windows session (and only a local one) may create a managed clone: lift the #1791 refusals for a local Windows template at every gate, offer the option, reword the session notice (all catalogs), and validate create, suspend/resume, checkpoint restore and destroy.
+- [ ] Milestone 3: lift the `#1292` skips on Windows and fix what they find. Closes #1292. Implemented in commit 2c9ef8807 with all 11 skip sites removed and Linux focused tests passing; Windows lane validation pending.
+- [ ] Milestone 4: a local Windows session (and only a local one) may create a managed clone: lift the #1791 refusals for a local Windows template at every gate, offer the option, reword the session notice (all catalogs), and validate create, suspend/resume, checkpoint restore and destroy. Code and catalogs implemented; Linux focused tests pass; Windows validation pending.
 - [ ] Milestone 5: end-to-end proof on a real Windows computer and in the Windows CI lane, flip the default to match Unix after measuring clone cost, narrow issue #1791 to SSH Windows hosts, update docs.
 
 
@@ -29,6 +29,9 @@ To see it working: on a Windows computer with Git for Windows installed, build `
 
 - Observation: `mj simple` (`go/internal/cli/simple.go`, lines 85 to 96) requires the `localhost` target and always sets `CreateManagedWorktree` to true, while `RequireManagedCloneTarget` refuses every Windows template. By reading alone, `mj simple` therefore appears to fail on a Windows controller today with the #1791 refusal, which `AGENTS.md` calls a dead end ("never leave the user stuck"). Not yet run; the implementer should run it first on Windows and record the exact output here. Milestone 4 removes the refusal for a local Windows template, which fixes `mj simple` as a side effect; Milestone 4's validation includes running it.
   Evidence: code reading on 2026-12-15, no run.
+
+- Observation: the `test -d` near `controller_worktree.go:207` is inside the `TargetLocatorSshHostBare` branch, not a local managed-checkout path; local project validation already uses `os.Stat`/Git commands.
+  Evidence: code inspection after Milestone 2, 2026-12-15.
 
 (Record further surprises here with evidence such as a test failure line. The risks the author expects are listed in `Context and Orientation`, "Windows behaviour that will bite".)
 
@@ -63,9 +66,9 @@ To see it working: on a Windows computer with Git for Windows installed, build `
   Rationale: the user asked for clone support, and one default per behaviour is simpler than a Windows exception. A cloning default is slow on a very large repository, so it ships last and is one line to revert.
   Date/Author: 2026-12-15, parent session.
 
-- Decision: suspend, checkpoint restore and resume of a local Windows managed clone are part of the validation, not an untested side effect. `ManagedWorktree.UsesOriginDeltaSuspend` currently returns false on Windows; Milestone 4 determines whether it should include Windows now that Windows quiescence exists or whether the managed-clone capture path is correct, records that decision, and exercises suspend/resume in the Windows end-to-end test.
-  Rationale: managed clones are a lifecycle feature; create-and-destroy alone does not prove that edits survive suspend or that checkpoints restore on Windows.
-  Date/Author: 2026-12-15, review revision.
+- Decision: suspend, checkpoint restore and resume of a local Windows managed clone are part of the validation, not an untested side effect. `ManagedWorktree.UsesOriginDeltaSuspend` now returns true for local managed checkouts on Windows too; Milestone 4 exercises suspend/resume in the Windows end-to-end test.
+  Rationale: managed clones are a lifecycle feature; create-and-destroy alone does not prove that edits survive suspend or that checkpoints restore on Windows. The legacy linked-worktree capture test in #1292 requires local Windows origin-delta suspend, and Windows quiescence already exists from the Windows suspend work.
+  Date/Author: 2026-12-15, review revision; enabled in Milestone 3.
 
 - Decision: no new Windows-only unit tests of the helpers. Lifting the `#1292` skipped tests, extending the existing Windows end-to-end test, and a few tests of tricky conditions (read-only files, a held file, drive-letter case, long paths) are the proof.
   Rationale: `AGENTS.md`, "Which tests to add".

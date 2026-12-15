@@ -30,12 +30,16 @@ import (
 )
 
 // The notice a new session on template gets about the checkout it runs in:
-// the Windows one, or none.
-func directCheckoutNotice(template core.TargetTemplate) (string, bool) {
-	if template.HostOS().IsWindows() {
-		return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
+// the Windows one, or none. managedClone says whether this session will run in
+// a managed clone rather than the selected checkout.
+func directCheckoutNotice(template core.TargetTemplate, managedClone bool) (string, bool) {
+	if !template.HostOS().IsWindows() {
+		return "", false
 	}
-	return "", false
+	if managedClone && core.IsBareProjectTarget(template) {
+		return l10n.T("This Windows session runs in a managed clone, not in the selected checkout. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
+	}
+	return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
 }
 
 // The persisted checkout intent; materialization may run alongside worker setup.
@@ -133,11 +137,7 @@ func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, e
 	if !core.IsBareProjectTarget(template) {
 		return core.ManagedWorktreeOptions{}, nil
 	}
-	if template.HostOS().IsWindows() {
-		// The only checkout a Windows session has is the selected one
-		// (#1791), so none is offered or chosen by default. The caller
-		// has validated the project through the Windows commands, and the
-		// POSIX inspection below could not run there.
+	if !core.ManagedCloneSupported(template) {
 		return core.ManagedWorktreeOptions{}, nil
 	}
 	target, err := client.ManagedWorktreeTarget(template)
@@ -157,9 +157,15 @@ func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, e
 	if err != nil {
 		return core.ManagedWorktreeOptions{}, err
 	}
+	defaultCreate := inspection.primaryCheckout
+	if template.HostOS().IsWindows() {
+		// Milestone 4 offers local Windows clones without making them the
+		// default; Milestone 5 flips this to inspection.primaryCheckout.
+		defaultCreate = false
+	}
 	return core.ManagedWorktreeOptions{
 		Available:     true,
-		DefaultCreate: inspection.primaryCheckout,
+		DefaultCreate: defaultCreate,
 	}, nil
 }
 
@@ -439,16 +445,26 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if !ok {
 		return preparedManagedCheckout{}, false, errors.New("raw session target template disappeared during provisioning")
 	}
-	if template.HostOS().IsWindows() {
-		// The only checkout a Windows session has is the selected one.
+	if !core.ManagedCloneSupported(template) {
+		// A Windows host reached over SSH has only the selected checkout.
 		if session.CreateManagedWorktree != nil && *session.CreateManagedWorktree {
 			return preparedManagedCheckout{}, false, core.RefusalUnusablef(
-				"a managed clone is not yet supported on Windows targets (#1791)")
+				"a Windows host reached over SSH cannot have a managed clone yet (#1791)")
 		}
 		if session.LaunchBranch != nil || session.LaunchBase != nil {
 			return preparedManagedCheckout{}, false, core.RefusalUnusablef(
-				"`branch` and `base` need a managed clone, which a Windows target does not yet support (#1791)")
+				"`branch` and `base` need a managed clone, which a Windows host reached over SSH does not yet support (#1791)")
 		}
+		if err := c.validateExistingProjectDirectory(session, session.TargetTemplateID, selected, executor); err != nil {
+			return preparedManagedCheckout{}, false, err
+		}
+		return preparedManagedCheckout{}, false, nil
+	}
+	if template.HostOS().IsWindows() &&
+		(session.CreateManagedWorktree == nil || !*session.CreateManagedWorktree) &&
+		session.LaunchBranch == nil && session.LaunchBase == nil {
+		// Milestone 4 makes local Windows clones opt-in; Milestone 5 removes
+		// this direct-checkout default gate.
 		if err := c.validateExistingProjectDirectory(session, session.TargetTemplateID, selected, executor); err != nil {
 			return preparedManagedCheckout{}, false, err
 		}
