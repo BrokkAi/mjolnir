@@ -151,7 +151,7 @@ func syncMjToolActions(tx store.Queryer, session *Session, key string, mtime, si
 	ON CONFLICT(session_id) DO UPDATE SET
 		path=excluded.path, mtime=excluded.mtime, size=excluded.size,
 		msg_count=excluded.msg_count, archived=0, refresh_failed=0, schema_version=1, actions_partial=excluded.actions_partial`,
-		session.ID, key, mtime, size, int64(session.KeptMessages+len(session.Messages)), session.ActionsPartial)
+		session.ID, key, mtime, size, int64(session.KeptMessages+len(session.Messages)), session.ActionsPartial || session.MalformedRecords)
 	return err
 }
 

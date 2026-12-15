@@ -616,6 +616,7 @@ func (a *Codex) Parse(path string) (*Session, error) {
 		OperationalEditedPaths: operationalEditedPaths,
 		CompactedPrefix:        evidence.compactedPrefix,
 		ActionsPartial:         windowed,
+		MalformedRecords:       evidence.validity.malformed,
 	}, nil
 }
 

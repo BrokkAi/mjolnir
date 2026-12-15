@@ -336,6 +336,7 @@ func (a *Muse) Parse(path string) (*Session, error) {
 		Messages:               projection.messages,
 		RawCwd:                 projection.cwd,
 		ActionsPartial:         windowed,
+		MalformedRecords:       projection.validity.malformed,
 		OperationalEditedPaths: dedupRawPaths(projection.rawPaths),
 		CompactedPrefix:        false,
 	}, nil

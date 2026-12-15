@@ -153,9 +153,11 @@ type Session struct {
 	CompactedPrefix bool
 	// ActionsPartial reports that the parser omitted some tool actions.
 	ActionsPartial bool
-	Started        *time.Time
-	Ended          *time.Time
-	Title          string
+	// MalformedRecords reports skipped nonblank invalid JSONL records.
+	MalformedRecords bool
+	Started          *time.Time
+	Ended            *time.Time
+	Title            string
 	// Subagent is true for subagent transcripts spawned inside a parent
 	// session.
 	Subagent bool

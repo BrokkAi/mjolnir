@@ -289,6 +289,7 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 		Messages:               messages,
 		RawCwd:                 rawCwd,
 		ActionsPartial:         windowed,
+		MalformedRecords:       validity.malformed,
 		OperationalEditedPaths: dedupRawPaths(rawPaths),
 		CompactedPrefix:        native.compactedPrefix,
 	}, nil

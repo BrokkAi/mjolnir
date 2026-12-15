@@ -12,10 +12,11 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 )
 
-// jsonlValidity tracks whether a nonempty stream contains any valid JSON row.
+// jsonlValidity tracks valid rows and skipped malformed nonblank rows.
 type jsonlValidity struct {
-	seen  bool
-	valid bool
+	seen      bool
+	valid     bool
+	malformed bool
 }
 
 func (v *jsonlValidity) parse(line string) (any, bool) {
@@ -23,6 +24,7 @@ func (v *jsonlValidity) parse(line string) (any, bool) {
 	if v != nil {
 		v.seen = true
 		v.valid = v.valid || ok
+		v.malformed = v.malformed || (!ok && strings.TrimSpace(line) != "")
 	}
 	return value, ok
 }

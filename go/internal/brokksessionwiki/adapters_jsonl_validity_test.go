@@ -29,23 +29,31 @@ func TestNativeJSONLRejectsEntirelyMalformedInput(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, content := range []struct {
-				name, text string
-				wantError  bool
+				name, text               string
+				wantError, wantMalformed bool
 			}{
-				{"empty", "", false}, {"newline", "\n", true}, {"bad", "{bad\n", true},
-				{"mixed", "{bad\n{}\n", false},
-				{"window-bad", strings.Repeat("bad\n", 300), true},
-				{"window-valid-middle", strings.Repeat("bad\n", 150) + "{}\n" + strings.Repeat("bad\n", 150), false},
+				{"empty", "", false, false}, {"newline", "\n", true, false}, {"bad", "{bad\n", true, false},
+				{"mixed", "{bad\n{}\n", false, true},
+				{"blank-lines", " \n{}\n\t\n", false, false},
+				{"unknown-valid", "{}\n[]\nnull\n", false, false},
+				{"truncated-tail", "{}\n{partial", false, true},
+				{"window-bad", strings.Repeat("bad\n", 300), true, false},
+				{"window-valid-middle", strings.Repeat("bad\n", 150) + "{}\n" + strings.Repeat("bad\n", 150), false, true},
+				{"window-bad-middle", strings.Repeat("{}\n", 150) + "bad\n" + strings.Repeat("{}\n", 150), false, true},
+				{"window-cut-valid-line", `{"text":"` + strings.Repeat("x", 400) + `"}` + "\n", false, false},
 			} {
 				t.Run(content.name, func(t *testing.T) {
 					if err := os.WriteFile(tc.file, []byte(content.text), 0600); err != nil {
 						t.Fatal(err)
 					}
 					cdaWindow(t, 100, 40, 40)
-					_, err := tc.parse()
+					session, err := tc.parse()
 					cdaWindowReset()
 					if (err != nil) != content.wantError {
 						t.Fatalf("error = %v, want error %t", err, content.wantError)
+					}
+					if err == nil && session.MalformedRecords != content.wantMalformed {
+						t.Fatalf("malformed = %t, want %t", session.MalformedRecords, content.wantMalformed)
 					}
 				})
 			}

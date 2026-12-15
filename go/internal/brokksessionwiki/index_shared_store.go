@@ -219,7 +219,7 @@ func claimAndIndex(
 			} else if parsed != nil {
 				parsed.ID = current.sessionID
 				parsed.Path = current.key
-				if err := indexOne(tx, parsed, current.key, token, 0, options.outputMode, nil); err != nil {
+				if err := indexParsed(tx, parsed, current.key, token, 0, options.outputMode, nil, known[current.key]); err != nil {
 					return err
 				}
 			}
@@ -231,7 +231,7 @@ func claimAndIndex(
 			if syncForced(adapter) || !witnessCurrent {
 				parsed.ID = current.sessionID
 				parsed.Path = current.key
-				if err := indexOne(tx, parsed, current.key, token, 0, options.outputMode, nil); err != nil {
+				if err := indexParsed(tx, parsed, current.key, token, 0, options.outputMode, nil, known[current.key]); err != nil {
 					return err
 				}
 			}
@@ -243,10 +243,10 @@ func claimAndIndex(
 			parsed.Path = current.key
 			indexedKey = current.key
 		}
-		if err := indexOne(tx, parsed, indexedKey, token, 0, options.outputMode, nil); err != nil {
+		if err := indexParsed(tx, parsed, indexedKey, token, 0, options.outputMode, nil, known[indexedKey]); err != nil {
 			return err
 		}
-		row, err := readExistingKey(tx.QueryRow(`SELECT path, session_id, mtime, size, archived_at IS NOT NULL, rowid FROM files WHERE path = ?1`, indexedKey))
+		row, err := readKnownKey(tx, indexedKey)
 		if err != nil {
 			return err
 		}
@@ -355,7 +355,7 @@ func indexSharedPending(
 			onProgress(done, &total)
 			continue
 		}
-		err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume)
+		err = indexParsed(tx, session, item.key, item.token, 0, options.outputMode, resume, item.old)
 		if errors.Is(err, errKeptRowsMissing) {
 			// The stored cursor disagrees with the stored rows. Index the
 			// session in full, which stores a fresh cursor, rather than
@@ -372,12 +372,12 @@ func indexSharedPending(
 				onProgress(done, &total)
 				continue
 			}
-			err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume)
+			err = indexParsed(tx, session, item.key, item.token, 0, options.outputMode, resume, item.old)
 		}
 		if err != nil {
 			return err
 		}
-		row, err := readExistingKey(tx.QueryRow(`SELECT path, session_id, mtime, size, archived_at IS NOT NULL, rowid FROM files WHERE path = ?1`, item.key))
+		row, err := readKnownKey(tx, item.key)
 		if err != nil {
 			return err
 		}

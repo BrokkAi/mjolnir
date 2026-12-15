@@ -597,8 +597,9 @@ mj new --workspace eval --bundle product --target builder \
   `--summary` prints counts and per-tool totals. Partial coverage means the
   totals may omit actions from the requested sessions or their descendants.
   Large native transcripts can omit calls from the middle of the file.
-  If a refresh fails, totals include the last verified actions and may
-  be out of date.
+  If a refresh fails, totals include the last verified actions from
+  visible sessions and may be out of date. History hides a session if
+  it can no longer verify that the session is top-level.
   Page through individual results with `--cursor`. Inspect one result with
   `mj history action <action-id>`. Use `--input` and `--output` to request retained details and
   `--output-limit` to set the output byte limit. Credential masking is best

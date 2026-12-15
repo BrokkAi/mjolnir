@@ -1047,6 +1047,7 @@ func antigravityParseTranscript(path, key string) (*Session, error) {
 		Messages:               messages,
 		RawCwd:                 rawCwd,
 		ActionsPartial:         windowed,
+		MalformedRecords:       validity.malformed,
 		OperationalEditedPaths: dedupRawPaths(rawPaths),
 	}, nil
 }

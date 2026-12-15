@@ -47,6 +47,23 @@ func optionalRFC3339(t *time.Time) any {
 // all stored: the resume cursor that produced it disagrees with the index.
 var errKeptRowsMissing = errors.New("the resume cursor keeps stored messages the index does not hold")
 
+// indexParsed retains a usable snapshot when a replacement skipped malformed
+// records. The guard prevents an older parse from marking a newer index.
+func indexParsed(tx store.Queryer, session *Session, key string, mtime, size int64, outputMode ToolOutputMode, resume []byte, old existingKey) error {
+	if session.MalformedRecords && !session.Subagent {
+		valid, err := queryBool(tx, `SELECT EXISTS(SELECT 1 FROM files f
+			JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id
+			WHERE f.path = ?1 AND `+MjToolActionsValidConditionSQL("f", "w")+`)`, key)
+		if err != nil {
+			return err
+		}
+		if valid {
+			return setRefreshStatus(tx, old, true, nil)
+		}
+	}
+	return indexOne(tx, session, key, mtime, size, outputMode, resume)
+}
+
 // indexOne inserts one parsed session into the cache tables (files,
 // messages, msgs) and tags it if an oh-my-* harness drove it. key is the
 // stored path/identity, mtime the change-token, size the byte size (0 for
@@ -356,18 +373,26 @@ func SyncWith(conn *store.Connection, adapters []Adapter, since *int64) error {
 	return SyncWithProgress(conn, adapters, since, func(*SyncProgress) {})
 }
 
+const knownRowsSQL = `SELECT f.path, f.mtime, f.size, f.archived_at IS NOT NULL, f.session_id, f.rowid,
+		COALESCE(w.refresh_failed, 0)
+		FROM files f LEFT JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id AND w.path = f.path`
+
+func scanKnownRow(scanner interface{ Scan(...any) error }) (existingKey, error) {
+	var row existingKey
+	err := scanner.Scan(&row.key, &row.state.mtime, &row.state.size, &row.state.archived, &row.sessionID, &row.rowid, &row.refreshFailed)
+	return row, err
+}
+
 // knownRows is the index's view of every stored path before a sync.
 func knownRows(conn store.Queryer) (map[string]existingKey, error) {
-	rows, err := conn.Query(`SELECT f.path, f.mtime, f.size, f.archived_at IS NOT NULL, f.session_id, f.rowid,
-		COALESCE(w.refresh_failed, 0)
-		FROM files f LEFT JOIN mj_tool_actions_sessions w ON w.session_id = f.session_id AND w.path = f.path`)
+	rows, err := conn.Query(knownRowsSQL)
 	if err != nil {
 		return nil, err
 	}
 	known := map[string]existingKey{}
 	for rows.Next() {
-		var row existingKey
-		if err := rows.Scan(&row.key, &row.state.mtime, &row.state.size, &row.state.archived, &row.sessionID, &row.rowid, &row.refreshFailed); err != nil {
+		row, err := scanKnownRow(rows)
+		if err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -378,6 +403,10 @@ func knownRows(conn store.Queryer) (map[string]existingKey, error) {
 		return nil, err
 	}
 	return known, rows.Close()
+}
+
+func readKnownKey(conn store.Queryer, key string) (existingKey, error) {
+	return scanKnownRow(conn.QueryRow(knownRowsSQL+` WHERE f.path = ?1`, key))
 }
 
 // SyncWithProgress is SyncWith, reporting progress to onProgress: each
@@ -457,7 +486,7 @@ func setRefreshFailure(conn store.Queryer, old existingKey, mtime, size int64, f
 type refreshSource struct{ mtime, size int64 }
 
 func setRefreshStatus(conn store.Queryer, old existingKey, failed bool, source *refreshSource) error {
-	if old.sessionID == "" || old.refreshFailed == failed {
+	if old.sessionID == "" || (!failed && !old.refreshFailed) {
 		return nil
 	}
 	var mtime, size any
@@ -684,7 +713,7 @@ func indexPendingFiles(
 			report(done, &total)
 			continue
 		}
-		if err := indexOne(tx, session, file.path, file.mtime, file.size, outputMode, nil); err != nil {
+		if err := indexParsed(tx, session, file.path, file.mtime, file.size, outputMode, nil, file.old); err != nil {
 			return err
 		}
 		report(done, &total)

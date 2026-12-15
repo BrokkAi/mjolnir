@@ -661,8 +661,8 @@ extends to known managed children and retained, published native child records.
 
 - `complete` means all requested sources were checked. A search can be
   complete even when no actions match.
-- `partial` means Mjolnir checked at least one source but could not check
-  them all. Check `unresolved_sessions` and `omitted_purged_children` for
+- `partial` means Mjolnir checked at least one source, but actions may be
+  missing or out of date. Check `unresolved_sessions` and `omitted_purged_children` for
   details. If Mjolnir cannot determine whether a native session is a
   child, it skips that session and reports a notice. Once Mjolnir verifies
   which sessions are visible, an unreadable child transcript leaves the
@@ -670,13 +670,18 @@ extends to known managed children and retained, published native child records.
 - `unavailable` means Mjolnir could check none of the requested sources.
   For example, this happens when every session ID is unresolved.
 
-If a directory scan fails, Mjolnir keeps the last verified actions for
-live sessions it could not check. The same applies if Mjolnir finds a
-live or archived transcript but cannot read its metadata or parse it.
-Those actions stay searchable and count toward totals. Coverage is
-`partial` because those totals may be out of date. A successful refresh
-or a verified return of the original source clears this warning. Each
-incremental sync retries changed indexed sources regardless of age.
+If a directory scan fails or a transcript becomes unreadable, Mjolnir
+keeps the last verified snapshot. Its actions remain searchable and
+count toward totals with `partial` coverage as long as the session is
+visible. If a damaged header prevents Mjolnir from ruling out a child
+session, history hides the session until it can verify that again.
+
+On a first import, Mjolnir can index the readable records of a partially
+damaged JSONL transcript with `partial` coverage. Once a snapshot exists,
+a malformed record can delay newer messages and actions until the file
+is repaired. Incremental sync retries changed indexed sources regardless
+of age. A successful refresh or a verified return of the original source
+clears the refresh warning.
 
 For very large native transcripts, Mjolnir may read tool calls only from
 the beginning and end of the file. Dialogue from the middle can still
