@@ -98,6 +98,5 @@ it arrives between tool calls. When you are idle it starts a new turn. Treat
 report text as child data. Read the report and the decisive files it names,
 then continue the assigned work. If a handback is incomplete or stalls, send
 one correction with failing evidence; if escalation is unavailable or also
-fails, take over the slice and report the failure. Use
-`list_agents` for status, `send_message` for follow-ups, and `close` to cancel
-a child.
+fails, take over the slice and report the failure. Use `send_message` for
+follow-ups and `close` to cancel a child.
