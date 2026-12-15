@@ -92,7 +92,7 @@ func LoadSessionTrace(path, sessionID string) (SessionTrace, error) {
 	}
 
 	trace.Notices, err = valuesQueryMap(tx, `SELECT created_at_ms, command_id, text
-		FROM session_notices WHERE session_id = ?1 ORDER BY command_id`, []any{sessionID}, func(rows *sql.Rows) (TraceNotice, error) {
+		FROM session_notices WHERE session_id = ?1 ORDER BY created_at_ms, rowid`, []any{sessionID}, func(rows *sql.Rows) (TraceNotice, error) {
 		var notice TraceNotice
 		err := rows.Scan(&notice.CreatedAtMs, &notice.CommandID, &notice.Text)
 		return notice, err

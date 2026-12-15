@@ -91,22 +91,38 @@ func traceReadLog(path, name, sessionID string, worker bool, logs *[]traceLog, w
 	}
 	defer func() { _ = file.Close() }()
 	reader := bufio.NewReader(file)
+	if !worker {
+		marked := false
+		for line := 1; ; line++ {
+			text, err := reader.ReadString('\n')
+			if line == 1 {
+				marked = text == logfmt.ControllerLogHeader
+			}
+			if !marked {
+				if strings.Contains(text, sessionID) {
+					_, _ = fmt.Fprintln(warnings, l10n.F("Skipped older records in %s because their session could not be determined.", core.SanitizeTerminalText(name)))
+					return nil
+				}
+			} else if line > 1 && strings.HasSuffix(text, "\n") {
+				at, rest, found := logfmt.ParseHeader(strings.TrimSuffix(text, "\n"))
+				if found && traceHasSessionField(rest, sessionID) {
+					*logs = append(*logs, traceLog{Time: at, File: name, Line: line, Text: rest})
+				}
+			}
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return err
+			}
+		}
+	}
 	var current *traceLog
 	var body strings.Builder
-	skipped := false
 	flush := func() {
 		if current != nil {
 			current.Text = body.String()
-			if worker {
-				*logs = append(*logs, *current)
-			} else {
-				matched, ambiguous := traceHasSessionField(current.Text, sessionID)
-				if matched {
-					*logs = append(*logs, *current)
-				} else if ambiguous {
-					skipped = true
-				}
-			}
+			*logs = append(*logs, *current)
 			current = nil
 			body.Reset()
 		}
@@ -120,26 +136,16 @@ func traceReadLog(path, name, sessionID string, worker bool, logs *[]traceLog, w
 				flush()
 				current = &traceLog{Time: at, File: name, Line: line}
 				body.WriteString(rest)
-			} else if !worker && tracePanicLine(text) {
-				flush()
-				if strings.Contains(text, sessionID) {
-					skipped = true
-				}
 			} else if current != nil {
 				body.WriteByte('\n')
 				body.WriteString(text)
-			} else if worker {
+			} else {
 				current = &traceLog{File: name, Line: line}
 				body.WriteString(text)
-			} else if strings.Contains(text, sessionID) {
-				skipped = true
 			}
 		}
 		if readErr != nil {
 			flush()
-			if skipped {
-				_, _ = fmt.Fprintln(warnings, l10n.F("Skipped older records in %s because their session could not be determined.", core.SanitizeTerminalText(name)))
-			}
 			if errors.Is(readErr, io.EOF) {
 				return nil
 			}
@@ -148,50 +154,23 @@ func traceReadLog(path, name, sessionID string, worker bool, logs *[]traceLog, w
 	}
 }
 
-func tracePanicLine(line string) bool {
-	stamp, rest, found := strings.Cut(line, " ")
-	if !found {
-		return false
-	}
-	if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
-		return false
-	}
-	return strings.HasPrefix(rest, "Mjolnir panicked:") || strings.HasPrefix(rest, `"Mjolnir panicked:`)
-}
-
 var traceLogToken = regexp.MustCompile(`(?:[^ "=]+=)?"(?:\\.|[^"\\])*"(?: |$)|[^ ]+`)
 
-// Quoted log values escape newlines, so each physical line can be scanned
-// independently even when an error's display text has an unbalanced quote.
-func traceHasSessionField(text, sessionID string) (bool, bool) {
+func traceHasSessionField(text, sessionID string) bool {
 	if !strings.Contains(text, sessionID) {
-		return false, false
+		return false
 	}
-	values := make(map[string]string)
-	conflictingMatch := false
-	for _, line := range strings.Split(text, "\n") {
-		for _, token := range traceLogToken.FindAllString(line, -1) {
-			key, value, found := strings.Cut(strings.TrimSuffix(token, " "), "=")
-			if !found || (key != "session_id" && !strings.HasSuffix(key, "_session_id")) {
-				continue
-			}
-			if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
-				value = value[1 : len(value)-1]
-			}
-			if previous, ok := values[key]; ok && previous != value {
-				if previous == sessionID || value == sessionID {
-					conflictingMatch = true
-				}
-				values[key] = ""
-			} else if !ok {
-				values[key] = value
-			}
+	for _, token := range traceLogToken.FindAllString(text, -1) {
+		key, value, found := strings.Cut(strings.TrimSuffix(token, " "), "=")
+		if !found || (key != "session_id" && !strings.HasSuffix(key, "_session_id")) {
+			continue
 		}
-	}
-	for _, value := range values {
+		if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+			value = value[1 : len(value)-1]
+		}
 		if value == sessionID {
-			return true, false
+			return true
 		}
 	}
-	return false, conflictingMatch
+	return false
 }

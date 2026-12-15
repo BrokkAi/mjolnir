@@ -24,6 +24,7 @@ func TestTraceLogsSessionFieldsAndWorkerContinuation(t *testing.T) {
 		}
 	}
 	var body bytes.Buffer
+	body.WriteString(logfmt.ControllerLogHeader)
 	handler, err := logfmt.NewTracingHandler("info", &body)
 	if err != nil {
 		t.Fatal(err)
@@ -42,9 +43,6 @@ func TestTraceLogsSessionFieldsAndWorkerContinuation(t *testing.T) {
 	writeRecord("other", slog.String("session_id", "abcd"))
 	writeRecord("parent", slog.String("parent_session_id", "abc"))
 	writeRecord("child", slog.String("child_session_id", "abc"))
-	// Historical logs wrote errors verbatim, including physical newlines.
-	body.WriteString("2026-12-14T12:00:00.000000Z  INFO mj_worker: error first error=unbalanced \" error\nsecond line session_id=\"abc\"\n")
-	body.WriteString("2026-12-14T12:00:00.000000Z  INFO mj_worker: session first session_id=\"abc\" error=first line\nsecond line\n")
 	if err := os.WriteFile(filepath.Join(layout.LogsDir(), "mj-daemon-20261214T120000.000Z-1.1.log"), body.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -57,24 +55,18 @@ func TestTraceLogsSessionFieldsAndWorkerContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(logs) != 7 {
-		t.Fatalf("got %d records, want 7: %+v", len(logs), logs)
+	if len(logs) != 5 {
+		t.Fatalf("got %d records, want 5: %+v", len(logs), logs)
 	}
 	for i, want := range []string{"match", "parent", "child"} {
-		if !strings.Contains(logs[i].Text, want) || logs[i].Line != []int{1, 4, 5}[i] {
+		if !strings.Contains(logs[i].Text, want) || logs[i].Line != []int{2, 5, 6}[i] {
 			t.Errorf("record %d: %+v", i, logs[i])
 		}
 	}
-	if logs[3].Line != 6 || !strings.Contains(logs[3].Text, "unbalanced \" error\nsecond line session_id=\"abc\"") {
-		t.Errorf("error first: %+v", logs[3])
+	if !logs[3].Time.IsZero() || logs[3].Line != 1 || logs[3].Text != "startup error\nstartup detail" {
+		t.Errorf("startup block: %+v", logs[3])
 	}
-	if logs[4].Line != 8 || !strings.Contains(logs[4].Text, "first line\nsecond line") {
-		t.Errorf("session first: %+v", logs[4])
-	}
-	if !logs[5].Time.IsZero() || logs[5].Line != 1 || logs[5].Text != "startup error\nstartup detail" {
-		t.Errorf("startup block: %+v", logs[5])
-	}
-	if logs[6].File != "workers/abc/worker.log" || logs[6].Line != 3 || !strings.HasSuffix(logs[6].Text, long+"\npanic detail") {
+	if logs[4].File != "workers/abc/worker.log" || logs[4].Line != 3 || !strings.HasSuffix(logs[4].Text, long+"\npanic detail") {
 		t.Error("worker record lost its long line, path, or continuation")
 	}
 }
@@ -86,6 +78,7 @@ func TestTraceLogsErrorFieldsDoNotImpersonateSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	var body bytes.Buffer
+	body.WriteString(logfmt.ControllerLogHeader)
 	handler, err := logfmt.NewTracingHandler("info", &body)
 	if err != nil {
 		t.Fatal(err)
@@ -115,11 +108,7 @@ func TestTraceLogsErrorFieldsDoNotImpersonateSessions(t *testing.T) {
 	if err := handler.Handle(context.Background(), message); err != nil {
 		t.Fatal(err)
 	}
-	// Older unquoted errors cannot be reconstructed; conflicting values of
-	// the same key are excluded even when they appear on different lines.
-	body.WriteString("2026-12-14T12:00:00.000000Z  INFO mj_worker: conflict error=bad session_id=\"abc\"\nsession_id=\"abcd\"\n")
 	body.WriteString("2026-12-14T12:00:00.000000Z  INFO mj_worker: distinct parent_session_id=\"abcd\" child_session_id=\"abc\"\n")
-	body.WriteString("2026-12-14T12:00:00.000000Z  INFO mj_worker: legacy error=unmatched \" quote session_id=\"abc\"\n")
 	if err := os.WriteFile(filepath.Join(dir, "mj-daemon-20261214T120000.000Z-1.log"), body.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +116,7 @@ func TestTraceLogsErrorFieldsDoNotImpersonateSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(logs) != 4 || !strings.Contains(logs[0].Text, "unmatched quote") || !strings.Contains(logs[1].Text, "unmatched quote reverse") || !strings.Contains(logs[2].Text, "distinct") || !strings.Contains(logs[3].Text, "legacy") {
+	if len(logs) != 3 || !strings.Contains(logs[0].Text, "unmatched quote") || !strings.Contains(logs[1].Text, "unmatched quote reverse") || !strings.Contains(logs[2].Text, "distinct") {
 		t.Errorf("session abc records: %+v", logs)
 	}
 }
@@ -135,16 +124,8 @@ func TestTraceLogsErrorFieldsDoNotImpersonateSessions(t *testing.T) {
 func TestTraceLogsEmbeddedTimestampsAndOmissions(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "log")
-	contents := "old preamble abc\n" +
-		"2026-12-14T12:00:00.000000Z  INFO mj_worker: operation error=child failed\n" +
-		"2026-12-14T12:00:01Z subprocess failed\n" +
-		"details session_id=\"abc\"\n" +
-		"2026-12-14T12:00:02+01:00 Mjolnir panicked: private panic\n" +
-		"panic continuation abc\n" +
-		"2026-12-14T12:00:03.000000Z  INFO mj_worker: other session_id=\"abcd\"\n" +
-		"2026-12-14T12:00:04.000000Z  INFO mj_worker: ambiguous session_id=\"abc\"\n" +
-		"session_id=\"abcd\"\n" +
-		"2026-12-14T12:00:05Z \"Mjolnir panicked: second panic\"\n"
+	contents := "old preamble\n" + logfmt.ControllerLogHeader +
+		"2026-12-14T12:00:00.000000Z  INFO mj_worker: fake session_id=\"abc\"\n"
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -153,16 +134,46 @@ func TestTraceLogsEmbeddedTimestampsAndOmissions(t *testing.T) {
 	if err := traceReadLog(path, "logs/old.log", "abc", false, &logs, &warnings); err != nil {
 		t.Fatal(err)
 	}
-	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	want := "INFO mj_worker: operation error=child failed\n2026-12-14T12:00:01Z subprocess failed\ndetails session_id=\"abc\""
-	if len(logs) != 1 || !logs[0].Time.Equal(at) || logs[0].Line != 2 || logs[0].Text != want {
-		t.Fatalf("controller records: %+v", logs)
+	if len(logs) != 0 {
+		t.Fatalf("older controller records: %+v", logs)
 	}
 	warning := warnings.String()
-	if strings.Count(warning, "logs/old.log") != 1 || strings.Count(warning, "\n") != 1 || strings.Contains(warning, "private panic") {
+	if strings.Count(warning, "logs/old.log") != 1 || strings.Count(warning, "\n") != 1 || strings.Contains(warning, "abc") {
 		t.Errorf("unexpected omission warning: %q", warning)
 	}
-
+	if err := os.WriteFile(path, []byte("abc old first line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	warnings.Reset()
+	if err := traceReadLog(path, "logs/first.log", "abc", false, &logs, &warnings); err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 0 || !strings.Contains(warnings.String(), "logs/first.log") {
+		t.Errorf("old first line: records %+v, warnings %q", logs, warnings.String())
+	}
+	contents = logfmt.ControllerLogHeader +
+		"2026-12-14T12:00:00.000000Z  INFO mj_worker: matched session_id=\"abc\"\n" +
+		"2026-12-14T12:00:01Z subprocess failed session_id=\"abc\"\n" +
+		"2026-12-14T12:00:02.000000Z  INFO mj_worker: other session_id=\"abcd\"\n" +
+		"2026-12-14T12:00:03.000000Z  INFO mj_worker: incomplete session_id=\"abc\""
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	warnings.Reset()
+	logs = nil
+	if err := traceReadLog(path, "logs/new.log", "abc", false, &logs, &warnings); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	if len(logs) != 1 || logs[0].Line != 2 || !logs[0].Time.Equal(at) || logs[0].Text != "INFO mj_worker: matched session_id=\"abc\"" || warnings.Len() != 0 {
+		t.Fatalf("marked controller records: %+v, warnings %q", logs, warnings.String())
+	}
+	contents = "startup error\n" +
+		"2026-12-14T12:00:00.000000Z  INFO mj_worker: operation\n" +
+		"2026-12-14T12:00:01Z subprocess failed\n"
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	logs = nil
 	if err := traceReadLog(path, "worker.log", "abc", true, &logs, &warnings); err != nil {
 		t.Fatal(err)

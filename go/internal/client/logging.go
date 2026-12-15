@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -234,8 +235,9 @@ func PanicLog(reason string) {
 // out of space; it keeps trying to create the log on later lines instead of
 // making a diagnostic file a prerequisite for daemon startup.
 type deferredLogFile struct {
-	path string
-	file *os.File
+	path            string
+	file            *os.File
+	remainingHeader string
 }
 
 // Write creates the file owner-only on the first write. The descriptor
@@ -247,11 +249,26 @@ func (f *deferredLogFile) Write(bytes []byte) (int, error) {
 				return 0, err
 			}
 		}
-		file, err := os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		file, err := os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			file, err = os.OpenFile(f.path, os.O_WRONLY|os.O_APPEND, 0o600)
+		} else if err == nil {
+			f.remainingHeader = logfmt.ControllerLogHeader
+		}
 		if err != nil {
 			return 0, err
 		}
 		f.file = file
+	}
+	if f.remainingHeader != "" {
+		n, err := f.file.Write([]byte(f.remainingHeader))
+		f.remainingHeader = f.remainingHeader[n:]
+		if err != nil {
+			return 0, err
+		}
+		if f.remainingHeader != "" {
+			return 0, io.ErrShortWrite
+		}
 	}
 	return f.file.Write(bytes)
 }

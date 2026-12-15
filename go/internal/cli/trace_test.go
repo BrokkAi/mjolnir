@@ -2,12 +2,16 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/logfmt"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -42,16 +46,31 @@ func TestWriteTraceInterleavesSessionHistoryAndLogs(t *testing.T) {
 		check(t, err)
 	}
 	_, err = db.Exec(`INSERT INTO session_notices(command_id, session_id, text, created_at_ms) VALUES
-		('notice-1', 'session-1', 'notice text', 2000), ('notice-2', 'session-2', 'private notice', 2000)`)
+		('notice-1', 'session-1', 'notice text', 2000),
+		('notice-0', 'session-1', 'second notice', 2000),
+		('notice-2', 'session-2', 'private notice', 2000)`)
 	check(t, err)
 	check(t, db.Close())
 
 	check(t, os.MkdirAll(layout.LogsDir(), 0o755))
 	logName := "mj-daemon-19700101T000000.000Z-42.log"
-	logLine := `1970-01-01T00:00:03.000000Z  INFO mj_daemon: selected session_id="session-1"`
-	logs := `1970-01-01T00:00:02.000000Z  INFO mj_daemon: private log session_id="session-2"` + "\n" + logLine + "\n" +
-		`1970-01-01T00:00:03.500000Z  INFO mj_daemon: private prefix session_id="session-1-other"` + "\n"
-	check(t, os.WriteFile(filepath.Join(layout.LogsDir(), logName), []byte(logs), 0o600))
+	var logs bytes.Buffer
+	logs.WriteString(logfmt.ControllerLogHeader)
+	handler, err := logfmt.NewTracingHandler("info", &logs)
+	check(t, err)
+	for _, entry := range []struct {
+		at               int64
+		message, session string
+	}{
+		{2000, "private log", "session-2"},
+		{3000, "selected", "session-1"},
+		{3500, "private prefix", "session-1-other"},
+	} {
+		record := slog.NewRecord(time.UnixMilli(entry.at).UTC(), slog.LevelInfo, entry.message, 0)
+		record.AddAttrs(slog.String("target", "mj_daemon"), slog.String("session_id", entry.session))
+		check(t, handler.Handle(context.Background(), record))
+	}
+	check(t, os.WriteFile(filepath.Join(layout.LogsDir(), logName), logs.Bytes(), 0o600))
 
 	for _, format := range []struct {
 		name string

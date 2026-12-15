@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/logfmt"
 )
 
 // check is Rust's unwrap of a unit result.
@@ -492,6 +493,27 @@ func closeLogFileWhenDone(t *testing.T, file *rotatingLogFile) {
 	})
 }
 
+func TestLogHeaderResumesPartialWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "partial.log")
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	check(t, err)
+	defer func() { check(t, file.Close()) }()
+	const prefixLength = 4
+	_, err = file.Write([]byte(logfmt.ControllerLogHeader[:prefixLength]))
+	check(t, err)
+	writer := deferredLogFile{path: path, file: file, remainingHeader: logfmt.ControllerLogHeader[prefixLength:]}
+	n, err := writer.Write([]byte("record\n"))
+	check(t, err)
+	if n != len("record\n") {
+		t.Fatalf("payload count = %d", n)
+	}
+	contents, err := os.ReadFile(path)
+	check(t, err)
+	if string(contents) != logfmt.ControllerLogHeader+"record\n" {
+		t.Fatalf("contents = %q", contents)
+	}
+}
+
 func TestRotationAcrossUTCMidnight(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Date(2026, 1, 1, 23, 59, 59, 0, time.UTC)
@@ -546,7 +568,12 @@ func TestRotationAcrossUTCMidnight(t *testing.T) {
 	check(t, err)
 	third, err := os.ReadFile(lastPath)
 	check(t, err)
-	if got := string(first) + string(second) + string(third); got != expected.String() {
+	for _, segment := range [][]byte{first, second, third} {
+		if !bytes.HasPrefix(segment, []byte(logfmt.ControllerLogHeader)) {
+			t.Fatalf("segment missing header: %q", segment)
+		}
+	}
+	if got := strings.TrimPrefix(string(first), logfmt.ControllerLogHeader) + strings.TrimPrefix(string(second), logfmt.ControllerLogHeader) + strings.TrimPrefix(string(third), logfmt.ControllerLogHeader); got != expected.String() {
 		t.Fatal("records lost, repeated, or reordered")
 	}
 	if file.currentPath() != lastPath {
@@ -595,6 +622,9 @@ func TestPanicLogBypassesBlockedWorkerAndPreservesBothWrites(t *testing.T) {
 	guard.Close()
 	contents, err = os.ReadFile(path)
 	check(t, err)
+	if strings.HasPrefix(string(contents), logfmt.ControllerLogHeader) {
+		t.Fatal("panic-first log must not receive a controller header")
+	}
 	if strings.Count(string(contents), "panic diagnostic\n") != 1 || strings.Count(string(contents), "queued diagnostic\n") != 1 {
 		t.Fatalf("contents = %q", contents)
 	}

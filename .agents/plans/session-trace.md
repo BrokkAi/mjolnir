@@ -17,7 +17,7 @@ A person investigating one Mjolnir session can run `mj trace --session ID` on th
 
 The event stream in go/internal/store/database_events.go skips old activity changes. A materialized transcript item in go/internal/core/transcript.go represents the current content of one logical entry, even when it took many updates to produce it. Some large items have only a summary in SQLite and a pointer to a separate file.
 
-The original log handler in go/internal/logfmt/logging.go wrote error values verbatim. A session field can come after a line break in an error. Group all physical lines of a record before looking for its session fields.
+The original log handler in go/internal/logfmt/logging.go wrote error values verbatim. A session field can come after a line break in an error. A copied diagnostic inside such an error can even look exactly like a complete current record. Only a marker at the beginning of the shared file identifies a writer that protects these boundaries.
 
 ## Decision Log
 
@@ -25,9 +25,11 @@ On 2026-12-15 Codex chose the local instance and a full session ID to match exis
 
 On 2026-12-15 Codex chose to reuse the verified archive reader in go/internal/sessionruntime/tool_detail.go for older transcript rows that predate spill files. A checkpoint is a saved copy of the session. Its verification reads the whole archive, so collect the needed IDs and look them up in one visit. Require the same revision before attaching a saved body. Keep explicit read errors for damaged spill files.
 
-On 2026-12-15 Codex chose to quote ambiguous display values and messages in the shared writer. This protects session attribution in new records. Old error text can exactly reproduce the bytes of an attribute. Disregard conflicting values for a key and document the ambiguity of older logs.
+On 2026-12-15 Codex chose to quote ambiguous display values and messages in the shared writer. This protects session attribution in new records. Old error text can exactly reproduce the bytes of an attribute. A later review showed that even a single apparent match could be untrusted.
 
-The 2026-12-15 review check-in established that the reader should skip old logs it cannot parse and explain the omission. A timestamp alone can occur in an embedded subprocess error. Share the actual header format with the writer and separate unattributed panic reports. Keep recognized records including their continuation lines. Warn about discarded ambiguous matches on standard error so JSON output stays machine-readable.
+The 2026-12-15 review check-in established that the reader should skip old logs it cannot parse and explain the omission. A timestamp alone can occur in an embedded subprocess error. Share the actual header format with the writer and separate unattributed panic reports. Keep worker continuations because their parent directory establishes the session. Warn about discarded matches on standard error so JSON output stays machine-readable.
+
+The final design uses logfmt.ControllerLogHeader as the first line of every new shared log segment in go/internal/client/logging.go. The reader requires that marker at byte zero. A shared file without it contributes no records. If it mentions the session ID, explain the omission without exposing any contents. Use only complete lines in marked files. The session notice reader orders equal timestamps by insertion, matching the delivery queue.
 
 ## Outcomes & Retrospective
 
@@ -72,4 +74,4 @@ A useful check for a populated session is to count the record kinds without disp
 
 Use the existing SQLite store, core transcript types, diagnostic paths and Go standard library. The CLI entry point is trace(sessionID string, asJSON bool) error. store.LoadSessionTrace(path, sessionID string) returns a SessionTrace and an error. No schema, server endpoint or new module is required.
 
-Revision of 2026-12-15 records implementation and validation. Untimed worker startup errors now sort before timestamped records so launch failures remain visible without inventing a time. The second revision records why the writer now protects field boundaries and how a trace can recover older saved bodies.
+Revision of 2026-12-15 records implementation and validation. Untimed worker startup errors now sort before timestamped records so launch failures remain visible without inventing a time. Subsequent revisions protect field boundaries, omit unmarked controller logs and recover older saved bodies from verified checkpoints.
