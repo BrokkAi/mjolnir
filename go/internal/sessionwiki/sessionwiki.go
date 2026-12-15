@@ -3159,23 +3159,17 @@ func fillSessionTags(ctx context.Context, conn contextQueryer, rows []client.Wik
 // reading as ids. SessionWiki's Resolve matches Mjolnir and other tools'
 // short ids as well as Codex and Claude native ids.
 func idLike(ctx context.Context, conn contextQueryer, query string) ([]brokksessionwiki.SessionRow, error) {
-	exact, err := brokksessionwiki.ResolveExactNativeID(boundContextQueryer{ctx: ctx, conn: conn}, query)
-	if err != nil {
-		return nil, fmt.Errorf("look up a native session id: %w", err)
+	source := boundContextQueryer{ctx: ctx, conn: conn}
+	var rows []brokksessionwiki.SessionRow
+	var err error
+	if idLikeQuery(query) {
+		rows, err = brokksessionwiki.Resolve(source, query)
+	} else {
+		rows, err = brokksessionwiki.ResolveExactNativeID(source, query)
 	}
-	if !idLikeQuery(query) {
-		return exact, nil
-	}
-	rows, err := brokksessionwiki.Resolve(boundContextQueryer{ctx: ctx, conn: conn}, query)
 	if err != nil {
 		return nil, fmt.Errorf("look up a pasted session id: %w", err)
 	}
-	for _, row := range rows {
-		if !slices.ContainsFunc(exact, func(item brokksessionwiki.SessionRow) bool { return item.SessionID == row.SessionID }) {
-			exact = append(exact, row)
-		}
-	}
-	rows = exact
 	return rows, nil
 }
 

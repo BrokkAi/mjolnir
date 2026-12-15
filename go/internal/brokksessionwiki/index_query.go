@@ -180,6 +180,22 @@ func looksLikeNativePrefix(q string) bool {
 	return strings.Contains(q, "-") || length <= 8
 }
 
+// NativeIDPrefixQuery reports the supported native prefix spellings.
+func NativeIDPrefixQuery(q string) bool {
+	if looksLikeNativePrefix(q) {
+		return true
+	}
+	if len(q) < 8 || !strings.HasPrefix(asciiLowercase(q), "ses_") {
+		return false
+	}
+	for _, c := range q[4:] {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 // previewSQL is the correlated subquery for the preview column; messages.id
 // preserves insertion order, which is message order.
 const previewSQL = `(SELECT substr(m2.text, 1, 280) FROM messages m2
@@ -715,15 +731,18 @@ func escapeLike(s string) string {
 // the order scanResolveRow reads.
 const resolveCols = "session_id, tool, path, project, title, started, ended, msg_count, kind"
 
-// Resolve is the indexed sessions whose short id, or native id, starts with
-// idPrefix. It resolves a (possibly abbreviated) session id to its file
+// Resolve finds exact native IDs first, then short IDs or native prefixes. It resolves a (possibly abbreviated) session id to its file
 // row(s). Matches on the sessionwiki short id (prefix) AND on the tool's own
 // native id (the codex rollout / claude transcript UUID, full or prefix), so
 // a harness "tower" row - which knows only the native id - can be reopened
 // directly. Short-id behavior is unchanged: the native scan only runs for
 // native-shaped queries, and never displaces an existing short-id match on a
-// plain-hex prefix (see looksLikeNativePrefix).
+// plain-hex prefix (see NativeIDPrefixQuery).
 func Resolve(conn store.Queryer, idPrefix string) ([]SessionRow, error) {
+	exact, err := ResolveExactNativeID(conn, idPrefix)
+	if err != nil || len(exact) != 0 {
+		return exact, err
+	}
 	out, err := resolveByShortID(conn, idPrefix)
 	if err != nil {
 		return nil, err
@@ -732,7 +751,7 @@ func Resolve(conn store.Queryer, idPrefix string) ([]SessionRow, error) {
 	// Native-id join. A plain-hex prefix stays short-id-only when it already
 	// matched something (no new ambiguity); a dashed prefix is unambiguously a
 	// UUID (short ids have no dashes) so it always broadens to the native scan.
-	nativeOK := (looksLikeNativePrefix(idPrefix) || len(idPrefix) >= 8 && !isHexOnly(idPrefix)) && (len(out) == 0 || strings.Contains(idPrefix, "-"))
+	nativeOK := NativeIDPrefixQuery(idPrefix) && (len(out) == 0 || strings.Contains(idPrefix, "-"))
 	if nativeOK {
 		native, err := resolveByNativeID(conn, idPrefix)
 		if err != nil {
@@ -755,15 +774,6 @@ func Resolve(conn store.Queryer, idPrefix string) ([]SessionRow, error) {
 		}
 	}
 	return out, nil
-}
-
-func isHexOnly(text string) bool {
-	for i := range len(text) {
-		if !isASCIIHexDigit(text[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 // ResolveExactNativeID returns rows with the literal stored native ID.

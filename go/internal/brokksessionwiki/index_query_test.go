@@ -5,6 +5,7 @@ package brokksessionwiki
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -130,10 +131,28 @@ func TestResolveByStoredNativeID(t *testing.T) {
 	if _, err := c.Exec("UPDATE files SET native_id = 'DSH-Literal' WHERE session_id = ?", sid); err != nil {
 		t.Fatal(err)
 	}
-	rows := qryResolve(t, c, "dsh-lite")
+	rows := qryResolve(t, c, "DSH-Literal")
 	if len(rows) != 1 || rows[0].SessionID != sid || rows[0].NativeID == nil || *rows[0].NativeID != "DSH-Literal" {
 		t.Fatalf("stored native identity: %+v", rows)
 	}
+	if got := qryResolve(t, c, "dsh-lite"); len(got) != 0 {
+		t.Fatalf("non-native prefix matched: %+v", got)
+	}
+	for i, item := range []struct{ tool, id string }{{"dsh", "ProjectAlpha"}, {"opencode", "ses_AbCd1234"}, {"opencode", "ses_abcd1234"}, {"dsh", "Dsh:ID"}, {"dsh", "dsh:ID"}} {
+		path := fmt.Sprintf("/source/%d", i)
+		sid := qrySeed(t, c, item.tool, path)
+		if _, err := c.Exec("UPDATE files SET native_id=? WHERE session_id=?", item.id, sid); err != nil {
+			t.Fatal(err)
+		}
+		hits := qryResolve(t, c, item.id)
+		if len(hits) != 1 || hits[0].SessionID != sid {
+			t.Fatalf("literal %q = %+v, want %s", item.id, hits, sid)
+		}
+	}
+	if got := qryResolve(t, c, "projecta"); len(got) != 0 {
+		t.Fatalf("arbitrary prefix matched: %+v", got)
+	}
+
 }
 
 func TestResolveStillMatchesShortIDUnchanged(t *testing.T) {

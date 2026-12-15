@@ -282,10 +282,17 @@ func queryRowsTabbedFrom(ctx context.Context, source store.Queryer, query string
 	remaining := func() int { return limit - len(candidates) }
 	if !userOnly {
 		nativeMatches := map[string]struct{}{}
-		prefix := core.ASCIILowercase(query)
 		for sessionID, nativeID := range filter.nativeIDs {
-			if nativeID == query || (nativeIDPrefixQuery(query) && strings.HasPrefix(core.ASCIILowercase(nativeID), prefix)) {
+			if nativeID == query {
 				nativeMatches[sessionID] = struct{}{}
+			}
+		}
+		if len(nativeMatches) == 0 && brokksessionwiki.NativeIDPrefixQuery(query) {
+			prefix := core.ASCIILowercase(query)
+			for sessionID, nativeID := range filter.nativeIDs {
+				if strings.HasPrefix(core.ASCIILowercase(nativeID), prefix) {
+					nativeMatches[sessionID] = struct{}{}
+				}
 			}
 		}
 		encodedNative, err := jsonIDs(nativeMatches)
@@ -585,22 +592,6 @@ func idLikeQuery(query string) bool {
 	}
 	for _, c := range query {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-			return false
-		}
-	}
-	return true
-}
-
-// Native prefix matching is for UUIDs and OpenCode's ses_ identifiers.
-func nativeIDPrefixQuery(query string) bool {
-	if !idLikeQuery(query) {
-		return false
-	}
-	if strings.HasPrefix(core.ASCIILowercase(query), "ses_") {
-		return true
-	}
-	for _, c := range query {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' || c == '-') {
 			return false
 		}
 	}

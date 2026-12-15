@@ -242,7 +242,7 @@ func (s *topLevelSnapshot) childPointer(idOrPrefix string) (*childPointer, bool)
 		}
 	}
 	for key, pointer := range s.nativeChildPointers {
-		if nativeIDPrefixQuery(idOrPrefix) && strings.HasPrefix(core.ASCIILowercase(key.NativeSessionID), prefix) && !add(pointer) {
+		if brokksessionwiki.NativeIDPrefixQuery(idOrPrefix) && strings.HasPrefix(core.ASCIILowercase(key.NativeSessionID), prefix) && !add(pointer) {
 			return nil, false
 		}
 	}
@@ -295,16 +295,24 @@ func (s *topLevelSnapshot) exactNativeSessionID(id string) (string, bool) {
 }
 
 func (s *topLevelSnapshot) nativeSessionIDs(id string) []string {
-	var sessions []string
+	var exact, prefixes []string
 	for key, session := range s.nativeToSession {
-		if key.NativeSessionID == id || (strings.Contains(id, "-") && nativeIDPrefixQuery(id) && strings.HasPrefix(core.ASCIILowercase(key.NativeSessionID), core.ASCIILowercase(id))) {
-			if !slices.Contains(sessions, session) {
-				sessions = append(sessions, session)
+		if key.NativeSessionID == id {
+			if !slices.Contains(exact, session) {
+				exact = append(exact, session)
+			}
+		} else if (strings.Contains(id, "-") || strings.HasPrefix(core.ASCIILowercase(id), "ses_")) && brokksessionwiki.NativeIDPrefixQuery(id) && strings.HasPrefix(core.ASCIILowercase(key.NativeSessionID), core.ASCIILowercase(id)) {
+			if !slices.Contains(prefixes, session) {
+				prefixes = append(prefixes, session)
 			}
 		}
 	}
-	slices.Sort(sessions)
-	return sessions
+	if len(exact) != 0 {
+		slices.Sort(exact)
+		return exact
+	}
+	slices.Sort(prefixes)
+	return prefixes
 }
 
 // knownTopLevel is the top-level session Mjolnir records under idOrPrefix

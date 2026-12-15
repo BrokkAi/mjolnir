@@ -498,6 +498,19 @@ func TestNativeUuidInTheIndexedPathResolvesItsSession(t *testing.T) {
 		testJSONExpect(t, nativeID+` result["sessions"][0]["session_id"]`, testJSONAt(answer, "sessions", 0, "session_id"), fmt.Sprintf("%q", sessionID))
 	}
 
+	for _, item := range []struct{ row, tool, id string }{{"open-upper", "opencode", "ses_AbCd1234"}, {"open-lower", "opencode", "ses_abcd1234"}, {"dsh-upper", "dsh", "Case:ID"}, {"dsh-lower", "dsh", "case:ID"}, {"project", "dsh", "ProjectAlpha"}} {
+		TagsTestingIndexRow(t, connection, item.row, item.tool)
+		historyExec(t, connection, "UPDATE files SET native_id=?1 WHERE session_id=?2", item.id, item.row)
+		historyAddMessages(t, connection, item.row, "identity row")
+	}
+	for query, want := range map[string]string{"ses_AbCd1234": "open-upper", "ses_abcd1234": "open-lower", "Case:ID": "dsh-upper", "case:ID": "dsh-lower"} {
+		page := historyAnswer(t, connection, historyReadRequest(query))
+		testJSONExpect(t, query, testJSONAt(page, "session_id"), fmt.Sprintf("%q", want))
+	}
+	if _, err := historyQueryIn(connection, historyReadRequest("projecta")); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("projecta should not match ProjectAlpha: %v", err)
+	}
+
 }
 
 func TestNativePrefixCombinesOwnedAndIndependentlyIndexedSessions(t *testing.T) {
@@ -598,6 +611,19 @@ func TestLookupsPointChildrenToParentsAndNameEveryAmbiguousCandidate(t *testing.
 	testJSONExpect(t, `shared["session_id"]`, testJSONAt(testJSONOf(t, value), "session_id"), `"codex-shared"`)
 	if message := failure(&shared, "claude-child"); !strings.Contains(message, "sub-agent claude-child") {
 		t.Errorf("child Mjolnir ID: %s", message)
+	}
+
+	// Copies of the same native conversation prefer the managed row.
+	value, err = historyQueryInWith(connection, historyReadRequest(native), &nativeOwner, cache)
+	if err != nil {
+		t.Fatalf("same conversation copies: %v", err)
+	}
+	testJSONExpect(t, "same conversation", testJSONAt(testJSONOf(t, value), "session_id"), `"aaaa0001"`)
+	// An identical ID from another harness is a different conversation.
+	TagsTestingIndexRow(t, connection, "dsh-shared", "dsh")
+	historyExec(t, connection, "UPDATE files SET native_id=?1 WHERE session_id='dsh-shared'", native)
+	if message := failure(&nativeOwner, native); !strings.Contains(message, "ambiguous") {
+		t.Fatalf("cross-harness match should be ambiguous: %s", message)
 	}
 
 }

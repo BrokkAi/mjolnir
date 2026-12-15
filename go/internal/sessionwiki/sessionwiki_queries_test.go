@@ -1316,6 +1316,36 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 		}
 	}
 
+	for _, item := range []struct {
+		row, tool, native string
+		harness           core.HarnessKind
+	}{
+		{"open-upper", "opencode", "ses_AbCd1234", core.HarnessKindOpenCode}, {"open-lower", "opencode", "ses_abcd1234", core.HarnessKindOpenCode},
+		{"dsh-upper", "dsh", "Case:ID", core.HarnessKindDsh}, {"dsh-lower", "dsh", "case:ID", core.HarnessKindDsh},
+		{"dsh-project", "dsh", "ProjectAlpha", core.HarnessKindDsh},
+	} {
+		index(item.row, item.tool, "/native/"+item.row, "main", "identity", "", "2026-01-01T00:00:00Z", false)
+		if _, err := connection.Exec("UPDATE files SET native_id=? WHERE session_id=?", item.native, item.row); err != nil {
+			t.Fatal(err)
+		}
+		importable[core.NativeIdentityKey(item.harness, item.native)] = struct{}{}
+	}
+	for query, want := range map[string]string{"ses_AbCd1234": "open-upper", "ses_abcd1234": "open-lower", "Case:ID": "dsh-upper", "case:ID": "dsh-lower", "projecta": ""} {
+		for _, tabbed := range []bool{true, false} {
+			var rows []client.WikiRow
+			var err error
+			visibility := newQueryVisibility(ownership, mjimport.NewNativeScanCache())
+			if tabbed {
+				rows, err = queryRowsTabbedFrom(t.Context(), connection, query, 10, live, active, false, false, client.WikiSearchTabImport, visibility, sessionMembership(live))
+			} else {
+				rows, err = queryRowsFrom(t.Context(), connection, query, 10, sessionMembership(live), false, false, visibility)
+			}
+			if err != nil || want == "" && len(rows) != 0 || want != "" && (len(rows) != 1 || rows[0].ID != want) {
+				t.Fatalf("literal %q tabbed=%v: %+v %v", query, tabbed, rows, err)
+			}
+		}
+	}
+
 	index("unlisted-claude", "claude-code", "/native/10000000-0000-4000-8000-000000000001.jsonl", "main", "unlisted", "unlistedmembershipword", "2026-01-01T00:00:00Z", false)
 	index("unlisted-retained", "claude-code", "/retained/10000000-0000-4000-8000-000000000001.jsonl", "main", "unlisted", "unlistedmembershipword", "2026-01-01T00:00:00Z", true)
 	delete(importable, core.NativeIdentity{Harness: core.HarnessKindClaude, NativeSessionID: "10000000-0000-4000-8000-000000000001"})
