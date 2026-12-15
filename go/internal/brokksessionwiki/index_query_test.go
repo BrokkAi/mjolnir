@@ -195,6 +195,21 @@ func TestResolveByStoredNativeID(t *testing.T) {
 		t.Fatalf("literal path UUID vs %s: %+v", lowerSID, hits)
 	}
 
+	if _, err := c.Exec("INSERT INTO files(path, session_id, tool, native_id) VALUES('/source/short', 'ab-other', 'dsh', NULL), ('/source/dsh-ab', 'dsh-ab', 'dsh', 'ab')"); err != nil {
+		t.Fatal(err)
+	}
+	ordered = qryResolve(t, c, "ab")
+	if len(ordered) != 1 || ordered[0].SessionID != "dsh-ab" {
+		t.Fatalf("literal over short: %+v", ordered)
+	}
+	if _, err := c.Exec("INSERT INTO files(path, session_id, tool) VALUES('/source/exact-ab', 'ab', 'dsh')"); err != nil {
+		t.Fatal(err)
+	}
+	ordered = qryResolve(t, c, "ab")
+	if len(ordered) != 1 || ordered[0].SessionID != "ab" {
+		t.Fatalf("exact session over literal: %+v", ordered)
+	}
+
 }
 
 func TestResolveStillMatchesShortIDUnchanged(t *testing.T) {

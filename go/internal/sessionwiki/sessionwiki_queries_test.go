@@ -1213,6 +1213,31 @@ func TestFullTextSearchPageLimitAndRecentSessionOrder(t *testing.T) {
 	}
 
 	{
+		// A released dashboard joins OpenCode DB keys, not legacy JSON paths.
+		index("legacy-opencode-json", "opencode", "/native/session.json", "main", "legacy json", "legacyopencode", "2029-01-01T00:00:00Z", false)
+		index("legacy-opencode-copy", "opencode", "/retained/session.json", "main", "legacy json", "legacyopencode", "2029-01-01T00:00:00Z", true)
+		index("legacy-opencode-db", "opencode", "/native/opencode.db\x1fses_database", "main", "legacy db", "legacyopencode", "2028-01-01T00:00:00Z", false)
+		if _, err := connection.Exec("UPDATE files SET native_id='ses_json' WHERE session_id IN ('legacy-opencode-json', 'legacy-opencode-copy')"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := connection.Exec("UPDATE files SET native_id='ses_database' WHERE session_id='legacy-opencode-db'"); err != nil {
+			t.Fatal(err)
+		}
+		for tab, want := range map[client.WikiSearchTab]string{client.WikiSearchTabImport: "legacy-opencode-db", client.WikiSearchTabArchived: "legacy-opencode-copy"} {
+			rows, err := queryRowsTabbedFrom(t.Context(), connection, "legacyopencode", 1, live, active, false, true, tab, newQueryVisibility(&legacy, mjimport.NewNativeScanCache()), sessionMembership(live))
+			if err != nil || len(rows) != 1 || rows[0].ID != want {
+				t.Fatalf("legacy OpenCode %s: %+v %v", tab, rows, err)
+			}
+		}
+		importable[core.NativeIdentityKey(core.HarnessKindOpenCode, "ses_json")] = struct{}{}
+		rows, err := queryRowsTabbedFrom(t.Context(), connection, "legacyopencode", 10, live, active, false, false, client.WikiSearchTabImport, newQueryVisibility(ownership, mjimport.NewNativeScanCache()), sessionMembership(live))
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("listed OpenCode JSON and DB: %+v %v", rows, err)
+		}
+
+	}
+
+	{
 		upperID := "ABCDEF12-3456-4789-ABCD-0123456789AB"
 		index("upper-fallback", "codex", "/native/"+upperID+".jsonl", "main", "upper fallback", "uppercasefallbacktoken", "2026-01-01T00:00:00Z", false)
 		key := core.NativeIdentityKey(core.HarnessKindCodex, upperID)

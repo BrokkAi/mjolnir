@@ -114,7 +114,7 @@ func syncAliased(
 	for _, src := range sources {
 		key, token := src.key, src.token
 		var parsed *Session
-		var nativeID *string
+		var nativeID *nativeIdentityRead
 		old, exists := aliases.observe(key)
 		if !src.parse && exists && options.missing[old.key] {
 			nativeID = definitiveNativeID(adapter, key)
@@ -171,7 +171,7 @@ func claimAndIndex(
 	key string,
 	token int64,
 	parsed *Session,
-	nativeID *string,
+	nativeID *nativeIdentityRead,
 	known map[string]rowState,
 	options sharedStoreOptions,
 ) error {
@@ -185,8 +185,8 @@ func claimAndIndex(
 		return err
 	}
 	if hasCurrent && current.state.mtime == token && current.state.size == 0 {
-		if nativeID != nil && options.missing[current.key] && aliases.unchangedSinceSnapshot(key, current) {
-			if err := updateNativeID(tx, current.key, token, 0, nativeID); err != nil {
+		if nativeID != nil && nativeID.value != nil && options.missing[current.key] && aliases.unchangedSinceSnapshot(key, current) {
+			if err := updateNativeID(tx, current.key, token, 0, nativeID.value); err != nil {
 				return err
 			}
 		}
@@ -231,7 +231,7 @@ func syncStore(
 		}
 		if previous != nil && previous.mtime == entry.Token && previous.size == 0 && options.missing[entry.Key] {
 			nativeID := definitiveNativeID(adapter, entry.Key)
-			if err := updateNativeID(conn, entry.Key, entry.Token, 0, nativeID); err != nil {
+			if err := updateNativeID(conn, entry.Key, entry.Token, 0, nativeID.value); err != nil {
 				return 0, err
 			}
 		}

@@ -740,8 +740,8 @@ type ResolveMatchKind uint8
 
 const (
 	ResolveNativePrefix ResolveMatchKind = iota + 1
-	ResolveNativeLiteral
 	ResolveShortID
+	ResolveNativeLiteral
 	ResolveExactSessionID
 )
 

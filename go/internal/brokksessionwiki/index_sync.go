@@ -54,7 +54,7 @@ var errKeptRowsMissing = errors.New("the resume cursor keeps stored messages the
 // paths. resume is the adapter's cursor for the rows written here (nil for
 // none); it is stored in the same row as the rows' count, in the same
 // transaction as the rows.
-func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64, outputMode ToolOutputMode, resume []byte, nativeID *string) error {
+func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64, outputMode ToolOutputMode, resume []byte, nativeID *nativeIdentityRead) error {
 	// The parse vouches for the first KeptMessages stored rows without
 	// sending them. Check they exist before writing anything, so a caller
 	// can answer errKeptRowsMissing by parsing the session in full.
@@ -78,11 +78,17 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 	if session.Subagent {
 		kind = "sub"
 	}
+	// Retain the existing identity only when the adapter could not read it.
+	var nativeValue *string
+	keepNativeID := false
+	if nativeID != nil {
+		nativeValue, keepNativeID = nativeID.value, !nativeID.definitive
+	}
 	if _, err := tx.Exec(
 		`INSERT OR REPLACE INTO files
          (path, mtime, size, session_id, tool, project, title, started, ended, msg_count, kind,
 		  reader, indexed_at, resume, native_id)
-		 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)`,
+		 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,CASE WHEN ?16 THEN (SELECT native_id FROM files WHERE path = ?1) ELSE ?15 END)`,
 		key,
 		mtime,
 		size,
@@ -97,7 +103,8 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 		Reader,
 		indexRFC3339(time.Now()),
 		resume,
-		nativeID,
+		nativeValue,
+		keepNativeID,
 	); err != nil {
 		return err
 	}
@@ -328,13 +335,19 @@ type SyncProgress struct {
 	Total *int
 }
 
-// definitiveNativeID preserves NULL when the source read failed.
-func definitiveNativeID(adapter Adapter, key string) *string {
+// nativeIdentityRead distinguishes an absent ID from an unsuccessful read.
+type nativeIdentityRead struct {
+	value      *string
+	definitive bool
+}
+
+func definitiveNativeID(adapter Adapter, key string) *nativeIdentityRead {
 	id, ok, definitive := NativeIDDefinitive(adapter, key)
-	if !ok || !definitive || id == "" {
-		return nil
+	result := &nativeIdentityRead{definitive: definitive}
+	if ok && definitive && id != "" {
+		result.value = &id
 	}
-	return &id
+	return result
 }
 
 func updateNativeID(conn store.Queryer, key string, mtime, size int64, id *string) error {
@@ -540,7 +553,7 @@ func syncAdapter(
 		key := file
 		old, found := known[key]
 		if found && old.mtime == mtime && old.size == size && missing[key] {
-			if err := updateNativeID(conn, key, mtime, size, definitiveNativeID(adapter, key)); err != nil {
+			if err := updateNativeID(conn, key, mtime, size, definitiveNativeID(adapter, key).value); err != nil {
 				return 0, err
 			}
 		}

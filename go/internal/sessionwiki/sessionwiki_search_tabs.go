@@ -85,7 +85,7 @@ func newTabSearchFilter(ctx context.Context, conn contextQueryer, tab client.Wik
 	importCopies := map[core.NativeIdentity][]string{}
 	importable := map[core.NativeIdentity]struct{}{}
 	for key := range ownership.importableNative {
-		if tabImportableNow(key, "", ownership) {
+		if tabImportableNow(key, "", "", ownership) {
 			importable[key] = struct{}{}
 		}
 	}
@@ -236,7 +236,7 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 		if !known {
 			return false
 		}
-		return tabImportableNow(core.NativeIdentityKey(harness, importID), project, ownership)
+		return tabImportableNow(core.NativeIdentityKey(harness, importID), path, project, ownership)
 	case client.WikiSearchTabArchived:
 		return archived && (tool != mjolnirTool || !held)
 	default:
@@ -245,7 +245,7 @@ func tabAdmitsSession(tab client.WikiSearchTab, sessionID, tool, path, project, 
 }
 
 // tabImportableNow combines the dashboard's listing with current ownership.
-func tabImportableNow(key core.NativeIdentity, project string, ownership *topLevelSnapshot) bool {
+func tabImportableNow(key core.NativeIdentity, path, project string, ownership *topLevelSnapshot) bool {
 	if _, adopted := ownership.adoptedNative[key]; adopted {
 		return false
 	}
@@ -258,6 +258,12 @@ func tabImportableNow(key core.NativeIdentity, project string, ownership *topLev
 	case core.HarnessKindClaude, core.HarnessKindCodex, core.HarnessKindOpenCode, core.HarnessKindGrok, core.HarnessKindKimi, core.HarnessKindAntigravity:
 	default:
 		return false
+	}
+	if key.Harness == core.HarnessKindOpenCode {
+		_, id, ok := strings.Cut(path, "\x1f")
+		if !ok || id == "" {
+			return false
+		}
 	}
 	if !mjimport.SupportsNativeSessionImport(key.Harness) {
 		return false

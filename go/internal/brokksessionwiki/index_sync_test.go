@@ -281,11 +281,15 @@ func writeRollout(t *testing.T, path string, texts []string) {
 type nativeIDFailureAdapter struct {
 	Adapter
 	fail bool
+	noID bool
 }
 
 func (a *nativeIDFailureAdapter) NativeIDDefinitive(key string) (string, bool, bool) {
 	if a.fail {
 		return "wrong-fallback", true, false
+	}
+	if a.noID {
+		return "", false, true
 	}
 	return NativeIDDefinitive(a.Adapter, key)
 }
@@ -430,6 +434,48 @@ func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
 	if id == nil || *id != "Second-Header-ID" {
 		t.Fatalf("rewritten row identity: %v", id)
 	}
+	// A successful reparse with a failed identity read retains the old ID.
+	adapter.fail = true
+	third := strings.Replace(body, "UPPER-Header-ID", "Third-Header-ID", 1)
+	third = strings.Replace(third, "fixture", "updated transcript", 1) + "\n"
+	if err := os.WriteFile(path, []byte(third), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "Second-Header-ID" {
+		t.Fatalf("nondefinitive reparse identity: %v", id)
+	}
+	_, expectedSize, err := FileChangeToken(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var indexedSize int64
+	if err := conn.QueryRow("SELECT size FROM files WHERE path=?", path).Scan(&indexedSize); err != nil {
+		t.Fatal(err)
+	}
+	messages := storedRows(t, conn, path)
+	if indexedSize != expectedSize || len(messages) != 1 || messages[0].text != "updated transcript" {
+		t.Fatalf("reparse did not update revision and messages: size=%d want=%d rows=%+v", indexedSize, expectedSize, messages)
+	}
+	adapter.fail, adapter.noID = false, true
+	if err := os.WriteFile(path, []byte(third+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id != nil {
+		t.Fatalf("definitively absent identity: %v", *id)
+	}
+	adapter.noID = false
+	if err := os.WriteFile(path, []byte(third+"\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "Third-Header-ID" {
+		t.Fatalf("definitive reparse identity: %v", id)
+	}
 	if _, err := SetToolOutputMode(conn, ToolOutputModeSummary); err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +487,7 @@ func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
 	}
 	mustSync(t, conn, []Adapter{adapter}, nil)
 	read()
-	if id == nil || *id != "Second-Header-ID" || archivedAtOf(t, conn, path) == nil {
+	if id == nil || *id != "Third-Header-ID" || archivedAtOf(t, conn, path) == nil {
 		t.Fatalf("vanished stale row: id=%v archived=%v", id, archivedAtOf(t, conn, path))
 	}
 }
