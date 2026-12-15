@@ -36,7 +36,7 @@ func workspaceCloseChild(t *testing.T, child string) bool {
 // publishedWorkspaceIDs is the ids of the workspace list the daemon publishes.
 func publishedWorkspaceIDs(state *RuntimeState) []string {
 	var ids []string
-	for _, workspace := range state.workspaces().Borrow() {
+	for _, workspace := range state.workspaces().Borrow().Workspaces {
 		ids = append(ids, workspace.ID)
 	}
 	return ids
@@ -170,7 +170,7 @@ func TestWorkspaceFeedTracksNamesAndADelayedRefreshCannotRestoreADeletedTab(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if published := state.workspaces().Borrow(); len(published) == 0 || published[0].ID != workspace.ID {
+	if published := state.workspaces().Borrow().Workspaces; len(published) == 0 || published[0].ID != workspace.ID {
 		t.Fatalf("the created workspace is not the first published: %+v", published)
 	}
 
@@ -178,7 +178,7 @@ func TestWorkspaceFeedTracksNamesAndADelayedRefreshCannotRestoreADeletedTab(t *t
 		t.Fatal(err)
 	}
 	api.Stop(t)
-	if published := state.workspaces().Borrow(); len(published) == 0 || published[0].Name != "After" {
+	if published := state.workspaces().Borrow().Workspaces; len(published) == 0 || published[0].Name != "After" {
 		t.Fatalf("the renamed workspace is not published: %+v", published)
 	}
 	publication, err := state.runtimePublication()
@@ -207,6 +207,42 @@ func TestWorkspaceFeedTracksNamesAndADelayedRefreshCannotRestoreADeletedTab(t *t
 	}
 	if slices.Contains(publishedWorkspaceIDs(state), workspace.ID) {
 		t.Fatal("a delayed refresh restored a deleted workspace")
+	}
+}
+
+func TestWorkspaceFeedPublishesDefaultRowExistence(t *testing.T) {
+	if !workspaceCloseChild(t, "MJ_TEST_WORKSPACE_DEFAULT_FACT_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	state := testRuntimeStateLoadingTheStore(t)
+	if err := state.refreshWorkspaces(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if listing := state.workspaces().Borrow(); !listing.DefaultWorkspaceExists {
+		t.Fatalf("initial workspace listing lacks the default row: %+v", listing)
+	}
+	publication, err := state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !publication.Metadata.DefaultWorkspaceExists {
+		t.Fatal("runtime metadata does not publish the existing default row")
+	}
+	if err := state.CloseWorkspace(ctx, core.DefaultWorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if listing := state.workspaces().Borrow(); listing.DefaultWorkspaceExists {
+		t.Fatalf("deleted default row remained in the listing: %+v", listing)
+	}
+	publication, err = state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if publication.Metadata.DefaultWorkspaceExists {
+		t.Fatal("runtime metadata still publishes the deleted default row")
 	}
 }
 

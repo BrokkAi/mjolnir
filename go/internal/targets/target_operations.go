@@ -149,32 +149,28 @@ func (o Operations) RemoveWorkerRootFile(executor core.CommandExecutor, workerRo
 	return err
 }
 
-const removeReportDirsScript = `set -eu
-cd
-root=$1
-shift
-case "$root" in /*) ;; *) root="$(pwd -P)/$root" ;; esac
-if [ -L "$root" ]; then echo 'refusing a symlinked report root' >&2; exit 1; fi
-case "$root" in
-*/.mj/agents)
-    if [ -L "${root%/agents}" ]; then echo 'refusing a symlinked report root' >&2; exit 1; fi ;;
-esac
-[ -e "$root" ] || exit 0
-cd -- "$root"
-status=0
-for child do
-    case "$child" in ''|*[!0123456789abcdefABCDEF]*) echo 'invalid report child id' >&2; exit 1;; esac
-    rm -rf -- "$child" || status=1
+// removeReportDirsWorkerScript runs the worker's handle-anchored report walk
+// on a POSIX target. It probes the root's installed worker and any staged
+// control worker on the target, then exits WorkerControlUnstagedStatus so
+// RunStagedControlCommand can stage the current build once.
+func removeReportDirsWorkerScript(workerRoot string, args []string) string {
+	root := core.PosixQuote(workerRoot)
+	return fmt.Sprintf(`hel_root=%[1]s
+hel_bin=
+for hel_candidate in "$hel_root/hel" "$hel_root"/%[2]s*; do
+    if [ -f "$hel_candidate" ] && [ -x "$hel_candidate" ] \
+        && "$hel_candidate" worker remove-subagent-reports --help >/dev/null 2>&1; then
+        hel_bin=$hel_candidate
+        break
+    fi
 done
-# A shared bare-project root survives while anyone else's reports remain.
-name=${root##*/}
-cd ..
-remaining=$(ls -A -- "$name")
-if [ -z "$remaining" ]; then
-    rmdir -- "$name"
+if [ -z "$hel_bin" ]; then
+    echo "no worker in $hel_root serves 'worker remove-subagent-reports'" >&2
+    exit %[3]d
 fi
-exit "$status"
-`
+exec "$hel_bin" %[4]s
+`, root, ControlWorkerName, WorkerControlUnstagedStatus, core.JoinRemoteCommand(args))
+}
 
 // RemoveSubagentReports reclaims only the specified child report directories.
 func (o Operations) RemoveSubagentReports(executor core.CommandExecutor, sessionID, reportRoot, expectedRoot string, childIDs []string) error {
@@ -201,12 +197,41 @@ func (o Operations) RemoveSubagentReports(executor core.CommandExecutor, session
 		}
 		return nil
 	}
-	argv := []string{"sh", "-c", removeReportDirsScript, "mj-remove-reports", reportRoot}
-	argv = append(argv, childIDs...)
-	command, err := core.CommandOnLocator(core.SshTrafficClassControl, o.locator, sessionID, argv, "remove sub-agent report directories")
+	expected := expectedRoot
+	if expected == "" {
+		expected = reportRoot
+	}
+	if o.locator.Kind == core.TargetsTargetLocatorLocalBare {
+		return core.RemoveSubagentReports(reportRoot, expected, childIDs)
+	}
+	workerRoot, err := core.WorkerRoot(o.locator, sessionID)
 	if err != nil {
 		return err
 	}
-	_, err = ExecuteChecked(executor, command)
+	args := []string{"worker", "remove-subagent-reports", "--root", reportRoot, "--expected-root", expected}
+	for _, childID := range childIDs {
+		args = append(args, "--child", childID)
+	}
+	script := removeReportDirsWorkerScript(workerRoot, args)
+	command, err := core.CommandOnLocator(core.SshTrafficClassControl, o.locator, sessionID, []string{"sh", "-c", script}, "remove sub-agent report directories")
+	if err != nil {
+		return err
+	}
+	if o.stager == nil {
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return err
+		}
+		if output.Status == WorkerControlUnstagedStatus {
+			return fmt.Errorf("no worker in %s serves remove-subagent-reports", workerRoot)
+		}
+		_, err = CheckOutput(&command, output)
+		return err
+	}
+	output, err := RunStagedControlCommand(executor, o.stager, o.locator, sessionID, &command)
+	if err != nil {
+		return err
+	}
+	_, err = CheckOutput(&command, output)
 	return err
 }

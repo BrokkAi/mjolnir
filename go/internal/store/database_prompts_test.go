@@ -162,6 +162,77 @@ func TestPromptWriterQueueAndPersistentConnection(t *testing.T) {
 	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(context.Background(), database, "session-1"))), []string{"shutdown", "second", "first"})
 }
 
+// A prompt accepted before shutdown must finish draining before recall reads,
+// even though admission closes before the writer drains its queue.
+func TestPromptRecallWaitsForAcceptedPromptDuringShutdown(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	liveSessions(t, database, [][2]string{{"session-1", "project-1"}})
+	owner := dtMust(startDatabaseWriterAt(database, true))
+	defer func() { dtOK(t, owner.Shutdown()) }()
+	started, release := make(chan struct{}), make(chan struct{})
+	heldDone := make(chan error, 1)
+	go func() {
+		_, err := DatabaseWriterExecute(owner.Writer(), "held", func(*Connection) (struct{}, error) {
+			close(started)
+			<-release
+			return struct{}{}, nil
+		})
+		heldDone <- err
+	}()
+	<-started
+	EnqueueUserPrompt("session-1", "cmd-shutdown", "during shutdown")
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- owner.Shutdown() }()
+	deadline := time.Now().Add(5 * time.Second)
+	for DatabaseWriterInstalled() {
+		if time.Now().After(deadline) {
+			close(release)
+			if err := <-heldDone; err != nil {
+				t.Error(err)
+			}
+			if err := <-shutdownDone; err != nil {
+				t.Error(err)
+			}
+			t.Fatal("writer admission did not close")
+		}
+		runtime.Gosched()
+	}
+	type recallResult struct {
+		entries []core.PromptHistoryEntry
+		err     error
+	}
+	recall := make(chan recallResult, 1)
+	go func() {
+		entries, err := sessionPromptsFrom(context.Background(), database, "session-1")
+		recall <- recallResult{entries, err}
+	}()
+	select {
+	case result := <-recall:
+		close(release)
+		if err := <-heldDone; err != nil {
+			t.Error(err)
+		}
+		if err := <-shutdownDone; err != nil {
+			t.Error(err)
+		}
+		if result.err != nil {
+			t.Error(result.err)
+		}
+		t.Fatalf("prompt history read %v while accepted prompt was still queued during shutdown", dtPromptTexts(result.entries))
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-heldDone; err != nil {
+		t.Error(err)
+	}
+	result := <-recall
+	if result.err != nil {
+		t.Errorf("read prompt history: %v", result.err)
+	}
+	dtEqual(t, dtPromptTexts(result.entries), []string{"during shutdown"})
+	dtOK(t, <-shutdownDone)
+}
+
 // Verify strict FIFO ordering in both directions between EnqueueUserPrompt and
 // synchronous RecordAbandonedPrompt while a slow database job holds the writer.
 func TestPromptQueuePreservesOrderWithAbandonedPrompts(t *testing.T) {

@@ -56,16 +56,17 @@ type RuntimeLaunchConfig struct {
 // RuntimeStateUpdate carries records and lifecycle ownership, which must
 // reach the surface in the same frame.
 type RuntimeStateUpdate struct {
-	Verdicts          core.SnapshotMap[string, wiretypes.SessionVerdict]
-	SubagentParents   map[string]struct{}
-	OperatorPresence  core.OperatorPresence
-	SessionCPU        core.SnapshotMap[string, wiretypes.SessionCpuView]
-	LaunchPreferences core.LaunchPreferences
-	NativeAgents      core.SnapshotMap[string, core.NativeAgentView]
-	WorkspaceNames    map[string]string
-	Revision          uint64
-	Records           core.SnapshotMap[string, core.SessionRecord]
-	EnvironmentOwners core.SnapshotMap[string, string]
+	Verdicts               core.SnapshotMap[string, wiretypes.SessionVerdict]
+	SubagentParents        map[string]struct{}
+	OperatorPresence       core.OperatorPresence
+	SessionCPU             core.SnapshotMap[string, wiretypes.SessionCpuView]
+	LaunchPreferences      core.LaunchPreferences
+	NativeAgents           core.SnapshotMap[string, core.NativeAgentView]
+	WorkspaceNames         map[string]string
+	DefaultWorkspaceExists bool
+	Revision               uint64
+	Records                core.SnapshotMap[string, core.SessionRecord]
+	EnvironmentOwners      core.SnapshotMap[string, string]
 	// Sessions are the live worker views, including the controller-owned
 	// session config policy.
 	Sessions   core.SnapshotMap[string, wiretypes.RuntimeSessionView]
