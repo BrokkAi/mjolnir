@@ -53,7 +53,7 @@ func TestIndexRedactsSecretsInMessagesTitlesAndSummaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := indexOne(tx, session, "/s.jsonl", 0, 0, ToolOutputModeFull, nil); err != nil {
+	if err := indexOne(tx, session, "/s.jsonl", 0, 0, ToolOutputModeFull, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -275,6 +275,92 @@ func writeRollout(t *testing.T, path string, texts []string) {
 	}
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type nativeIDFailureAdapter struct {
+	Adapter
+	fail bool
+}
+
+func (a *nativeIDFailureAdapter) NativeIDDefinitive(key string) (string, bool, bool) {
+	if a.fail {
+		return "wrong-fallback", true, false
+	}
+	return NativeIDDefinitive(a.Adapter, key)
+}
+
+func TestSyncFillsNativeIDAndRetriesUnreadableIdentity(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "sessions/2026/01/01")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-2026-01-01T10-00-00-11111111-1111-4111-8111-111111111111.jsonl")
+	body := `{"type":"session_meta","payload":{"id":"UPPER-Header-ID","cwd":"/repo"}}` + "\n" + `{"type":"event_msg","payload":{"type":"user_message","message":"fixture"}}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	adapter := &nativeIDFailureAdapter{Adapter: CodexInHome(home), fail: true}
+	conn := memoryIndex(t)
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	var id *string
+	read := func() {
+		t.Helper()
+		if err := conn.QueryRow(`SELECT native_id FROM files WHERE path=?`, path).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	if id != nil {
+		t.Fatalf("failed identity read cached %q", *id)
+	}
+	adapter.fail = false
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "UPPER-Header-ID" {
+		t.Fatalf("unchanged row identity: %v", id)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(body, "UPPER-Header-ID", "Second-Header-ID", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, []Adapter{adapter}, nil)
+	read()
+	if id == nil || *id != "Second-Header-ID" {
+		t.Fatalf("rewritten row identity: %v", id)
+	}
+}
+
+func TestSyncFillsUnchangedSharedNativeID(t *testing.T) {
+	home := t.TempDir()
+	dshPath := filepath.Join(home, "sessions", "different-name.json")
+	if err := os.MkdirAll(filepath.Dir(dshPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dshPath, []byte(`{"id":"dsh-header-id","cwd":"/repo","messages":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	museRoot := filepath.Join(home, "muse")
+	musePath := filepath.Join(museRoot, "2026", "01", "01", "other-directory", "session.jsonl")
+	cdaWriteLines(t, musePath, museRecord(1, "runtime.session.metadata", map[string]any{"record": map[string]any{"workspace_root": "/repo"}}))
+	adapters := []Adapter{DshInHome(home), MuseInSessionsRoot(museRoot).KeepConfiguredPaths()}
+	conn := memoryIndex(t)
+	mustSync(t, conn, adapters, nil)
+	for _, fixture := range []struct{ path, want string }{{dshPath, "dsh-header-id"}, {musePath, "session-1"}} {
+		var id *string
+		if err := conn.QueryRow(`SELECT native_id FROM files WHERE path=?`, fixture.path).Scan(&id); err != nil || id == nil || *id != fixture.want {
+			t.Fatalf("initial shared ID: %v %v, want %s", id, err, fixture.want)
+		}
+	}
+	if _, err := conn.Exec(`UPDATE files SET native_id=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	mustSync(t, conn, adapters, nil)
+	for _, fixture := range []struct{ path, want string }{{dshPath, "dsh-header-id"}, {musePath, "session-1"}} {
+		var id *string
+		if err := conn.QueryRow(`SELECT native_id FROM files WHERE path=?`, fixture.path).Scan(&id); err != nil || id == nil || *id != fixture.want {
+			t.Fatalf("unchanged shared ID: %v %v, want %s", id, err, fixture.want)
+		}
 	}
 }
 
@@ -514,7 +600,7 @@ func TestAChangeToFullOutputAloneReplacesTheRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := indexOne(tx, session(output), "/full-change.jsonl", 1, 1, ToolOutputModeFull, nil); err != nil {
+		if err := indexOne(tx, session(output), "/full-change.jsonl", 1, 1, ToolOutputModeFull, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(); err != nil {

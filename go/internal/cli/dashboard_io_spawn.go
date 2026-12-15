@@ -2192,8 +2192,8 @@ func spawnWikiSync(dialog bool, episode uint64, updates *async.Unbounded[dashboa
 	return cancel
 }
 
-// followWikiSync watches until the surface closes, including publications
-// after sync completion. The episode belongs to the accepting daemon.
+// followWikiSync: one episode belongs to the daemon that accepted its
+// request.
 func followWikiSync(
 	ctx context.Context,
 	api *client.HttpDaemonClient,
@@ -2211,6 +2211,9 @@ func followWikiSync(
 		current := target
 		status.Target = &current
 		answer(status)
+		if status.Finished >= target {
+			return nil
+		}
 		next, err := api.WikiSyncWatch(ctx, status.Epoch, status.Version)
 		if err != nil {
 			return err

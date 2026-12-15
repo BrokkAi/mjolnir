@@ -6,172 +6,18 @@
 package brokksessionwiki
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// SourceRevision is the key and change token used by an index sync.
-type SourceRevision struct {
-	Tool, Path  string
-	Mtime, Size int64
-}
-
-// SourceCatalog records the source keys already enumerated by a sync.
-// It forwards all adapter behavior and retains no transcript data.
-type SourceCatalog struct {
-	Adapter
-	files    map[string]struct{}
-	shared   []StoreKey
-	isShared bool
-}
-
-func CaptureSources(adapter Adapter) *SourceCatalog { return &SourceCatalog{Adapter: adapter} }
-
-// ParseKeyResuming preserves the wrapped adapter's optional cursor support.
-func (c *SourceCatalog) ParseKeyResuming(key string, committed []byte) (*Session, []byte, error) {
-	if resumable, ok := c.Adapter.(ResumableAdapter); ok {
-		return resumable.ParseKeyResuming(key, committed)
-	}
-	session, err := c.Adapter.ParseKey(key)
-	return session, nil, err
-}
-
-// NativeIDDefinitive preserves the wrapped adapter's read-failure result.
-func (c *SourceCatalog) NativeIDDefinitive(key string) (string, bool, bool) {
-	return NativeIDDefinitive(c.Adapter, key)
-}
-
-func (c *SourceCatalog) Store() *Store {
-	result := c.Adapter.Store()
-	c.isShared = result != nil
-	if result != nil {
-		c.shared = result.Keys
-	}
-	return result
-}
-func (c *SourceCatalog) Discover() Discovered {
-	result := c.Adapter.Discover()
-	c.files = make(map[string]struct{}, len(result.Files))
-	for _, path := range result.Files {
-		c.files[path] = struct{}{}
-	}
-	return result
-}
-
-// SourceSelection resolves the sync's keys through the same alias mapping as
-// indexing. File rows need only a stat; selected stores need two inventories.
-type SourceSelection struct {
-	Files  map[SourceRevision]struct{}
-	Stores []*SourceCatalog
-}
-
-func SelectSources(ctx context.Context, conn store.Queryer, catalogs []*SourceCatalog, candidates map[SourceRevision]struct{}) (SourceSelection, error) {
-	selected := SourceSelection{Files: map[SourceRevision]struct{}{}}
-	byPath := map[string][]SourceRevision{}
-	for revision := range candidates {
-		byPath[revision.Tool+"\x00"+revision.Path] = append(byPath[revision.Tool+"\x00"+revision.Path], revision)
-	}
-	for _, catalog := range catalogs {
-		if ctx.Err() != nil || core.UpgradeIsDraining() {
-			return SourceSelection{}, context.Canceled
-		}
-		if !catalog.isShared {
-			for revision := range candidates {
-				if ctx.Err() != nil || core.UpgradeIsDraining() {
-					return SourceSelection{}, context.Canceled
-				}
-				if revision.Tool == catalog.Name() {
-					if _, ok := catalog.files[revision.Path]; ok {
-						selected.Files[revision] = struct{}{}
-					}
-				}
-			}
-			continue
-		}
-		// Resolve only stores of a tool with candidates; this reads index metadata,
-		// not the source store or its contents.
-		relevant := false
-		for revision := range candidates {
-			if revision.Tool == catalog.Name() {
-				relevant = true
-				break
-			}
-		}
-		if !relevant {
-			continue
-		}
-		aliases, err := newPathKeys(conn, catalog.Adapter)
-		if err != nil {
-			return SourceSelection{}, err
-		}
-		matched := false
-		for _, entry := range catalog.shared {
-			if ctx.Err() != nil || core.UpgradeIsDraining() {
-				return SourceSelection{}, context.Canceled
-			}
-			path := entry.Key
-			if aliases != nil {
-				if old, ok := aliases.observe(path); ok {
-					path = old.key
-				}
-			}
-			for _, revision := range byPath[catalog.Name()+"\x00"+path] {
-				if revision.Size == 0 && revision.Mtime == entry.Token {
-					matched = true
-				}
-			}
-			if matched {
-				break
-			}
-		}
-		if matched {
-			selected.Stores = append(selected.Stores, catalog)
-		}
-	}
-	return selected, nil
-}
-
-// SourceRevisions inventories selected shared stores using the sync's alias
-// mapping. Callers compare the two inventories around their source reads.
-func SourceRevisions(ctx context.Context, conn store.Queryer, catalogs []*SourceCatalog) (map[SourceRevision]struct{}, error) {
-	result := map[SourceRevision]struct{}{}
-	for _, catalog := range catalogs {
-		if ctx.Err() != nil || core.UpgradeIsDraining() {
-			return nil, context.Canceled
-		}
-		aliases, err := newPathKeys(conn, catalog.Adapter)
-		if err != nil {
-			return nil, err
-		}
-		shared := catalog.Adapter.Store()
-		if shared == nil {
-			continue
-		}
-		for _, entry := range shared.Keys {
-			if ctx.Err() != nil || core.UpgradeIsDraining() {
-				return nil, context.Canceled
-			}
-			path := entry.Key
-			if aliases != nil {
-				if old, ok := aliases.observe(path); ok {
-					path = old.key
-				}
-			}
-			result[SourceRevision{Tool: catalog.Name(), Path: path, Mtime: entry.Token}] = struct{}{}
-		}
-	}
-	return result, nil
-}
-
 // sharedStoreOptions is Rust's shared_store `Options`.
 type sharedStoreOptions struct {
+	missing    map[string]bool
 	since      *int64
 	outputMode ToolOutputMode
 	progress   bool
@@ -268,6 +114,11 @@ func syncAliased(
 	for _, src := range sources {
 		key, token := src.key, src.token
 		var parsed *Session
+		var nativeID *string
+		old, exists := aliases.observe(key)
+		if !src.parse && exists && options.missing[old.key] {
+			nativeID = definitiveNativeID(adapter, key)
+		}
 		if src.parse {
 			attempted++
 			if options.progress {
@@ -281,8 +132,9 @@ func syncAliased(
 				continue
 			}
 			parsed = session
+			nativeID = definitiveNativeID(adapter, key)
 		}
-		if err := claimAndIndex(conn, aliases, key, token, parsed, known, options); err != nil {
+		if err := claimAndIndex(conn, aliases, key, token, parsed, nativeID, known, options); err != nil {
 			return 0, err
 		}
 		if src.parse {
@@ -319,6 +171,7 @@ func claimAndIndex(
 	key string,
 	token int64,
 	parsed *Session,
+	nativeID *string,
 	known map[string]rowState,
 	options sharedStoreOptions,
 ) error {
@@ -332,6 +185,11 @@ func claimAndIndex(
 		return err
 	}
 	if hasCurrent && current.state.mtime == token && current.state.size == 0 {
+		if nativeID != nil && options.missing[current.key] && aliases.unchangedSinceSnapshot(key, current) {
+			if err := updateNativeID(tx, current.key, token, 0, nativeID); err != nil {
+				return err
+			}
+		}
 		if current.state.archived {
 			if err := restoreUnchanged(tx, []string{current.key}); err != nil {
 				return err
@@ -344,7 +202,7 @@ func claimAndIndex(
 			parsed.Path = current.key
 			indexedKey = current.key
 		}
-		if err := indexOne(tx, parsed, indexedKey, token, 0, options.outputMode, nil); err != nil {
+		if err := indexOne(tx, parsed, indexedKey, token, 0, options.outputMode, nil, nativeID); err != nil {
 			return err
 		}
 		known[indexedKey] = rowState{mtime: token}
@@ -370,6 +228,12 @@ func syncStore(
 		var previous *rowState
 		if row, found := known[entry.Key]; found {
 			previous = &row
+		}
+		if previous != nil && previous.mtime == entry.Token && previous.size == 0 && options.missing[entry.Key] {
+			nativeID := definitiveNativeID(adapter, entry.Key)
+			if err := updateNativeID(conn, entry.Key, entry.Token, 0, nativeID); err != nil {
+				return 0, err
+			}
 		}
 		if previous != nil && *previous == (rowState{mtime: entry.Token, archived: true}) {
 			restore = append(restore, entry.Key)
@@ -443,7 +307,8 @@ func indexSharedPending(
 			onProgress(done, &total)
 			continue
 		}
-		err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume)
+		nativeID := definitiveNativeID(adapter, item.key)
+		err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume, nativeID)
 		if errors.Is(err, errKeptRowsMissing) {
 			// The stored cursor disagrees with the stored rows. Index the
 			// session in full, which stores a fresh cursor, rather than
@@ -457,7 +322,7 @@ func indexSharedPending(
 				onProgress(done, &total)
 				continue
 			}
-			err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume)
+			err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume, nativeID)
 		}
 		if err != nil {
 			return err

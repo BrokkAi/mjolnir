@@ -37,6 +37,8 @@ To see it working: start a test instance of Mjolnir that indexes a DSH or Muse s
 
 - The Milestone 5 isolation command was unsafe as written: `sessionIndexDirFor` in `go/internal/core/config_loading.go` explicitly shares the default SessionWiki index for a named instance unless `SESSIONWIKI_DATA` or an explicit data-directory override is supplied. The named instance's first startup also discovered real harness homes despite the fixture-only configuration. Its daemon was stopped as soon as that discovery was noticed. Read-only inspection established that the daemon added `native_id` and filled 1,354 IDs in `~/.local/share/sessionwiki/index.db`, and indexed one DSH and one Muse test fixture there. The separately specified measurement index `~/.local/share/mjolnir/sessionwiki/index.db` still has no native_id column. No attempt was made to undo shared-index writes; other sync effects have not been established. Do not repeat the isolated test until the parent decides how to isolate it safely.
 
+- The parent reports the shared-index incident has been cleaned up: both test fixture rows were forgotten using `brokksessionwiki.Forget`, and the named test instance was removed. No daemon or instance was started for the revised work.
+
 ## Decision Log
 
 - Decision: Store the native ID as a nullable `native_id TEXT` column on the index's `files` table, added with the same-version additive repair used for `indexed_at` and `resume`, not a schema-version bump and not a sidecar table.
@@ -168,6 +170,8 @@ The column repair is idempotent: it adds `native_id` only when missing. The back
 
 
 ## Artifacts and Notes
+
+Revision after the review check-in: merged upstream cancellation (`5972a0df4`) and moved definitive native-ID computation into sync, including unchanged NULL rows and pre-lock reads for aliased shared stores. Removed the separate backfill writer, source catalog and its post-sync-only refresh follower. A strictly read-only Go measurement of the specified index and Codex source headers found 1,083 paths, all definitively identified, in 719 ms; this is header-read time, not a full sync or a controlled cold-cache benchmark. Evidence: `mj2152-sync-header-timing.log` in the worker report directory.
 
 Review round 1: the post-sync native-ID pass now runs before child-cache warming and publishes the existing sync status when it writes IDs. The dashboard keeps that same watch open after sync completion; backfill publications refresh searches, including when status updates coalesce during a later sync. Source reads run outside transactions; a one-row `BEGIN IMMEDIATE` conditionally updates only the same index row and change token, eliminating snapshot upgrades and avoiding a write lock during source I/O. SQLite busy/locked rows are deferred while later rows are attempted. Tests use an isolated index and mock HTTP only; no daemon or instance was started.
 

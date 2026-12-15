@@ -547,9 +547,12 @@ func (v *queryVisibility) takeNotices() []string {
 }
 
 func (p *preparedFiles) NativeID(key string) (string, bool) { return p.adapter.NativeID(key) }
-func (p *preparedFiles) Name() string                       { return p.adapter.Name() }
-func (p *preparedFiles) Root() (string, bool)               { return p.adapter.Root() }
-func (p *preparedFiles) ReconcileScope() (string, bool)     { return p.adapter.ReconcileScope() }
+func (p *preparedFiles) NativeIDDefinitive(key string) (string, bool, bool) {
+	return brokksessionwiki.NativeIDDefinitive(p.adapter, key)
+}
+func (p *preparedFiles) Name() string                   { return p.adapter.Name() }
+func (p *preparedFiles) Root() (string, bool)           { return p.adapter.Root() }
+func (p *preparedFiles) ReconcileScope() (string, bool) { return p.adapter.ReconcileScope() }
 func (p *preparedFiles) Discover() brokksessionwiki.Discovered {
 	return brokksessionwiki.Discovered{
 		Files:    append([]string(nil), p.discovered.Files...),

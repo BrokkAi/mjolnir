@@ -1220,11 +1220,10 @@ type indexer struct {
 	state   syncState
 	updates *async.WatchCell[WikiSyncState]
 	// notify is tokio's Notify: one stored permit wakes run.
-	notify              chan struct{}
-	warmNotify          chan struct{}
-	nativeScanCache     *mjimport.NativeScanCache
-	nativeTokenAdapters []*brokksessionwiki.SourceCatalog
-	completed           *async.WatchCell[uint64]
+	notify          chan struct{}
+	warmNotify      chan struct{}
+	nativeScanCache *mjimport.NativeScanCache
+	completed       *async.WatchCell[uint64]
 }
 
 // syncCountKey is a phase and adapter index, the key of syncState.counts.
@@ -1500,7 +1499,7 @@ func (i *indexer) runPass(generation uint64, full bool, since *int64) {
 // daemon cancels it on shutdown and queued requests coalesce.
 func (w WikiIndexer) RunWarm(ctx context.Context) {
 	if w.inner.warmNotify != nil {
-		w.inner.runWarm(ctx, w.inner.postSyncWork)
+		w.inner.runWarm(ctx, w.inner.warmChildren)
 	}
 }
 
@@ -1515,34 +1514,6 @@ func (i *indexer) runWarm(ctx context.Context, pass func(context.Context)) {
 			}
 		}
 	}
-}
-
-func (i *indexer) postSyncWork(ctx context.Context) {
-	if ctx.Err() != nil || core.UpgradeIsDraining() {
-		return
-	}
-	path, ok := brokksessionwiki.ExistingDBPath()
-	if !ok {
-		return
-	}
-	connection, err := store.OpenConnectionReadWrite(path)
-	count := 0
-	if err == nil {
-		i.mu.Lock()
-		adapters := slices.Clone(i.nativeTokenAdapters)
-		i.mu.Unlock()
-		count, err = backfillNativeIDs(ctx, connection, adapters)
-		connection.Close()
-	}
-	if count > 0 {
-		state := i.lock()
-		i.publish(state)
-		i.mu.Unlock()
-	}
-	if err != nil {
-		slog.Debug("SessionWiki native identity backfill failed; the next sync tries again", "error", err)
-	}
-	i.warmChildren(ctx)
 }
 
 func (i *indexer) warmChildren(ctx context.Context) {
@@ -1737,14 +1708,7 @@ func syncBlocking(since *int64, cache *mjimport.NativeScanCache, owner *indexer)
 	if _, err := topLevelPrune(connection, excluded, &ownership); err != nil {
 		return err
 	}
-	catalogs := make([]*brokksessionwiki.SourceCatalog, 0, len(native))
-	captured := make([]brokksessionwiki.Adapter, 0, len(native))
-	for _, adapter := range native {
-		catalog := brokksessionwiki.CaptureSources(adapter)
-		catalogs = append(catalogs, catalog)
-		captured = append(captured, catalog)
-	}
-	if err := brokksessionwiki.SyncWithProgress(connection, captured, since, func(p *brokksessionwiki.SyncProgress) {
+	if err := brokksessionwiki.SyncWithProgress(connection, native, since, func(p *brokksessionwiki.SyncProgress) {
 		owner.progress("Native", p)
 	}); err != nil {
 		return fmt.Errorf("sync native sessions into SessionWiki: %w", err)
@@ -1768,9 +1732,6 @@ func syncBlocking(since *int64, cache *mjimport.NativeScanCache, owner *indexer)
 			recordFullPass(marker, generation)
 		}
 	}
-	owner.mu.Lock()
-	owner.nativeTokenAdapters = catalogs
-	owner.mu.Unlock()
 	return nil
 }
 
